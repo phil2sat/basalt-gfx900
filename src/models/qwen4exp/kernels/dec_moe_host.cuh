@@ -408,6 +408,10 @@ size_t dec_moe_vram_scratch_bytes(int n_ff) {
 
 void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* xq, void* scratch, float* out,
                   unsigned int* sync, void* stream, int kind, int cap) {
+#if defined(__HIPCC__)
+    // GFX900 uses the generic multi-launch grouped MoE kernels; no cooperative/TMA decode kernel is required.
+    if (kind < 2) kind = 2;
+#endif
     if (L.up_type != L.gu_type) {   // the A/B kernels below take one gate/up type
         basalt::log::error("basalt", "dec_moe_vram: gate %d / up %d", L.gu_type, L.up_type);
         std::exit(1);
@@ -443,7 +447,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
         check("dec_moe_vram");
         return;
     }
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900  // the TMA path is built on sm_90+ only
+#if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)  // NVIDIA sm_90+ TMA path only
     if (kind == 1) {
         if (L.gu_row * kTmaGuRows > (size_t) kTmaStage || L.d_row * kTmaDownRows > (size_t) kTmaStage ||
             (L.gu_row * kTmaGuRows) % 16 != 0 || (L.d_row * kTmaDownRows) % 16 != 0 || L.down_off % 16 != 0 ||
