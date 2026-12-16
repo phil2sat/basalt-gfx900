@@ -76,4 +76,12 @@ void cut_pieces(const int32_t* /*bounds*/, int /*n*/, int64_t /*cap*/, Pieces& o
     out.group.clear();
 }
 
+void hip_run_nvfp4_moe(const HipNvfp4Moe&, void*) {
+    throw std::runtime_error("NVFP4 WMMA prefill is unavailable on GFX900");
+}
+
+void hip_run_nvfp4_moe_fp8(const HipNvfp4Moe&, void*) {
+    throw std::runtime_error("NVFP4/FP8 WMMA prefill is unavailable on GFX900");
+}
+
 }  // namespace basalt::prefill::fp4

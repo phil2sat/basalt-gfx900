@@ -91,13 +91,20 @@ struct Prefill::Run::Chunk::Experts {
     // keep MMQ.  A native pack's layer takes the native kernels
     // (moe_fused_iq.hpp) where they cover its two formats, else MMQ (or the FP16 path: IQ1_M).
     const basalt::kernels::cpu::ExpertLayout& lay = basalt::kernels::cpu::expert_layout();
-    const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
+    const bool mmq_planned = mmq_plan().any && mmq_plan().layer[(size_t) l];
     const int mmq_gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42;
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
-    // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs
+#if defined(BASALT_HIP_GFX900)
+    // NVFP4 expert tensors use the generic FP16 dequantization path on GFX900.
+    const bool use_mmq = mmq_planned && (!lay.native || mmq_gt != GGML_TYPE_NVFP4);
+    const bool fp4_l = false;
+#else
+    const bool use_mmq = mmq_planned;
+    // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs.
     const bool fp4_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
                        lay.fmt[(size_t) l].tail != 0 && T >= FP4_MIN_TOKENS;
+#endif
     const bool fused_nat = use_mmq && stream_all && lay.native && fused::native_supported(mmq_gt, mmq_dt, mmq_ut);
     const bool fused_l = (use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat;
     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
