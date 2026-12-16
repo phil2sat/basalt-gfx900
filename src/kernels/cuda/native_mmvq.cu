@@ -1974,11 +1974,16 @@ struct QmA { int a0, a1, a2, a3; float da, db; };   // rows g and g + 8: ints t 
 
 #if defined(__HIP_PLATFORM_AMD__)
 inline bool q80_mma_hip_enabled() {
+#if defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__)
     static const bool enabled = []() {
         const char* e = std::getenv("BASALT_Q80_MMA");
         return !(e && e[0] == '0' && e[1] == '\0');
     }();
     return enabled;
+#else
+    // GFX900 has no wave32 WMMA; the caller uses the generic MMVQ kernels.
+    return false;
+#endif
 }
 
 inline int q80_mma_hip_max_grid() {
@@ -2002,7 +2007,7 @@ template<int MAXC = 8, bool ALIGNED8 = false, bool Scatter = false>
 __device__ __forceinline__ void q80_mma_body(const Q80Block* __restrict__ w, const Q81Block* __restrict__ x,
                                              float* __restrict__ y, int n_in, int n_out, int ncols, int bx,
                                              float softcap = 0.0f, int dst_stride = 0, int dst_off = 0) {
-#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
     using i32x2_t = int __attribute__((ext_vector_type(2)));
     using i32x8_t = int __attribute__((ext_vector_type(8)));
     union SmemQ80 {
@@ -2225,6 +2230,10 @@ __device__ __forceinline__ void q80_mma_body(const Q80Block* __restrict__ w, con
             if (row0 + row < n_out) y[std::size_t(c) * dst_stride + dst_off + row0 + row] = sm.s_part[tid];
         }
     }
+#elif defined(__HIP_PLATFORM_AMD__)
+    // This template is not launched on GFX900. Its WMMA implementation is only compiled on RDNA4.
+    (void) w; (void) x; (void) y; (void) n_in; (void) n_out; (void) ncols; (void) bx;
+    (void) softcap; (void) dst_stride; (void) dst_off;
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     __shared__ float s_part[8 * 16 * 33];
     const int wp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;

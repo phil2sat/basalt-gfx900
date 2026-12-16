@@ -3422,7 +3422,7 @@ void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int
 
 #include "gu2.cuh"
 
-#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
 __device__ __forceinline__ int nvfp4_decode_nibs_hip(uint32_t uq) {
     const uint32_t idx = uq & 0x07070707u;
     const uint32_t p0 = __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, idx);
@@ -3599,7 +3599,7 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
                float* gate, float* up, bool allow_mma, [[maybe_unused]] int64_t cap_groups = 0,
                [[maybe_unused]] int64_t cap_entries = 0) {
-#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
     if constexpr (TG == 40) {
         if (!g_old_kernels && !g_grouped_v1 && (L.n_embd % 64) == 0 && (L.n_ff % 64) == 0 &&
             (cap_entries >= 5 && cap_entries >= 5 * cap_groups)) {
@@ -3687,7 +3687,7 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
                  float* out, bool dep = false, [[maybe_unused]] int64_t cap_groups = 0,
                  [[maybe_unused]] int64_t cap_entries = 0) {
-#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
     if constexpr (TD == 40) {
         if (!g_old_kernels && !g_grouped_v1 && down_sub8<40>(L) && (L.n_embd % 64) == 0 && (L.n_ff % 64) == 0 &&
             (cap_entries >= 5 && cap_entries >= 5 * cap_groups)) {
