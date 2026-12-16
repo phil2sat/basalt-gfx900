@@ -282,17 +282,18 @@ __device__ __forceinline__ void __trap() {
 #define __shfl_up_sync(mask, var, delta, ...) __shfl_up(var, delta, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
 #define __shfl_down_sync(mask, var, delta, ...) __shfl_down(var, delta, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
 #define __shfl_xor_sync(mask, var, lane_mask, ...) __shfl_xor(var, lane_mask, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
-__device__ __forceinline__ unsigned int _basalt_wave32_ballot(int predicate) {
+__device__ __forceinline__ unsigned int _basalt_wave32_ballot(unsigned long long mask, int predicate) {
     const unsigned long long bits = __ballot(predicate);
-    return static_cast<unsigned int>(bits >> (__lane_id() & 32u));
+    const unsigned int ballot = static_cast<unsigned int>(bits >> (__lane_id() & 32u));
+    return ballot & static_cast<unsigned int>(mask);
 }
 __device__ __forceinline__ int _basalt_wave32_all(unsigned long long mask, int predicate) {
-    const unsigned int active = _basalt_wave32_ballot(1) & static_cast<unsigned int>(mask);
-    const unsigned int voted = _basalt_wave32_ballot(predicate) & static_cast<unsigned int>(mask);
+    const unsigned int active = _basalt_wave32_ballot(mask, 1);
+    const unsigned int voted = _basalt_wave32_ballot(mask, predicate);
     return voted == active;
 }
 __device__ __forceinline__ int _basalt_wave32_any(unsigned long long mask, int predicate) {
-    return (_basalt_wave32_ballot(predicate) & static_cast<unsigned int>(mask)) != 0;
+    return _basalt_wave32_ballot(mask, predicate) != 0;
 }
 template <typename T>
 __device__ __forceinline__ unsigned long long _basalt_wave32_match_any(unsigned long long mask, T value) {
@@ -307,11 +308,11 @@ __device__ __forceinline__ unsigned long long _basalt_wave32_match_any(unsigned 
     }
     return peers;
 }
-#define __ballot_sync(mask, predicate) _basalt_wave32_ballot(predicate)
+#define __ballot_sync(mask, predicate) _basalt_wave32_ballot(static_cast<unsigned long long>(mask), predicate)
 #define __all_sync(mask, predicate) _basalt_wave32_all(static_cast<unsigned long long>(mask), predicate)
 #define __any_sync(mask, predicate) _basalt_wave32_any(static_cast<unsigned long long>(mask), predicate)
 #define __match_any_sync(mask, value) _basalt_wave32_match_any(static_cast<unsigned long long>(mask), value)
-#define __activemask() _basalt_wave32_ballot(1)
+#define __activemask() _basalt_wave32_ballot(~0ull, 1)
 __device__ __forceinline__ void _basalt_wave_sync() {
     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
     __builtin_amdgcn_wave_barrier();
