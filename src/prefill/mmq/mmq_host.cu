@@ -63,12 +63,6 @@ const ggml_cuda_device_info & ggml_cuda_info() {
             auto & d = in.devices[id];
             d.smpbo = (size_t) attr(cudaDevAttrMaxSharedMemoryPerBlockOptin);
             d.nsm = basalt::core::plan_sms(id);   // the stream-k split: the planning card's, so a stage computes its bits
-#if defined(__HIP_PLATFORM_AMD__)
-            hipDeviceProp_t prop{};
-            if (hipGetDeviceProperties(&prop, id) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) {
-                d.nsm *= 2;
-            }
-#endif
             d.warp_size = attr(cudaDevAttrWarpSize);
         }
         return in;
