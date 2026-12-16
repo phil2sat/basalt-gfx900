@@ -73,6 +73,7 @@ private:
     uint16_t* scratch_ = nullptr;
     int64_t scratch_elems_ = 0;
     void* workspace_ = nullptr;
+    void* convert_ = nullptr;       ///< GFX900: two FP32 conversion buffers for the HIP/rocBLAS GEMM fallback
     bool external_ = false;
 };
 

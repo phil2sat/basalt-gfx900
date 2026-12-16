@@ -103,8 +103,14 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
 target_include_directories(model_qwen4exp_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(model_qwen4exp_engine PUBLIC core model tiers model_qwen4exp_kernels kernels_cpu ${_gpu_runtime_target})
 
-# The prompt path: batched prompt processing (tensor-core GEMMs through cuBLAS).
-add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu src/models/qwen4exp/prefill/kernels.cu
+# The prompt path: batched prompt processing.
+if(BASALT_BACKEND STREQUAL "HIP")
+  set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm_hip.cu)
+  set_source_files_properties(${_qwen4exp_gemm_source} PROPERTIES LANGUAGE HIP)
+else()
+  set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm.cu)
+endif()
+add_library(model_qwen4exp_prefill STATIC ${_qwen4exp_gemm_source} src/models/qwen4exp/prefill/kernels.cu
   src/models/qwen4exp/prefill/lifecycle.cpp
   src/models/qwen4exp/prefill/layout.cpp
   src/models/qwen4exp/prefill/projection.cpp
@@ -133,4 +139,8 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
-target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
+if(BASALT_BACKEND STREQUAL "HIP")
+  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} ${_gpu_runtime_target})
+else()
+  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
+endif()
