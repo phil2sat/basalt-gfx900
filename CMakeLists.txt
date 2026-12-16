@@ -2072,22 +2072,17 @@ if(BUILD_TESTING)
 endif()
 # MMQ (ggml-cuda) for the prompt path's experts: the kernel, one instance per format the packs use, and the
 # activation quantizer; mmq_host.cu holds its few host symbols
-set(_mmq_types q2_0 iq1_s iq1_m iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs mxfp4 q8_0 q5_0 q5_1 q2_k q3_k q4_k q5_k q6_k nvfp4)
+set(_mmq_types q2_0 iq1_s iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs mxfp4 q8_0 q5_0 q5_1 q2_k q3_k q4_k q5_k q6_k nvfp4)
 set(_mmq_sources src/prefill/moe_mmq.cu src/prefill/mmq/mmq_host.cu src/prefill/mmq/quantize.cu)
 # the Q2_0 pack's prompt experts on the engine's own int8 kernels (moe_fused.cu)
 # q8_0: the drafter's matrices
 foreach(_t IN LISTS _mmq_types)
   list(APPEND _mmq_sources src/prefill/mmq/instances/mmq_${_t}.cu)
 endforeach()
-if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # GFX900 is GCN5/wave64 and has no WMMA. Use the existing FP16 expert fallback instead of compiling wave32 MMQ.
-  add_library(mmq STATIC src/kernels/hip_stubs/mmq_gfx900_stub.cpp)
-else()
-  if(BASALT_BACKEND STREQUAL "HIP")
-    set_source_files_properties(${_mmq_sources} PROPERTIES LANGUAGE HIP)
-  endif()
-  add_library(mmq STATIC ${_mmq_sources})
+if(BASALT_BACKEND STREQUAL "HIP")
+  set_source_files_properties(${_mmq_sources} PROPERTIES LANGUAGE HIP)
 endif()
+add_library(mmq STATIC ${_mmq_sources})
 target_include_directories(mmq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(mmq PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda -use_fast_math>)
 # MSVC's COFF object holds 65536 sections; the instantiated MMQ formats exceed that in one TU without /bigobj.
@@ -2162,7 +2157,7 @@ target_include_directories(window_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/includ
 target_link_libraries(window_gemm PUBLIC core ${_gpu_runtime_target})
 if(BASALT_BACKEND STREQUAL "HIP")
   if(BASALT_HIP_ARCH STREQUAL "gfx900")
-    # These are RDNA4 WMMA paths. GFX900 uses the FP16 expert fallback and has no MXFP8 tensor-core target.
+    # GFX900 uses GCN5/Wave64 MMQ for quantized experts; RDNA4 FP4/MXFP8 accelerators remain unavailable.
     add_library(prefill_fp4 STATIC src/kernels/hip_stubs/prefill_fp4_stub.cpp)
     add_library(prefill_mxfp8 STATIC src/kernels/hip_stubs/hip_empty.cpp)
   else()
