@@ -103,6 +103,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
             err = std::string("prefill gemm: FP32 conversion buffers: ") + cudaGetErrorString(e);
             return false;
         }
+        convert_elems_ = scratch_elems_;
     }
     ck(hipblasSetStream(h, (cudaStream_t) stream), "hipblasSetStream");
     return true;
@@ -128,12 +129,31 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
             err = std::string("prefill gemm: FP32 conversion buffers: ") + cudaGetErrorString(e);
             return false;
         }
+        convert_elems_ = scratch_elems;
     }
     scratch_elems_ = scratch_elems;
     return true;
 }
 
 void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes) {
+    if (scratch_elems < 0) {
+        basalt::log::error("basalt", "prefill gemm: negative scratch size in rebind");
+        std::exit(1);
+    }
+    if (scratch_elems > convert_elems_) {
+        if (convert_ != nullptr) {
+            (void) cudaFree(convert_);
+            convert_ = nullptr;
+        }
+        const size_t bytes = (size_t) scratch_elems * 2 * sizeof(float);
+        const cudaError_t e = bytes == 0 ? cudaSuccess : cudaMalloc(&convert_, bytes);
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "prefill gemm: could not grow FP32 conversion buffers in rebind: %s",
+                               cudaGetErrorString(e));
+            std::exit(1);
+        }
+        convert_elems_ = scratch_elems;
+    }
     scratch_ = scratch;
     scratch_elems_ = scratch_elems;
     workspace_ = workspace;
