@@ -96,7 +96,7 @@ struct CachingPool : ggml_cuda_pool {
     }
     ~CachingPool() override {
         const basalt::core::OnDevice od(device);
-        for (auto & b : bufs) cudaFree(b.p);
+        for (auto & b : bufs) (void) cudaFree(b.p);
     }
 };
 }  // namespace
