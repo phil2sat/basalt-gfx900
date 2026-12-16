@@ -5,8 +5,18 @@
 #define __HIP_PLATFORM_AMD__ 1
 #endif
 
+#if defined(BASALT_HIP_GFX900) && !defined(HIP_DISABLE_WARP_SYNC_BUILTINS)
+#define HIP_DISABLE_WARP_SYNC_BUILTINS 1
+#endif
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
+
+#if defined(BASALT_HIP_GFX900)
+#ifdef warpSize
+#undef warpSize
+#endif
+#define warpSize 32
+#endif
 #ifdef __noinline__
 #undef __noinline__
 #endif
@@ -127,6 +137,7 @@ inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph
 }
 #define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
 #define cudaGraphLaunch hipGraphLaunch
+#define cudaLaunchKernel hipLaunchKernel
 template <typename F>
 inline cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attr, F func) {
     return hipFuncGetAttributes(attr, reinterpret_cast<const void*>(func));
@@ -261,6 +272,53 @@ __device__ __forceinline__ void __trap() {
 #endif
 }
 
+#if defined(BASALT_HIP_GFX900)
+// CUDA-style 32-lane logical warps are mapped onto the two halves of each physical wave64.
+#define BASALT_HIP_SHFL_WIDTH(...) BASALT_HIP_SHFL_WIDTH_I(dummy, ##__VA_ARGS__, BASALT_HIP_SHFL_WIDTH_GIVEN, BASALT_HIP_SHFL_WIDTH_DEFAULT)(__VA_ARGS__)
+#define BASALT_HIP_SHFL_WIDTH_I(d, a, b, ...) b
+#define BASALT_HIP_SHFL_WIDTH_GIVEN(w) (w)
+#define BASALT_HIP_SHFL_WIDTH_DEFAULT(...) 32
+#define __shfl_sync(mask, var, lane, ...) __shfl(var, lane, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
+#define __shfl_up_sync(mask, var, delta, ...) __shfl_up(var, delta, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
+#define __shfl_down_sync(mask, var, delta, ...) __shfl_down(var, delta, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
+#define __shfl_xor_sync(mask, var, lane_mask, ...) __shfl_xor(var, lane_mask, BASALT_HIP_SHFL_WIDTH(__VA_ARGS__))
+__device__ __forceinline__ unsigned int _basalt_wave32_ballot(int predicate) {
+    const unsigned long long bits = __ballot(predicate);
+    return static_cast<unsigned int>(bits >> (__lane_id() & 32u));
+}
+__device__ __forceinline__ int _basalt_wave32_all(unsigned long long mask, int predicate) {
+    const unsigned int active = _basalt_wave32_ballot(1) & static_cast<unsigned int>(mask);
+    const unsigned int voted = _basalt_wave32_ballot(predicate) & static_cast<unsigned int>(mask);
+    return voted == active;
+}
+__device__ __forceinline__ int _basalt_wave32_any(unsigned long long mask, int predicate) {
+    return (_basalt_wave32_ballot(predicate) & static_cast<unsigned int>(mask)) != 0;
+}
+template <typename T>
+__device__ __forceinline__ unsigned long long _basalt_wave32_match_any(unsigned long long mask, T value) {
+    const unsigned int active = static_cast<unsigned int>(mask);
+    const unsigned int lane = __lane_id() & 31u;
+    if ((active & (1u << lane)) == 0) return 0;
+    unsigned int peers = 0;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) {
+        const T other = __shfl(value, i, 32);
+        if (other == value && (active & (1u << i))) peers |= 1u << i;
+    }
+    return peers;
+}
+#define __ballot_sync(mask, predicate) _basalt_wave32_ballot(predicate)
+#define __all_sync(mask, predicate) _basalt_wave32_all(static_cast<unsigned long long>(mask), predicate)
+#define __any_sync(mask, predicate) _basalt_wave32_any(static_cast<unsigned long long>(mask), predicate)
+#define __match_any_sync(mask, value) _basalt_wave32_match_any(static_cast<unsigned long long>(mask), value)
+#define __activemask() _basalt_wave32_ballot(1)
+__device__ __forceinline__ void _basalt_wave_sync() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
+    __builtin_amdgcn_wave_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+}
+#define __syncwarp(...) _basalt_wave_sync()
+#else
 template <typename MaskT, typename T>
 __device__ __forceinline__ T _basalt_shfl_sync(MaskT mask, T var, int srcLane, int width = warpSize) {
     return ::__shfl_sync(static_cast<unsigned long long>(mask), var, srcLane, width);
@@ -301,4 +359,5 @@ __device__ __forceinline__ unsigned long long _basalt_match_any_sync(MaskT mask,
 #define __all_sync _basalt_all_sync
 #define __any_sync _basalt_any_sync
 #define __match_any_sync _basalt_match_any_sync
+#endif
 #endif

@@ -157,6 +157,7 @@ __global__ void __launch_bounds__(TOPK_T) block_topk_kernel(const float* __restr
 }
 
 
+#if !defined(__HIPCC__)
 // ---- QSA select on tensor cores the block scores of many queries are one GEMM,
 // rows (query, indexer head) x columns (blocks), K = 128, with relu per head summed. 3xTF32 (each operand split
 // into a TF32 hi and lo part, hi*hi + hi*lo + lo*hi) keeps FP32-level accuracy; the summation order differs from
@@ -295,6 +296,8 @@ __global__ void __launch_bounds__(32) block_scores_tail_kernel(const float* __re
         out[qi * max_blocks + n_bid] = score;
     }
 }
+
+#endif  // !__HIPCC__
 
 // ---- the same top-k with each query's keys read once: 1,024 threads hold up to TK_PER consecutive blocks' keys in
 // registers (contexts up to 4 * 1024 * TK_PER cells), per-warp histograms, block-wide scans. The selection rule is
@@ -735,7 +738,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
 constexpr int CL_N = 8;        // CTAs per query (the portable cluster size)
 constexpr int CL_T = 1024;     // threads per CTA
 constexpr int CL_MAXQ = 16;    // larger calls (prefill sub-batches) fill the GPU with one CTA per query already
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 #define SEL_CLUSTER 1
 #else
 #define SEL_CLUSTER 0   // an older target's code is a trap; qsa_block_topk_cluster never launches it there
@@ -1061,6 +1064,7 @@ void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_seg: %s", cudaGetErrorString(e)); std::exit(1); }
 }
 
+#if !defined(__HIPCC__)
 namespace {
 // This card runs block_scores_tc_kernel: TF32 MMA needs a recent card (an older one keeps the warp kernel), and the
 // kernel's shared memory is opted in per device (a layer split runs it on several).
@@ -1107,6 +1111,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_tc: %s", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
+#endif  // !__HIPCC__
 
 void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                         const QsaShapes& s, int32_t* ids, void* stream) {
@@ -1123,6 +1128,10 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
 namespace {
 bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                          const QsaShapes& s, int32_t* ids, void* stream) {
+#if defined(__HIPCC__)
+    (void) scores; (void) steps; (void) nq; (void) max_blocks; (void) cap; (void) s; (void) ids; (void) stream;
+    return false;
+#else
     if (nq <= 0) return true;
     if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
     const int64_t per_cta = (max_blocks + CL_N - 1) / CL_N;
@@ -1188,6 +1197,7 @@ bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, 
     const cudaError_t e = cudaLaunchKernelEx(&cfg, kern, scores, steps, max_blocks, cap, ids);
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_topk cluster: %s", cudaGetErrorString(e)); std::exit(1); }
     return true;
+#endif  // !__HIPCC__
 }
 }  // namespace
 
@@ -1226,6 +1236,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 }
 
 
+#if !defined(__HIPCC__)
 // ==== Two-pass block scores (the bound and the cut-off rule: qsa_two_pass.hpp) ====
 // qsa_block_scores_tc scores every block in 3xTF32.  Here every block is scored once in single-pass TF32 (S1), a
 // per-block bound eps encloses the 3xTF32 score S3 in [S1 - eps, S1 + eps], and only the blocks whose interval
@@ -1971,5 +1982,7 @@ bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream) {
     }
     return true;
 }
+
+#endif  // !__HIPCC__
 
 }  // namespace basalt::kernels

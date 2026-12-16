@@ -23,6 +23,22 @@ namespace {
 
 namespace basalt::kernels {
 
+bool qsa_block_scores_tc(const float*, const float*, const float*, const int32_t*, int64_t, int64_t,
+                         const QsaShapes&, float*, void*, int64_t) {
+    return false;
+}
+uint64_t qsa_two_pass_scratch_bytes(int64_t, int64_t) { return 0; }
+bool qsa_two_pass_keys(const float*, int64_t, int64_t, int64_t, void*, uint64_t, void*) { return false; }
+bool qsa_block_scores_two_pass(const float*, const float*, const float*, const int32_t*, int64_t, int64_t, int64_t,
+                               const QsaShapes&, float*, void*, uint64_t, void*, int64_t) {
+    return false;
+}
+bool qsa_two_pass_check(const float*, const int32_t*, const float*, const int32_t*, const int32_t*,
+                        int64_t, int64_t, int64_t, int64_t, void*, void*) {
+    return false;
+}
+bool qsa_two_pass_stats(unsigned long long*, bool, void*) { return false; }
+
 bool qsa_dec_fused_supported(const QsaShapes&) { return false; }
 void qsa_dec_kv_post(const QsaDecKvPost&, int, const QsaShapes&, const RopeScaling&, void*) {
     unsupported("qsa_dec_kv_post");
