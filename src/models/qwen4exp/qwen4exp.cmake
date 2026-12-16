@@ -1,7 +1,7 @@
 # QFN (Qwen3.8-Flash-Next) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
 
 # The model's CUDA kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, control vectors.
-add_library(model_qwen4exp_kernels STATIC
+set(_qwen4exp_kernel_sources
   src/models/qwen4exp/kernels/ngram.cpp
   src/models/qwen4exp/kernels/dec_moe.cu
   src/models/qwen4exp/kernels/dec_moe_peer_q0_m0.cu
@@ -48,7 +48,31 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/mid_chain.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
-  src/models/qwen4exp/kernels/hc8_gr.cu)
+  src/models/qwen4exp/kernels/hc8_gr.cu
+)
+if(BASALT_BACKEND STREQUAL "HIP")
+  # GFX900 uses the generic Qwen kernels; NVIDIA tensor-core, TMA and peer kernels are replaced by explicit fallbacks.
+  list(REMOVE_ITEM _qwen4exp_kernel_sources
+    src/models/qwen4exp/kernels/dec_moe_peer_q0_m0.cu
+    src/models/qwen4exp/kernels/dec_moe_peer_q0_m1.cu
+    src/models/qwen4exp/kernels/dec_moe_peer_q1_m0.cu
+    src/models/qwen4exp/kernels/dec_moe_peer_q1_m1.cu
+    src/models/qwen4exp/kernels/qsa_dec_attn.cu
+    src/models/qwen4exp/kernels/qsa_dec_fused.cu
+    src/models/qwen4exp/kernels/q6k_head.cu
+    src/models/qwen4exp/kernels/qsa_prompt_attn.cu
+    src/models/qwen4exp/kernels/dense_tc.cu
+    src/models/qwen4exp/kernels/mid_chain.cu
+    src/models/qwen4exp/kernels/qsa_mid.cu
+    src/models/qwen4exp/kernels/hc_fused.cu
+  )
+  set(_qwen4exp_hip_device_sources ${_qwen4exp_kernel_sources})
+  list(REMOVE_ITEM _qwen4exp_hip_device_sources src/models/qwen4exp/kernels/ngram.cpp)
+  set_source_files_properties(${_qwen4exp_hip_device_sources} PROPERTIES LANGUAGE HIP)
+  list(APPEND _qwen4exp_kernel_sources src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp)
+  set_source_files_properties(src/models/qwen4exp/prefill/kernels.cu PROPERTIES LANGUAGE HIP)
+endif()
+add_library(model_qwen4exp_kernels STATIC ${_qwen4exp_kernel_sources})
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels)
 
 # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.

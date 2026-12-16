@@ -1,0 +1,151 @@
+// GFX900 fallbacks for Qwen4Exp optimizations that require NVIDIA tensor cores, TMA or warp-32 clusters.
+#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
+#include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+#include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
+#include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
+#include "dec_moe_peer.hpp"
+
+#include <stdexcept>
+#include <string>
+
+namespace {
+[[noreturn]] void unsupported(const char* name) {
+    throw std::runtime_error(std::string("GFX900 fallback does not implement optional kernel: ") + name);
+}
+}  // namespace
+
+namespace basalt::kernels {
+
+bool qsa_dec_fused_supported(const QsaShapes&) { return false; }
+void qsa_dec_kv_post(const QsaDecKvPost&, int, const QsaShapes&, const RopeScaling&, void*) {
+    unsupported("qsa_dec_kv_post");
+}
+void qsa_dec_q_post(const QsaDecQPost&, int, const QsaShapes&, const RopeScaling&, void*) {
+    unsupported("qsa_dec_q_post");
+}
+void qsa_dec_kv_post_seg(const QsaDecKvPost&, const QsaSegTable&, int, const QsaShapes&, const RopeScaling&, bool, void*) {
+    unsupported("qsa_dec_kv_post_seg");
+}
+bool qsa_dec_attn_supported(const QsaAttnPools&, const QsaShapes&) { return false; }
+void qsa_dec_attn(const float*, const QsaAttnPools&, const int32_t*, const int32_t*, int64_t, const QsaShapes&,
+                  float*, float*, int64_t, void*, const float*, float*, void*, void*) {
+    unsupported("qsa_dec_attn");
+}
+void qsa_dec_attn_seg(const float*, const QsaSegTable&, bool, const int32_t*, const int32_t*, int64_t,
+                      const QsaShapes&, float*, float*, int64_t, void*, const float*, float*, void*) {
+    unsupported("qsa_dec_attn_seg");
+}
+bool qsa_prompt_attn_batch(const float*, const QsaAttnPools&, const int32_t*, const int32_t*, int64_t,
+                           const QsaShapes&, float*, int64_t, void*) {
+    return false;
+}
+bool qsa_qproj_half_supported(int, const void*, int, int) { return false; }
+void qsa_qproj_half(int, const void*, const void*, float*, int, int, int, int, int, void*) {
+    unsupported("qsa_qproj_half");
+}
+
+bool dense_tc_supported(int, int) noexcept { return false; }
+bool dense_tc_supported(int, int, int, const void*) noexcept { return false; }
+void dense_tc(int, const void*, const void*, float*, int, int, int, void*) { unsupported("dense_tc"); }
+bool dense_tc_pair_supported(int, int, int) noexcept { return false; }
+void dense_tc_pair(int, const void*, float*, int, int, const void*, float*, int, const void*, int, int, void*) {
+    unsupported("dense_tc_pair");
+}
+int dense_tc_pair_mask() { return 0; }
+void dense_tc_l2_prefetch(const void*, std::size_t, void*) {}
+int dense_tc_mask() { return 0; }
+bool dense_tc_type_on(int) noexcept { return false; }
+
+void mid_chain_init() {}
+bool mid_chain_supported(const MidChainArgs&) { return false; }
+int mid_chain_ring_slots(int, int, int) { return 0; }
+void mid_chain(const MidChainArgs&, void*) { unsupported("mid_chain"); }
+
+bool hc8_enabled() { return false; }
+bool hc_fused_q8_rows_ok() { return false; }
+unsigned hc_fused_pub_arrivals() { return 0; }
+void hc8_prepare(const uint16_t*, int, int) {}
+const void* hc8_register(const uint16_t*, int, int, int8_t** q, uint16_t** s) {
+    if (q) *q = nullptr;
+    if (s) *s = nullptr;
+    return nullptr;
+}
+bool hc8_lookup(const void*, const int8_t** q, const uint16_t** s, size_t* bytes) {
+    if (q) *q = nullptr;
+    if (s) *s = nullptr;
+    if (bytes) *bytes = 0;
+    return false;
+}
+size_t hc8_bytes() { return 0; }
+bool hc8_only() { return false; }
+const void* hc8_adopt(const uint16_t*, int, int) { return nullptr; }
+bool hc8_view(const void*, Hc8View& view) {
+    view = {};
+    return false;
+}
+void hc8_dequant_bf16(const Hc8View&, int64_t, int64_t, uint16_t*, void*) {
+    unsupported("hc8_dequant_bf16");
+}
+void hc_fused_init() {}
+bool hc_fused_supported() { return false; }
+void hc_fused_read(const HcFusedArgs&, void*) { unsupported("hc_fused_read"); }
+void hc_fused_set_debug(unsigned long long*) {}
+void hc_test_hold_sms(int, int*, int*, void*) {}
+
+bool q6k_head_supported(int, int) { return false; }
+void q6k_head_mmvq(const void*, const void*, float*, int, int, int, void*) { unsupported("q6k_head_mmvq"); }
+size_t q6k_head_top1_scratch_bytes() { return 0; }
+bool q6k_head_top1(const void*, const void*, float*, int, int, const int32_t*, int*, float*, void*, void*) {
+    return false;
+}
+void q6k_proxy_pack(const void*, int64_t, int64_t, void*, int64_t, void*, const int32_t*) {
+    unsupported("q6k_proxy_pack");
+}
+bool q6k_proxy_top1(const void*, const void*, const void*, int, int64_t, const int32_t*, int*, float*, void*, void*, bool) {
+    return false;
+}
+size_t q6k_vproxy_bytes(int64_t) { return 0; }
+void q6k_vproxy_pack(const void*, int64_t, void*, void*) { unsupported("q6k_vproxy_pack"); }
+size_t q6k_vhead_scratch_bytes() { return 0; }
+bool q6k_vhead_supported(int, int, int) { return false; }
+void q6k_vhead(const void*, const void*, const void*, float*, int, int, int, void*, void*, const int*) {
+    unsupported("q6k_vhead");
+}
+
+const void* dm_peer_fn_q0_m0() { return nullptr; }
+const void* dm_peer_fn_q0_m1() { return nullptr; }
+const void* dm_peer_fn_q1_m0() { return nullptr; }
+const void* dm_peer_fn_q1_m1() { return nullptr; }
+
+}  // namespace basalt::kernels
+
+namespace basalt::prefill::fused {
+
+bool built() { return false; }
+bool available() { return false; }
+bool enabled() { return false; }
+bool requested() { return false; }
+size_t act_bytes(int64_t, int64_t) { return 0; }
+size_t group_bytes(int64_t, int) { return 0; }
+void quantize_act(const float*, int64_t, int64_t, void*, void*) { unsupported("fused::quantize_act"); }
+void group(const int32_t*, int64_t, int, int, void*, int32_t*, int32_t*, void*) { unsupported("fused::group"); }
+void experts(const Batch&, int, int64_t, const void*, const void*, const int32_t*, void*, float*, void*) {
+    unsupported("fused::experts");
+}
+bool native_supported(int, int, int) { return false; }
+void quantize_act_native(const float*, int64_t, int64_t, void*, void*) { unsupported("fused::quantize_act_native"); }
+void experts_native(const Batch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*,
+                    void*, float*, void*) {
+    unsupported("fused::experts_native");
+}
+void native_v2_override(int) {}
+bool native_v2_ready() { return false; }
+
+}  // namespace basalt::prefill::fused
