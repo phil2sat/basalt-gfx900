@@ -171,7 +171,13 @@ void with_type(ggml_type t, F&& f) {
 
 }  // namespace
 
-bool built() { return true; }
+bool built() {
+#if defined(__HIP_PLATFORM_AMD__)
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool supported(int t) {
     switch ((ggml_type) t) {
