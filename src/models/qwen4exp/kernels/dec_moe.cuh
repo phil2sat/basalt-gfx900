@@ -13,9 +13,13 @@ namespace {
 constexpr int kDmThreads = 256;
 
 __device__ __forceinline__ unsigned long long dm_clock() {
+#if defined(__HIPCC__)
+    return clock64();
+#else
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+#endif
 }
 
 // DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] CUDA0's work done, S[2] the peer landed, S[3] every
@@ -1401,7 +1405,7 @@ constexpr int kTmaStage = 11776;          // bytes: the largest item (32 IQ4_NL 
 // The TMA bulk-copy pipeline (mbarrier + cp.async.bulk + the cluster fence) needs sm_90: a build for an
 // older peer card compiles none of it, and the host side must not choose kind 1 there (the plain kernel
 // path below covers the same formats).
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
+#if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
 constexpr int kTmaGuRows = 8, kTmaDownRows = 32;
 
 struct DmTmaShared {
@@ -1657,7 +1661,7 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
     }
 }
 
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900  // the TMA kernel exists on this build
+#if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)  // the TMA kernel exists on this build
 template<int TG, int TD>
 int dm_vram_tma_blocks() {
     static int known[64] = {};

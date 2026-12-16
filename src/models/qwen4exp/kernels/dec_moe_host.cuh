@@ -291,6 +291,10 @@ static const void* dm_peer_fn(bool q2, bool mix = false) {
 }
 
 int dec_moe_peer_blocks(bool q2) {
+#if defined(__HIPCC__)
+    (void) q2;
+    return 0;
+#else
     int dev = 0, sms = 0, coop = 0, per = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
         cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, dev) != cudaSuccess ||
@@ -300,9 +304,14 @@ int dec_moe_peer_blocks(bool q2) {
     }
     if (!coop || per <= 0) return 0;
     return sms * per;
+#endif
 }
 
 bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2) {
+#if defined(__HIPCC__)
+    (void) a; (void) blocks; (void) stream; (void) q2;
+    return false;
+#else
     DmPeerArgs args = a;
     args.gu2 = 1;
     void* params[] = {&args};
@@ -314,6 +323,7 @@ bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2)
         return false;
     }
     return true;
+#endif
 }
 
 __global__ void dm_table_put_kernel(const __grid_constant__ DmTablePut a) {
@@ -370,6 +380,11 @@ bool dec_moe_zero_words(unsigned int* p, int n, void* stream) {
 template<typename F>
 void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, const block_q8_1* xq, NativeExpertLayout L,
                     float* gate, float* up, float* out, unsigned int* sync) {
+#if defined(__HIPCC__)
+    void* params[] = {(void*) &plan, (void*) &xq, (void*) &L, (void*) &gate, (void*) &up, (void*) &out, (void*) &sync};
+    const cudaError_t e = hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3((unsigned) blocks),
+                                                      dim3(kDmThreads), params, 0, (hipStream_t) stream);
+#else
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = dim3((unsigned) blocks);
     cfg.blockDim = dim3(kDmThreads);
@@ -380,6 +395,7 @@ void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, cons
     cfg.attrs = at;
     cfg.numAttrs = 1;
     const cudaError_t e = cudaLaunchKernelEx(&cfg, kernel, plan, xq, L, gate, up, out, sync);
+#endif
     if (e != cudaSuccess) {
         basalt::log::error("basalt", "dec_moe_vram: %s", cudaGetErrorString(e));
         std::exit(1);
