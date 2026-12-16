@@ -3,6 +3,9 @@
 
 namespace basalt::prefill {
 
+// The HIP stub still needs a complete PImpl type so unique_ptr can instantiate its destructor.
+struct PeerShare::Impl {};
+
 uint64_t PeerShare::peer_bytes(const Dims&) { return 0; }
 uint64_t PeerShare::host_bytes(const Dims&) { return 0; }
 
