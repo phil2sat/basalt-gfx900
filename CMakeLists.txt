@@ -2162,7 +2162,7 @@ target_include_directories(window_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/includ
 target_link_libraries(window_gemm PUBLIC core ${_gpu_runtime_target})
 if(BASALT_BACKEND STREQUAL "HIP")
   if(BASALT_HIP_ARCH STREQUAL "gfx900")
-    # These are RDNA4 WMMA paths. GFX900 uses MMQ/FP16 fallback and has no MXFP8 tensor-core target.
+    # These are RDNA4 WMMA paths. GFX900 uses the FP16 expert fallback and has no MXFP8 tensor-core target.
     add_library(prefill_fp4 STATIC src/kernels/hip_stubs/prefill_fp4_stub.cpp)
     add_library(prefill_mxfp8 STATIC src/kernels/hip_stubs/hip_empty.cpp)
   else()
