@@ -96,8 +96,8 @@ struct Prefill::Run::Chunk::Experts {
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
 #if defined(BASALT_HIP_GFX900)
-    // NVFP4 expert tensors use the generic FP16 dequantization path on GFX900.
-    const bool use_mmq = mmq_planned && (!lay.native || mmq_gt != GGML_TYPE_NVFP4);
+    // GFX900 uses the GCN5/Wave64 packed-dot MMQ path for all supported quantized expert formats.
+    const bool use_mmq = mmq_planned;
     const bool fp4_l = false;
 #else
     const bool use_mmq = mmq_planned;
