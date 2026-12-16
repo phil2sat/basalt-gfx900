@@ -7,6 +7,7 @@
 
 #include "basalt/ggml/ggml.h"
 #include "basalt/log.hpp"
+#include "basalt/kernels/mxfp4_scale.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -16,6 +17,7 @@
 #include <cassert>
 #include <cfloat>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -25,11 +27,7 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "basalt/ggml/ggml_common.h"
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
-#error "the MMQ kernels are built for compute capability 8.9 (an Ada peer) and 12.0 only"
-#endif
-
-#define WARP_SIZE 32
+#define WARP_SIZE 64
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
 #define GGML_CUDA_MAX_DEVICES 16
 
@@ -64,7 +62,7 @@ void ggml_cuda_func_load(const void * symbol);
     } while (0)
 
 static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
-    return 32;
+    return 64;
 }
 
 // Maximum number of bytes that can be copied in a single instruction.
@@ -72,8 +70,36 @@ static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
     return 16;
 }
 
+// GCN5 has no native dot4 instruction. This matches llama.cpp's gfx900 lane-packed
+// multiply/add sequence and accumulates four signed int8 products per call.
 static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
-    return __dp4a(a, b, c);
+    int tmp1;
+    int tmp2;
+    asm volatile(
+        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0 src1_sel:BYTE_0\n"
+        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1 src1_sel:BYTE_1\n"
+        "v_add3_u32 %0, %1, %2, %0\n"
+        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_2 src1_sel:BYTE_2\n"
+        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_3 src1_sel:BYTE_3\n"
+        "v_add3_u32 %0, %1, %2, %0\n"
+        : "+v"(c), "=&v"(tmp1), "=&v"(tmp2)
+        : "v"(a), "v"(b));
+    return c;
+}
+
+static __device__ __forceinline__ float ggml_cuda_e8m0_to_fp32(uint8_t x) {
+    return mxfp4_scale(x) * 2.0f;
+}
+
+// NVFP4's unsigned E4M3 sub-block scale, returned with the factor of one half
+// used by the quantized MMQ representation.
+static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
+    const uint32_t v = x & 0x7Fu;
+    if (v == 0 || v == 0x7Fu) return 0.0f;
+    const uint32_t e = v >> 3;
+    const uint32_t m = v & 7u;
+    if (e == 0) return static_cast<float>(m) * (1.0f / 1024.0f);
+    return __uint_as_float(((e + 119u) << 23) | (m << 20));
 }
 
 // Programmatic dependent launch: a kernel waits for its predecessor, or signals that the next may start.
