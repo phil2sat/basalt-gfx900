@@ -27,7 +27,11 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "basalt/ggml/ggml_common.h"
 
+#if defined(__HIP_PLATFORM_AMD__)
 #define WARP_SIZE 64
+#else
+#define WARP_SIZE 32
+#endif
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
 #define GGML_CUDA_MAX_DEVICES 16
 
@@ -62,7 +66,11 @@ void ggml_cuda_func_load(const void * symbol);
     } while (0)
 
 static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
+#if defined(__HIP_PLATFORM_AMD__)
     return 64;
+#else
+    return 32;
+#endif
 }
 
 // Maximum number of bytes that can be copied in a single instruction.
@@ -73,6 +81,7 @@ static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
 // GCN5 has no native dot4 instruction. This matches llama.cpp's gfx900 lane-packed
 // multiply/add sequence and accumulates four signed int8 products per call.
 static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
+#if defined(__HIP_PLATFORM_AMD__)
     int tmp1;
     int tmp2;
     asm volatile(
@@ -85,6 +94,9 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
         : "+v"(c), "=&v"(tmp1), "=&v"(tmp2)
         : "v"(a), "v"(b));
     return c;
+#else
+    return __dp4a(a, b, c);
+#endif
 }
 
 static __device__ __forceinline__ float ggml_cuda_e8m0_to_fp32(uint8_t x) {
