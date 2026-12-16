@@ -254,8 +254,17 @@ __global__ void __launch_bounds__(128) bf16_rows_dot_hip_kernel(const float* __r
 
 
 
-__global__ void __launch_bounds__(256, 10)
-
+__device__ __forceinline__ float fp8_e4m3_to_f32(uint8_t v) {
+    const uint32_t sign = static_cast<uint32_t>(v & 0x80u) << 24;
+    const uint32_t exponent = (v >> 3) & 0x0Fu;
+    const uint32_t mantissa = v & 0x07u;
+    if (exponent == 0) {
+        const float subnormal = static_cast<float>(mantissa) * (1.0f / 512.0f);
+        return sign != 0 ? -subnormal : subnormal;
+    }
+    if (exponent == 0x0Fu && mantissa == 0x07u) return 0.0f;
+    return __uint_as_float(sign | ((exponent + 120u) << 23) | (mantissa << 20));
+}
 
 __global__ void __launch_bounds__(128) fp8_rows_dot_f32w_fallback_kernel(
         const uint8_t* __restrict__ x_fp8, const float* __restrict__ x_scale,
@@ -365,18 +374,7 @@ f32_rows_dot_cpasync_kernel(const float* __restrict__ x, const float* __restrict
 
 constexpr int FD_T = 32, FD_N = 64, FD_K = 16;
 
-__device__ __forceinline__ float fp8_e4m3_to_f32(uint8_t v) {
-    const uint32_t sign = static_cast<uint32_t>(v & 0x80u) << 24;
-    const uint32_t exponent = (v >> 3) & 0x0Fu;
-    const uint32_t mantissa = v & 0x07u;
-    if (exponent == 0) {
-        const float subnormal = static_cast<float>(mantissa) * (1.0f / 512.0f);
-        return sign != 0 ? -subnormal : subnormal;
-    }
-    if (exponent == 0x0Fu && mantissa == 0x07u) return 0.0f;
-    return __uint_as_float(sign | ((exponent + 120u) << 23) | (mantissa << 20));
-}
-
+#if defined(__HIP_PLATFORM_AMD__)
 __global__ void __launch_bounds__(128) bf16_rows_dot_gcn_kernel(
         const float* __restrict__ x, const uint16_t* __restrict__ w, float* __restrict__ y,
         int64_t T, int64_t N, int64_t K) {
@@ -495,6 +493,8 @@ __global__ void __launch_bounds__(128) fp8_rows_dot_f32w_gcn_kernel(
         }
     }
 }
+
+#endif  // defined(__HIP_PLATFORM_AMD__)
 
 __global__ void __launch_bounds__(128) f32_rows_dot_kernel(const float* __restrict__ x, const float* __restrict__ w,
                                                            float* __restrict__ y, int64_t T, int64_t N, int64_t K) {
@@ -1011,6 +1011,7 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
     if (T <= 0) return;
     if (K % 8 != 0) { basalt::log::error("basalt", "bf16_rows_dot: K %lld", (long long) K); std::exit(1); }
 #if defined(__HIP_PLATFORM_AMD__)
+    (void) tiles;
     if (K % FD_K == 0) {
         bf16_rows_dot_gcn_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T),
                                         (unsigned) ((N + FD_N - 1) / FD_N)),
