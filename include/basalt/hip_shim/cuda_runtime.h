@@ -159,10 +159,24 @@ inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/, unsi
 }
 
 #if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
-// gfx1201 uses v_dot4_i32_iu8 (sudot4); sdot4 is not supported on RDNA4.
+// GFX900 has no native 4-byte dot instruction. Use the GCN5 byte-select multiply sequence
+// used by llama.cpp's HIP backend; RDNA4 uses sudot4 instead.
 __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
     return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
+#elif defined(__gfx900__)
+    int tmp1;
+    int tmp2;
+    asm volatile(
+        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0 src1_sel:BYTE_0\n"
+        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1 src1_sel:BYTE_1\n"
+        "v_add3_u32 %0, %1, %2, %0\n"
+        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_2 src1_sel:BYTE_2\n"
+        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_3 src1_sel:BYTE_3\n"
+        "v_add3_u32 %0, %1, %2, %0\n"
+        : "+v"(c), "=&v"(tmp1), "=&v"(tmp2)
+        : "v"(a), "v"(b));
+    return c;
 #else
     int res = c;
     for (int i = 0; i < 4; ++i) {
