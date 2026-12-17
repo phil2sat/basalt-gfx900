@@ -216,20 +216,10 @@ __device__ __forceinline__ uint32_t __byte_perm(uint32_t x, uint32_t y, uint32_t
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const unsigned select = (selector >> (4 * i)) & 0x0fu;
-        uint32_t output = 0u;
-        if (select < 8u) {
-            const uint32_t source = select < 4u ? x : y;
-            output = (source >> (8 * (select & 3u))) & 0xffu;
-        } else if (select < 12u) {
-            const unsigned index = select & 7u;
-            const uint32_t source = index < 4u ? x : y;
-            const uint32_t value = (source >> (8 * (index & 3u))) & 0xffu;
-            output = (value & 0x80u) != 0u ? 0xffu : 0u;
-        } else if (select == 12u) {
-            output = 0u;
-        } else {
-            output = 0xffu;
-        }
+        const unsigned index = select & 7u;
+        const uint32_t source = index < 4u ? x : y;
+        const uint32_t value = (source >> (8 * (index & 3u))) & 0xffu;
+        const uint32_t output = (select & 8u) != 0u ? ((value & 0x80u) != 0u ? 0xffu : 0u) : value;
         result |= output << (8 * i);
     }
     return result;

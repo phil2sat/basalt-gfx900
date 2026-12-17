@@ -18,19 +18,10 @@ uint32_t byte_perm_reference(uint32_t x, uint32_t y, uint32_t selector) {
     for (unsigned lane = 0; lane < 4; ++lane) {
         const unsigned select = (selector >> (lane * 4)) & 0x0fu;
         uint32_t value = 0;
-        if (select < 8u) {
-            const uint32_t source = select < 4u ? x : y;
-            value = (source >> (8u * (select & 3u))) & 0xffu;
-        } else if (select < 12u) {
-            const unsigned index = select & 7u;
-            const uint32_t source = index < 4u ? x : y;
-            const uint32_t byte = (source >> (8u * (index & 3u))) & 0xffu;
-            value = (byte & 0x80u) != 0u ? 0xffu : 0u;
-        } else if (select == 12u) {
-            value = 0u;
-        } else {
-            value = 0xffu;
-        }
+        const unsigned index = select & 7u;
+        const uint32_t source = index < 4u ? x : y;
+        const uint32_t byte = (source >> (8u * (index & 3u))) & 0xffu;
+        value = (select & 8u) != 0u ? ((byte & 0x80u) != 0u ? 0xffu : 0u) : byte;
         result |= value << (lane * 8u);
     }
     return result;
