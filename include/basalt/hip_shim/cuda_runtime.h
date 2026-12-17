@@ -202,7 +202,10 @@ __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 
 // CUDA __byte_perm uses the low three selector bits as a byte index and bit 3 for sign extension.
 // GFX900 maps ordinary byte selection to v_perm_b32; sign-extended selectors use the scalar equivalent.
-__device__ __forceinline__ uint32_t __byte_perm(uint32_t x, uint32_t y, uint32_t selector) {
+// Newer ROCm releases (TheRock / ROCm 7.x) already declare a `__device__ static inline __byte_perm` in
+// amd_device_functions.h, so a second definition under the same name is a redefinition error. The implementation
+// lives under a private name and every later `__byte_perm` call in basalt code is redirected to it by the macro below.
+__device__ __forceinline__ uint32_t basalt_byte_perm(uint32_t x, uint32_t y, uint32_t selector) {
 #if defined(__HIP_DEVICE_COMPILE__)
     if ((selector & 0x8888u) == 0u) {
         const uint32_t control = (selector & 0x0007u) |
@@ -224,6 +227,7 @@ __device__ __forceinline__ uint32_t __byte_perm(uint32_t x, uint32_t y, uint32_t
     }
     return result;
 }
+#define __byte_perm basalt_byte_perm
 
 template <typename T, typename std::enable_if<!std::is_same<T, __half>::value && !std::is_same<T, __half2>::value, int>::type = 0>
 __device__ __forceinline__ T __ldcg(const T* ptr) {
