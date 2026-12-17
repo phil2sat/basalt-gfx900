@@ -211,7 +211,7 @@ std::string required_arch_name() {
 #if defined(BASALT_HIP)
     return core::hip_arch_name();
 #else
-    return required_arch_name();
+    return core::cuda_cc_name();
 #endif
 }
 
