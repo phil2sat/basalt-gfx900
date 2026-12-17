@@ -69,8 +69,13 @@ if(BASALT_BACKEND STREQUAL "HIP")
   set(_qwen4exp_hip_device_sources ${_qwen4exp_kernel_sources})
   list(REMOVE_ITEM _qwen4exp_hip_device_sources src/models/qwen4exp/kernels/ngram.cpp)
   set_source_files_properties(${_qwen4exp_hip_device_sources} PROPERTIES LANGUAGE HIP)
-  list(APPEND _qwen4exp_kernel_sources src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp)
-  set_source_files_properties(src/models/qwen4exp/prefill/kernels.cu PROPERTIES LANGUAGE HIP)
+  list(APPEND _qwen4exp_kernel_sources
+    src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp
+    src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu)
+  set_source_files_properties(
+    src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu
+    src/models/qwen4exp/prefill/kernels.cu
+    PROPERTIES LANGUAGE HIP)
 endif()
 add_library(model_qwen4exp_kernels STATIC ${_qwen4exp_kernel_sources})
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels)
