@@ -82,8 +82,9 @@ __device__ __forceinline__ void commit_pre_run(const GdnCommitLayers& a, int per
         if (t < n) sk[t][tid] = p.k[t];
     }
     __syncthreads();
-// The per-token barrier is convergent across the block; n is block-uniform.
-    // Keep this runtime-count loop rolled instead of requesting an unsupported full unroll.
+    // The per-token barrier is convergent across the block; n is block-uniform.
+    // Keep this runtime-count loop rolled; fixed-size register loops below remain unrolled.
+#pragma unroll 1
     for (int t = 0; t < n; ++t) {
         const float gt = __expf(p.g[t]);
         float kv = 0.0f;
