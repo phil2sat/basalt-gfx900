@@ -666,6 +666,45 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
 }
 #endif
 
+#if defined(__HIP_PLATFORM_AMD__)
+template <typename In>
+__global__ void __launch_bounds__(256) gdn_gating_proj_gcn_kernel(
+        const In* __restrict__ x, const uint16_t* __restrict__ w,
+        const float* __restrict__ dt, const float* __restrict__ ssm_a,
+        float* __restrict__ gate, float* __restrict__ beta,
+        int64_t HV, int64_t K) {
+    __shared__ float red[32];
+    const int64_t row = static_cast<int64_t>(blockIdx.x);
+    const int64_t token = row / (2 * HV);
+    const int64_t head_row = row - token * (2 * HV);
+    const bool is_beta = head_row >= HV;
+    const int64_t head = is_beta ? head_row - HV : head_row;
+    const In* xr = x + token * K;
+    const uint16_t* wr = w + row * K;
+
+    float acc = 0.0f;
+    for (int64_t k = threadIdx.x; k < K; k += blockDim.x) {
+        float xv;
+        if constexpr (sizeof(In) == sizeof(float)) {
+            xv = static_cast<float>(xr[k]);
+        } else {
+            xv = __bfloat162float(xr[k]);
+        }
+        const float wv = __uint_as_float(static_cast<uint32_t>(wr[k]) << 16);
+        acc = fmaf(xv, wv, acc);
+    }
+
+    const float sum = block_sum(acc, red);
+    if (is_beta) {
+        beta[token * HV + head] = 1.0f / (1.0f + __expf(-sum));
+    } else {
+        const float value = sum + dt[head];
+        const float softplus = value > 20.0f ? value : log1pf(__expf(value));
+        gate[token * HV + head] = softplus * ssm_a[head];
+    }
+}
+#endif
+
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
 __device__ __forceinline__ float ldf(const float* p) { return *p; }
 __device__ __forceinline__ float ldf(const __nv_bfloat16* p) { return __bfloat162float(*p); }
@@ -1082,9 +1121,13 @@ void fp8_rows_dot_f32w(const uint8_t* x_fp8, const float* x_scale, const float* 
 void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
 #if defined(__HIP_PLATFORM_AMD__)
-    (void) x; (void) w_ab; (void) dt; (void) ssm_a; (void) gate; (void) beta;
-    (void) T; (void) HV; (void) K; (void) stream;
-    throw std::runtime_error("gdn_gating_proj not ported in HIP Phase 1");
+    if (T <= 0) return;
+    if (HV <= 0 || K <= 0 || T > INT_MAX / (2 * HV)) {
+        throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
+    }
+    gdn_gating_proj_gcn_kernel<float><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
+        x, w_ab, dt, ssm_a, gate, beta, HV, K);
+    check("gdn_gating_proj");
 #else
     if (T <= 0) return;
     if (HV != GP_HV || K % (32 * GP_AHEAD * GP_S) != 0) {
@@ -1099,9 +1142,13 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
 #if defined(__HIP_PLATFORM_AMD__)
-    (void) x; (void) w_ab; (void) dt; (void) ssm_a; (void) gate; (void) beta;
-    (void) T; (void) HV; (void) K; (void) stream;
-    throw std::runtime_error("gdn_gating_proj not ported in HIP Phase 1");
+    if (T <= 0) return;
+    if (HV <= 0 || K <= 0 || T > INT_MAX / (2 * HV)) {
+        throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
+    }
+    gdn_gating_proj_gcn_kernel<__nv_bfloat16><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
+        reinterpret_cast<const __nv_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, HV, K);
+    check("gdn_gating_proj");
 #else
     if (T <= 0) return;
     if (HV != GP_HV || K % (32 * GP_AHEAD * GP_S) != 0) {
