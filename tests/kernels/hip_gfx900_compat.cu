@@ -93,6 +93,95 @@ bool test_byte_perm() {
     return check(free_status, "cudaFree byte_perm") && ok;
 }
 
+uint32_t abs4_reference(uint32_t value) {
+    uint32_t result = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        int byte = static_cast<int>((value >> (lane * 8u)) & 0xffu);
+        if ((byte & 0x80) != 0) byte -= 0x100;
+        const uint32_t magnitude = static_cast<uint32_t>(byte < 0 ? -byte : byte);
+        result |= (magnitude & 0xffu) << (lane * 8u);
+    }
+    return result;
+}
+
+unsigned int sum_unsigned_bytes(uint32_t value) {
+    unsigned int sum = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) sum += (value >> (lane * 8u)) & 0xffu;
+    return sum;
+}
+
+__global__ void byte_abs_kernel(const uint32_t* input, uint32_t* absolute, unsigned int* sums, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const unsigned int magnitude = __vabs4(input[i]);
+    absolute[i] = magnitude;
+    sums[i] = __dp4a(magnitude, 0x01010101u, 0u);
+}
+
+bool test_byte_abs_and_unsigned_dp4a() {
+    std::vector<uint32_t> input;
+    input.reserve(264);
+    for (unsigned value = 0; value < 256; ++value) {
+        input.push_back(value * 0x01010101u);
+    }
+    input.insert(input.end(), {
+        0x80808080u,
+        0x7f7f7f7fu,
+        0xff00017fu,
+        0x01020304u,
+        0x807f80ffu,
+        0x80ff017fu,
+        0x00000000u,
+        0xffffffffu
+    });
+
+    uint32_t* device_input = nullptr;
+    uint32_t* device_absolute = nullptr;
+    unsigned int* device_sums = nullptr;
+    bool ok = check(cudaMalloc(&device_input, input.size() * sizeof(uint32_t)), "cudaMalloc abs4 input") &&
+              check(cudaMalloc(&device_absolute, input.size() * sizeof(uint32_t)), "cudaMalloc abs4 output") &&
+              check(cudaMalloc(&device_sums, input.size() * sizeof(unsigned int)), "cudaMalloc abs4 sums");
+    if (ok) {
+        ok = check(cudaMemcpy(device_input, input.data(), input.size() * sizeof(uint32_t), cudaMemcpyHostToDevice),
+                   "cudaMemcpy abs4 input");
+    }
+    if (ok) {
+        byte_abs_kernel<<<(input.size() + 127u) / 128u, 128>>>(device_input, device_absolute, device_sums,
+                                                               static_cast<int>(input.size()));
+        ok = check(cudaGetLastError(), "byte_abs_kernel launch") &&
+             check(cudaDeviceSynchronize(), "byte_abs_kernel synchronize");
+    }
+
+    std::vector<uint32_t> actual_absolute(input.size());
+    std::vector<unsigned int> actual_sums(input.size());
+    if (ok) {
+        ok = check(cudaMemcpy(actual_absolute.data(), device_absolute, actual_absolute.size() * sizeof(uint32_t),
+                              cudaMemcpyDeviceToHost), "cudaMemcpy abs4 output") &&
+             check(cudaMemcpy(actual_sums.data(), device_sums, actual_sums.size() * sizeof(unsigned int),
+                              cudaMemcpyDeviceToHost), "cudaMemcpy abs4 sums");
+    }
+    if (ok) {
+        for (size_t i = 0; i < input.size(); ++i) {
+            const uint32_t expected_absolute = abs4_reference(input[i]);
+            const unsigned int expected_sum = sum_unsigned_bytes(expected_absolute);
+            if (actual_absolute[i] != expected_absolute || actual_sums[i] != expected_sum) {
+                std::fprintf(stderr,
+                             "__vabs4/__dp4a mismatch: input=%08x expected_abs=%08x actual_abs=%08x "
+                             "expected_sum=%u actual_sum=%u\\n",
+                             input[i], expected_absolute, actual_absolute[i], expected_sum, actual_sums[i]);
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    bool freed = true;
+    if (device_sums) freed = check(cudaFree(device_sums), "cudaFree abs4 sums") && freed;
+    if (device_absolute) freed = check(cudaFree(device_absolute), "cudaFree abs4 output") && freed;
+    if (device_input) freed = check(cudaFree(device_input), "cudaFree abs4 input") && freed;
+    return freed && ok;
+}
+
 bool test_volatile_vector_loads() {
     LoadInput input{};
     const uint32_t u4[4] = {0x01234567u, 0x89abcdefu, 0x76543210u, 0xfedcba98u};
@@ -142,7 +231,7 @@ bool test_volatile_vector_loads() {
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
-    if (!test_byte_perm() || !test_volatile_vector_loads()) return 1;
+    if (!test_byte_perm() || !test_byte_abs_and_unsigned_dp4a() || !test_volatile_vector_loads()) return 1;
     std::puts("GFX900 HIP compatibility: PASS");
     return 0;
 }
