@@ -83,10 +83,13 @@ if(BASALT_BACKEND STREQUAL "HIP")
       "Set BASALT_HIP_DEVICE_LIB_PATH to the directory containing ocml.bc.")
   endif()
   # TheRock currently installs AMDGPU bitcode outside Clang's default resource paths.
-  # clang-linker-wrapper is a child process; exporting HIP_DEVICE_LIB_PATH makes the
-  # selected SDK's device libraries visible during both compilation and the LTO device link.
+  # clang-linker-wrapper is a child process; the environment must be present at build time,
+  # not only while CMake configures. The compiler launcher exports it for every HIP command.
   set(ENV{HIP_DEVICE_LIB_PATH} "${BASALT_HIP_DEVICE_LIB_PATH}")
   set(ENV{ROCM_PATH} "${BASALT_ROCM_PATH}")
+  set(CMAKE_HIP_COMPILER_LAUNCHER
+      "${CMAKE_COMMAND};-E;env;HIP_DEVICE_LIB_PATH=${BASALT_HIP_DEVICE_LIB_PATH};ROCM_PATH=${BASALT_ROCM_PATH}")
+  message(STATUS "basalt: HIP device libraries ${BASALT_HIP_DEVICE_LIB_PATH}")
   # Keep the driver arguments explicit as well, so standalone compile/link invocations
   # and CMake's HIP language use the same SDK rather than a host ROCm installation.
   string(APPEND CMAKE_HIP_FLAGS
