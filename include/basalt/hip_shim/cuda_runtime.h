@@ -202,6 +202,38 @@ __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 #endif
 }
 
+// The unsigned CUDA overload accumulates four unsigned byte products. Keep it
+// separate from the signed overload so byte magnitudes of 128 remain positive.
+__device__ __forceinline__ unsigned int __dp4a(unsigned int a, unsigned int b, unsigned int c) {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    return __builtin_amdgcn_sudot4(false, a, false, b, c, false);
+#else
+    unsigned int result = c;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const unsigned int av = (a >> (8 * i)) & 0xffu;
+        const unsigned int bv = (b >> (8 * i)) & 0xffu;
+        result += av * bv;
+    }
+    return result;
+#endif
+}
+
+// CUDA __vabs4 returns four unsigned byte magnitudes. In particular,
+// abs(-128) is 128 (0x80), not the saturated signed value 127.
+__device__ __forceinline__ unsigned int basalt_vabs4(unsigned int value) {
+    unsigned int result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        int lane = static_cast<int>((value >> (8 * i)) & 0xffu);
+        if ((lane & 0x80) != 0) lane -= 0x100;
+        const unsigned int magnitude = static_cast<unsigned int>(lane < 0 ? -lane : lane);
+        result |= (magnitude & 0xffu) << (8 * i);
+    }
+    return result;
+}
+#define __vabs4 basalt_vabs4
+
 // CUDA __byte_perm uses the low three selector bits as a byte index and bit 3 for sign extension.
 // GFX900 maps ordinary byte selection to v_perm_b32; sign-extended selectors use the scalar equivalent.
 // Newer ROCm releases (TheRock / ROCm 7.x) already declare a `__device__ static inline __byte_perm` in
