@@ -27,7 +27,16 @@
 #include <utility>
 
 // Types
-using cudaError_t = hipError_t;
+// Keep CUDA status values in a distinct enum: HIP marks hipError_t itself
+// nodiscard, which would leak HIP-only diagnostics into CUDA-compatible code.
+enum cudaError_t : int {
+    cudaSuccess = static_cast<int>(hipSuccess),
+    cudaErrorNotReady = static_cast<int>(hipErrorNotReady),
+    cudaErrorInvalidDevice = static_cast<int>(hipErrorInvalidDevice),
+    cudaErrorInvalidValue = static_cast<int>(hipErrorInvalidValue),
+    cudaErrorMemoryAllocation = static_cast<int>(hipErrorMemoryAllocation),
+    cudaErrorPeerAccessAlreadyEnabled = static_cast<int>(hipErrorPeerAccessAlreadyEnabled)
+};
 using cudaStream_t = hipStream_t;
 using cudaEvent_t = hipEvent_t;
 using cudaGraph_t = hipGraph_t;
@@ -40,14 +49,6 @@ using cudaDeviceAttr = hipDeviceAttribute_t;
 using cudaFuncAttribute = hipFuncAttribute;
 using cudaStreamCaptureStatus = hipStreamCaptureStatus;
 using cudaFunction_t = hipFunction_t;
-
-// Error codes
-#define cudaSuccess hipSuccess
-#define cudaErrorNotReady hipErrorNotReady
-#define cudaErrorInvalidDevice hipErrorInvalidDevice
-#define cudaErrorInvalidValue hipErrorInvalidValue
-#define cudaErrorMemoryAllocation hipErrorMemoryAllocation
-#define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
 
 // Memcpy kinds
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
@@ -95,10 +96,9 @@ using cudaFunction_t = hipFunction_t;
 // that explicitly check or propagate the returned cudaError_t.
 #define BASALT_HIP_RUNTIME_WRAPPER(cuda_name, hip_name)                                                   \
     template <typename... Args>                                                                           \
-    inline auto cuda_name(Args&&... args)                                                                 \
-        noexcept(noexcept(hip_name(std::forward<Args>(args)...)))                                         \
-            -> decltype(hip_name(std::forward<Args>(args)...)) {                                          \
-        return hip_name(std::forward<Args>(args)...);                                                     \
+    inline cudaError_t cuda_name(Args&&... args)                                                          \
+        noexcept(noexcept(hip_name(std::forward<Args>(args)...))) {                                       \
+        return static_cast<cudaError_t>(hip_name(std::forward<Args>(args)...));                            \
     }
 
 BASALT_HIP_RUNTIME_WRAPPER(cudaMalloc, hipMalloc)
@@ -153,40 +153,42 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaDriverGetVersion, hipDriverGetVersion)
 BASALT_HIP_RUNTIME_WRAPPER(cudaRuntimeGetVersion, hipRuntimeGetVersion)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGetLastError, hipGetLastError)
 BASALT_HIP_RUNTIME_WRAPPER(cudaPeekAtLastError, hipPeekAtLastError)
-BASALT_HIP_RUNTIME_WRAPPER(cudaGetErrorString, hipGetErrorString)
+inline const char* cudaGetErrorString(cudaError_t error) {
+    return hipGetErrorString(static_cast<hipError_t>(error));
+}
 
 inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph, unsigned long long flags = 0) {
-    return hipGraphInstantiateWithFlags(exec, graph, flags);
+    return static_cast<cudaError_t>(hipGraphInstantiateWithFlags(exec, graph, flags));
 }
 inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph, hipGraphNode_t* errNode,
                                         char* logBuffer, size_t bufferSize) {
-    return hipGraphInstantiate(exec, graph, errNode, logBuffer, bufferSize);
+    return static_cast<cudaError_t>(hipGraphInstantiate(exec, graph, errNode, logBuffer, bufferSize));
 }
 template <typename F>
 inline cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attr, F func) {
-    return hipFuncGetAttributes(attr, reinterpret_cast<const void*>(func));
+    return static_cast<cudaError_t>(hipFuncGetAttributes(attr, reinterpret_cast<const void*>(func)));
 }
 template <typename F>
 inline cudaError_t cudaFuncSetAttribute(F func, cudaFuncAttribute attr, int value) {
-    return hipFuncSetAttribute(reinterpret_cast<const void*>(func), attr, value);
+    return static_cast<cudaError_t>(hipFuncSetAttribute(reinterpret_cast<const void*>(func), attr, value));
 }
 template <typename F>
 inline cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, F func, int blockSize,
                                                                  size_t dynamicSMemSize) {
-    return hipOccupancyMaxActiveBlocksPerMultiprocessor(
-        numBlocks, reinterpret_cast<const void*>(func), blockSize, dynamicSMemSize);
+    return static_cast<cudaError_t>(hipOccupancyMaxActiveBlocksPerMultiprocessor(
+        numBlocks, reinterpret_cast<const void*>(func), blockSize, dynamicSMemSize));
 }
 
 #undef BASALT_HIP_RUNTIME_WRAPPER
 
 inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/, unsigned int /*flags*/) {
     int prev = 0;
-    const cudaError_t g = hipGetDevice(&prev);
-    const cudaError_t e = hipSetDevice(device);
-    if (e != hipSuccess) return e;
+    const cudaError_t g = cudaGetDevice(&prev);
+    const cudaError_t e = cudaSetDevice(device);
+    if (e != cudaSuccess) return e;
     void* p = nullptr;
-    const cudaError_t f = hipFree(p);
-    if (g == hipSuccess && prev != device) (void) hipSetDevice(prev);
+    const cudaError_t f = cudaFree(p);
+    if (g == cudaSuccess && prev != device) (void) cudaSetDevice(prev);
     return f;
 }
 
