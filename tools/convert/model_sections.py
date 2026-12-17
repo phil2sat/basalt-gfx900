@@ -85,14 +85,18 @@ def check_split(files) -> None:
 class SourceModel:
     """All shards of one model: name -> (GGUFFile, TensorInfo, shard path), in file order."""
 
-    def __init__(self, paths, described=frozenset(), size_of=None):
+    def __init__(self, paths, described=frozenset(), size_of=None, ple_path=None):
         """`described`: tensors whose shard may stop after its header; their names land in `short`.
-            `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry), which for an
-            Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says."""
+            `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry).
+            `ple_path`: optional standalone GGUF containing only per_layer_token_embd.weight. This replaces the
+            model split's PLE tensor without treating the table as another model shard."""
         self.paths = [pathlib.Path(p) for p in paths]
         self.files = [GGUFFile(p) for p in self.paths]
         self.sizes = [p.stat().st_size for p in self.paths]
-        check_split(self.files)
+        if ple_path is None or len(self.files) > 1:
+            check_split(self.files)
+        elif "general.architecture" not in self.files[0].metadata:
+            raise ConvertError(f"{self.paths[0].name}: first model GGUF has no general.architecture metadata")
         self.size_of = size_of or (lambda name, t: t.expected_bytes())
         self._maps: dict[pathlib.Path, np.ndarray] = {}
         self.where: dict[str, tuple] = {}
@@ -107,6 +111,21 @@ class SourceModel:
                 if t.name in self.where:
                     raise ConvertError(f"{p.name}: duplicate tensor {t.name}")
                 self.where[t.name] = (g, t, p)
+
+        if ple_path is not None:
+            ple = pathlib.Path(ple_path)
+            if not ple.is_file():
+                raise ConvertError(f"missing PLE input: {ple}")
+            ple_file = GGUFFile(ple)
+            candidates = [t for t in ple_file.tensors if t.name == "per_layer_token_embd.weight"]
+            if len(candidates) != 1:
+                raise ConvertError(f"{ple.name}: expected exactly one per_layer_token_embd.weight tensor")
+            tensor = candidates[0]
+            size = self.size_of(tensor.name, tensor)
+            if size is None or ple_file.data_start + tensor.offset + size > ple.stat().st_size:
+                raise ConvertError(f"{ple.name}: per_layer_token_embd.weight is truncated or has an unsupported GGUF type")
+            self.where[tensor.name] = (ple_file, tensor, ple)
+            self.short.discard(tensor.name)
 
     def bytes(self, name: str) -> np.ndarray:
         return self.bytes_len(name, self.size_of(name, self.where[name][1]))
