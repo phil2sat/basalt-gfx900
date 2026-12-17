@@ -61,6 +61,8 @@ using cudaFunction_t = hipFunction_t;
 #define cudaStreamNonBlocking hipStreamNonBlocking
 #define cudaStreamDefault hipStreamDefault
 #define cudaEventDisableTiming hipEventDisableTiming
+#define cudaEventRecordDefault hipEventRecordDefault
+#define cudaEventRecordExternal hipEventRecordExternal
 #define cudaHostAllocDefault hipHostMallocDefault
 #define cudaHostAllocMapped hipHostMallocMapped
 #define cudaHostAllocPortable hipHostMallocPortable
