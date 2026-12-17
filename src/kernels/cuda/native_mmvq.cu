@@ -379,7 +379,13 @@ __device__ __forceinline__ int2 load_int2_b2(const void* ptr, int i32) {
     return value;
 }
 __device__ __forceinline__ void lds_barrier() {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    // GFX12 uses the asynchronous LDS barrier protocol.
     asm volatile("s_wait_dscnt 0x0\ns_barrier_signal -1\ns_barrier_wait 0xffff" ::: "memory");
+#else
+    // GFX900 and older architectures use the standard workgroup barrier.
+    __syncthreads();
+#endif
 }
 #else
 __device__ __forceinline__ void lds_barrier() { __syncthreads(); }
