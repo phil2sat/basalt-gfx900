@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 
 #include <cmath>
+#include <climits>
 #include <cstdlib>
 #include <stdexcept>
 #include "basalt/log.hpp"
