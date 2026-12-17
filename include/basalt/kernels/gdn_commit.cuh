@@ -52,12 +52,13 @@ __device__ __forceinline__ void commit_pre_load(const GdnCommitLayers& a, int pe
     const int qh = head % a.h_k;
 #pragma unroll
     for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
-        const float* ht = hbuf + (size_t) t * a.C;
-        p.k[t] = ht[qk + qh * S + tid];
-        p.v[t] = ht[2 * qk + head * S + col];
-        p.g[t] = gate[(size_t) t * a.h_v + head];
-        p.b[t] = beta[(size_t) t * a.h_v + head];
+        if (t < n) {
+            const float* ht = hbuf + (size_t) t * a.C;
+            p.k[t] = ht[qk + qh * S + tid];
+            p.v[t] = ht[2 * qk + head * S + col];
+            p.g[t] = gate[(size_t) t * a.h_v + head];
+            p.b[t] = beta[(size_t) t * a.h_v + head];
+        }
     }
     const float* base = a.state + (size_t) l * a.state_stride + ((size_t) (threadIdx.y * RPG) * a.h_v + head) * S + col;
     const size_t row_stride = (size_t) a.h_v * S;
@@ -78,13 +79,12 @@ __device__ __forceinline__ void commit_pre_run(const GdnCommitLayers& a, int per
     __syncthreads();                    // the previous item is done with sk/red
 #pragma unroll
     for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
-        sk[t][tid] = p.k[t];
+        if (t < n) sk[t][tid] = p.k[t];
     }
     __syncthreads();
-#pragma unroll
-    for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
+// The per-token barrier is convergent across the block; n is block-uniform.
+    // Keep this runtime-count loop rolled instead of requesting an unsupported full unroll.
+    for (int t = 0; t < n; ++t) {
         const float gt = __expf(p.g[t]);
         float kv = 0.0f;
 #pragma unroll
