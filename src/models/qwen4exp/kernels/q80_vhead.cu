@@ -442,7 +442,13 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
 #pragma unroll
         for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
 #pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
+        for (int i = 0; i < VHIST / 32; ++i) {
+            unsigned sum = v[i];
+#pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1)
+                sum += __shfl_xor_sync(0xffffffffu, sum, offset, 32);
+            tot[i] = sum;
+        }
         unsigned run = 0, row_v = 0;
         int rw = -1;
 #pragma unroll
@@ -652,10 +658,16 @@ void grids(int& screen, int& rows) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, a = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<8>, WPB * WARP, 0);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NC>, WPB * WARP,
-                                                          (size_t) NC * kBlocks * 4 * sizeof(int4));
+            cudaError_t e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+            if (e == cudaSuccess)
+                e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<8>, WPB * WARP, 0);
+            if (e == cudaSuccess)
+                e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NC>, WPB * WARP,
+                                                                   (size_t) NC * kBlocks * 4 * sizeof(int4));
+            if (e != cudaSuccess || sms <= 0 || a <= 0 || b <= 0) {
+                basalt::log::error("basalt", "q80p: occupancy query failed on device %d: %s", dev, cudaGetErrorString(e));
+                std::exit(1);
+            }
             g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
             g[dev][1] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
@@ -683,9 +695,13 @@ void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const 
 template <int NC>
 void launch_list(const float* y, int n_out, const int* k, VScratch* vs, unsigned* list, unsigned* link, cudaStream_t s) {
     int sms = 0, dev = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-    q80p_list_kernel<NC><<<(unsigned) std::max(sms, 1), 256, 0, s>>>(y, n_out, k, vs, list, link);
+    cudaError_t e = cudaGetDevice(&dev);
+    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    if (e != cudaSuccess || sms <= 0) {
+        basalt::log::error("basalt", "q80p list: device query failed: %s", cudaGetErrorString(e));
+        std::exit(1);
+    }
+    q80p_list_kernel<NC><<<(unsigned) sms, 256, 0, s>>>(y, n_out, k, vs, list, link);
 }
 
 void check(const char* what) {
