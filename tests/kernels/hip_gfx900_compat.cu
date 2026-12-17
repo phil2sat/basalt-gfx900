@@ -1,0 +1,157 @@
+// GFX900 HIP compatibility regression tests for CUDA-style device intrinsics.
+#include <cuda_runtime.h>
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+constexpr uint32_t kX = 0x80eeddccu;
+constexpr uint32_t kY = 0xfedcba98u;
+constexpr uint32_t kSelectorCount = 1u << 16;
+
+uint32_t byte_perm_reference(uint32_t x, uint32_t y, uint32_t selector) {
+    uint32_t result = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        const unsigned select = (selector >> (lane * 4)) & 0x0fu;
+        uint32_t value = 0;
+        if (select < 8u) {
+            const uint32_t source = select < 4u ? x : y;
+            value = (source >> (8u * (select & 3u))) & 0xffu;
+        } else if (select < 12u) {
+            const unsigned index = select & 7u;
+            const uint32_t source = index < 4u ? x : y;
+            const uint32_t byte = (source >> (8u * (index & 3u))) & 0xffu;
+            value = (byte & 0x80u) != 0u ? 0xffu : 0u;
+        } else if (select == 12u) {
+            value = 0u;
+        } else {
+            value = 0xffu;
+        }
+        result |= value << (lane * 8u);
+    }
+    return result;
+}
+
+__global__ void byte_perm_kernel(uint32_t* output) {
+    const uint32_t selector = blockIdx.x * blockDim.x + threadIdx.x;
+    if (selector < kSelectorCount) output[selector] = __byte_perm(kX, kY, selector);
+}
+
+struct alignas(16) LoadInput {
+    uint4 u4;
+    float4 f4;
+    uint2 u2;
+    uint32_t u32;
+    uint16_t u16;
+    uint8_t u8;
+};
+
+struct alignas(16) LoadOutput {
+    uint4 u4;
+    float4 f4;
+    uint2 u2;
+    uint32_t u32;
+    uint16_t u16;
+    uint8_t u8;
+};
+
+__global__ void volatile_load_kernel(const LoadInput* input, LoadOutput* output) {
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    output->u4 = __ldcv(&input->u4);
+    output->f4 = __ldcv(&input->f4);
+    output->u2 = __ldcv(&input->u2);
+    output->u32 = __ldcv(&input->u32);
+    output->u16 = __ldcv(&input->u16);
+    output->u8 = __ldcv(&input->u8);
+}
+
+bool check(cudaError_t status, const char* operation) {
+    if (status == cudaSuccess) return true;
+    std::fprintf(stderr, "%s: %s\n", operation, cudaGetErrorString(status));
+    return false;
+}
+
+bool test_byte_perm() {
+    uint32_t* device_output = nullptr;
+    if (!check(cudaMalloc(&device_output, kSelectorCount * sizeof(uint32_t)), "cudaMalloc byte_perm")) return false;
+
+    byte_perm_kernel<<<(kSelectorCount + 255u) / 256u, 256>>>(device_output);
+    bool ok = check(cudaGetLastError(), "byte_perm_kernel launch") &&
+              check(cudaDeviceSynchronize(), "byte_perm_kernel synchronize");
+
+    std::vector<uint32_t> actual(kSelectorCount);
+    if (ok) ok = check(cudaMemcpy(actual.data(), device_output, actual.size() * sizeof(uint32_t),
+                                  cudaMemcpyDeviceToHost), "cudaMemcpy byte_perm results");
+    if (ok) {
+        for (uint32_t selector = 0; selector < kSelectorCount; ++selector) {
+            const uint32_t expected = byte_perm_reference(kX, kY, selector);
+            if (actual[selector] != expected) {
+                std::fprintf(stderr, "__byte_perm mismatch: selector=%04x expected=%08x actual=%08x\n",
+                             selector, expected, actual[selector]);
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    const cudaError_t free_status = cudaFree(device_output);
+    return check(free_status, "cudaFree byte_perm") && ok;
+}
+
+bool test_volatile_vector_loads() {
+    LoadInput input{};
+    const uint32_t u4[4] = {0x01234567u, 0x89abcdefu, 0x76543210u, 0xfedcba98u};
+    const uint32_t f4_bits[4] = {0x3f800000u, 0xc0200000u, 0x41200000u, 0x00000001u};
+    const uint32_t u2[2] = {0xdeadbeefu, 0x13579bdfu};
+    std::memcpy(&input.u4, u4, sizeof(u4));
+    std::memcpy(&input.f4, f4_bits, sizeof(f4_bits));
+    std::memcpy(&input.u2, u2, sizeof(u2));
+    input.u32 = 0xa5c39e71u;
+    input.u16 = 0xb62du;
+    input.u8 = 0xe7u;
+
+    LoadInput* device_input = nullptr;
+    LoadOutput* device_output = nullptr;
+    if (!check(cudaMalloc(&device_input, sizeof(LoadInput)), "cudaMalloc load input") ||
+        !check(cudaMalloc(&device_output, sizeof(LoadOutput)), "cudaMalloc load output")) {
+        if (device_input) cudaFree(device_input);
+        if (device_output) cudaFree(device_output);
+        return false;
+    }
+
+    bool ok = check(cudaMemcpy(device_input, &input, sizeof(input), cudaMemcpyHostToDevice), "cudaMemcpy load input");
+    if (ok) {
+        volatile_load_kernel<<<1, 1>>>(device_input, device_output);
+        ok = check(cudaGetLastError(), "volatile_load_kernel launch") &&
+             check(cudaDeviceSynchronize(), "volatile_load_kernel synchronize");
+    }
+
+    LoadOutput output{};
+    if (ok) ok = check(cudaMemcpy(&output, device_output, sizeof(output), cudaMemcpyDeviceToHost),
+                       "cudaMemcpy load output");
+    if (ok) {
+        ok = std::memcmp(&input.u4, &output.u4, sizeof(input.u4)) == 0 &&
+             std::memcmp(&input.f4, &output.f4, sizeof(input.f4)) == 0 &&
+             std::memcmp(&input.u2, &output.u2, sizeof(input.u2)) == 0 &&
+             input.u32 == output.u32 && input.u16 == output.u16 && input.u8 == output.u8;
+        if (!ok) std::fprintf(stderr, "__ldcv scalar/vector bit patterns differ\n");
+    }
+
+    const cudaError_t out_status = cudaFree(device_output);
+    const cudaError_t in_status = cudaFree(device_input);
+    return check(out_status, "cudaFree load output") && check(in_status, "cudaFree load input") && ok;
+}
+
+}  // namespace
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    if (!test_byte_perm() || !test_volatile_vector_loads()) return 1;
+    std::puts("GFX900 HIP compatibility: PASS");
+    return 0;
+}
