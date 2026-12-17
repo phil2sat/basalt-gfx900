@@ -47,11 +47,13 @@ bool all_digits(const std::string& s) {
     return true;
 }
 
+#if !defined(BASALT_HIP)
 std::string short_name(std::string n) {
     for (const char* v : {"NVIDIA ", "GeForce "})
         if (n.rfind(v, 0) == 0) n.erase(0, std::strlen(v));
     return n;
 }
+#endif
 
 std::string json_str(const std::string& s) {
     std::string o = "\"";
