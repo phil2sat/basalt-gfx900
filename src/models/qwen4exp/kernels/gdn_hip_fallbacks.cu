@@ -1,4 +1,4 @@
-// Portable GFX900 implementation of the Qwen4Exp GDN prompt path.
+// Portable HIP implementation of the Qwen4Exp GDN prompt path.
 // The decoder uses the generic multi-token GDN kernels in verify_kernels.cu.
 
 #include "basalt/kernels/gdn_prompt.hpp"
@@ -32,7 +32,7 @@ void check_kernel(const char* operation) {
 }
 
 [[noreturn]] void unsupported_kernel(const char* operation) {
-    basalt::log::error("basalt", "GFX900 does not support optional GDN kernel: %s", operation);
+    basalt::log::error("basalt", "HIP does not support optional clustered GDN kernel: %s", operation);
     std::abort();
 }
 

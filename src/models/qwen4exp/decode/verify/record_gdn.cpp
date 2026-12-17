@@ -12,7 +12,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split) {
-#if defined(BASALT_HIP_GFX900)
+#if defined(BASALT_HIP)
     gs_split = false;
 #endif
     using namespace basalt::kernels;
