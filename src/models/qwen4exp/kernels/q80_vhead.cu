@@ -56,10 +56,24 @@ constexpr int kLinkWords = 64;
 constexpr unsigned kLinkFail = 0x80000000u;
 constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for CUDA0's thresholds
 constexpr unsigned long long kLinkWaitNs = 200000000ull;  // either card waits this long for the other's input or list
-__device__ __forceinline__ unsigned long long dm_now_ns() {
+__device__ __forceinline__ unsigned long long dm_timer_ticks() {
+#if defined(__HIP_PLATFORM_AMD__)
+    return wall_clock64();
+#else
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+#endif
+}
+__device__ __forceinline__ unsigned long long dm_elapsed_ns(unsigned long long begin, unsigned long long end,
+                                                            int wall_clock_rate_khz) {
+#if defined(__HIP_PLATFORM_AMD__)
+    if (wall_clock_rate_khz <= 0) return ~0ull;
+    return (end - begin) * 1000000ull / (unsigned) wall_clock_rate_khz;
+#else
+    (void) wall_clock_rate_khz;
+    return end - begin;
+#endif
 }
 
 // q80p_vhead_list's host block: the columns' counts, then per column n_out (row, logit bits) pairs
@@ -306,7 +320,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
                                                                  const Q81Block* __restrict__ x, float* __restrict__ y,
                                                                  int n_out, int n_scr, const int* __restrict__ k,
                                                                  VScratch* __restrict__ vs, unsigned* pub,
-                                                                 const unsigned* sub) {
+                                                                 const unsigned* sub, int wall_clock_rate_khz) {
     __shared__ __align__(16) int4 sy[NC][2][kBlocks];   // a column's codes per block, in two halves
     __shared__ __align__(16) float4 sc[NC][kBlocks];    // {4 d, -31.625 sum q, 1.5 d sum |q|, 0}
     __shared__ float wmax[WPB][NC];
@@ -479,9 +493,9 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
                 break;
             }
             if ((i & 63u) == 0u) {
-                const unsigned long long t = dm_now_ns();
+                const unsigned long long t = dm_timer_ticks();
                 if (t0 == 0) t0 = t;
-                else if (t - t0 > kPubWaitNs) break;   // its own thresholds: complete, only wider
+                else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kPubWaitNs) break;   // its own thresholds: complete, only wider
             }
             __nanosleep(64);
         }
@@ -513,7 +527,7 @@ __global__ void __launch_bounds__(256) q80p_post_kernel(const uint4* __restrict_
 // that does not come in kLinkWaitNs leaves the share's list empty and marked (k 0, fail).
 __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n16, int ko, const unsigned* link,
                                                          uint4* __restrict__ x, int* __restrict__ k,
-                                                         VScratch* __restrict__ vs) {
+                                                         VScratch* __restrict__ vs, int wall_clock_rate_khz) {
     __shared__ int ok;
     if (threadIdx.x == 0) {
         const volatile unsigned* l = link;
@@ -523,9 +537,9 @@ __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n1
         for (unsigned i = 0;; ++i) {
             if (l[kLinkIn] == want) { got = true; break; }
             if ((i & 63u) == 0u) {
-                const unsigned long long t = dm_now_ns();
+                const unsigned long long t = dm_timer_ticks();
                 if (t0 == 0) t0 = t;
-                else if (t - t0 > kLinkWaitNs) break;
+                else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) break;
             }
             __nanosleep(32);
         }
@@ -589,7 +603,7 @@ __global__ void __launch_bounds__(256) q80p_list_kernel(const float* __restrict_
 // that does not come in kLinkWaitNs (or comes without its input) marks the window in the link's error word.
 __global__ void __launch_bounds__(256) q80p_merge_kernel(float* __restrict__ y, int n_out, int first, int ncols,
                                                          int list_rows, const int* __restrict__ k, const unsigned* list,
-                                                         unsigned* link) {
+                                                         unsigned* link, int wall_clock_rate_khz) {
     __shared__ int ok;
     const int j = threadIdx.x >> 5, lane = threadIdx.x & 31;
     if (__ldg(k) == 0) return;
@@ -602,9 +616,9 @@ __global__ void __launch_bounds__(256) q80p_merge_kernel(float* __restrict__ y, 
             d = l[kLinkDone];
             if ((d & ~kLinkFail) == want) break;
             if ((i & 63u) == 0u) {
-                const unsigned long long t = dm_now_ns();
+                const unsigned long long t = dm_timer_ticks();
                 if (t0 == 0) t0 = t;
-                else if (t - t0 > kLinkWaitNs) { d = kLinkFail; break; }
+                else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) { d = kLinkFail; break; }
             }
             __nanosleep(32);
         }
@@ -653,12 +667,12 @@ void grids(int& screen, int& rows) {
 
 template <int NC>
 void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const int* k, VScratch* vs, cudaStream_t s,
-            unsigned* pub, const unsigned* sub) {
+            unsigned* pub, const unsigned* sub, int wall_clock_rate_khz) {
     int screen = 0, grid = 0;
     grids<NC>(screen, grid);
     if (k != nullptr)
         launch_pdl(q80p_screen_kernel<NC>, dim3((unsigned) screen), dim3(WPB * WARP), 0, s, (const uint8_t*) w,
-                   (const Q81Block*) x, y, n_out, n_scr, k, vs, pub, sub);
+                   (const Q81Block*) x, y, n_out, n_scr, k, vs, pub, sub, wall_clock_rate_khz);
     if ((long long) grid * kListCap < n_out) grid = (n_out + kListCap - 1) / kListCap;
     const int per_block = (n_out + grid - 1) / grid;
     grid = (n_out + per_block - 1) / per_block;
@@ -681,6 +695,20 @@ void check(const char* what) {
         std::exit(1);
     }
 }
+int q80p_wall_clock_rate_khz() {
+#if defined(__HIPCC__)
+    int device = 0, rate = 0;
+    cudaError_t e = cudaGetDevice(&device);
+    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
+    if (e != cudaSuccess || rate <= 0) {
+        basalt::log::error("basalt", "q80p: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
+        std::exit(1);
+    }
+    return rate;
+#else
+    return 0;
+#endif
+}
 
 void dispatch(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, const int* k, void* scratch,
               void* stream, const char* who, int n_scr, unsigned* pub = nullptr, const unsigned* sub = nullptr) {
@@ -691,15 +719,16 @@ void dispatch(const void* w, const void* x, float* y, int n_in, int n_out, int n
     }
     const auto s = (cudaStream_t) stream;
     VScratch* vs = (VScratch*) scratch;
+    const int wall_clock_rate_khz = sub != nullptr ? q80p_wall_clock_rate_khz() : 0;
     switch (ncols) {
-        case 1: launch<1>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 2: launch<2>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 3: launch<3>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 4: launch<4>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 5: launch<5>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 6: launch<6>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        case 7: launch<7>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
-        default: launch<8>(w, x, y, n_out, n_scr, k, vs, s, pub, sub); break;
+        case 1: launch<1>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 2: launch<2>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 3: launch<3>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 4: launch<4>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 5: launch<5>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 6: launch<6>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        case 7: launch<7>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
+        default: launch<8>(w, x, y, n_out, n_scr, k, vs, s, pub, sub, wall_clock_rate_khz); break;
     }
     check(who);
 }
@@ -760,7 +789,7 @@ void q80p_vhead_fetch(const void* input, const void* link, void* x_q8_1, int* k,
     const int n16 = (int) ((size_t) ncols * (n_in / 32) * sizeof(Q81Block) / 16);
     q80p_fetch_kernel<<<1, 256, 0, (cudaStream_t) stream>>>((const uint4*) input, n16, (int) input_k_offset(n_in, ncols),
                                                            (const unsigned*) link, (uint4*) x_q8_1, k,
-                                                           (VScratch*) scratch);
+                                                           (VScratch*) scratch, q80p_wall_clock_rate_khz());
     check("q80p_vhead_fetch");
 }
 
@@ -819,7 +848,7 @@ void q80p_vhead_merge(float* y, int n_out, int first, int ncols, int list_rows, 
         std::exit(1);
     }
     q80p_merge_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(y, n_out, first, ncols, list_rows, k, (const unsigned*) list,
-                                                         (unsigned*) link);
+                                                         (unsigned*) link, q80p_wall_clock_rate_khz());
     check("q80p_vhead_merge");
 }
 

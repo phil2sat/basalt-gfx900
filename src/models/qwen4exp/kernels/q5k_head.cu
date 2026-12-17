@@ -275,8 +275,10 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
             const int row = r0 + k * st;
             if (row >= n_out) break;
             const char* base = reinterpret_cast<const char*>(w + (size_t) row * 10);
+#if !defined(__HIP_PLATFORM_AMD__)
             if (lane0 < 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 128 * lane0));
             else if (lane0 == 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 1759));
+#endif
         }
     }
     pdl_wait();

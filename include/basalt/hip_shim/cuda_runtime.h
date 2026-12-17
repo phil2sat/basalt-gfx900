@@ -76,6 +76,7 @@ using cudaFunction_t = hipFunction_t;
 #define cudaDevAttrMemoryClockRate hipDeviceAttributeMemoryClockRate
 #define cudaDevAttrReservedSharedMemoryPerBlock hipDeviceAttributeReservedSharedMemPerBlock
 #define cudaDevAttrMaxSharedMemoryPerBlockOptin hipDeviceAttributeSharedMemPerBlockOptin
+#define cudaDevAttrWallClockRate hipDeviceAttributeWallClockRate
 #define cudaDevAttrWarpSize hipDeviceAttributeWarpSize
 #define cudaDevAttrIntegrated hipDeviceAttributeIntegrated
 

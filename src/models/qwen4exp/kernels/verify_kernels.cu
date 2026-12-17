@@ -34,6 +34,20 @@ void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
 }
+int wall_clock_rate_khz() {
+#if defined(__HIPCC__)
+    int device = 0, rate = 0;
+    cudaError_t e = cudaGetDevice(&device);
+    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
+    if (e != cudaSuccess || rate <= 0) {
+        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
+        std::exit(1);
+    }
+    return rate;
+#else
+    return 0;
+#endif
+}
 
 __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __restrict__ hist,
                                                               const float* __restrict__ qkv,
@@ -257,27 +271,50 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
     return c->w + (size_t) (set * 4 + which) * kCtlWords;
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
+#if defined(__HIP_PLATFORM_AMD__)
+    return __scoped_atomic_load_n(p, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+#else
     uint32_t v;
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
+#endif
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
+#if defined(__HIP_PLATFORM_AMD__)
+    __scoped_atomic_store_n(p, v, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+#else
     asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+#endif
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
+#if defined(__HIP_PLATFORM_AMD__)
+    return wall_clock64();
+#else
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+#endif
+}
+__device__ __forceinline__ unsigned long long timer_elapsed_ns(unsigned long long begin, unsigned long long end,
+                                                               int wall_clock_rate_khz) {
+#if defined(__HIP_PLATFORM_AMD__)
+    if (wall_clock_rate_khz <= 0) return ~0ull;
+    return (end - begin) * 1000000ull / (unsigned) wall_clock_rate_khz;
+#else
+    (void) wall_clock_rate_khz;
+    return end - begin;
+#endif
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
 // wait falls through instead of hanging.
 constexpr unsigned long long kFinisherBoundNs = 2000000000ull;
-__device__ __forceinline__ void spin_until_eq(const uint32_t* p, uint32_t want, unsigned long long* abort, int what) {
+__device__ __forceinline__ void spin_until_eq(const GdnCommitLayers& a, const uint32_t* p, uint32_t want,
+                                                         unsigned long long* abort, int what) {
     if (threadIdx.x == 0 && threadIdx.y == 0) {
         const unsigned long long t0 = globaltimer();
         while (ld_acquire(p) != want) {
             __nanosleep(64);
-            const unsigned long long el = globaltimer() - t0;
+            const unsigned long long el = timer_elapsed_ns(t0, globaltimer(), a.wall_clock_rate_khz);
             if (el > kWaitPollNs &&
                 wait_give_up(abort, el, kFinisherBoundNs, wait_abort_code_of(kWaitCommitFinisher, (unsigned) what, 0u, blockIdx.x)))
                 break;
@@ -379,12 +416,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
     const uint32_t e = s_e;
     if (e == s_f) return;
     const int set = (int) (e & 1u);
-    spin_until_eq(ctl_word(ctl, set, 2), e, abort, 1);
+    spin_until_eq(a, ctl_word(ctl, set, 2), e, abort, 1);
     const int n = min(__ldcg(a.n_keep), kVerifyMaxT);
     commit_drain(a, n, conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
     const int total = (a.h_v * (S / 32) + conv_blocks) * a.n_layers;
-    spin_until_eq(ctl_word(ctl, set, 1), (uint32_t) total, abort, 2);
-    spin_until_eq(ctl_word(ctl, set, 3), e, abort, 3);
+    spin_until_eq(a, ctl_word(ctl, set, 1), (uint32_t) total, abort, 2);
+    spin_until_eq(a, ctl_word(ctl, set, 3), e, abort, 3);
     if (blockIdx.x == 0 && threadIdx.x == 0 && threadIdx.y == 0) {
         __threadfence();
         st_release(ctl->w + (size_t) kCtlWords * 9, e);
@@ -983,9 +1020,11 @@ void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* strea
 
 void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks) {
     if (a.n_layers <= 0) return;
+    GdnCommitLayers args = a;
+    args.wall_clock_rate_khz = wall_clock_rate_khz();
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     gdn_commit_finish_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-        a, conv_blocks, ctl, wait_abort_device_word());
+        args, conv_blocks, ctl, wait_abort_device_word());
     check("gdn_commit_finish");
 }
 
@@ -1238,13 +1277,12 @@ void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows
 }
 
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler
-namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    buf[i] = t;
+namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i, int wall_clock_rate_khz) {
+    const unsigned long long ticks = globaltimer();
+    buf[i] = timer_elapsed_ns(0, ticks, wall_clock_rate_khz);
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
-    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
+    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i, wall_clock_rate_khz());
 }
 
 }  // namespace basalt::kernels

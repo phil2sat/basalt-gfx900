@@ -118,6 +118,7 @@ struct GdnCommitLayers {
     size_t state_stride = 0, h_stride = 0, gb_stride = 0;
     int C = 0, h_k = 0, h_v = 0, n_layers = 0;
     const int32_t* n_keep = nullptr;
+    int wall_clock_rate_khz = 0;    // HIP wall_clock64 frequency; zero means CUDA globaltimer nanoseconds
 };
 /// From `blocks` persistent blocks (grid-stride); each loads its next item while the current one runs.
 void gdn_commit_layers(const GdnCommitLayers& a, void* stream, int blocks = 32, int max_n = 8);

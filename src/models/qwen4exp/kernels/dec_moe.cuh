@@ -13,8 +13,8 @@ namespace {
 constexpr int kDmThreads = 256;
 
 __device__ __forceinline__ unsigned long long dm_clock() {
-#if defined(__HIPCC__)
-    return clock64();
+#if defined(__HIP_PLATFORM_AMD__)
+    return wall_clock64();
 #else
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));

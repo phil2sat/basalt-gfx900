@@ -166,6 +166,19 @@ void dec_moe_mix_wait(const volatile uint32_t* done_m, uint32_t ring, void* stre
 std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
     std::string s;
     char buf[256];
+    double tick_to_us = 1.0 / 1000.0;
+#if defined(__HIPCC__)
+    int device = 0, rate = 0;
+    cudaError_t e = cudaGetDevice(&device);
+    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
+    if (e != cudaSuccess || rate <= 0) {
+        basalt::log::error("basalt", "dec_moe_stats_text: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
+        return "  stats unavailable: HIP wall-clock rate query failed\\n";
+    }
+    tick_to_us = 1000.0 / (double) rate;
+#endif
+    const auto to_us = [tick_to_us](double ticks) { return ticks * tick_to_us; };
+    const auto to_ms = [&to_us](double ticks) { return to_us(ticks) / 1000.0; };
     double tot_w = 0.0, tot_l = 0.0, tot_e = 0.0, tot_p = 0.0, tot_c = 0.0;
     for (int b = 0; b < 16; ++b) {
         const unsigned long long* c = w + kDmStatBucket + 8 * b;
@@ -175,13 +188,13 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         std::snprintf(buf, sizeof buf, "  peer %2d%s: %6.2f layers/window, %5.1f%% waited, wait %6.2f us/layer "
                       "(past CUDA0: peer %5.2f, CPU %5.2f), peer done %6.2f us, CUDA0 done %6.2f us after the doorbell, "
                       "%4.1f%% with CPU entries\n",
-                      b, b == 15 ? "+" : " ", n / windows, 100.0 * c[1] / n, c[2] / n / 1e3, c[6] / n / 1e3,
-                      c[7] / n / 1e3, c[3] / n / 1e3, c[4] / n / 1e3, 100.0 * c[5] / n);
+                      b, b == 15 ? "+" : " ", n / windows, 100.0 * c[1] / n, to_us(c[2] / n), to_us(c[6] / n),
+                      to_us(c[7] / n), to_us(c[3] / n), to_us(c[4] / n), 100.0 * c[5] / n);
         tot_p += (double) c[6]; tot_c += (double) c[7];
         s += buf;
     }
     std::snprintf(buf, sizeof buf, "  total: %.3f ms/window waited (the peer past CUDA0 %.3f, the CPU pool %.3f), %.2f "
-                  "peer entries/layer\n", tot_w / windows / 1e6, tot_p / windows / 1e6, tot_c / windows / 1e6,
+                  "peer entries/layer\n", to_ms(tot_w) / windows, to_ms(tot_p) / windows, to_ms(tot_c) / windows,
                   tot_l > 0 ? tot_e / tot_l : 0.0);
     s += buf;
     s += "  per layer peer entries:";
@@ -195,29 +208,29 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
     for (int l = 0; l < kDmStatLayers; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;
-        std::snprintf(buf, sizeof buf, " %.1f", c[2] / (double) c[1] / 1e3);
+        std::snprintf(buf, sizeof buf, " %.1f", to_us(c[2] / (double) c[1]));
         s += buf;
     }
     s += "\n  per layer CPU-late us:";
     for (int l = 0; l < kDmStatLayers; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;
-        std::snprintf(buf, sizeof buf, " %.1f", c[3] / (double) c[1] / 1e3);
+        std::snprintf(buf, sizeof buf, " %.1f", to_us(c[3] / (double) c[1]));
         s += buf;
     }
     s += "\n  per layer peer-late us:";
     for (int l = 0; l < kDmStatLayers; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;
-        std::snprintf(buf, sizeof buf, " %.1f", c[4] / (double) c[1] / 1e3);
+        std::snprintf(buf, sizeof buf, " %.1f", to_us(c[4] / (double) c[1]));
         s += buf;
     }
     s += "\n  first layers (CUDA0 done / peer done after the doorbell, us):";
     for (int l = 0; l < 4; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;
-        std::snprintf(buf, sizeof buf, " L%d %.1f / %.1f;", l, c[5] / (double) c[1] / 1e3,
-                      c[7] ? c[6] / (double) c[7] / 1e3 : 0.0);
+        std::snprintf(buf, sizeof buf, " L%d %.1f / %.1f;", l, to_us(c[5] / (double) c[1]),
+                      c[7] ? to_us(c[6] / (double) c[7]) : 0.0);
         s += buf;
     }
     s += "\n  CPU entries -> landed after the doorbell:";
@@ -225,7 +238,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         const unsigned long long* c = w + kDmStatCpu + 2 * b;
         if (c[0] == 0) continue;
         std::snprintf(buf, sizeof buf, " %d%s: %.2f/window %.1f us;", b, b == 7 ? "+" : "", c[0] / windows,
-                      c[1] / (double) c[0] / 1e3);
+                      to_us(c[1] / (double) c[0]));
         s += buf;
     }
     s += "\n";
