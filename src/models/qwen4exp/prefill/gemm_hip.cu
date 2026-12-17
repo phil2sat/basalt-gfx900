@@ -3,7 +3,7 @@
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 
-#include <hipblas.h>
+#include <hipblas/hipblas.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
