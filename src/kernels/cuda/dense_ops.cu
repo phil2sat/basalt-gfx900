@@ -290,6 +290,7 @@ __global__ void __launch_bounds__(128) fp8_rows_dot_f32w_fallback_kernel(
 // does not depend on the rows beside it.
 // Bitwise-identical 3-stage cp.async f32_rows_dot: loads row-major K=32 stages directly via 16B cp.async.cg (1 barrier/stage),
 // reads strided rows (stride 36 floats == 4 banks mod 32 -> conflict-free LDS.128), and accumulates fmaf in exact k=0..K-1 order.
+#if !defined(__HIP_PLATFORM_AMD__)
 template <int BT, int BN, int BK, int ST, int THR_T, int THR_N, int MIN_BLK>
 __global__ void __launch_bounds__(THR_T * THR_N, MIN_BLK)
 f32_rows_dot_cpasync_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __restrict__ y,
@@ -371,6 +372,7 @@ f32_rows_dot_cpasync_kernel(const float* __restrict__ x, const float* __restrict
         }
     }
 }
+#endif  // !defined(__HIP_PLATFORM_AMD__)
 
 constexpr int FD_T = 32, FD_N = 64, FD_K = 16;
 
