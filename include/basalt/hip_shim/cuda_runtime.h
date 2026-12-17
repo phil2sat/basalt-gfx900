@@ -59,6 +59,7 @@ using cudaFunction_t = hipFunction_t;
 
 // Stream / event / allocation / capture / pointer flags
 #define cudaStreamNonBlocking hipStreamNonBlocking
+#define cudaStreamDefault hipStreamDefault
 #define cudaEventDisableTiming hipEventDisableTiming
 #define cudaHostAllocDefault hipHostMallocDefault
 #define cudaHostAllocMapped hipHostMallocMapped
@@ -159,6 +160,7 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaGraphInstantiateWithFlags, hipGraphInstantiateWit
 BASALT_HIP_RUNTIME_WRAPPER(cudaGraphLaunch, hipGraphLaunch)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGraphUpload, hipGraphUpload)
 BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchKernel, hipLaunchKernel)
+BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchHostFunc, hipLaunchHostFunc)
 BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchCooperativeKernel, hipLaunchCooperativeKernel)
 BASALT_HIP_RUNTIME_WRAPPER(cudaPointerGetAttributes, hipPointerGetAttributes)
 BASALT_HIP_RUNTIME_WRAPPER(cudaDriverGetVersion, hipDriverGetVersion)
