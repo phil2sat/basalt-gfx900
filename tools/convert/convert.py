@@ -356,12 +356,13 @@ class Job:
         self._report("hc8", len(data), time.time() - t)
 
 
-def source_paths(given) -> list[Path]:
+def source_paths(given, external_ple: bool = False) -> list[Path]:
     paths = [Path(p) for p in given]
     for p in paths:
         if not p.is_file():
             die(f"missing input: {p}")
-    return S.expand_shards(paths[0]) if len(paths) == 1 else paths
+    # An external PLE GGUF replaces the missing second model shard; it is not a model-weight shard.
+    return paths if external_ple or len(paths) != 1 else S.expand_shards(paths[0])
 
 
 def convert(a) -> None:
@@ -372,7 +373,7 @@ def convert(a) -> None:
     base = None
     dry = getattr(a, "dry_run", False)
     try:
-        paths = source_paths(a.gguf)
+        paths = source_paths(a.gguf, external_ple=bool(getattr(a, "ple", None)))
     except S.ConvertError as e:
         die(str(e))
     arch = A.for_architecture(source_architecture(paths[0]))
@@ -418,8 +419,12 @@ def convert(a) -> None:
     err = None
     try:
         print("reading the source GGUFs ...", flush=True)
-        model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
-                              size_of=lambda name, t: arch.own_section_bytes(name, t))
+        described = set(arch.own_sections) if base is not None else set()
+        if getattr(a, "ple", None):
+            described.add("per_layer_token_embd.weight")
+        model = S.SourceModel(paths, frozenset(described),
+                              size_of=lambda name, t: arch.own_section_bytes(name, t),
+                              ple_path=getattr(a, "ple", None))
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
@@ -893,6 +898,8 @@ def main():
                          "else from the checkpoint or the GGUF")
     ap.add_argument("--gguf", action="append", metavar="FILE",
                     help="the model's GGUF: shard 1 of a split model (the others are found beside it), or repeat per shard")
+    ap.add_argument("--ple", metavar="FILE",
+                    help="standalone GGUF containing per_layer_token_embd.weight; use instead of the model's PLE shard")
     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")
     ap.add_argument("--hf-dir", metavar="DIR", help="hy_v4_flash: the tencent/Hy4-flash directory (LICENSE, config.json)")
     ap.add_argument("--verify", metavar="PACK.basalt", help="read PACK back against its source --gguf and report; writes nothing")
@@ -947,7 +954,7 @@ def main():
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
     if a.verify:
-        if not a.gguf or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
+        if not a.gguf or a.ple or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
             ap.error("--verify takes --gguf and nothing else")
         import verify_pack
         try:
@@ -1009,6 +1016,13 @@ def main():
         ap.error("--gguf is required")
     if not Path(a.gguf[0]).is_file():
         ap.error(f"missing input: {a.gguf[0]}")
+    if a.ple:
+        if not Path(a.ple).is_file():
+            ap.error(f"missing PLE input: {a.ple}")
+        if a.sections_from or a.checkpoint or a.nvfp4:
+            ap.error("--ple can only be used with a direct GGUF-to-.basalt conversion")
+        if source_architecture(Path(a.gguf[0])) != "qwen4exp":
+            ap.error("--ple is currently supported only for qwen4exp GGUF models")
     if a.nvfp4:
         if a.sections_from or a.mtp_source or a.mtp_dense or a.draft_vocab or a.dspark:
             ap.error("--nvfp4 takes --gguf, --hf-dir, --mmproj, --dfly, --dense-q6k, --name, --workers, --dry-run, --no-vision and --force")
