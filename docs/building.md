@@ -13,6 +13,20 @@ The build commands are in the [README](../README.md). Windows: [platforms](platf
 The build fetches nothing. The ggml and llama.cpp parts Basalt uses (quantization formats, CPU dot products, MMQ) are in `src/` and
 `include/basalt/ggml/`, under the MIT licence in `THIRD_PARTY_LICENSES`.
 
+## AMD GFX900 (MI25)
+
+The repository includes a TheRock HIP preset for the single-GPU `gfx900` build. It uses the SDK path configured in the top-level
+`CMakeLists.txt`, builds `qwen4exp` in Release mode, disables tests, and selects only the `basalt` target.
+
+```sh
+cmake --preset gfx900
+cmake --build --preset gfx900 -j
+```
+
+The preset requires CMake 3.24 or newer. The configure preset writes to `build-gfx900/`; the build preset targets `basalt`.
+The equivalent explicit configure is `cmake -S . -B build-gfx900`; the backend, architecture, model, SDK path, compiler,
+Release mode and test default are already set by the repository.
+
 `-DWERROR=ON` makes project warnings errors (CI sets it on Linux).
 
 ## Building only some models
