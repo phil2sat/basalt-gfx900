@@ -36,6 +36,9 @@ option(WERROR "Treat compiler warnings as errors" OFF)
 # Optional peer architectures: building the peer-tier kernels for sm_89 (Ada) in addition to sm_120
 # allows a non-Blackwell card to serve as the expert tier, but adds build time.
 option(PEER_ADA "Compile peer kernels for sm_89 (Ada) in addition to sm_120" OFF)
+if(PEER_ADA AND BASALT_BACKEND STREQUAL "HIP")
+  message(FATAL_ERROR "PEER_ADA is a CUDA-only option and cannot be used with BASALT_BACKEND=HIP")
+endif()
 if(BUILD_TESTING)
   enable_testing()
 endif()
@@ -751,17 +754,14 @@ else()
 endif()
 target_link_libraries(kernels PUBLIC core artifact)
 if(BASALT_MODEL_QWEN4EXP)
-# the tensor-core prompt attention vs the FP32 kernel and FP64 (GPU, synthetic, no model); with
-if(BUILD_TESTING)
+# NVIDIA tensor-core prompt-attention and cluster-top-k parity tests.
+if(BUILD_TESTING AND BASALT_BACKEND STREQUAL "CUDA")
   add_executable(qsa_prompt_attn_parity tests/models/qwen4exp/kernels/qsa_prompt_attn_parity.cpp)
   target_include_directories(qsa_prompt_attn_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
   target_link_libraries(qsa_prompt_attn_parity PRIVATE model_qwen4exp_kernels CUDA::cudart)
   basalt_gpu_test(NAME qsa_prompt_attn_parity COMMAND qsa_prompt_attn_parity 32768 2048 1)
   set_tests_properties(qsa_prompt_attn_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-endif()
-# the top-k's active-block bound against
-# the capacity rule, selected ids bitwise
-if(BUILD_TESTING)
+
   add_executable(qsa_topk_active_parity tests/models/qwen4exp/kernels/qsa_topk_active_parity.cpp)
   target_include_directories(qsa_topk_active_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
   target_link_libraries(qsa_topk_active_parity PRIVATE model_qwen4exp_kernels CUDA::cudart)
