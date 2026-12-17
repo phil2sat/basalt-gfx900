@@ -8,6 +8,12 @@ using namespace mtp_detail;
 // is copied once, by the round.  The host applies the same rule to the same probabilities, so it waits only for
 // the drafts the graph makes; the device side only removes the host round trip between steps.
 bool MtpDrafter::prewarm(std::string& err) {
+#if defined(BASALT_HIP)
+    // HIP does not provide CUDA conditional graph nodes; retain the per-step graph fallback.
+    cond_off_ = true;
+    (void) err;
+    return true;
+#else
     const OnDevice on_device(device_);
     const int max_steps = std::min(max_t_ - 1, max_drafts_);
     if (cond_off_ || max_steps < 2) return true;
@@ -22,8 +28,15 @@ bool MtpDrafter::prewarm(std::string& err) {
     if (!ok && cond_off_) return true;   // the per-step graphs take over, as at a lazy failure
     if (!ok) err = "mtp: draft graph capture";
     return ok;
+#endif
 }
 
+#if defined(BASALT_HIP)
+bool MtpDrafter::capture_cond(int /*T*/, int /*steps*/) {
+    cond_off_ = true;
+    return false;
+}
+#else
 bool MtpDrafter::capture_cond(int T, int steps) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
@@ -104,6 +117,6 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     cond_steps_[tier_][T] = steps;
     return true;
 }
-
+#endif
 
 }
