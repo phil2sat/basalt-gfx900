@@ -18,7 +18,11 @@ unsigned long long* g_abort_dev[kAbortDevs] = {};
 
 void wait_abort_init() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    const cudaError_t device_error = cudaGetDevice(&dev);
+    if (device_error != cudaSuccess) {
+        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", cudaGetErrorString(device_error));
+        std::exit(1);
+    }
     if (dev < 0 || dev >= kAbortDevs) {
         basalt::log::error("basalt", "wait abort word: device %d out of range", dev);
         std::exit(1);
@@ -43,7 +47,11 @@ void wait_abort_init() {
 
 unsigned long long* wait_abort_device_word() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    const cudaError_t device_error = cudaGetDevice(&dev);
+    if (device_error != cudaSuccess) {
+        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", cudaGetErrorString(device_error));
+        std::exit(1);
+    }
     unsigned long long* const w = dev >= 0 && dev < kAbortDevs ? g_abort_dev[dev] : nullptr;
     if (w == nullptr) {
         basalt::log::error("basalt", "wait abort word: not initialised on device %d", dev);
