@@ -1,0 +1,33 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "gfx900",
+      "displayName": "TheRock gfx900 (MI25)",
+      "description": "Release HIP build for one AMD gfx900 GPU using the repository's TheRock SDK defaults.",
+      "binaryDir": "${sourceDir}/build-gfx900",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BASALT_BACKEND": "HIP",
+        "BASALT_HIP_ARCH": "gfx900",
+        "BASALT_MODELS": "qwen4exp",
+        "BUILD_TESTING": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "gfx900",
+      "displayName": "Build basalt for gfx900",
+      "configurePreset": "gfx900",
+      "targets": [
+        "basalt"
+      ]
+    }
+  ]
+}
