@@ -21,6 +21,15 @@ __device__ __forceinline__ unsigned long long dm_clock() {
     return t;
 #endif
 }
+template<typename T>
+__device__ __forceinline__ void dm_prefetch_l2(const T* ptr) {
+#if defined(__HIP_PLATFORM_AMD__)
+    // PTX prefetch is unavailable on AMD; this hint does not affect correctness.
+    (void) ptr;
+#else
+    dm_prefetch_l2(ptr));
+#endif
+}
 
 // DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] CUDA0's work done, S[2] the peer landed, S[3] every
 // tier landed, S[4] the CPU pool landed) into the counters; one thread, after every time is stored
@@ -338,9 +347,13 @@ __device__ void dm_glue_ring(const DmRouteArgs& a, const void* xq, int tid) {
 }
 
 __device__ __forceinline__ unsigned dm_ld_acquire(const unsigned* p) {
+#if defined(__HIP_PLATFORM_AMD__)
+    return __scoped_atomic_load_n(p, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+#else
     unsigned v;
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
+#endif
 }
 
 // the layer's landed word, read at the kernel's start (`have`) and spun on only while it is short of `need`
@@ -438,8 +451,8 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
             return;
         }
         if (tid < 32 && tid * 32 < a.n_expert) {   // the layer's residency rows into L2
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res0 + tid * 32));
-            if (a.ring.res1 != nullptr) asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res1 + tid * 32));
+            dm_prefetch_l2(a.ring.res0 + tid * 32));
+            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32));
         }
         pdl_wait();
         dm_glue_ring(a.ring, a.xq, tid);
@@ -451,7 +464,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     if (tid == 0) s_dup = 0;
     const uint32_t* s_grid = gu2::stage_grid<TG>(s_grid_buf, tid);
     if (tid == 0 && (int) blockIdx.x * 16 < a.n_expert)   // the layer's table into L2
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ptab + blockIdx.x * 16));
+        dm_prefetch_l2(a.ptab + blockIdx.x * 16));
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     __syncthreads();   // the masks are zero before any entry marks one
     pdl_wait();
@@ -535,12 +548,12 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
 template<int TG, int TU = TG> int dm_glue_blocks() {
     static int b[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }
     if (b[dev] == 0) {
         int sms = 0, per = 0;
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_glue_gu_kernel<TG, TU>, 256, 0) != cudaSuccess) {
-            cudaGetLastError();
+            (void) cudaGetLastError();
             return 0;
         }
         b[dev] = std::max(1, (sms - sms / 8) * per);
@@ -662,8 +675,8 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
             return;
         }
         if (tid < 32 && tid * 32 < a.n_expert) {   // the layer's residency rows into L2
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res0 + tid * 32));
-            if (a.ring.res1 != nullptr) asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res1 + tid * 32));
+            dm_prefetch_l2(a.ring.res0 + tid * 32));
+            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32));
         }
         pdl_wait();
         dm_glue_ring(a.ring, a.xq, tid);
@@ -675,7 +688,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     for (int i = tid; i < a.n_expert; i += 256) s_tab[i] = 0u;
     if (tid == 0) s_dup = 0;
     if (tid == 0 && wb * 16 < a.n_expert)   // the layer's table into L2
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ptab + wb * 16));
+        dm_prefetch_l2(a.ptab + wb * 16));
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     if (counted) {   // xq and the ids are out once both counts are in
         if (tid == 0) {
@@ -771,12 +784,12 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
 template<int TG> int dm_glue1_blocks() {
     static int b[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }
     if (b[dev] == 0) {
         int sms = 0, per = 0;
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_glue_gu1_kernel<TG>, 256, 0) != cudaSuccess) {
-            cudaGetLastError();
+            (void) cudaGetLastError();
             return 0;
         }
         b[dev] = std::max(1, (sms - sms / 8) * per);   // as dm_glue_blocks: the side streams keep an eighth
@@ -931,9 +944,7 @@ struct DmWatch {
 };
 
 __device__ __forceinline__ unsigned long long dm_now() {
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
+    return dm_clock();
 }
 
 // The first block to give up raises the abort word and writes the record: reason (1 a wait past kDmWaitLimitNs,
@@ -1125,7 +1136,7 @@ __device__ __forceinline__ bool dm_grid_sync(const DmWatch& w, unsigned int* bar
         bool ok = true;
         unsigned int v, spins = 0;
         while (true) {
-            asm volatile("ld.acquire.gpu.u32 %0, [%1];" : "=r"(v) : "l"(bar) : "memory");
+            v = dm_ld_acquire(bar);
             if (v >= target) break;
             spin_pause();
             if ((++spins & 255u) != 0u) continue;
@@ -1666,12 +1677,12 @@ template<int TG, int TD>
 int dm_vram_tma_blocks() {
     static int known[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }
     if (known[dev] == 0) {
         int sms = 0, per = 0;
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_tma_kernel<TG, TD>, kDmThreads, 0) != cudaSuccess) {
-            cudaGetLastError();
+            (void) cudaGetLastError();
             per = 0;
         }
         known[dev] = per > 0 ? sms * per : -1;
@@ -1684,12 +1695,12 @@ template<int TG, int TD>
 int dm_vram_blocks() {
     static int known[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }
     if (known[dev] == 0) {
         int sms = 0, per = 0;
         if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
             cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_kernel<TG, TD>, kDmThreads, 0) != cudaSuccess) {
-            cudaGetLastError();
+            (void) cudaGetLastError();
             per = 0;
         }
         known[dev] = per > 0 ? sms * per : -1;
