@@ -1326,6 +1326,16 @@ else()
                  "were probed) - the iq_parity fixtures and its test and the converter tests are not registered; "
                  "they need python3 with numpy and gguf-py")
 endif()
+# GFX900 HIP shim intrinsics: all CUDA PRMT selectors and volatile scalar/vector loads.
+if(BUILD_TESTING AND BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
+  set_source_files_properties(tests/kernels/hip_gfx900_compat.cu PROPERTIES LANGUAGE HIP)
+  add_executable(hip_gfx900_compat tests/kernels/hip_gfx900_compat.cu)
+  target_include_directories(hip_gfx900_compat PRIVATE ${_gpu_include_directories})
+  target_link_libraries(hip_gfx900_compat PRIVATE ${_gpu_runtime_target})
+  basalt_gpu_test(NAME hip_gfx900_compat COMMAND hip_gfx900_compat)
+  set_tests_properties(hip_gfx900_compat PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
+
 # native_mmvq's multi_exact contract, bitwise: a T-column call against T single-column calls on the same Q8_1
 # bytes, with the flag off as the negative control (synthetic, GPU, no model; the control assumes 32-lane warps)
 add_executable(mmvq_multi_parity tests/kernels/mmvq_multi_parity.cpp)
