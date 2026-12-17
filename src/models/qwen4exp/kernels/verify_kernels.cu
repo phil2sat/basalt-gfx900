@@ -299,7 +299,9 @@ __device__ __forceinline__ unsigned long long timer_elapsed_ns(unsigned long lon
                                                                int wall_clock_rate_khz) {
 #if defined(__HIP_PLATFORM_AMD__)
     if (wall_clock_rate_khz <= 0) return ~0ull;
-    return (end - begin) * 1000000ull / (unsigned) wall_clock_rate_khz;
+    const unsigned long long ticks = end - begin;
+    const unsigned long long rate = (unsigned) wall_clock_rate_khz;
+    return (ticks / rate) * 1000000ull + ((ticks % rate) * 1000000ull) / rate;
 #else
     (void) wall_clock_rate_khz;
     return end - begin;
