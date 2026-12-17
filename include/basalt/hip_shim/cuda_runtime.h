@@ -127,7 +127,7 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpy, hipMemcpy)
 // hipStream_t directly, so the generic forwarding wrapper cannot preserve
 // that null-pointer-constant conversion.
 inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t count,
-                                   cudaMemcpyKind kind, cudaStream_t stream) {
+                                   cudaMemcpyKind kind, cudaStream_t stream = nullptr) {
     return static_cast<cudaError_t>(hipMemcpyAsync(dst, src, count, kind, stream));
 }
 template <typename Stream,

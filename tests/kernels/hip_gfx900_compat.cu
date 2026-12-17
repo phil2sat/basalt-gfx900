@@ -70,35 +70,54 @@ bool test_default_stream_async_copy() {
     constexpr size_t kBytes = 64;
     uint8_t* device_src = nullptr;
     uint8_t* device_dst = nullptr;
+    cudaStream_t stream = nullptr;
 
     bool ok = check(cudaMalloc(&device_src, kBytes), "cudaMalloc default-stream source") &&
               check(cudaMalloc(&device_dst, kBytes), "cudaMalloc default-stream destination");
-    if (ok) ok = check(cudaMemset(device_src, 0x5a, kBytes), "cudaMemset default-stream source");
-    if (ok) {
-        ok = check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, 0),
-                   "cudaMemcpyAsync with integer null stream") &&
-             check(cudaDeviceSynchronize(), "default-stream copy synchronize");
-    }
 
-    std::array<uint8_t, kBytes> actual{};
-    if (ok) ok = check(cudaMemcpy(actual.data(), device_dst, kBytes, cudaMemcpyDeviceToHost),
-                       "cudaMemcpy default-stream result");
-    if (ok) {
+    auto verify = [&](uint8_t expected, const char* operation) {
+        std::array<uint8_t, kBytes> actual{};
+        if (!check(cudaMemcpy(actual.data(), device_dst, kBytes, cudaMemcpyDeviceToHost), operation)) return false;
         for (uint8_t value : actual) {
-            if (value != 0x5a) {
-                std::fprintf(stderr, "default-stream async copy returned unexpected data\n");
-                ok = false;
-                break;
+            if (value != expected) {
+                std::fprintf(stderr, "%s: expected byte 0x%02x, got 0x%02x\n",
+                             operation, expected, value);
+                return false;
             }
         }
-    }
+        return true;
+    };
+
+    // CUDA's four-argument overload uses the default stream.
+    if (ok) ok = check(cudaMemset(device_src, 0x5a, kBytes), "cudaMemset four-argument source") &&
+                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice),
+                       "cudaMemcpyAsync four-argument overload") &&
+                 check(cudaDeviceSynchronize(), "four-argument copy synchronize") &&
+                 verify(0x5a, "four-argument copy result");
+
+    // CUDA also accepts integer literal zero as an explicit null stream.
+    if (ok) ok = check(cudaMemset(device_src, 0xa5, kBytes), "cudaMemset integer-zero source") &&
+                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, 0),
+                       "cudaMemcpyAsync with integer null stream") &&
+                 check(cudaDeviceSynchronize(), "integer-zero copy synchronize") &&
+                 verify(0xa5, "integer-zero copy result");
+
+    // A real HIP stream must continue to pass through without conversion.
+    if (ok) ok = check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+                       "cudaStreamCreateWithFlags default-stream test") &&
+                 check(cudaMemset(device_src, 0x3c, kBytes), "cudaMemset explicit-stream source") &&
+                 check(cudaDeviceSynchronize(), "explicit-stream source synchronize") &&
+                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, stream),
+                       "cudaMemcpyAsync with explicit stream") &&
+                 check(cudaStreamSynchronize(stream), "explicit-stream copy synchronize") &&
+                 verify(0x3c, "explicit-stream copy result");
 
     bool freed = true;
+    if (stream) freed = check(cudaStreamDestroy(stream), "cudaStreamDestroy default-stream test") && freed;
     if (device_dst) freed = check(cudaFree(device_dst), "cudaFree default-stream destination") && freed;
     if (device_src) freed = check(cudaFree(device_src), "cudaFree default-stream source") && freed;
     return freed && ok;
 }
-
 bool test_byte_perm() {
     uint32_t* device_output = nullptr;
     if (!check(cudaMalloc(&device_output, kSelectorCount * sizeof(uint32_t)), "cudaMalloc byte_perm")) return false;
