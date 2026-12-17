@@ -103,6 +103,10 @@ class SourceModel:
         self.short: set[str] = set()
         for p, g, size in zip(self.paths, self.files, self.sizes):
             for t in g.tensors:
+                if ple_path is not None and t.name == "per_layer_token_embd.weight":
+                    self.short.add(t.name)
+                    self.where[t.name] = (g, t, p)
+                    continue
                 n = self.size_of(t.name, t)
                 if n is not None and g.data_start + t.offset + n > size and t.name in described:
                     self.short.add(t.name)
@@ -122,6 +126,8 @@ class SourceModel:
                 raise ConvertError(f"{ple.name}: expected exactly one per_layer_token_embd.weight tensor")
             tensor = candidates[0]
             size = self.size_of(tensor.name, tensor)
+            if size is None:
+                size = tensor.expected_bytes()
             if size is None or ple_file.data_start + tensor.offset + size > ple.stat().st_size:
                 raise ConvertError(f"{ple.name}: per_layer_token_embd.weight is truncated or has an unsupported GGUF type")
             self.where[tensor.name] = (ple_file, tensor, ple)
