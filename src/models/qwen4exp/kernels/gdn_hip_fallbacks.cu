@@ -5,6 +5,7 @@
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/log.hpp"
 
 #include <cuda_runtime.h>
@@ -18,9 +19,9 @@ namespace {
 
 constexpr int kState = 128;
 constexpr int kKeyHeads = 16;
-constexpr int kValueHeads = 48;
-constexpr int kChannels = (2 * kKeyHeads + kValueHeads) * kState;
-constexpr int kValueDim = kValueHeads * kState;
+int gdn_value_heads() { return basalt::models::qwen4exp::active_shape().gdn_v; }
+int gdn_channels() { return (2 * kKeyHeads + gdn_value_heads()) * kState; }
+int gdn_value_dim() { return gdn_value_heads() * kState; }
 constexpr float kInvSqrtState = 0.08838834764831845f;
 
 void check_kernel(const char* operation) {
@@ -111,14 +112,14 @@ __device__ __forceinline__ void store_bf16_rounded(uint16_t* pointer, float valu
 template <typename In>
 __global__ void gdn_gates_kernel(const float* __restrict__ ab, const float* __restrict__ dt,
                                  const float* __restrict__ ssm_a, float* __restrict__ gate,
-                                 float* __restrict__ beta, int64_t tokens) {
+                                 float* __restrict__ beta, int64_t tokens, int value_heads) {
     const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index >= tokens * kValueHeads) return;
+    if (index >= tokens * value_heads) return;
 
-    const int64_t token = index / kValueHeads;
-    const int head = static_cast<int>(index % kValueHeads);
-    const float alpha = ab[token * (2 * kValueHeads) + head] + dt[head];
-    const float beta_input = ab[token * (2 * kValueHeads) + kValueHeads + head];
+    const int64_t token = index / value_heads;
+    const int head = static_cast<int>(index % value_heads);
+    const float alpha = ab[token * (2 * value_heads) + head] + dt[head];
+    const float beta_input = ab[token * (2 * value_heads) + value_heads + head];
     gate[index] = (alpha > 20.0f ? alpha : log1pf(expf(alpha))) * ssm_a[head];
     beta[index] = 1.0f / (1.0f + expf(-beta_input));
 }
@@ -126,9 +127,9 @@ __global__ void gdn_gates_kernel(const float* __restrict__ ab, const float* __re
 template <typename In>
 __global__ void gdn_conv_kernel(float* __restrict__ history, const In* __restrict__ qkv,
                                 const float* __restrict__ weights, In* __restrict__ output,
-                                int64_t tokens) {
+                                int64_t tokens, int channels) {
     const int channel = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (channel >= kChannels) return;
+    if (channel >= channels) return;
 
     float v0 = history[channel * 3];
     float v1 = history[channel * 3 + 1];
@@ -139,9 +140,9 @@ __global__ void gdn_conv_kernel(float* __restrict__ history, const In* __restric
     const float w3 = weights[channel * 4 + 3];
 
     for (int64_t token = 0; token < tokens; ++token) {
-        const float input = load_value(qkv + token * kChannels + channel);
+        const float input = load_value(qkv + token * channels + channel);
         const float sum = v0 * w0 + v1 * w1 + v2 * w2 + input * w3;
-        store_value(output + token * kChannels + channel, sum / (1.0f + expf(-sum)));
+        store_value(output + token * channels + channel, sum / (1.0f + expf(-sum)));
         v0 = v1;
         v1 = v2;
         v2 = input;
@@ -153,13 +154,13 @@ __global__ void gdn_conv_kernel(float* __restrict__ history, const In* __restric
 }
 
 template <typename In>
-__global__ void gdn_qk_normalize_kernel(In* __restrict__ h, int64_t tokens, float eps) {
+__global__ void gdn_qk_normalize_kernel(In* __restrict__ h, int64_t tokens, int channels, float eps) {
     const int64_t row = blockIdx.x;
     const int64_t token = row / (2 * kKeyHeads);
     const int head_slot = static_cast<int>(row % (2 * kKeyHeads));
     const int head = head_slot % kKeyHeads;
     const int offset = head_slot < kKeyHeads ? 0 : kKeyHeads * kState;
-    In* values = h + token * kChannels + offset + head * kState;
+    In* values = h + token * channels + offset + head * kState;
 
     __shared__ float partial[kState];
     const int lane = threadIdx.x;
@@ -179,22 +180,22 @@ __global__ void gdn_qk_normalize_kernel(In* __restrict__ h, int64_t tokens, floa
 template <typename In>
 __global__ void gdn_recurrence_kernel(float* __restrict__ state, const In* __restrict__ h,
                                       const float* __restrict__ gate, const float* __restrict__ beta,
-                                      float* __restrict__ output, int64_t tokens) {
+                                      float* __restrict__ output, int64_t tokens, int channels, int value_heads) {
     const int head = blockIdx.x;
     const int column = threadIdx.x;
     const int key_head = head % kKeyHeads;
 
     for (int64_t token = 0; token < tokens; ++token) {
-        const In* row = h + token * kChannels;
+        const In* row = h + token * channels;
         const In* q = row + key_head * kState;
         const In* k = row + kKeyHeads * kState + key_head * kState;
         const In* v = row + 2 * kKeyHeads * kState + head * kState;
-        const float decay = expf(gate[token * kValueHeads + head]);
-        const float learning_rate = beta[token * kValueHeads + head];
+        const float decay = expf(gate[token * value_heads + head]);
+        const float learning_rate = beta[token * value_heads + head];
 
         float key_dot = 0.0f;
         for (int i = 0; i < kState; ++i) {
-            const size_t index = (static_cast<size_t>(i) * kValueHeads + head) * kState + column;
+            const size_t index = (static_cast<size_t>(i) * value_heads + head) * kState + column;
             const float decayed = state[index] * decay;
             state[index] = decayed;
             key_dot = fmaf(decayed, load_value(k + i), key_dot);
@@ -203,13 +204,13 @@ __global__ void gdn_recurrence_kernel(float* __restrict__ state, const In* __res
         const float delta = (load_value(v + column) - key_dot) * learning_rate;
         float result = 0.0f;
         for (int i = 0; i < kState; ++i) {
-            const size_t index = (static_cast<size_t>(i) * kValueHeads + head) * kState + column;
+            const size_t index = (static_cast<size_t>(i) * value_heads + head) * kState + column;
             const float updated = state[index] + load_value(k + i) * delta;
             state[index] = updated;
             result = fmaf(updated, load_value(q + i), result);
         }
 
-        output[(token * kValueHeads + head) * kState + column] = result * kInvSqrtState;
+        output[(token * value_heads + head) * kState + column] = result * kInvSqrtState;
     }
 }
 
@@ -217,10 +218,10 @@ template <typename In>
 __global__ void gdn_output_norm_kernel(const In* __restrict__ z, const float* __restrict__ gamma,
                                        float eps, float* __restrict__ output, uint16_t* __restrict__ output_half,
                                        float* __restrict__ output_float, uint16_t* __restrict__ output_bf16,
-                                       GdnGate activation, bool replace_output) {
+                                       GdnGate activation, bool replace_output, int value_heads) {
     const int64_t row = blockIdx.x;
-    const int64_t token = row / kValueHeads;
-    const int head = static_cast<int>(row % kValueHeads);
+    const int64_t token = row / value_heads;
+    const int head = static_cast<int>(row % value_heads);
     const size_t offset = static_cast<size_t>(row) * kState;
     const int column = threadIdx.x;
 
@@ -278,14 +279,14 @@ __device__ __forceinline__ uint8_t float_to_e4m3(float value) {
 }
 
 __global__ void gdn_quantize_e4m3_kernel(const float* __restrict__ normalized, uint8_t* __restrict__ codes,
-                                         float* __restrict__ scales, int64_t tokens) {
+                                         float* __restrict__ scales, int64_t tokens, int value_dim) {
     const int64_t token = blockIdx.x;
     __shared__ float maxima[256];
     const int lane = threadIdx.x;
-    const size_t offset = static_cast<size_t>(token) * kValueDim;
+    const size_t offset = static_cast<size_t>(token) * value_dim;
 
     float maximum = 0.0f;
-    for (int index = lane; index < kValueDim; index += blockDim.x) {
+    for (int index = lane; index < value_dim; index += blockDim.x) {
         maximum = fmaxf(maximum, fabsf(normalized[offset + index]));
     }
     maxima[lane] = maximum;
@@ -300,7 +301,7 @@ __global__ void gdn_quantize_e4m3_kernel(const float* __restrict__ normalized, u
     const float scale = amax == 0.0f ? 0.0f : amax / 448.0f;
     if (lane == 0 && scales) scales[token] = scale;
 
-    for (int index = lane; index < kValueDim; index += blockDim.x) {
+    for (int index = lane; index < value_dim; index += blockDim.x) {
         const float value = normalized[offset + index];
         codes[offset + index] = scale == 0.0f ? 0 : float_to_e4m3(value / scale);
     }
@@ -308,14 +309,14 @@ __global__ void gdn_quantize_e4m3_kernel(const float* __restrict__ normalized, u
 }
 
 __global__ void gdn_rowmax_kernel(const float* __restrict__ normalized, float* __restrict__ rowmax,
-                                  int64_t tokens) {
+                                  int64_t tokens, int value_dim) {
     const int64_t token = blockIdx.x;
     __shared__ float maxima[256];
     const int lane = threadIdx.x;
-    const size_t offset = static_cast<size_t>(token) * kValueDim;
+    const size_t offset = static_cast<size_t>(token) * value_dim;
 
     float maximum = 0.0f;
-    for (int index = lane; index < kValueDim; index += blockDim.x) {
+    for (int index = lane; index < value_dim; index += blockDim.x) {
         maximum = fmaxf(maximum, fabsf(normalized[offset + index]));
     }
     maxima[lane] = maximum;
@@ -343,25 +344,28 @@ void gdn_recurrence_impl(float* state, const In* h, const float* gate, const flo
     }
 
     const cudaStream_t gpu_stream = static_cast<cudaStream_t>(stream);
+    const int value_heads = gdn_value_heads();
+    const int channels = gdn_channels();
+    const int value_dim = gdn_value_dim();
     const unsigned qk_rows = static_cast<unsigned>(tokens * (2 * kKeyHeads));
-    const unsigned output_rows = static_cast<unsigned>(tokens * kValueHeads);
+    const unsigned output_rows = static_cast<unsigned>(tokens * value_heads);
 
-    gdn_qk_normalize_kernel<In><<<qk_rows, kState, 0, gpu_stream>>>(const_cast<In*>(h), tokens, eps);
-    gdn_recurrence_kernel<In><<<kValueHeads, kState, 0, gpu_stream>>>(state, h, gate, beta, output, tokens);
+    gdn_qk_normalize_kernel<In><<<qk_rows, kState, 0, gpu_stream>>>(const_cast<In*>(h), tokens, channels, eps);
+    gdn_recurrence_kernel<In><<<value_heads, kState, 0, gpu_stream>>>(state, h, gate, beta, output, tokens, channels, value_heads);
 
     const bool need_norm = output_half || output_float || output_e4m3 || output_bf16 || rowmax;
     if (need_norm) {
         const bool replace_output = output_e4m3 || rowmax;
         gdn_output_norm_kernel<In><<<output_rows, kState, 0, gpu_stream>>>(
-            z, gamma, eps, output, output_half, output_float, output_bf16, activation, replace_output);
+            z, gamma, eps, output, output_half, output_float, output_bf16, activation, replace_output, value_heads);
     }
     if (output_e4m3) {
         if (!output_e4m3_scale) unsupported_kernel("E4M3 output requires a scale buffer");
         gdn_quantize_e4m3_kernel<<<static_cast<unsigned>(tokens), 256, 0, gpu_stream>>>(
-            output, output_e4m3, output_e4m3_scale, tokens);
+            output, output_e4m3, output_e4m3_scale, tokens, value_dim);
     }
     if (rowmax) {
-        gdn_rowmax_kernel<<<static_cast<unsigned>(tokens), 256, 0, gpu_stream>>>(output, rowmax, tokens);
+        gdn_rowmax_kernel<<<static_cast<unsigned>(tokens), 256, 0, gpu_stream>>>(output, rowmax, tokens, value_dim);
     }
     check_kernel("gdn_recurrence");
 }
@@ -375,16 +379,17 @@ __global__ void copy_bf16_kernel(const float* __restrict__ source, uint16_t* __r
 }  // namespace
 
 bool gdn_prompt_supported(int state, int key_heads, int value_heads, int conv_taps) {
-    return state == kState && key_heads == kKeyHeads && value_heads == kValueHeads && conv_taps == 4;
+    return state == kState && key_heads == kKeyHeads && (value_heads == 32 || value_heads == 48) && conv_taps == 4;
 }
 
 void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                int64_t tokens, void* stream) {
     if (tokens <= 0) return;
     if (!ab || !dt || !ssm_a || !gate || !beta) unsupported_kernel("invalid GDN gate arguments");
-    const unsigned blocks = static_cast<unsigned>((tokens * kValueHeads + 255) / 256);
+    const int heads = gdn_value_heads();
+    const unsigned blocks = static_cast<unsigned>((tokens * heads + 255) / 256);
     gdn_gates_kernel<float><<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-        ab, dt, ssm_a, gate, beta, tokens);
+        ab, dt, ssm_a, gate, beta, tokens, heads);
     check_kernel("gdn_gates");
 }
 
@@ -392,8 +397,9 @@ void gdn_conv(float* history, const float* qkv, const float* conv_weights, float
               int64_t tokens, void* stream) {
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid FP32 GDN convolution arguments");
-    gdn_conv_kernel<float><<<(kChannels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-        history, qkv, conv_weights, h, tokens);
+    const int channels = gdn_channels();
+    gdn_conv_kernel<float><<<(channels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
 
@@ -401,8 +407,9 @@ void gdn_conv(float* history, const uint16_t* qkv, const float* conv_weights, ui
               int64_t tokens, void* stream) {
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid BF16 GDN convolution arguments");
-    gdn_conv_kernel<uint16_t><<<(kChannels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-        history, qkv, conv_weights, h, tokens);
+    const int channels = gdn_channels();
+    gdn_conv_kernel<uint16_t><<<(channels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
 
