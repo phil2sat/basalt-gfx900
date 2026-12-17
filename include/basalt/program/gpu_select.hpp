@@ -21,10 +21,11 @@ namespace basalt::program {
 struct GpuCard {
     std::string token;              ///< its CUDA_VISIBLE_DEVICES spelling: an nvidia-smi number or a UUID
     int smi = -1;                   ///< its nvidia-smi number; -1 when unknown
-    std::string name;               ///< "RTX 5090"; empty when unknown
-    int cc_major = 0, cc_minor = 0; ///< compute capability; 0 when unknown
+    std::string name;               ///< Device name; empty when unknown
+    int cc_major = 0, cc_minor = 0; ///< NVIDIA compute capability; 0 when unknown
     double mem_gbps = 0;            ///< peak memory bandwidth; 0 when unknown
     uint64_t vram = 0;              ///< bytes; 0 when unknown
+    std::string hip_arch;             ///< HIP gcnArchName without feature suffixes; empty on CUDA / when unknown
 };
 
 /// What the cards do together: One is a single card (no gpu-mode).
@@ -46,9 +47,9 @@ bool parse_gpu_spec(const std::string& text, GpuSpec& out, std::string& err);
 /// Parses "" (One) or "peer", "split" or "tensor"; false with `err` for anything else.
 bool parse_gpu_mode(const std::string& text, GpuMode& out, std::string& err);
 
-/// Whether the card can be the main card: compute capability 12.0, or unknown (nothing to check against).
+/// Whether the card can be the main card: this build's target GPU architecture, or unknown (nothing to check against).
 bool gpu_main_supported(const GpuCard& c);
-/// Whether the card can be a second card: as the main card, or 8.9 in a build with -DPEER_ADA=ON.
+/// Whether the card can be a second card: as the main card, or NVIDIA sm_89 in a build with -DPEER_ADA=ON.
 bool gpu_peer_supported(const GpuCard& c);
 
 /// "GPU 1 (RTX 5060 Ti)": the visible number the user types, and the name when known.
@@ -81,8 +82,8 @@ struct GpuModes {
 std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, const GpuModes& modes,
                             const std::vector<GpuCard>& visible = {});
 
-/// The visible cards: CUDA_VISIBLE_DEVICES when set (integers read as nvidia-smi numbers), else every card the NVIDIA
-/// management library lists, with what that library says about each. `known` false: neither was available.
+/// The visible cards: the backend visibility variable when set, else every card the backend runtime or management
+/// interface lists, with the available device properties. `known` false: neither source was available.
 std::vector<GpuCard> visible_gpus(bool& known);
 
 /// Narrows this process's CUDA view to `cards` of `visible`, main first; children inherit it. Call before any CUDA call.

@@ -2,6 +2,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/hip_arch.hpp"
 #include "basalt/platform/dynlib.hpp"
 
 #include <cuda_runtime.h>
@@ -246,7 +247,11 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(cudaGetDeviceCount(&count), "cudaGetDeviceCount");
     if (count == 0) {
+#if defined(BASALT_HIP)
+        throw CudaError("no HIP device is present; this build needs an AMD GPU of architecture " + hip_arch_name(), -1);
+#else
         throw CudaError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + cuda_cc_dotted(), -1);
+#endif
     }
     if (ordinal < 0 || ordinal >= count) {
         throw CudaError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
@@ -260,8 +265,14 @@ DeviceInfo device_info(int ordinal) {
     cudaDeviceProp p{};
     check(cudaGetDeviceProperties(&p, ordinal), "cudaGetDeviceProperties");
     d.name = p.name;
+#if defined(BASALT_HIP)
+    // HIP's major/minor compatibility fields are not NVIDIA compute capabilities.
+    d.cc_major = 0;
+    d.cc_minor = 0;
+#else
     d.cc_major = p.major;
     d.cc_minor = p.minor;
+#endif
     d.multi_processor_count = p.multiProcessorCount;
 
     size_t free_b = 0, total_b = 0;
@@ -272,12 +283,12 @@ DeviceInfo device_info(int ordinal) {
     check(cudaDriverGetVersion(&d.driver_version), "cudaDriverGetVersion");
     check(cudaRuntimeGetVersion(&d.runtime_version), "cudaRuntimeGetVersion");
 
-    // The binary holds code for one compute capability only; a card of another compute capability is refused here rather than failing
-    // at its first kernel launch.
+    // The binary holds code for one GPU architecture only; reject a mismatch before the first kernel launch.
 #if defined(BASALT_HIP)
-    if (std::strncmp(p.gcnArchName, "gfx1201", 7) != 0) {
-        throw CudaError("device " + d.name + " reports HIP arch " + std::string(p.gcnArchName) +
-                            "; basalt HIP build needs gfx1201",
+    const std::string actual_hip_arch = hip_arch_base(p.gcnArchName);
+    if (!hip_arch_is_ours(actual_hip_arch)) {
+        throw CudaError("device " + d.name + " reports HIP arch " + actual_hip_arch +
+                            "; this HIP build needs " + hip_arch_name(),
                         -1);
     }
 #else

@@ -3,6 +3,7 @@
 #include "basalt/program/gpu_select.hpp"
 
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/hip_arch.hpp"
 #include "basalt/platform/process.hpp"
 
 #include <cstdio>
@@ -13,7 +14,11 @@ using namespace basalt::program;
 
 // the capability this build is for: a "Blackwell" card of the tests is one of it
 static const int kOursMinor = basalt::core::kCudaCCMinor;
+#if defined(BASALT_HIP)
+static const std::string kOurs = basalt::core::hip_arch_name();
+#else
 static const std::string kOurs = basalt::core::cuda_cc_name();
+#endif
 
 static int g_fail = 0;
 #define CHECK(c)                                                              \
@@ -61,6 +66,29 @@ static std::string cards(const GpuChoice& c) {
 }
 
 int main() {
+#if defined(BASALT_HIP)
+    // Reproduce the WX 9100 runtime properties: HIP's compatibility major/minor are 9.0,
+    // but the device's actual architecture is gfx900.
+    {
+        GpuCard wx9100 = card(0, "AMD Radeon Pro WX 9100", 9, 0, 0, 16);
+        wx9100.hip_arch = "gfx900:sramecc+:xnack-";
+        CHECK_STR(basalt::core::hip_arch_base(wx9100.hip_arch), "gfx900");
+        CHECK(basalt::core::hip_arch_is_ours(kOurs));
+        CHECK(basalt::core::hip_arch_is_ours(kOurs + ":sramecc+:xnack-"));
+#if defined(BASALT_HIP_GFX900)
+        CHECK(gpu_main_supported(wx9100));
+        CHECK_STR(pick("", {wx9100}).error, "");
+#else
+        CHECK(!gpu_main_supported(wx9100));
+        CHECK_STR(pick("", {wx9100}).error,
+                  "gpu 0: GPU 0 (AMD Radeon Pro WX 9100) is gfx900; the main card must be " + kOurs);
+#endif
+        GpuCard target = card(0, "AMD target GPU", 9, 0, 0, 16);
+        target.hip_arch = kOurs;
+        CHECK(gpu_main_supported(target));
+        CHECK_STR(pick("", {target}).error, "");
+    }
+#endif
     // Parsing: a number, a list, all; any other word (the removed "auto" too) gets the one error.
     {
         const char* want = "gpu \"%s\": expected a card number like 0, a list like 0,1 (the first is the main card), or all; see docs/configuration/gpus.md";
