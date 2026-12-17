@@ -1123,7 +1123,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
                      int64_t T, int64_t HV, int64_t K, void* stream) {
 #if defined(__HIP_PLATFORM_AMD__)
     if (T <= 0) return;
-    if (HV <= 0 || K <= 0 || T > INT_MAX / (2 * HV)) {
+    if (HV <= 0 || HV > INT_MAX / 2 || K <= 0 || T > INT_MAX / (2 * HV)) {
         throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
     }
     gdn_gating_proj_gcn_kernel<float><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
@@ -1144,7 +1144,7 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
                      int64_t T, int64_t HV, int64_t K, void* stream) {
 #if defined(__HIP_PLATFORM_AMD__)
     if (T <= 0) return;
-    if (HV <= 0 || K <= 0 || T > INT_MAX / (2 * HV)) {
+    if (HV <= 0 || HV > INT_MAX / 2 || K <= 0 || T > INT_MAX / (2 * HV)) {
         throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
     }
     gdn_gating_proj_gcn_kernel<__nv_bfloat16><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
