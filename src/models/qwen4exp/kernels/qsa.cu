@@ -118,6 +118,24 @@ void validate(const QsaShapes& s, const char* who) {
 
 __device__ __forceinline__ float h2f(uint16_t bits) { return f32_from_f16(bits); }
 
+// GFX900's OCML device library does not resolve the f64 RTE divide/sqrt entry points.
+// The HIP compiler's native double operators use round-to-nearest-even without those OCML calls.
+__device__ __forceinline__ double qsa_div_rn(double x, double y) {
+#if defined(BASALT_HIP_GFX900)
+    return x / y;
+#else
+    return __ddiv_rn(x, y);
+#endif
+}
+
+__device__ __forceinline__ double qsa_sqrt_rn(double x) {
+#if defined(BASALT_HIP_GFX900)
+    return __builtin_sqrt(x);
+#else
+    return __dsqrt_rn(x);
+#endif
+}
+
 // ================= 1. kv_append =================
 
 __global__ void kv_append_kernel(uint16_t* __restrict__ k_pool, uint16_t* __restrict__ v_pool,
@@ -179,13 +197,13 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
         // `__dadd_rn`/`__dmul_rn`, NOT `__fadd_rn`/`__fmul_rn`: the `f` names are the SINGLE-precision
         // intrinsics, and using them on doubles silently rounds every operation to float.  `ss` then carries
         // only float precision (121.82236480712891 against the reference's 121.82236342931094) and the spare
-        // key comes out 0.4 f32 ulp away - close enough that only a BIT-EXACT assertion notices.  `__ddiv_rn`
-        // and `__dsqrt_rn` pin the reciprocal square root for the same reason.
+        // key comes out 0.4 f32 ulp away - close enough that only a BIT-EXACT assertion notices.
+        // qsa_div_rn/qsa_sqrt_rn keep the normalization in double on CUDA and GFX900 HIP.
         for (int i = 0; i < idx_dim; ++i) {
             const double v = (double) raw[i];
             ss = __dadd_rn(ss, __dmul_rn(v, v));
         }
-        const double inv = __ddiv_rn(1.0, __dsqrt_rn(ss / (double) idx_dim + (double) eps));
+        const double inv = qsa_div_rn(1.0, qsa_sqrt_rn(ss / (double) idx_dim + (double) eps));
         float y = (float) (p * inv * (double) w_k_norm[d]);
         // The spare rotates at position 0 - ALWAYS row 0 of the table, whatever `pos_base` is, as the native
         // indexer's spare does.  At angle 0 the sine is exactly 0 in every scaling (sin(0) * mscale), so the
@@ -215,7 +233,7 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
 
     double ss = 0.0;
     for (int i = 0; i < idx_dim; ++i) ss = __dadd_rn(ss, __dmul_rn(s_mean[i], s_mean[i]));
-    const double inv = __ddiv_rn(1.0, __dsqrt_rn(ss / (double) idx_dim + (double) eps));
+    const double inv = qsa_div_rn(1.0, qsa_sqrt_rn(ss / (double) idx_dim + (double) eps));
 
     const int b = pos / r;
     pooled[(size_t) b * idx_dim + d] = (float) (m * inv * (double) w_k_norm[d]);
