@@ -830,7 +830,7 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
     check("mtp_take_row");
 }
 
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
+#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12040
 namespace {
 struct CondHandles { unsigned long long h[16]; };
 __global__ void mtp_draft_cond_kernel(CondHandles hs, int n, const float* __restrict__ probs,
@@ -913,7 +913,7 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
     ((volatile float*) out_p)[j] = p;
     __threadfence_system();
     ((volatile int32_t*) out)[j] = tok;
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
+#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12040
     if (n <= 0) return;
     // the same products, in the same order, as draft_keep on the host
     float c = 1.0f;
@@ -929,7 +929,7 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
 bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
                   float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
                   const float* hist, void* stream) {
-#if !(defined(CUDART_VERSION) && CUDART_VERSION >= 12040)
+#if defined(__HIPCC__) || !(defined(CUDART_VERSION) && CUDART_VERSION >= 12040)
     if (n > 0) return false;
 #endif
     if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
