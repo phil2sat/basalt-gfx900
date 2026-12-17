@@ -52,10 +52,16 @@ __device__ __forceinline__ int get_int_b1(const void* x, const int& i32) {
     x32 |= x8[4 * i32 + 3] << 24;
     return x32;
 }
-#if defined(__HIP_PLATFORM_AMD__)
 __device__ __forceinline__ void lds_barrier() {
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    // GFX12 uses the asynchronous LDS barrier protocol.
     asm volatile("s_wait_dscnt 0x0\ns_barrier_signal -1\ns_barrier_wait 0xffff" ::: "memory");
+#else
+    // GFX900 and older architectures use the standard workgroup barrier.
+    __syncthreads();
+#endif
 }
+#if defined(__HIP_PLATFORM_AMD__)
 __device__ __forceinline__ const uint8_t* as_global_u8(unsigned long long addr, size_t byte_off = 0) {
     const auto p = reinterpret_cast<const uint8_t __attribute__((address_space(1)))*>(
         static_cast<uintptr_t>(addr) + byte_off);
