@@ -173,7 +173,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
     if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
     if (e != cudaSuccess || rate <= 0) {
         basalt::log::error("basalt", "dec_moe_stats_text: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
-        return "  stats unavailable: HIP wall-clock rate query failed\\n";
+        return "  stats unavailable: HIP wall-clock rate query failed\n";
     }
     tick_to_us = 1000.0 / (double) rate;
 #endif
