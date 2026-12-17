@@ -200,26 +200,30 @@ __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 #endif
 }
 
-// CUDA __byte_perm uses the low three bits of each selector nibble to choose one of eight bytes.
-// GCN5 maps the same operation to one v_perm_b32 instruction.
+// CUDA __byte_perm uses the low three selector bits as a byte index and bit 3 for sign extension.
+// GFX900 maps ordinary byte selection to v_perm_b32; sign-extended selectors use the scalar equivalent.
 __device__ __forceinline__ uint32_t __byte_perm(uint32_t x, uint32_t y, uint32_t selector) {
-    const uint32_t control = (selector & 0x0007u) |
-                             ((selector & 0x0070u) << 4) |
-                             ((selector & 0x0700u) << 8) |
-                             ((selector & 0x7000u) << 12);
 #if defined(__HIP_DEVICE_COMPILE__)
-    return __builtin_amdgcn_perm(y, x, control);
-#else
+    if ((selector & 0x8888u) == 0u) {
+        const uint32_t control = (selector & 0x0007u) |
+                                 ((selector & 0x0070u) << 4) |
+                                 ((selector & 0x0700u) << 8) |
+                                 ((selector & 0x7000u) << 12);
+        return __builtin_amdgcn_perm(y, x, control);
+    }
+#endif
     uint32_t result = 0;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        const unsigned index = (selector >> (4 * i)) & 7u;
+        const unsigned select = (selector >> (4 * i)) & 0x0fu;
+        const unsigned index = select & 7u;
         const uint32_t source = index < 4 ? x : y;
         const unsigned byte_index = index & 3u;
-        result |= ((source >> (8 * byte_index)) & 0xffu) << (8 * i);
+        const uint32_t value = (source >> (8 * byte_index)) & 0xffu;
+        const uint32_t output = (select & 8u) != 0u && (value & 0x80u) != 0u ? 0xffu : value;
+        result |= output << (8 * i);
     }
     return result;
-#endif
 }
 
 template <typename T, typename std::enable_if<!std::is_same<T, __half>::value && !std::is_same<T, __half2>::value, int>::type = 0>
