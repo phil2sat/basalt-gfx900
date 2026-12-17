@@ -55,6 +55,7 @@ using cudaFunction_t = hipFunction_t;
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
 #define cudaMemcpyDefault hipMemcpyDefault
+#define cudaGraphInstantiateFlagUseNodePriority hipGraphInstantiateFlagUseNodePriority
 
 // Stream / event / allocation / capture / pointer flags
 #define cudaStreamNonBlocking hipStreamNonBlocking
@@ -112,6 +113,7 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaHostGetDevicePointer, hipHostGetDevicePointer)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemGetInfo, hipMemGetInfo)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpy, hipMemcpy)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyAsync, hipMemcpyAsync)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpy2DAsync, hipMemcpy2DAsync)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyPeerAsync, hipMemcpyPeerAsync)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemset, hipMemset)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemsetAsync, hipMemsetAsync)
@@ -148,6 +150,7 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaGraphExecDestroy, hipGraphExecDestroy)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGraphGetNodes, hipGraphGetNodes)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGraphInstantiateWithFlags, hipGraphInstantiateWithFlags)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGraphLaunch, hipGraphLaunch)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphUpload, hipGraphUpload)
 BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchKernel, hipLaunchKernel)
 BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchCooperativeKernel, hipLaunchCooperativeKernel)
 BASALT_HIP_RUNTIME_WRAPPER(cudaPointerGetAttributes, hipPointerGetAttributes)
