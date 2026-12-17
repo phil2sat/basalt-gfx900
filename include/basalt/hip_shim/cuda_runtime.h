@@ -215,6 +215,13 @@ __device__ __forceinline__ T __ldcg(const T* ptr) {
     return *ptr;
 }
 
+// CUDA's __ldcv requests a cache-bypassing global load. AMD HIP has no equivalent cache
+// operator; a volatile global load preserves the required re-read behavior.
+template <typename T>
+__device__ __forceinline__ T __ldcv(const T* ptr) {
+    return *reinterpret_cast<const volatile T*>(ptr);
+}
+
 template <typename T, typename std::enable_if<!std::is_same<T, __half>::value && !std::is_same<T, __half2>::value, int>::type = 0>
 __device__ __forceinline__ T __ldcs(const T* ptr) {
     return *ptr;

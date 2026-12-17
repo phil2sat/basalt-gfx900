@@ -498,8 +498,16 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     float* up = gate + (size_t) kDmCap * L.n_ff;
     unsigned int* sync = (unsigned int*) (up + (size_t) kDmCap * L.n_ff);   // zeroed by the caller, left zeroed
     int dev = 0, sms = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    cudaError_t e = cudaGetDevice(&dev);
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "dec_moe_peer_math_test: cudaGetDevice: %s", cudaGetErrorString(e));
+        return;
+    }
+    e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    if (e != cudaSuccess || sms <= 0) {
+        basalt::log::error("basalt", "dec_moe_peer_math_test: multiprocessor count: %s", cudaGetErrorString(e));
+        return;
+    }
     dm_test_kernel<<<(unsigned) sms, kDmThreads, 0, (cudaStream_t) stream>>>(L, grp_ptr, start, n_groups, tok, dst,
                                                                               (const block_q8_1*) xq, gate, up, out, sync,
                                                                               gu2);

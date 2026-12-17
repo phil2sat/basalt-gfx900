@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "basalt/models/qwen4exp/kernels/pk_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
@@ -139,6 +140,12 @@ const void* dm_peer_fn_q0_m0() { return nullptr; }
 const void* dm_peer_fn_q0_m1() { return nullptr; }
 const void* dm_peer_fn_q1_m0() { return nullptr; }
 const void* dm_peer_fn_q1_m1() { return nullptr; }
+
+// The persistent PK-MoE kernel uses NVIDIA PTX cache, atomic and scheduling primitives.
+bool pk_moe_ok(const NativeExpertLayout&) { return false; }
+size_t pk_moe_scratch_bytes(int) { return 0; }
+void pk_moe_experts(const NativeExpertLayout&, const PkMoeArgs&, void*, void*) { unsupported("pk_moe_experts"); }
+void pk_moe_shared_done(unsigned int*, void*) { unsupported("pk_moe_shared_done"); }
 
 }  // namespace basalt::kernels
 

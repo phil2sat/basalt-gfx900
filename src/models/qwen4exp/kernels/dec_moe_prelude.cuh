@@ -5,7 +5,9 @@
 #include "../../../kernels/cuda/iq_kernels.cu"
 #undef IQ_DEV_ONLY
 
+#if !defined(__HIPCC__)
 #define FZ_DEV_ONLY
-#include "../../../kernels/cuda/gdn_window.cu"   // the peer mixer item's recurrence (device code only)
+#include "../../../kernels/cuda/gdn_window.cu"   // NVIDIA peer mixer recurrence; HIP peer kernels are not built
 #undef FZ_DEV_ONLY
+#endif
 #include "dec_moe.cuh"   // DEC_MOE: the decode MoE tail's device code, on the shared row dots

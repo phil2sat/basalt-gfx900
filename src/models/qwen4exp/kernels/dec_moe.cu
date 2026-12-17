@@ -5,4 +5,6 @@
 #include "dec_moe_peer.hpp"
 #include "dec_moe_kernels.cuh"   // route, stage, wait and the tests
 #include "dec_moe_host.cuh"   // the launchers
-#include "pk_moe.cuh"   // persistent experts + combine, on the same device code
+#if !defined(__HIPCC__)
+#include "pk_moe.cuh"   // CUDA persistent experts + combine (requires NVIDIA PTX atomics)
+#endif

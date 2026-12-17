@@ -130,7 +130,13 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
         basalt::log::error("basalt", "rope_neox_apply launch: %s", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) {
+        const cudaError_t sync_error = cudaDeviceSynchronize();
+        if (sync_error != cudaSuccess) {
+            basalt::log::error("basalt", "rope_neox_apply synchronize: %s", cudaGetErrorString(sync_error));
+            std::exit(1);
+        }
+    }
 }
 
 }  // namespace basalt::kernels

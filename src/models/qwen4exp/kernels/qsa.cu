@@ -669,19 +669,25 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     // per DEVICE: the opt-in is a device setting (a layer split runs this on two cards)
     static size_t s_configured_dev[64] = {};
     int cur_dev = 0;
-    cudaGetDevice(&cur_dev);
-    size_t& s_configured = s_configured_dev[(cur_dev >= 0 && cur_dev < 64) ? cur_dev : 0];
+    cudaError_t e = cudaGetDevice(&cur_dev);
+    if (e != cudaSuccess || cur_dev < 0 || cur_dev >= 64) {
+        basalt::log::error("basalt", "qsa: cudaGetDevice: %s", cudaGetErrorString(e));
+        std::exit(1);
+    }
+    size_t& s_configured = s_configured_dev[cur_dev];
     if (smem > s_configured) {
-        int dev = 0, max_shared = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&max_shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+        int max_shared = 0;
+        e = cudaDeviceGetAttribute(&max_shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, cur_dev);
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "qsa: max shared-memory attribute: %s", cudaGetErrorString(e));
+            std::exit(1);
+        }
         if ((int) smem > max_shared) {
             basalt::log::error("basalt", "qsa: qsa_attend: max_ids %lld needs %zu B of shared, over the %d B limit",
                          (long long) max_ids, smem, max_shared);
             std::exit(1);
         }
-        const cudaError_t e =
-            cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+        e = cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
         if (e != cudaSuccess) {
             basalt::log::error("basalt", "qsa: qsa_attend: shared opt-in: %s", cudaGetErrorString(e));
             std::exit(1);
