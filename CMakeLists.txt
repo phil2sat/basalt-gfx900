@@ -73,6 +73,20 @@ if(BASALT_BACKEND STREQUAL "HIP")
   set(CMAKE_HIP_STANDARD_REQUIRED ON)
   set(CMAKE_HIP_EXTENSIONS OFF)
   set(CMAKE_HIP_ARCHITECTURES "${BASALT_HIP_ARCH}")
+  if(NOT DEFINED BASALT_HIP_DEVICE_LIB_PATH)
+    set(BASALT_HIP_DEVICE_LIB_PATH "${BASALT_ROCM_PATH}/lib/llvm/amdgcn/bitcode" CACHE PATH
+        "Directory containing the AMDGPU device bitcode libraries (OCML/OCKL)")
+  endif()
+  if(NOT EXISTS "${BASALT_HIP_DEVICE_LIB_PATH}/ocml.bc")
+    message(FATAL_ERROR
+      "TheRock OCML device library was not found at '${BASALT_HIP_DEVICE_LIB_PATH}/ocml.bc'. "
+      "Set BASALT_HIP_DEVICE_LIB_PATH to the directory containing ocml.bc.")
+  endif()
+  # Pass explicit SDK paths to Clang before enabling HIP. TheRock's pip SDK installs
+  # device libraries under lib/llvm/amdgcn/bitcode, not the classic ROCm path.
+  string(APPEND CMAKE_HIP_FLAGS
+    " --rocm-path=\"${BASALT_ROCM_PATH}\""
+    " --hip-device-lib-path=\"${BASALT_HIP_DEVICE_LIB_PATH}\"")
   enable_language(HIP)
   find_package(hip REQUIRED PATHS ${BASALT_ROCM_PATH} ${BASALT_ROCM_PATH}/hip NO_DEFAULT_PATH)
   message(STATUS "basalt: HIP arch ${CMAKE_HIP_ARCHITECTURES}")
