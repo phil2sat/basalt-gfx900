@@ -82,8 +82,13 @@ if(BASALT_BACKEND STREQUAL "HIP")
       "TheRock OCML device library was not found at '${BASALT_HIP_DEVICE_LIB_PATH}/ocml.bc'. "
       "Set BASALT_HIP_DEVICE_LIB_PATH to the directory containing ocml.bc.")
   endif()
-  # Pass explicit SDK paths to Clang before enabling HIP. TheRock's pip SDK installs
-  # device libraries under lib/llvm/amdgcn/bitcode, not the classic ROCm path.
+  # TheRock currently installs AMDGPU bitcode outside Clang's default resource paths.
+  # clang-linker-wrapper is a child process; exporting HIP_DEVICE_LIB_PATH makes the
+  # selected SDK's device libraries visible during both compilation and the LTO device link.
+  set(ENV{HIP_DEVICE_LIB_PATH} "${BASALT_HIP_DEVICE_LIB_PATH}")
+  set(ENV{ROCM_PATH} "${BASALT_ROCM_PATH}")
+  # Keep the driver arguments explicit as well, so standalone compile/link invocations
+  # and CMake's HIP language use the same SDK rather than a host ROCm installation.
   string(APPEND CMAKE_HIP_FLAGS
     " --rocm-path=\"${BASALT_ROCM_PATH}\""
     " --hip-device-lib-path=\"${BASALT_HIP_DEVICE_LIB_PATH}\"")
