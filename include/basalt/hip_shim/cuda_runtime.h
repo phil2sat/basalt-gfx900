@@ -217,10 +217,29 @@ __device__ __forceinline__ T __ldcg(const T* ptr) {
 }
 
 // CUDA's __ldcv requests a cache-bypassing global load. AMD HIP has no equivalent cache
-// operator; a volatile global load preserves the required re-read behavior.
+// operator; volatile scalar loads preserve the required re-read behavior.
 template <typename T>
 __device__ __forceinline__ T __ldcv(const T* ptr) {
-    return *reinterpret_cast<const volatile T*>(ptr);
+    const volatile uint32_t* const words = reinterpret_cast<const volatile uint32_t*>(ptr);
+    if constexpr (sizeof(T) == 16 && alignof(T) >= 16) {
+        const uint4 bits = make_uint4(words[0], words[1], words[2], words[3]);
+        return __builtin_bit_cast(T, bits);
+    } else if constexpr (sizeof(T) == 8 && alignof(T) >= 8) {
+        const uint64_t bits = *reinterpret_cast<const volatile uint64_t*>(ptr);
+        return __builtin_bit_cast(T, bits);
+    } else if constexpr (sizeof(T) == 4 && alignof(T) >= 4) {
+        const uint32_t bits = *reinterpret_cast<const volatile uint32_t*>(ptr);
+        return __builtin_bit_cast(T, bits);
+    } else if constexpr (sizeof(T) == 2 && alignof(T) >= 2) {
+        const uint16_t bits = *reinterpret_cast<const volatile uint16_t*>(ptr);
+        return __builtin_bit_cast(T, bits);
+    } else if constexpr (sizeof(T) == 1) {
+        const uint8_t bits = *reinterpret_cast<const volatile uint8_t*>(ptr);
+        return __builtin_bit_cast(T, bits);
+    } else {
+        static_assert(sizeof(T) <= 16, "HIP __ldcv supports scalar and 128-bit trivially copyable values");
+        return *ptr;
+    }
 }
 
 template <typename T, typename std::enable_if<!std::is_same<T, __half>::value && !std::is_same<T, __half2>::value, int>::type = 0>
