@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <type_traits>
+#include <utility>
 
 // Types
 using cudaError_t = hipError_t;
@@ -85,51 +86,75 @@ using cudaFunction_t = hipFunction_t;
 #define __grid_constant__
 #endif
 
-// Runtime API mappings
-#define cudaMalloc hipMalloc
-#define cudaFree hipFree
-#define cudaMallocHost hipHostMalloc
-#define cudaHostAlloc hipHostMalloc
-#define cudaFreeHost hipHostFree
-#define cudaHostRegister hipHostRegister
-#define cudaHostUnregister hipHostUnregister
-#define cudaHostGetDevicePointer hipHostGetDevicePointer
-#define cudaMemGetInfo hipMemGetInfo
-#define cudaMemcpy hipMemcpy
-#define cudaMemcpyAsync hipMemcpyAsync
-#define cudaMemcpyPeerAsync hipMemcpyPeerAsync
-#define cudaMemset hipMemset
-#define cudaMemsetAsync hipMemsetAsync
-#define cudaGetDevice hipGetDevice
-#define cudaSetDevice hipSetDevice
-#define cudaGetDeviceCount hipGetDeviceCount
-#define cudaGetDeviceProperties hipGetDeviceProperties
-#define cudaDeviceGetAttribute hipDeviceGetAttribute
-#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
-#define cudaDeviceCanAccessPeer hipDeviceCanAccessPeer
-#define cudaDeviceEnablePeerAccess hipDeviceEnablePeerAccess
-#define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
-#define cudaDeviceSynchronize hipDeviceSynchronize
-#define cudaStreamCreate hipStreamCreate
-#define cudaStreamCreateWithFlags hipStreamCreateWithFlags
-#define cudaStreamCreateWithPriority hipStreamCreateWithPriority
-#define cudaStreamDestroy hipStreamDestroy
-#define cudaStreamSynchronize hipStreamSynchronize
-#define cudaStreamQuery hipStreamQuery
-#define cudaStreamWaitEvent hipStreamWaitEvent
-#define cudaStreamBeginCapture hipStreamBeginCapture
-#define cudaStreamEndCapture hipStreamEndCapture
-#define cudaStreamIsCapturing hipStreamIsCapturing
-#define cudaEventCreate hipEventCreate
-#define cudaEventCreateWithFlags hipEventCreateWithFlags
-#define cudaEventDestroy hipEventDestroy
-#define cudaEventRecord hipEventRecord
-#define cudaEventSynchronize hipEventSynchronize
-#define cudaEventQuery hipEventQuery
-#define cudaEventElapsedTime hipEventElapsedTime
-#define cudaGraphDestroy hipGraphDestroy
-#define cudaGraphExecDestroy hipGraphExecDestroy
-#define cudaGraphGetNodes hipGraphGetNodes
+// Runtime API adapters.
+// HIP marks many runtime functions [[nodiscard]], while CUDA's corresponding
+// runtime functions are routinely used in best-effort cleanup paths without
+// consuming their status. These forwarding functions consume the HIP call's
+// annotated result at this compatibility boundary and preserve the original
+// CUDA return type and call-site behavior. Errors remain available to callers
+// that explicitly check or propagate the returned cudaError_t.
+#define BASALT_HIP_RUNTIME_WRAPPER(cuda_name, hip_name)                                                   \
+    template <typename... Args>                                                                           \
+    inline auto cuda_name(Args&&... args)                                                                 \
+        noexcept(noexcept(hip_name(std::forward<Args>(args)...)))                                         \
+            -> decltype(hip_name(std::forward<Args>(args)...)) {                                          \
+        return hip_name(std::forward<Args>(args)...);                                                     \
+    }
+
+BASALT_HIP_RUNTIME_WRAPPER(cudaMalloc, hipMalloc)
+BASALT_HIP_RUNTIME_WRAPPER(cudaFree, hipFree)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMallocHost, hipHostMalloc)
+BASALT_HIP_RUNTIME_WRAPPER(cudaHostAlloc, hipHostMalloc)
+BASALT_HIP_RUNTIME_WRAPPER(cudaFreeHost, hipHostFree)
+BASALT_HIP_RUNTIME_WRAPPER(cudaHostRegister, hipHostRegister)
+BASALT_HIP_RUNTIME_WRAPPER(cudaHostUnregister, hipHostUnregister)
+BASALT_HIP_RUNTIME_WRAPPER(cudaHostGetDevicePointer, hipHostGetDevicePointer)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemGetInfo, hipMemGetInfo)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpy, hipMemcpy)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyAsync, hipMemcpyAsync)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyPeerAsync, hipMemcpyPeerAsync)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemset, hipMemset)
+BASALT_HIP_RUNTIME_WRAPPER(cudaMemsetAsync, hipMemsetAsync)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGetDevice, hipGetDevice)
+BASALT_HIP_RUNTIME_WRAPPER(cudaSetDevice, hipSetDevice)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGetDeviceCount, hipGetDeviceCount)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGetDeviceProperties, hipGetDeviceProperties)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceGetAttribute, hipDeviceGetAttribute)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceGetPCIBusId, hipDeviceGetPCIBusId)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceCanAccessPeer, hipDeviceCanAccessPeer)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceEnablePeerAccess, hipDeviceEnablePeerAccess)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceGetStreamPriorityRange, hipDeviceGetStreamPriorityRange)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDeviceSynchronize, hipDeviceSynchronize)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamCreate, hipStreamCreate)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamCreateWithFlags, hipStreamCreateWithFlags)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamCreateWithPriority, hipStreamCreateWithPriority)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamDestroy, hipStreamDestroy)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamSynchronize, hipStreamSynchronize)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamQuery, hipStreamQuery)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamWaitEvent, hipStreamWaitEvent)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamBeginCapture, hipStreamBeginCapture)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamEndCapture, hipStreamEndCapture)
+BASALT_HIP_RUNTIME_WRAPPER(cudaStreamIsCapturing, hipStreamIsCapturing)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventCreate, hipEventCreate)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventCreateWithFlags, hipEventCreateWithFlags)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventDestroy, hipEventDestroy)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventRecord, hipEventRecord)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventSynchronize, hipEventSynchronize)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventQuery, hipEventQuery)
+BASALT_HIP_RUNTIME_WRAPPER(cudaEventElapsedTime, hipEventElapsedTime)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphDestroy, hipGraphDestroy)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphExecDestroy, hipGraphExecDestroy)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphGetNodes, hipGraphGetNodes)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphInstantiateWithFlags, hipGraphInstantiateWithFlags)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGraphLaunch, hipGraphLaunch)
+BASALT_HIP_RUNTIME_WRAPPER(cudaLaunchKernel, hipLaunchKernel)
+BASALT_HIP_RUNTIME_WRAPPER(cudaPointerGetAttributes, hipPointerGetAttributes)
+BASALT_HIP_RUNTIME_WRAPPER(cudaDriverGetVersion, hipDriverGetVersion)
+BASALT_HIP_RUNTIME_WRAPPER(cudaRuntimeGetVersion, hipRuntimeGetVersion)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGetLastError, hipGetLastError)
+BASALT_HIP_RUNTIME_WRAPPER(cudaPeekAtLastError, hipPeekAtLastError)
+BASALT_HIP_RUNTIME_WRAPPER(cudaGetErrorString, hipGetErrorString)
+
 inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph, unsigned long long flags = 0) {
     return hipGraphInstantiateWithFlags(exec, graph, flags);
 }
@@ -137,9 +162,6 @@ inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t* exec, cudaGraph_t graph
                                         char* logBuffer, size_t bufferSize) {
     return hipGraphInstantiate(exec, graph, errNode, logBuffer, bufferSize);
 }
-#define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
-#define cudaGraphLaunch hipGraphLaunch
-#define cudaLaunchKernel hipLaunchKernel
 template <typename F>
 inline cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attr, F func) {
     return hipFuncGetAttributes(attr, reinterpret_cast<const void*>(func));
@@ -154,12 +176,8 @@ inline cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks,
     return hipOccupancyMaxActiveBlocksPerMultiprocessor(
         numBlocks, reinterpret_cast<const void*>(func), blockSize, dynamicSMemSize);
 }
-#define cudaPointerGetAttributes hipPointerGetAttributes
-#define cudaDriverGetVersion hipDriverGetVersion
-#define cudaRuntimeGetVersion hipRuntimeGetVersion
-#define cudaGetLastError hipGetLastError
-#define cudaPeekAtLastError hipPeekAtLastError
-#define cudaGetErrorString hipGetErrorString
+
+#undef BASALT_HIP_RUNTIME_WRAPPER
 
 inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/, unsigned int /*flags*/) {
     int prev = 0;
