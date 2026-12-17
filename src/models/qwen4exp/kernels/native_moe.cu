@@ -90,7 +90,7 @@ namespace {
 // The shared expert's per-token gate as its own kernel applied it: a separate IEEE product, never fused into the sum.
 __device__ __forceinline__ float sh_mul(float a, float b) {
 #if defined(__HIPCC__)
-    return a * b;
+    return __fmul_rn(a, b);
 #else
     float d;
     asm("mul.rn.f32 %0, %1, %2;" : "=f"(d) : "f"(a), "f"(b));
