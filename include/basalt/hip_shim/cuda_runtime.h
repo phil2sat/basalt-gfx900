@@ -59,6 +59,7 @@ using cudaFunction_t = hipFunction_t;
 
 // Stream / event / allocation / capture / pointer flags
 #define cudaStreamNonBlocking hipStreamNonBlocking
+#define cudaStreamLegacy hipStreamLegacy
 #define cudaStreamDefault hipStreamDefault
 #define cudaEventDisableTiming hipEventDisableTiming
 #define cudaEventRecordDefault hipEventRecordDefault
@@ -74,6 +75,8 @@ using cudaFunction_t = hipFunction_t;
 #define cudaStreamCaptureModeRelaxed hipStreamCaptureModeRelaxed
 #define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
 #define cudaStreamCaptureStatusActive hipStreamCaptureStatusActive
+#define cudaDeviceScheduleSpin hipDeviceScheduleSpin
+#define cudaDeviceMapHost hipDeviceMapHost
 #define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 #define cudaFuncAttributePreferredSharedMemoryCarveout hipFuncAttributePreferredSharedMemoryCarveout
 
