@@ -422,11 +422,31 @@ def convert(a) -> None:
         described = set(arch.own_sections) if base is not None else set()
         if getattr(a, "ple", None):
             described.add("per_layer_token_embd.weight")
+        def source_tensor_size(name, tensor):
+            if getattr(a, "ple", None) and name == "per_layer_token_embd.weight":
+                return tensor.expected_bytes()
+            return arch.own_section_bytes(name, tensor)
+
         model = S.SourceModel(paths, frozenset(described),
-                              size_of=lambda name, t: arch.own_section_bytes(name, t),
+                              size_of=source_tensor_size,
                               ple_path=getattr(a, "ple", None))
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
+        if getattr(a, "ple", None):
+            tensor = model.where.get("per_layer_token_embd.weight")
+            if tensor is None:
+                raise S.ConvertError("--ple did not provide per_layer_token_embd.weight")
+            ple_info = tensor[1]
+            hidden = int(kv.get("qwen4exp.embedding_length", 0))
+            expected_dim = int(kv.get("qwen4exp.embedding_length_per_layer_input", hidden // 16))
+            if hidden <= 0 or int(ple_info.shape[0]) != expected_dim:
+                raise S.ConvertError(
+                    f"--ple row width is {int(ple_info.shape[0])}, but the model metadata requires {expected_dim}"
+                )
+            if ple_info.type_name not in {"BF16", "F16", "F32", "IQ4_NL"}:
+                raise S.ConvertError(
+                    f"--ple type {ple_info.type_name} is not supported by the SSD PLE reader (use BF16, F16, F32 or IQ4_NL)"
+                )
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
         if not arch.side_sections:
             arch.check(kv, own)
