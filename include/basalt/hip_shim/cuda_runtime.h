@@ -200,6 +200,28 @@ __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 #endif
 }
 
+// CUDA __byte_perm uses the low three bits of each selector nibble to choose one of eight bytes.
+// GCN5 maps the same operation to one v_perm_b32 instruction.
+__device__ __forceinline__ uint32_t __byte_perm(uint32_t x, uint32_t y, uint32_t selector) {
+    const uint32_t control = (selector & 0x0007u) |
+                             ((selector & 0x0070u) << 4) |
+                             ((selector & 0x0700u) << 8) |
+                             ((selector & 0x7000u) << 12);
+#if defined(__HIP_DEVICE_COMPILE__)
+    return __builtin_amdgcn_perm(y, x, control);
+#else
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const unsigned index = (selector >> (4 * i)) & 7u;
+        const uint32_t source = index < 4 ? x : y;
+        const unsigned byte_index = index & 3u;
+        result |= ((source >> (8 * byte_index)) & 0xffu) << (8 * i);
+    }
+    return result;
+#endif
+}
+
 template <typename T, typename std::enable_if<!std::is_same<T, __half>::value && !std::is_same<T, __half2>::value, int>::type = 0>
 __device__ __forceinline__ T __ldcg(const T* ptr) {
 #if defined(__HIP_DEVICE_COMPILE__)
