@@ -33,9 +33,6 @@
 #endif
 #include <cuda_runtime.h>
 #if defined(__HIP_PLATFORM_AMD__)
-#ifndef cudaEventRecordWithFlags
-#define cudaEventRecordWithFlags hipEventRecordWithFlags
-#endif
 #ifndef cudaEventRecordExternal
 #define cudaEventRecordExternal hipEventRecordExternal
 #endif
