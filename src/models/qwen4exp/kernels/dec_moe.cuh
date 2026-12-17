@@ -27,7 +27,7 @@ __device__ __forceinline__ void dm_prefetch_l2(const T* ptr) {
     // PTX prefetch is unavailable on AMD; this hint does not affect correctness.
     (void) ptr;
 #else
-    dm_prefetch_l2(ptr));
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(ptr));
 #endif
 }
 
@@ -451,8 +451,8 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
             return;
         }
         if (tid < 32 && tid * 32 < a.n_expert) {   // the layer's residency rows into L2
-            dm_prefetch_l2(a.ring.res0 + tid * 32));
-            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32));
+            dm_prefetch_l2(a.ring.res0 + tid * 32);
+            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32);
         }
         pdl_wait();
         dm_glue_ring(a.ring, a.xq, tid);
@@ -464,7 +464,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     if (tid == 0) s_dup = 0;
     const uint32_t* s_grid = gu2::stage_grid<TG>(s_grid_buf, tid);
     if (tid == 0 && (int) blockIdx.x * 16 < a.n_expert)   // the layer's table into L2
-        dm_prefetch_l2(a.ptab + blockIdx.x * 16));
+        dm_prefetch_l2(a.ptab + blockIdx.x * 16);
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     __syncthreads();   // the masks are zero before any entry marks one
     pdl_wait();
@@ -675,8 +675,8 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
             return;
         }
         if (tid < 32 && tid * 32 < a.n_expert) {   // the layer's residency rows into L2
-            dm_prefetch_l2(a.ring.res0 + tid * 32));
-            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32));
+            dm_prefetch_l2(a.ring.res0 + tid * 32);
+            if (a.ring.res1 != nullptr) dm_prefetch_l2(a.ring.res1 + tid * 32);
         }
         pdl_wait();
         dm_glue_ring(a.ring, a.xq, tid);
@@ -688,7 +688,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     for (int i = tid; i < a.n_expert; i += 256) s_tab[i] = 0u;
     if (tid == 0) s_dup = 0;
     if (tid == 0 && wb * 16 < a.n_expert)   // the layer's table into L2
-        dm_prefetch_l2(a.ptab + wb * 16));
+        dm_prefetch_l2(a.ptab + wb * 16);
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     if (counted) {   // xq and the ids are out once both counts are in
         if (tid == 0) {
