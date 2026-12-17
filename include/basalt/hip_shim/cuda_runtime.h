@@ -123,7 +123,20 @@ BASALT_HIP_RUNTIME_WRAPPER(cudaHostUnregister, hipHostUnregister)
 BASALT_HIP_RUNTIME_WRAPPER(cudaHostGetDevicePointer, hipHostGetDevicePointer)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemGetInfo, hipMemGetInfo)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpy, hipMemcpy)
-BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyAsync, hipMemcpyAsync)
+// CUDA accepts integer literal zero as a null stream. HIP's C++ API takes
+// hipStream_t directly, so the generic forwarding wrapper cannot preserve
+// that null-pointer-constant conversion.
+inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t count,
+                                   cudaMemcpyKind kind, cudaStream_t stream) {
+    return static_cast<cudaError_t>(hipMemcpyAsync(dst, src, count, kind, stream));
+}
+template <typename Stream,
+          typename std::enable_if<std::is_integral<typename std::decay<Stream>::type>::value, int>::type = 0>
+inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t count,
+                                   cudaMemcpyKind kind, Stream stream) {
+    if (stream != 0) return cudaErrorInvalidValue;
+    return static_cast<cudaError_t>(hipMemcpyAsync(dst, src, count, kind, nullptr));
+}
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyPeer, hipMemcpyPeer)
 BASALT_HIP_RUNTIME_WRAPPER(cudaMemcpyToSymbol, hipMemcpyToSymbol)
 BASALT_HIP_RUNTIME_WRAPPER(cudaGetSymbolAddress, hipGetSymbolAddress)

@@ -1359,7 +1359,7 @@ else()
                  "were probed) - the iq_parity fixtures and its test and the converter tests are not registered; "
                  "they need python3 with numpy and gguf-py")
 endif()
-# GFX900 HIP shim intrinsics: all CUDA PRMT selectors and volatile scalar/vector loads.
+# GFX900 HIP shim: CUDA default-stream memcpy, PRMT selectors and volatile scalar/vector loads.
 if(BUILD_TESTING AND BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
   set_source_files_properties(tests/kernels/hip_gfx900_compat.cu PROPERTIES LANGUAGE HIP)
   add_executable(hip_gfx900_compat tests/kernels/hip_gfx900_compat.cu)

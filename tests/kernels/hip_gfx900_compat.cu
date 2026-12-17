@@ -66,6 +66,39 @@ bool check(cudaError_t status, const char* operation) {
     return false;
 }
 
+bool test_default_stream_async_copy() {
+    constexpr size_t kBytes = 64;
+    uint8_t* device_src = nullptr;
+    uint8_t* device_dst = nullptr;
+
+    bool ok = check(cudaMalloc(&device_src, kBytes), "cudaMalloc default-stream source") &&
+              check(cudaMalloc(&device_dst, kBytes), "cudaMalloc default-stream destination");
+    if (ok) ok = check(cudaMemset(device_src, 0x5a, kBytes), "cudaMemset default-stream source");
+    if (ok) {
+        ok = check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, 0),
+                   "cudaMemcpyAsync with integer null stream") &&
+             check(cudaDeviceSynchronize(), "default-stream copy synchronize");
+    }
+
+    std::array<uint8_t, kBytes> actual{};
+    if (ok) ok = check(cudaMemcpy(actual.data(), device_dst, kBytes, cudaMemcpyDeviceToHost),
+                       "cudaMemcpy default-stream result");
+    if (ok) {
+        for (uint8_t value : actual) {
+            if (value != 0x5a) {
+                std::fprintf(stderr, "default-stream async copy returned unexpected data\n");
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    bool freed = true;
+    if (device_dst) freed = check(cudaFree(device_dst), "cudaFree default-stream destination") && freed;
+    if (device_src) freed = check(cudaFree(device_src), "cudaFree default-stream source") && freed;
+    return freed && ok;
+}
+
 bool test_byte_perm() {
     uint32_t* device_output = nullptr;
     if (!check(cudaMalloc(&device_output, kSelectorCount * sizeof(uint32_t)), "cudaMalloc byte_perm")) return false;
@@ -231,7 +264,8 @@ bool test_volatile_vector_loads() {
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
-    if (!test_byte_perm() || !test_byte_abs_and_unsigned_dp4a() || !test_volatile_vector_loads()) return 1;
+    if (!test_default_stream_async_copy() || !test_byte_perm() ||
+        !test_byte_abs_and_unsigned_dp4a() || !test_volatile_vector_loads()) return 1;
     std::puts("GFX900 HIP compatibility: PASS");
     return 0;
 }
