@@ -395,8 +395,8 @@ void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, cons
                     float* gate, float* up, float* out, unsigned int* sync) {
 #if defined(__HIPCC__)
     void* params[] = {(void*) &plan, (void*) &xq, (void*) &L, (void*) &gate, (void*) &up, (void*) &out, (void*) &sync};
-    const cudaError_t e = hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3((unsigned) blocks),
-                                                      dim3(kDmThreads), params, 0, (hipStream_t) stream);
+    const cudaError_t e = cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3((unsigned) blocks),
+                                                        dim3(kDmThreads), params, 0, (cudaStream_t) stream);
 #else
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = dim3((unsigned) blocks);
