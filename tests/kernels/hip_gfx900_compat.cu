@@ -167,7 +167,7 @@ bool test_byte_abs_and_unsigned_dp4a() {
             if (actual_absolute[i] != expected_absolute || actual_sums[i] != expected_sum) {
                 std::fprintf(stderr,
                              "__vabs4/__dp4a mismatch: input=%08x expected_abs=%08x actual_abs=%08x "
-                             "expected_sum=%u actual_sum=%u\\n",
+                             "expected_sum=%u actual_sum=%u\n",
                              input[i], expected_absolute, actual_absolute[i], expected_sum, actual_sums[i]);
                 ok = false;
                 break;
