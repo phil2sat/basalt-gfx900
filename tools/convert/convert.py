@@ -18,6 +18,7 @@
 
 Inputs
   --gguf FILE        the model's GGUF: shard 1 of a split model (the others are found beside it) or --gguf per shard
+  --ple FILE         standalone GGUF with per_layer_token_embd.weight; replaces the model's separate PLE shard
   --sections-from BASE.basalt  with --gguf: the drafter, DSpark and vision sections are copied from BASE byte for byte
                      (BASE's vocabulary must be the GGUF's); replaces --mmproj, --mtp-*, --draft-vocab and --dspark. A
                      tensor with a section of its own (the Engram table) whose shard stops after its header is copied
@@ -1037,6 +1038,8 @@ def main():
     if not Path(a.gguf[0]).is_file():
         ap.error(f"missing input: {a.gguf[0]}")
     if a.ple:
+        if a.sections_from:
+            ap.error("--ple cannot be combined with --sections-from")
         if not Path(a.ple).is_file():
             ap.error(f"missing PLE input: {a.ple}")
         if a.sections_from or a.checkpoint or a.nvfp4:
