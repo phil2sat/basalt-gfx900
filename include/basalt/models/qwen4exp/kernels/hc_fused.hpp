@@ -25,6 +25,7 @@
 namespace basalt::kernels {
 
 struct HcFusedArgs {
+    int n_embd = 2560;                  ///< the shape's hidden size (2048 for Qwen4-35B-A3B; the FP8 chain needs it)
     int T = 0;                          ///< tokens, 1..8; token t's rows at the fixed strides below
     const float* R = nullptr;           ///< [T][hc * n_embd]
     float* R_out = nullptr;             ///< == R for the in-place update
