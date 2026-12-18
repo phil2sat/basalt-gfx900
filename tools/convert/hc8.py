@@ -129,10 +129,41 @@ def _matrices(dense_index: bytes, mtp_index: bytes | None):
             yield "mtp." + f[0], "mtp/dense", off, nb, 4, r, c
 
 
-def section(read, dense_index: bytes, mtp_index: bytes | None) -> bytes:
-    """The `hc8` section of a pack: `read(section, offset, size)` reads the pack's `dense` and `mtp/dense` bytes."""
-    return table([(name, r, c, quantize(_bf16(read(sec, off, nb), kind, r, c, name)))
-                  for name, sec, off, nb, kind, r, c in _matrices(dense_index, mtp_index)])
+def repack_q8_0(raw: bytes, rows: int, cols: int, name: str) -> bytes:
+    """The `hc8` copy of a matrix the pack holds as Q8_0 (ggml's `block_q8_0`: an fp16 scale and 32 int8 codes per
+    block, blocks along ne0): its codes and its scales as they are, only separated into the section's two planes.
+
+    EXACT, and the reason this exists: a Q8_0 matrix (Qwen4-35B-A3B's RCO quant keeps its hyper-connection matrices
+    that way) is `q * s` with q int8 and s fp16; quantizing the VALUES again - through BF16 or not - would round a
+    second time and lose the step.  The section's copy is what this format is for: int8 codes and one fp16 scale per
+    32 values of a row, which is what Q8_0 already holds."""
+    if cols % 32:
+        raise Hc8Error(f"{name}: {cols} columns are not whole groups of 32")
+    nblocks = cols // 32
+    want = rows * nblocks * 34
+    if len(raw) != want:
+        raise Hc8Error(f"{name}: {len(raw)} bytes of Q8_0, {rows} x {cols} needs {want}")
+    blocks = np.frombuffer(raw, dtype=np.uint8).reshape(rows, nblocks, 34)
+    codes = blocks[:, :, 2:].reshape(rows, cols)                  # the int8 codes, contiguous per row
+    scales = np.zeros((rows, srow_of(cols)), dtype=np.uint16)
+    scales[:, :nblocks] = blocks[:, :, 0:2].copy().view(np.uint16).reshape(rows, nblocks)   # fp16 scale bits
+    return codes.tobytes() + scales.astype("<u2").tobytes()
+
+
+def section(read, dense_index: bytes, mtp_index: bytes | None, q8: dict | None = None) -> bytes:
+    """The `hc8` section of a pack: `read(section, offset, size)` reads the pack's `dense` and `mtp/dense` bytes.
+
+    `q8`: name -> (type_name, offset in the `gguf` section) of the tensors the pack keeps verbatim from its source
+    GGUF; a hyper-connection matrix among them that is Q8_0 is repacked from its own blocks (repack_q8_0) instead of
+    from its values in the dense pool, so the copy holds exactly the codes and scales the source quantized to."""
+    out = []
+    for name, sec, off, nb, kind, r, c in _matrices(dense_index, mtp_index):
+        src = (q8 or {}).get(name)
+        if src is not None and src[0] == "Q8_0":
+            out.append((name, r, c, repack_q8_0(read("gguf", src[1], r * (c // 32) * 34), r, c, name)))
+        else:
+            out.append((name, r, c, quantize(_bf16(read(sec, off, nb), kind, r, c, name))))
+    return table(out)
 
 
 def size(dense_index: bytes, mtp_index: bytes | None) -> int:

@@ -332,8 +332,10 @@ class Job:
         n = self.w.add_size(name, size) if size is not None and self.dry else self.w.add_chunks(name, chunks)
         self._report(name, n, time.time() - t)
 
-    def hc8(self):
-        """The `hc8` section, from the `dense` and `mtp/dense` sections already written."""
+    def hc8(self, q8=None):
+        """The `hc8` section, from the `dense` and `mtp/dense` sections already written.  `q8`: name ->
+        (type_name, offset in the `gguf` section) of the tensors the pack keeps verbatim, so a hyper-connection matrix
+        the source quantized to Q8_0 is repacked from its own blocks (exact) and not from the pool's values."""
         t = time.time()
         if self.dry:
             try:
@@ -350,7 +352,7 @@ class Job:
                 return f.read(size)
             whole = lambda n: read(n, 0, at[n][1]) if n in at else None
             try:
-                data = H.section(read, whole("dense.index"), whole("mtp/dense.index"))
+                data = H.section(read, whole("dense.index"), whole("mtp/dense.index"), q8)
             except H.Hc8Error as e:
                 raise S.ConvertError(f"hc8: {e}")
         self.w.add_bytes("hc8", data)
@@ -585,7 +587,7 @@ def convert(a) -> None:
                 if draft_vocab is not None:
                     job.bytes("mtp/draft_vocab", draft_vocab)
             if arch.side_sections:
-                job.hc8()
+                job.hc8({n: (t.type_name, tensor_offsets[n]) for n, _, _, _, t in tensors})
             written = {e[0] for e in w.entries}
             if vision and base is None:
                 job.file("vision/mmproj", mmproj)
@@ -767,7 +769,7 @@ def from_checkpoint(a) -> None:
                         job.file(name, tuned)
                         continue
                     job.file(name, src, off, size)
-            job.hc8()
+            job.hc8({n: (t.type_name, tensor_offsets[n]) for n, t in dense_src.tensors.items() if n in tensor_offsets})
             for name, _, _, digest in w.entries:
                 if name in base.sections and name.startswith(("mtp/", "vision/")) \
                         and not (name == "mtp/dense" and a.mtp_dense) \
