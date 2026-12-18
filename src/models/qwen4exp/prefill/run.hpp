@@ -49,7 +49,14 @@ struct Prefill::Run {
     const int64_t LB = owner.stage_lb_, LE = owner.stage_le_;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+    // the pack's own shapes (qsa_real_shapes() is Flash-Next's: 24 heads)
+    basalt::kernels::QsaShapes s = [&] {
+        basalt::kernels::QsaShapes q = basalt::kernels::qsa_real_shapes();
+        q.n_head = g.n_head; q.n_head_kv = g.n_head_kv; q.head_dim = g.head_dim;
+        q.idx_n_head = g.idx_q_heads; q.idx_dim = g.idx_key_dim; q.idx_block = g.idx_block;
+        q.idx_top_k = g.idx_top_k; q.n_rot = g.n_rot;
+        return q;
+    }();
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
@@ -64,7 +71,7 @@ struct Prefill::Run {
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
-                           m.region_bytes / ((uint64_t) (3 * basalt::kernels::NG_HC_DIM + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
+                           m.region_bytes / ((uint64_t) (3 * basalt::kernels::ple_hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
     std::string ple_next_err;
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it

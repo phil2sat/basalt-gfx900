@@ -103,13 +103,9 @@ template <int KV_MODE>
 __device__ __forceinline__ void k8_from(const ChunkSmem<KV_MODE>& sm, int c, int d0, float* out) {
     if constexpr (KV_MODE == 0) {
         const uint4 raw = *reinterpret_cast<const uint4*>(&sm.k[c][d0 * 2]);
-        const __half2* h2 = reinterpret_cast<const __half2*>(&raw);
+        const uint32_t w4[4] = {raw.x, raw.y, raw.z, raw.w};
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float2 f = __half22float2(h2[j]);
-            out[2 * j] = f.x;
-            out[2 * j + 1] = f.y;
-        }
+        for (int j = 0; j < 4; ++j) kv16x2_to_f32x2(w4[j], out[2 * j], out[2 * j + 1]);
     } else if constexpr (KV_MODE == 5) {
         const auto* block = sm.k[c] + (d0 / QK4_0) * sizeof(block_q4_0);
         const float sc = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(block)));
@@ -279,8 +275,9 @@ __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int
     for (int c = 0; c < CHUNK; ++c) {
         float v0, v1;
         if constexpr (KV_MODE == 0) {
-            const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&sm.v[c][t * 4]));
-            v0 = f.x; v1 = f.y;
+            uint32_t two;
+            __builtin_memcpy(&two, &sm.v[c][t * 4], 4);
+            kv16x2_to_f32x2(two, v0, v1);
         } else if constexpr (KV_MODE == 5) {
             const auto* block = sm.v[c] + (t / Q4_BYTES) * sizeof(block_q4_0);
             const float sc = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(block)));

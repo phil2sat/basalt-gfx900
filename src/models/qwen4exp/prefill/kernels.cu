@@ -181,10 +181,18 @@ void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream)
     }
 }
 void swiglu_pair(const float* g, const float* u, uint16_t* out, int64_t n, void* stream, int64_t width) {
-    prefill_flash::swiglu_pair(g, u, out, n, stream, width);
+    switch (shape_index()) {
+        case kMoeShape: prefill_moe::swiglu_pair(g, u, out, n, stream, width); break;
+        case kA3bShape: prefill_a3b::swiglu_pair(g, u, out, n, stream, width); break;
+        default: prefill_flash::swiglu_pair(g, u, out, n, stream, width);
+    }
 }
 void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* out, int64_t n, int64_t width, void* stream) {
-    prefill_flash::swiglu_pair_f16(g, u, out, n, width, stream);
+    switch (shape_index()) {
+        case kMoeShape: prefill_moe::swiglu_pair_f16(g, u, out, n, width, stream); break;
+        case kA3bShape: prefill_a3b::swiglu_pair_f16(g, u, out, n, width, stream); break;
+        default: prefill_flash::swiglu_pair_f16(g, u, out, n, width, stream);
+    }
 }
 void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
     prefill_flash::copy_i32(dst, src, n, stream);

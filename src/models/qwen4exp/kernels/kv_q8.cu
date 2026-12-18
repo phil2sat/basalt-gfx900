@@ -90,10 +90,10 @@ __global__ void kv_gather_q8_kernel(const int8_t* __restrict__ k_q, const int8_t
     const char4 kc = reinterpret_cast<const char4*>(k_q + row * head_dim)[q4];
     const char4 vc = reinterpret_cast<const char4*>(v_q + row * head_dim)[q4];
     ushort4 ko, vo;
-    ko.x = f16_from_f32((float) kc.x * ks); ko.y = f16_from_f32((float) kc.y * ks);
-    ko.z = f16_from_f32((float) kc.z * ks); ko.w = f16_from_f32((float) kc.w * ks);
-    vo.x = f16_from_f32((float) vc.x * vs); vo.y = f16_from_f32((float) vc.y * vs);
-    vo.z = f16_from_f32((float) vc.z * vs); vo.w = f16_from_f32((float) vc.w * vs);
+    ko.x = kv16_from_f32((float) kc.x * ks); ko.y = kv16_from_f32((float) kc.y * ks);
+    ko.z = kv16_from_f32((float) kc.z * ks); ko.w = kv16_from_f32((float) kc.w * ks);
+    vo.x = kv16_from_f32((float) vc.x * vs); vo.y = kv16_from_f32((float) vc.y * vs);
+    vo.z = kv16_from_f32((float) vc.z * vs); vo.w = kv16_from_f32((float) vc.w * vs);
     const long long dst = (id * kv_heads + h) * (long long) per + q4;
     reinterpret_cast<ushort4*>(k_scratch)[dst] = ko;
     reinterpret_cast<ushort4*>(v_scratch)[dst] = vo;

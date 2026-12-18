@@ -6,6 +6,7 @@
 namespace Q4_NS {
 namespace {
 
+using basalt::kernels::kv16_from_f32;
 constexpr int N = Q4_N;      // hidden size
 constexpr int HC = 4;                 // hyper-connection streams
 constexpr int D = N * HC;
@@ -483,7 +484,7 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
     const int64_t row = (page * NKV + kvh) * page_size + pos % page_size;
     const int64_t row_id = ((pos / page_size) * NKV + kvh) * page_size + pos % page_size;
     if (k_pool != nullptr) {
-        const uint16_t h = hf(x);
+        const uint16_t h = kv16_from_f32(x);   // fp16 on CUDA, bf16 on HIP (f16_bits.hpp)
         if (page >= 0) (is_v ? v_pool : k_pool)[row * HD + d] = h;
         if (host.k_pool != nullptr) (is_v ? host.v_pool : host.k_pool)[row_id * HD + d] = h;
         if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * HD + d] = h;
@@ -655,13 +656,14 @@ void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream)
 }
 void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void* stream, int64_t width) {
     if (n <= 0) return;
-    const int64_t total = width > 0 ? n * width : n;
+    // width 0: this shape's expert width (the shared expert's rows)
+    const int64_t total = n * (width > 0 ? width : SFF);
     swiglu_pair_kernel<<<blocks_for(total), 256, 0, (cudaStream_t) stream>>>(g, u, h16, total);
     check("swiglu_pair");
 }
 void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* h16, int64_t n, int64_t width, void* stream) {
     if (n <= 0) return;
-    const int64_t total = width > 0 ? n * width : n;
+    const int64_t total = n * (width > 0 ? width : SFF);
     swiglu_pair_bf16_kernel<<<blocks_for(total), 256, 0, (cudaStream_t) stream>>>(g, u, h16, total);
     check("swiglu_pair_f16");
 }

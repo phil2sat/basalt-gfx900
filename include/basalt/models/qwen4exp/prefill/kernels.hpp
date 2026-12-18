@@ -9,6 +9,7 @@
 // hc_lr, the experts' width, the attention head count.
 #pragma once
 
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"

@@ -22,6 +22,8 @@
 // bits, so it only has to be exact.
 #pragma once
 
+#include "basalt/kernels/bf16_bits.hpp"
+
 #include <cstdint>
 #include <cstring>
 
@@ -99,6 +101,41 @@ F16_HD inline float f32_from_f16(uint16_t h) {
     std::memcpy(&f, &out, 4);
 #endif
     return f;
+}
+
+/// The 16-bit KV pool's storage format.  CUDA: fp16, as llama.cpp stores it.  HIP (gfx900): BF16 - the same two
+/// bytes, but fp16 saturates at 65504 (`f16_from_f32` returns inf beyond it, and a single large V row then poisons
+/// every attention read that touches its page), while bf16 keeps fp32's exponent range.
+F16_HD inline uint16_t kv16_from_f32(float f) {
+#if defined(__HIP_PLATFORM_AMD__)
+    return bf16_from_f32(f);
+#else
+    return f16_from_f32(f);
+#endif
+}
+
+/// The inverse of kv16_from_f32 (exact in both forms).
+F16_HD inline float kv16_to_f32(uint16_t h) {
+#if defined(__HIP_PLATFORM_AMD__)
+    const uint32_t u = (uint32_t) h << 16;
+    float f;
+    __builtin_memcpy(&f, &u, 4);
+    return f;
+#else
+    return f32_from_f16(h);
+#endif
+}
+
+/// Two packed 16-bit pool values (little-endian: the low half is the first) as floats.
+F16_HD inline void kv16x2_to_f32x2(uint32_t two, float& a, float& b) {
+#if defined(__HIP_PLATFORM_AMD__)
+    const uint32_t ua = (two & 0xFFFFu) << 16, ub = two & 0xFFFF0000u;
+    __builtin_memcpy(&a, &ua, 4);
+    __builtin_memcpy(&b, &ub, 4);
+#else
+    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&two));
+    a = f.x; b = f.y;
+#endif
 }
 
 }  // namespace basalt::kernels

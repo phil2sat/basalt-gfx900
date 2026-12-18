@@ -36,7 +36,8 @@ namespace basalt::kernels {
 
 // ---- geometry, every value confirmed against Flash-Next's artifact.  Another model's widths are its own: the table's row
 // width is n_embd / 16 (the table's ne0, PleTable::head_dim), the block's widths the active shape's (ple_n_embd).
-inline constexpr int NG_N_EMBD = 2560;          // Flash-Next's n_embd
+// Flash-Next's n_embd (the parity tests' oracle).  Engine code reads the active shape: ple_n_embd(), ple_hc_dim().
+inline constexpr int NG_N_EMBD = 2560;
 inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's qwen4exp.embedding_length_per_layer_input, the widest row read
 inline constexpr int NGRAM_SIZE = 3;            // qwen4exp.ple.ngram_size
 inline constexpr int HEADS_PER_NGRAM = 8;       // qwen4exp.ple.heads_per_ngram

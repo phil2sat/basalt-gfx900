@@ -11,6 +11,7 @@
 #include "fwht256.cuh"   // fwht256_regs: the merge's un-rotation of a rotated pool
 #include "smem_opt_in.cuh"
 
+#include "basalt/kernels/f16_bits.hpp"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 

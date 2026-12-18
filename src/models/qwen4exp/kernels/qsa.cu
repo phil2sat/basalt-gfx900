@@ -116,7 +116,8 @@ void validate(const QsaShapes& s, const char* who) {
     }
 }
 
-__device__ __forceinline__ float h2f(uint16_t bits) { return f32_from_f16(bits); }
+// the 16-bit scratch/pool rows: fp16 on CUDA, bf16 on HIP (f16_bits.hpp)
+__device__ __forceinline__ float h2f(uint16_t bits) { return kv16_to_f32(bits); }
 
 // GFX900's OCML device library does not resolve the f64 RTE divide/sqrt entry points.
 // The HIP compiler's native double operators use round-to-nearest-even without those OCML calls.
@@ -151,13 +152,13 @@ __global__ void kv_append_kernel(uint16_t* __restrict__ k_pool, uint16_t* __rest
     const long long page = (long long) table[pos / page_size];
     if (page >= 0) {
         const long long row = (page * kv_heads + h) * page_size + (pos % page_size);
-        k_pool[row * head_dim + d] = f16_from_f32(kcur[i]);
-        v_pool[row * head_dim + d] = f16_from_f32(vcur[i]);
+        k_pool[row * head_dim + d] = kv16_from_f32(kcur[i]);
+        v_pool[row * head_dim + d] = kv16_from_f32(vcur[i]);
     }
     if (host.k_pool != nullptr) {
         const long long row = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
-        host.k_pool[row * head_dim + d] = f16_from_f32(kcur[i]);
-        host.v_pool[row * head_dim + d] = f16_from_f32(vcur[i]);
+        host.k_pool[row * head_dim + d] = kv16_from_f32(kcur[i]);
+        host.v_pool[row * head_dim + d] = kv16_from_f32(vcur[i]);
     }
 }
 
