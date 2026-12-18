@@ -212,6 +212,11 @@ struct QsaState {
     /// Uses k_q/k_scale + v_q4. Mode 0 only (no KV streaming, no ring); under this setting the MTP drafter's
     /// ring state stays plain INT8, so the block movers never see the hybrid layout.
     bool kv_hybrid = false;
+    /// K8V5 (`--kv k8v5`, kv_k8v5.hpp): K as rotated Q8_0 blocks, V as rotated Q5_1 blocks.  REFUSED in this build
+    /// (qsa_set_kv_k8v5), so the pointers stay null: the flags and the sizing arithmetic exist, the kernels do not.
+    bool kv_k8v5 = false;
+    uint8_t* k_q80 = nullptr;
+    uint8_t* v_q51 = nullptr;
     /// K and V go through kv_q4.hpp's Walsh-Hadamard rotation before they are stored, the queries too, the output
     /// back: for Q4_0
     bool kv_rot = false;

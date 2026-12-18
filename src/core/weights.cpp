@@ -159,6 +159,24 @@ bool WeightTable::index_code_bits(const PackFiles& pack, const std::string& name
     return true;
 }
 
+bool WeightTable::index_shape_only(const PackFiles& pack, std::vector<std::string>& out, std::string& err) {
+    IndexText f;
+    if (!f.open(pack.index, err)) { err = "cannot open " + pack.index.path; return false; }
+    char line[1024];
+    out.clear();
+    while (f.next(line, sizeof line)) {
+        if (line[0] == '#') continue;
+        char row[256] = {0};
+        unsigned long long dummy = 0, dst_bytes = 0;
+        int i1 = 0, i2 = 0;
+        // the first seven fields of the row `load` parses: name file kind src_off src_bytes dst_off dst_bytes
+        if (std::sscanf(line, "%255s %d %d %llu %llu %llu %llu", row, &i1, &i2, &dummy, &dummy, &dummy, &dst_bytes) != 7)
+            continue;
+        if (dst_bytes == 0) out.emplace_back(row);
+    }
+    return true;
+}
+
 bool WeightTable::load(const PackFiles& pack, void* arena_base, uint64_t arena_bytes, std::string& err,
                        const std::set<std::string>* skip, bool report_progress, LoadPlan* into) {
     IndexText idx;

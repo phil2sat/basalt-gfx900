@@ -8,6 +8,7 @@
 namespace basalt::core {
 class LoadPlan;
 class WeightTable;
+struct Json;
 struct PackFiles;
 
 // Experimental GDN/QSA/shared-expert projection overrides. Upload unchanged native GGUF
@@ -57,4 +58,13 @@ private:
     void* scratch_ = nullptr;
     uint64_t bytes_ = 0;
 };
+
+/// The dense index's rows the weight arena does NOT load, because the model file serves them elsewhere: the
+/// projections NativeDense uploads from the GGUF view (`served_names`), the head and the token embedding, a PLE key
+/// the index keeps in the arena when it is unquantized, and every row the index lists with a shape alone
+/// (`dst_bytes == 0`) - the hyper-connection matrices the engine reads from their 8-bit copies are that case.  Those
+/// rows stay in the table with their metadata (skipped rows keep it), so the shape checks and the 8-bit copies still
+/// find them; `meta` is the model file's meta, whose `tensors` must hold each shape-only row (the GGUF view does).
+bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const PackFiles& pack,
+                std::set<std::string>& skip, std::string& err);
 } // namespace basalt::core

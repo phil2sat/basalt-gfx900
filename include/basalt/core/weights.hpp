@@ -131,6 +131,11 @@ public:
     /// before it builds the skip set.
     static bool index_code_bits(const PackFiles& pack, const std::string& name, int& code_bits, std::string& err);
 
+    /// The names of the rows that carry a SHAPE ONLY (`dst_bytes == 0`): the index lists the tensor so the shape
+    /// checks and the 8-bit copies find it, and its bytes live elsewhere in the pack (the GGUF view, or the hc8
+    /// section for a hyper-connection matrix).  Readable WITHOUT loading anything.
+    static bool index_shape_only(const PackFiles& pack, std::vector<std::string>& out, std::string& err);
+
     /// Load every tensor in the dense index into `arena_base`.
     ///
     /// `arena_bytes` MUST be at least `pool_bytes`; the loader checks rather than trusting the caller,

@@ -2,6 +2,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/core/loader.hpp"
 #include <cstdlib>
+#include "basalt/core/model_file.hpp"
 #include "basalt/core/weights.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -126,6 +127,34 @@ bool NativeDense::keep_unquantized_ple_key(const PackFiles& pack, std::set<std::
     int code_bits = -1;
     if (!WeightTable::index_code_bits(pack, key, code_bits, err)) return false;
     if (code_bits == 0) skip.erase(key);
+    return true;
+}
+
+bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const PackFiles& pack,
+                std::set<std::string>& skip, std::string& err) {
+    // Tensors served from the GGUF view are not also loaded into the weight arena: the native projections, the head
+    // and the token embedding.
+    if (!NativeDense::served_names(shards, true, skip, err)) return false;
+    skip.insert("output.weight");
+    // a PLE key the dense index holds in BF16 stays in the arena
+    if (!NativeDense::keep_unquantized_ple_key(pack, skip, err)) return false;
+    skip.insert("token_embd.weight");
+    // A row with a shape only (no bytes at all) has nothing for the arena to load: its bytes are the GGUF view's, or
+    // the hc8 section's for a hyper-connection matrix the engine holds as an 8-bit copy alone.  The row stays, so the
+    // shape checks (core::check_all) and the copies still see it - and the index is still checked to be describing a
+    // tensor the model file really has.
+    std::vector<std::string> shape_only;
+    if (!WeightTable::index_shape_only(pack, shape_only, err)) return false;
+    const Json* tensors = meta.get("tensors");
+    for (const std::string& name : shape_only) {
+        const Json* t = tensors != nullptr && tensors->is_object() ? tensors->get(name) : nullptr;
+        if (t == nullptr || t->get("bytes") == nullptr) {
+            err = name + ": the dense index lists it with a shape only (no bytes), and the model file's GGUF view "
+                        "does not hold it";
+            return false;
+        }
+        skip.insert(name);
+    }
     return true;
 }
 
