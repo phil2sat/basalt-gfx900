@@ -1,9 +1,5 @@
 #pragma once
 
-#include <initializer_list>
-
-#include "tap.hpp"
-
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -17,13 +13,14 @@ namespace basalt::prefill::detail {
 
 using Clock = std::chrono::steady_clock;
 constexpr float EPS = 1e-6f;
-// The active shape's widths (models/qwen4exp/shape.hpp) and the pack's expert counts, which the prompt path reads at run time:
-// `sync_dims` copies them in at each entry (init, bytes_needed, layout_fits), before anything here is read.
+// The widths are the ACTIVE SHAPE's (models/qwen4exp/shape.hpp) and the PACK's expert counts, which the prompt path
+// reads at run time: `sync_dims` copies them in at each entry (init, bytes_needed, layout_fits), before anything here
+// is read.  Flash-Next's are 2560/320/640/512 experts/10 picks; Qwen4-35B-A3B's 2048/256/512/256/8.
 struct Dims {
-    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE;   // SFF: the gated MLP besides the experts (the shared expert's width, a dense model's)
+    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE;
     constexpr explicit Dims(const basalt::models::qwen4exp::Shape& s)
-        : N(s.embd), D(4 * s.embd), C(s.conv()), ZV(s.value()), HV(s.gdn_v), FF(s.ff), NH(s.heads), IDXD(s.idx_dim), IDXQ(s.idx_q()), SFF(s.ff),
-          LR(s.lr), K(10), NE(512) {}
+        : N(s.embd), D(4 * s.embd), C(s.conv()), ZV(s.value()), HV(s.gdn_v), FF(s.ff), NH(s.heads), IDXD(s.idx_dim),
+          IDXQ(s.idx_q()), SFF(s.ff), LR(s.lr), K(10), NE(512) {}
 };
 inline Dims g_dims{basalt::models::qwen4exp::kFlash};
 inline void sync_dims(const core::ModelGeometry& g) {
@@ -34,8 +31,8 @@ inline void sync_dims(const core::ModelGeometry& g) {
     g_dims.NE = g.n_expert;
 }
 inline const int64_t &N = g_dims.N, &D = g_dims.D, &C = g_dims.C, &ZV = g_dims.ZV, &HV = g_dims.HV, &FF = g_dims.FF,
-                     &NH = g_dims.NH, &IDXD = g_dims.IDXD, &IDXQ = g_dims.IDXQ, &SFF = g_dims.SFF, &LR = g_dims.LR, &K = g_dims.K,
-                     &NE = g_dims.NE;
+                     &NH = g_dims.NH, &IDXD = g_dims.IDXD, &IDXQ = g_dims.IDXQ, &SFF = g_dims.SFF, &LR = g_dims.LR,
+                     &K = g_dims.K, &NE = g_dims.NE;
 constexpr int64_t HC = 4;
 // staging holds the largest blob of the pack (a native pack's blobs differ per layer)
 inline int64_t MAXBLOB() { return (int64_t) basalt::kernels::cpu::expert_layout().max_blob; }
@@ -70,32 +67,14 @@ inline int ring_slots(size_t T) {
     const bool deep = (int64_t) T >= kDeepRingTokens && !fused_ring();
     return std::min(g_ring_depth, deep ? kPrefillRingDeep : kPrefillRing);
 }
-// Dequantized-expert ring (FP16 gate/up + down). Two batches deep: the dequantizer makes the next batch on its own
-// stream while the GEMMs of the one before still read theirs, so a slot is never written while it is being read.
-constexpr int DQ = 8;
-constexpr int DQB = DQ / 2;        // experts one dequantizer launch covers (one half of the ring)
+constexpr int DQ = 2;              // dequantized-expert ring (FP16 gate/up + down)
 inline double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
-/// R: the prompt path's BF16 rows or the drafter pass's FP32 rows
-template <class RT>
-void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, const RT* R, const float* rs,
+void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, const float* R, const float* rs,
             const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
 const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
-/// One output of dense_proj: the weight (its name in the layer, for the error) and where its rows go (ldy 0: the
-/// weight's row count).
-struct DenseOut {
-    const char* suffix;
-    const core::WeightRef* w;
-    void* Y;   ///< FP32, or BF16 with Epilogue::StoreBF16
-    int64_t ldy = 0;
-};
-/// The products of one FP16 X against dense projections of one input width, in the one form the pack holds them
-/// (`native`: ModelGeometry::native_dense, set at load from the pack's sections).  int8 copies (WeightRef::i8, the
-/// dense_i8 section): X rounded once and one launch (X null: the bound plane already holds it).  Native GGUF blocks
-/// (Q6_K, Q8_0): each weight dequantized to FP16 against X.  False (nothing run, err set) when a weight lacks that form.
-bool dense_proj(Gemm& gm, bool native, const core::LayerView& v, const uint16_t* X, int64_t T,
-                std::initializer_list<DenseOut> outs, std::string& err,
-                prefill::i8::Epilogue epi = prefill::i8::Epilogue::Store);
+bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
+                 std::string& err, int64_t ldy = 0);
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;
