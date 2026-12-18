@@ -535,7 +535,7 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
                                                    const float* __restrict__ gate, const float* __restrict__ beta,
                                                    const float* __restrict__ z, const float* __restrict__ gamma,
                                                    float eps, float* __restrict__ y, int h_k, int h_v, int n,
-                                                   bool write, int t_out_begin) {
+                                                   bool write, int t_out_begin, bool silu = false) {
     __shared__ float sk[S], sq[S];
     __shared__ float red[RG][S];
     __shared__ float wsum[S * RG / 32];
@@ -594,7 +594,10 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
             const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
             const float scale = rsqrtf(ss / (float) S + eps);
             const float zz = z[(size_t) t * value_dim + head * S + col];
-            y[(size_t) t * value_dim + head * S + col] = oc * scale * gamma[col] * (1.0f / (1.0f + __expf(-zz)));
+            // the output gate: sigmoid(z), or silu(z) = z * sigmoid(z) for a pack whose ssm.output_gate_activation is
+            // silu (Qwen4-35B-A3B)
+            const float sg = 1.0f / (1.0f + __expf(-zz));
+            y[(size_t) t * value_dim + head * S + col] = oc * scale * gamma[col] * (silu ? zz * sg : sg);
         }
     }
     if (write && n > 0) {
@@ -610,10 +613,11 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __re
                                                                      const float* __restrict__ z,
                                                                      const float* __restrict__ gamma, float eps,
                                                                      float* __restrict__ y, int h_k, int h_v, int T,
-                                                                     const int32_t* __restrict__ n_keep, int t_out_begin) {
+                                                                     const int32_t* __restrict__ n_keep, int t_out_begin,
+                                                                     bool silu) {
     pdl_wait();
     gdn_step_norm_body(state, hbuf, C, gate, beta, z, gamma, eps, y, h_k, h_v, n_keep ? *n_keep : T, n_keep != nullptr,
-                       t_out_begin);
+                       t_out_begin, silu);
 }
 
 // the verify form over a segmented window: block row y is a segment's first row; the state is only read
@@ -623,13 +627,14 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_seg_kernel(const SegRow*
                                                                    const float* __restrict__ beta,
                                                                    const float* __restrict__ z,
                                                                    const float* __restrict__ gamma, float eps,
-                                                                   float* __restrict__ y, int h_k, int h_v) {
+                                                                   float* __restrict__ y, int h_k, int h_v, bool silu) {
     pdl_wait();
     const SegRow r = rows[blockIdx.y];
     if (r.j != 0) return;
     const size_t vd = (size_t) S * h_v;
     gdn_step_norm_body(r.gdn + state_off, hbuf + (size_t) r.row0 * C, C, gate + (size_t) r.row0 * h_v,
-                       beta + (size_t) r.row0 * h_v, z + r.row0 * vd, gamma, eps, y + r.row0 * vd, h_k, h_v, r.n, false, 0);
+                       beta + (size_t) r.row0 * h_v, z + r.row0 * vd, gamma, eps, y + r.row0 * vd, h_k, h_v, r.n, false, 0,
+                       silu);
 }
 
 __global__ void embedding_gather_dev_kernel(const uint8_t* __restrict__ codes, const float* __restrict__ scales,
@@ -990,13 +995,13 @@ void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, cons
 
 void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int conv_channels, const float* gate,
                        const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
-                       int n_rows, void* stream) {
+                       int n_rows, void* stream, bool silu) {
     if (!rows || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_rows < 1) {
         basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
     launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(S, RG), 0, (cudaStream_t) stream,
-               rows, state_off, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v);
+               rows, state_off, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, silu);
     check("gdn_step_norm_seg");
 }
 
@@ -1076,7 +1081,7 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
 
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,
                          const float* z, const float* gamma, float eps, float* y, int h_k, int h_v, int n_tok,
-                         const int32_t* n_keep, void* stream, int t_out_begin) {
+                         const int32_t* n_keep, void* stream, int t_out_begin, bool silu) {
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
         n_tok > kVerifyMaxT) {
         basalt::log::error("basalt", "gdn_step_norm_multi: invalid arguments");
@@ -1087,7 +1092,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
     } else {
         launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(S, RG), 0, (cudaStream_t) stream,
-                   state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin);
+                   state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, silu);
     }
     check("gdn_step_norm_multi");
 }
