@@ -240,8 +240,8 @@ def source_architecture(first_gguf: Path) -> str | None:
 
 
 def source_tensors(model: S.SourceModel, own_sections=()):
-    """(kv, [(name, shard path, absolute offset, size, TensorInfo)]) over every shard, expert tensors and the tensors
-    that get a section of their own (`own_sections`) excluded."""
+    """(kv, [(name, shard path, absolute offset, size, TensorInfo)]) over every shard and external input (--ple),
+    expert tensors and the tensors that get a section of their own (`own_sections`) excluded."""
     kv, tensors = {}, []
     for p, g in zip(model.paths, model.files):
         for k, v in g.metadata.items():
@@ -251,7 +251,7 @@ def source_tensors(model: S.SourceModel, own_sections=()):
             continue
         a, n = g.data_start + t.offset, t.expected_bytes()
         tensors.append((name, p, a, n, t))
-    order = {p: i for i, p in enumerate(model.paths)}
+    order = {p: i for i, p in enumerate(model.shard_paths)}
     tensors.sort(key=lambda x: (order[x[1]], x[2]))      # sequential reads per shard
     return kv, tensors
 
@@ -600,7 +600,7 @@ def convert(a) -> None:
             if dspark is not None:
                 job.file("dspark/gguf", dspark)
 
-            sources = [source_record(p) for p in model.paths + ([mmproj] if vision and base is None else []) + ([dspark] if dspark else [])]
+            sources = [source_record(p) for p in model.shard_paths + ([mmproj] if vision and base is None else []) + ([dspark] if dspark else [])]
             meta = {
                 "format": "basalt", "version": 2, "name": a.name,
                 "converter": {"tool": "tools/convert/convert.py"},

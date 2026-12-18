@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import struct
 import subprocess
@@ -21,6 +22,7 @@ import convert  # noqa: E402
 import ggufq  # noqa: E402
 import hc8 as H  # noqa: E402
 import model_sections as S  # noqa: E402
+from gguf_reader import GGUFFile  # noqa: E402
 from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import ModelFile, ModelWriter  # noqa: E402
 
@@ -197,6 +199,32 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual(lic["text"], (Path(convert.__file__).parent / "qwen-community-license-1.0.txt").read_text(encoding="utf-8"))
         self.assertEqual(lic["quantized_by"], "Someone")
         self.assertEqual(set(lic), {"name", "text", "quantized_by"})
+
+    def test_external_ple_gguf(self):
+        """--ple: the PLE table comes from its own GGUF; a model shard that stops after the directory still converts."""
+        rng = np.random.default_rng(1)
+        ple = rng.standard_normal((2, 3)).astype(np.float32)
+        pg = GGUFWriter()
+        pg.add_f32("per_layer_token_embd.weight", ple)
+        ple_path = pg.write(self.t / "engram-ple.gguf")
+        g = GGUFWriter()
+        g.add("general.architecture", "qwen4exp")
+        g.add("qwen4exp.embedding_length", 64, "u32")
+        g.add("qwen4exp.embedding_length_per_layer_input", 2, "u32")
+        g.add("tokenizer.ggml.tokens", TOKENS)
+        g.add_f32("token_embd.weight", self.embd)
+        g.add_f32("per_layer_token_embd.weight", self.ple)
+        model = g.write(self.t / "engramless.gguf")
+        src = GGUFFile(str(model))
+        cut = next(x for x in src.tensors if x.name == "per_layer_token_embd.weight")
+        os.truncate(model, src.data_start + cut.offset)      # the shard holds the directory only
+        convert.convert(self.args(gguf=[str(model)], ple=str(ple_path)))
+        m = self.model()
+        meta = json.loads(m.read("meta"))
+        self.assertIn("engram-ple.gguf", [s["path"] for s in meta["sources"]])
+        o = meta["tensors"]["per_layer_token_embd.weight"]["offset"]
+        self.assertEqual(o % 4096, 0)
+        self.assertEqual(m.read("gguf")[o:o + ple.nbytes], ple.astype("<f4").tobytes())
 
     def test_without_drafter(self):
         convert.convert(self.args())

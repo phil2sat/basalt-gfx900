@@ -89,8 +89,10 @@ class SourceModel:
         """`described`: tensors whose shard may stop after its header; their names land in `short`.
             `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry).
             `ple_path`: optional standalone GGUF containing only per_layer_token_embd.weight. This replaces the
-            model split's PLE tensor without treating the table as another model shard."""
+            model split's PLE tensor without treating the table as another model shard: the file is an external
+            input (see `shard_paths`), not one of `paths`."""
         self.paths = [pathlib.Path(p) for p in paths]
+        self.external: list[pathlib.Path] = []     # files that hold tensors but are not model shards (--ple)
         self.files = [GGUFFile(p) for p in self.paths]
         self.sizes = [p.stat().st_size for p in self.paths]
         if ple_path is None or len(self.files) > 1:
@@ -132,6 +134,13 @@ class SourceModel:
                 raise ConvertError(f"{ple.name}: per_layer_token_embd.weight is truncated or has an unsupported GGUF type")
             self.where[tensor.name] = (ple_file, tensor, ple)
             self.short.discard(tensor.name)
+            if ple not in self.paths and ple not in self.external:
+                self.external.append(ple)
+
+    @property
+    def shard_paths(self) -> list[pathlib.Path]:
+        """Every file a tensor's bytes live in, in read order: the model's shards, then its external inputs."""
+        return self.paths + self.external
 
     def bytes(self, name: str) -> np.ndarray:
         return self.bytes_len(name, self.size_of(name, self.where[name][1]))
