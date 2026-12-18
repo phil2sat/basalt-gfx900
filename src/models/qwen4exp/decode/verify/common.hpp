@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/kernels/bf16_gemv.hpp"
 
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -55,12 +56,34 @@ inline bool native_of(const WeightRef* w, const std::string& name, std::string& 
     return true;
 }
 
+/// Whether the window can multiply this projection: the GGUF blocks the pack keeps verbatim (NativeDense uploaded
+/// them) or a BF16 matrix resident in the arena.  A pack quantizes some of these and leaves others BF16 (a Q8_0 /
+/// I-quant of Qwen4-35B-A3B keeps attn_k and attn_v in BF16), so both forms are the window's business.
+void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s);
+
+inline bool proj_ok(const WeightRef* w, const std::string& name, std::string& err) {
+    if (w == nullptr) return false;
+    if (w->native_data != nullptr) return true;
+    if (w->kind == WeightKind::Bf16InF32 && w->data != nullptr) return true;
+    err = "verify: " + name + " is neither a native GGUF tensor nor a resident BF16 matrix in this pack";
+    return false;
+}
+
+/// One projection of a window row set: the native MMVQ product, or the BF16 GEMV when the pack holds the matrix as
+/// BF16 in the arena.  `x_f32` is the FP32 activation the BF16 GEMV reads (the q8_1 plane `xq` serves the native
+/// one); `n` rows, bitwise equal per row.
+inline void proj_w(int bit, const WeightRef* w, const void* xq, const float* x_f32, float* y, int n_in, int n_out,
+                   int n, void* cs) {
+    if (w->native_data != nullptr) dense_proj(bit, w->native_type, w->native_data, xq, y, n_in, n_out, n, cs);
+    else basalt::kernels::bf16_gemv_fp32_mmvf_multi(x_f32, n_in, (const uint16_t*) w->data, y, n_out, n_in, n_out, n,
+                                                     cs);
+}
+
 // The commit graph is two launches, its GDN part from 32 persistent blocks so it trickles beside the draft instead of
 // filling the card
 constexpr int kCommitBlocks = 32;
 extern bool g_commit_async;
 void note_fallback(const char* what, int a, int b);
-void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s);
 double card_bandwidth(int dev);
 
 }  // namespace basalt::core::verify_detail

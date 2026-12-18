@@ -75,6 +75,11 @@ void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, 
 const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
 bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0);
+/// A projection in whichever of the pack's two forms it is held: the GGUF blocks the pack keeps verbatim, or a BF16
+/// matrix resident in the arena.  `x_f16` / `x_bf16` are the activation's two images (either may be null when the
+/// pack does not need it).
+bool proj(Gemm& gm, const core::WeightRef* w, const uint16_t* x_f16, const uint16_t* x_bf16, float* Y, int64_t T,
+          const std::string& name, std::string& err, int64_t ldy = 0);
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;

@@ -385,8 +385,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         const WeightRef *wgi = need(v, "ffn_gate_inp_shexp.weight", err), *wsg = need(v, "ffn_gate_shexp.weight", err),
                         *wsu = need(v, "ffn_up_shexp.weight", err), *wsd = need(v, "ffn_down_shexp.weight", err);
         if (!wgi || !wsg || !wsu || !wsd) return false;
-        if (!native_of(wsg, v.name("ffn_gate_shexp.weight"), err) || !native_of(wsu, v.name("ffn_up_shexp.weight"), err) ||
-            !native_of(wsd, v.name("ffn_down_shexp.weight"), err))
+        if (!proj_ok(wsg, v.name("ffn_gate_shexp.weight"), err) || !proj_ok(wsu, v.name("ffn_up_shexp.weight"), err) ||
+            !proj_ok(wsd, v.name("ffn_down_shexp.weight"), err))
             return false;
         NativeSharedWeights nsw;
         nsw.gate_type = wsg->native_type; nsw.gate_data = wsg->native_data;

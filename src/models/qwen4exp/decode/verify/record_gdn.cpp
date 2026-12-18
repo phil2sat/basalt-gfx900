@@ -25,9 +25,11 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                     *wnm = need(v, "ssm_norm.weight", err), *wdt = need(v, "ssm_dt.bias", err),
                     *wsa = need(v, "ssm_a", err);
     if (!wqkv || !wg || !wout || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
-    if (!native_of(wqkv, v.name("attn_qkv.weight"), err) || !native_of(wg, v.name("attn_gate.weight"), err) ||
-        !native_of(wout, v.name("ssm_out.weight"), err))
+    if (!proj_ok(wqkv, v.name("attn_qkv.weight"), err) || !proj_ok(wg, v.name("attn_gate.weight"), err) ||
+        !proj_ok(wout, v.name("ssm_out.weight"), err))
         return false;
+    // the out projection's input is the gated-norm output, which `ra.y` stores for the BF16 form to read
+    const bool wout_bf16 = wout->native_data == nullptr;
     const int64_t gi = gdn_idx[(size_t) l];
     float* state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
@@ -45,6 +47,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.gs_z0_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
+        if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
         ra.k0 = 0; ra.nk = v_.gs_nk0_; ra.qkv_out = qkv;
         dec_gdn_rec(ra, n, cs);
@@ -55,7 +58,8 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     // 2/3 the z projection runs on the side stream beside the recurrence (gdn_window.hpp)
     {
     // a batch window may take the fused recurrence where the qkv and z projections are one pair launch
-    const bool pair_ok = kernels::dense_tc_pair_supported(wqkv->native_type, wg->native_type, (int) N) &&
+    const bool pair_ok = wqkv->native_data != nullptr && wg->native_data != nullptr &&
+                         kernels::dense_tc_pair_supported(wqkv->native_type, wg->native_type, (int) N) &&
                          ((uintptr_t) wqkv->native_data & 15) == 0 && ((uintptr_t) wg->native_data & 15) == 0;
     const int gdnf = ((!v_.batch_rec_ || pair_ok) && N == 2560 && n <= kVerifyMaxT) ? dec_gdnf_mode() : 0;
     auto rec = [&](const DecRecArgs& ra) {
@@ -67,7 +71,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         cudaEventRecord(v_.ev_fork_, cs);
         cudaStreamWaitEvent(v_.sh_cs_, v_.ev_fork_, 0);
         PdlScope pz(pdl, true);
-        dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, v_.sh_cs_);
+        proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_cs_);
         cudaEventRecord(v_.ev_join_, v_.sh_cs_);
     };
     if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
@@ -88,6 +92,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
+        if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
         {
@@ -95,7 +100,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             rec(ra);
         }
         stamp(l, 6);
-        dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+        proj_w(4, wout, v_.xq_, v_.y_, v_.bo_, (int) ZV, (int) N, n, cs);
         goto gdn_done;
     }
     const bool pk_z = gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
@@ -104,16 +109,17 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         cudaStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);
         {
             PdlScope pz(pdl, true);
-            dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, v_.sh_hi_);
+            proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_hi_);
         }
         cudaEventRecord(v_.ev_join_, v_.sh_hi_);
-        dense_proj(1, wqkv->native_type, wqkv->native_data, v_.xq_, qkv, (int) N, (int) C, n, cs);
+        proj_w(1, wqkv, v_.xq_, xm, qkv, (int) N, (int) C, n, cs);
         stamp(l, 2);
         DecRecArgs ra;
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
+        if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
         for (int i = 3; i <= 5; ++i) stamp(l, i);
@@ -122,11 +128,11 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             dec_gdn_rec(ra, n, cs);
         }
         stamp(l, 6);
-        dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+        proj_w(4, wout, v_.xq_, v_.y_, v_.bo_, (int) ZV, (int) N, n, cs);
         goto gdn_done;
     }
     if (gdnf_fork && gdnf == 3) gdnf_z_side();
-    dense_proj(1, wqkv->native_type, wqkv->native_data, v_.xq_, qkv, (int) N, (int) C, n, cs);
+    proj_w(1, wqkv, v_.xq_, xm, qkv, (int) N, (int) C, n, cs);
     stamp(l, 2);
     if (gdnf) {
         DecRecArgs ra;
@@ -134,6 +140,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
+        if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
         if (gdnf_fork) {
@@ -145,13 +152,13 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             PdlScope pn(pdl, true);   // the norm follows the join
             dec_gdn_rec_norm(ra, n, cs);
             stamp(l, 6);
-            dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+            proj_w(4, wout, v_.xq_, v_.y_, v_.bo_, (int) ZV, (int) N, n, cs);
         } else {
-            dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
+            proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
             dec_gdn_rec(ra, n, cs);
             stamp(l, 6);
-            dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+            proj_w(4, wout, v_.xq_, v_.y_, v_.bo_, (int) ZV, (int) N, n, cs);
         }
         goto gdn_done;
     }
@@ -166,7 +173,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                  (const float*) wsa->data, gate, beta, (int) N, (int) HV,
                  n, cs);
     stamp(l, 4);
-    dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
+    proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, cs);
     stamp(l, 5);
     // the recurrence from the untouched state over tokens [0, T); outputs only for this group's
     if (v_.batch_rec_) {   // each segment's recurrence from its own slot's state
@@ -177,7 +184,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                         (int) HV, T, nullptr, cs, 0);
     stamp(l, 6);
     native_quantize_q8_1(v_.y_, v_.xq_, (int) ZV, n, cs);
-    dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+    proj_w(4, wout, v_.xq_, v_.y_, v_.bo_, (int) ZV, (int) N, n, cs);
     gdn_done:;
     return true;
 }

@@ -49,6 +49,10 @@ public:
     /// Y = X . W^T with both in FP16 (bits).
     void f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
              float beta = 0.0f);
+    /// Y = X . W^T with X in FP16 and W in BF16: a pack whose dense projections are BF16 (a Q8_0/IQ pack keeps the
+    /// ones it did not quantize that way) multiplied by an activation the prompt path holds in FP16.  Both operands
+    /// are widened to FP32 exactly, so this is `bf16`'s arithmetic to the bit.
+    void bf16_w16x(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0);
 
     /// W given as native GGUF blocks of `ggml_type`, dequantized to FP16 in the scratch, X in FP16.
     void native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
@@ -64,7 +68,7 @@ public:
 private:
     /// Y = op(W)^T . X in cuBLAS's column-major view, W and X of `type` (CUDA_R_16BF or CUDA_R_16F).
     void product(int type, const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
-                 float beta, const char* what);
+                 float beta, const char* what, int w_type = -1);
 
     void* handle_ = nullptr;
     void* lt_ = nullptr;          ///< off the main card: the cublasLt handle the main card's algorithms run through

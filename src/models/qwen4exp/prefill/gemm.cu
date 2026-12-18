@@ -186,7 +186,8 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 }
 
 void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
-                   float beta, const char* what) {
+                   float beta, const char* what, int w_type) {
+    (void) w_type;   // cuBLAS takes both operands of one type; the mixed product is the HIP path's (gfx900 widens both)
     const float alpha = 1.0f;
     if (lt_ != nullptr) {   // --diag-main-card-bits, off the main card: the main card's algorithm
         const MainAlgo& m = main_algo(type, T, N, K, ldy, ws_bytes_);
@@ -202,6 +203,37 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
                     (cudaDataType_t) type, (int) K, X, (cudaDataType_t) type, (int) K, &beta, Y, CUDA_R_32F, (int) ldy,
                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
        what);
+}
+
+namespace {
+// bf16 -> f16: exact, the block's 8 mantissa bits fit in fp16's 10, so the product that follows is `bf16`'s value
+__global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ src, uint16_t* __restrict__ dst, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const uint32_t f = (uint32_t) src[i] << 16;
+    float v;
+    std::memcpy(&v, &f, 4);
+    dst[i] = __half_as_ushort(__float2half_rn(v));
+}
+}  // namespace
+
+void Gemm::bf16_w16x(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+    // A BF16 weight against an FP16 activation: the weight's rows are narrowed to FP16 in the scratch and one FP16
+    // product follows (a card with FP16 tensor cores has no mixed-type product of its own).
+    if (T <= 0 || N <= 0 || K <= 0) return;
+    if (ldy <= 0) ldy = N;
+    const int64_t rows = scratch_ == nullptr ? 0 : std::min<int64_t>(N, scratch_elems_ / K);
+    if (rows <= 0) {
+        basalt::log::error("basalt", "prefill gemm: no scratch for a mixed product (K=%lld)", (long long) K);
+        std::exit(1);
+    }
+    for (int64_t n0 = 0; n0 < N; n0 += rows) {
+        const int64_t n = std::min<int64_t>(rows, N - n0);
+        const int64_t elems = n * K;
+        bf16_to_f16_kernel<<<(unsigned) ((elems + 255) / 256), 256, 0, (cudaStream_t) stream_>>>(W + n0 * K, scratch_,
+                                                                                               elems);
+        f16(X, scratch_, Y + n0, T, n, K, ldy);
+    }
 }
 
 void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {

@@ -175,7 +175,7 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
 }
 
 void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K,
-                   int64_t ldy, float beta, const char* what) {
+                   int64_t ldy, float beta, const char* what, int w_type) {
     if (handle_ == nullptr || convert_ == nullptr || scratch_elems_ <= 0) {
         basalt::log::error("basalt", "prefill gemm: HIP GEMM is not initialized");
         std::exit(1);
@@ -193,6 +193,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
     float* Xf = static_cast<float*>(convert_);
     float* Wf = Xf + capacity;
     const bool input_bf16 = type == 0;
+    const bool weight_bf16 = (w_type < 0 ? type : w_type) == 0;   // a mixed product names its weight's form
     const float alpha = 1.0f;
 
     for (int64_t t0 = 0; t0 < T; t0 += x_rows) {
@@ -208,7 +209,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
         for (int64_t n0 = 0; n0 < N; n0 += rows_w_max) {
             const int64_t rows_w = std::min<int64_t>(rows_w_max, N - n0);
             const uint16_t* Wt = W + n0 * K;
-            convert_to_f32(Wt, Wf, rows_w * K, input_bf16, static_cast<cudaStream_t>(stream_));
+            convert_to_f32(Wt, Wf, rows_w * K, weight_bf16, static_cast<cudaStream_t>(stream_));
             const hipblasStatus_t status = hipblasSgemm((hipblasHandle_t) handle_, HIPBLAS_OP_T, HIPBLAS_OP_N,
                                                          (int) rows_w, (int) rows_x, (int) K, &alpha, Wf, (int) K,
                                                          Xf, (int) K, &beta, Y + t0 * ldy + n0, (int) ldy);
@@ -218,6 +219,12 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
             }
         }
     }
+}
+
+void Gemm::bf16_w16x(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+    if (T <= 0 || N <= 0 || K <= 0) return;
+    if (ldy <= 0) ldy = N;
+    product(1, X, W, Y, T, N, K, ldy, 0.0f, "hipblasSgemm f16 x bf16", 0);
 }
 
 void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
