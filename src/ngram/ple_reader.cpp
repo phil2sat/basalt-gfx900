@@ -695,4 +695,18 @@ void PleReader::reset_stats() {
 uint64_t PleReader::cache_capacity() const { return impl_->cache.sets * WAYS; }
 uint64_t PleReader::cache_size() const { return impl_->cache.used; }
 
+void prefetch_mapped_rows(const uint8_t* data, uint64_t n_rows, uint32_t row_bytes, const uint32_t* rows, size_t n) {
+    if (data == nullptr || rows == nullptr || row_bytes == 0) return;
+    for (size_t i = 0; i < n; ++i) {
+        const uint64_t r = rows[i];
+        if (r >= n_rows) continue;
+        const uint8_t* at = data + r * row_bytes;
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(at);
+#else
+        (void) at;
+#endif
+    }
+}
+
 }  // namespace basalt::ngram

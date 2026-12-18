@@ -120,6 +120,7 @@ int iq4nl_code(int code);
 /// a perfectly plausible embedding of the wrong 160 values.
 void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd = PLE_HEAD_DIM);
 
+
 /// One EXL3 n-gram row (ExLlamaV3's exl3_ngram_trellis) -> 160 floats.  The row is 1 + 10 K little-endian uint16:
 /// an fp16 scale, then a tail-biting ring of 160 steps of K bits, step i in stream bits [i K, (i + 1) K), least
 /// significant bit first.  Step i's 16-bit state has its own K bits lowest and the earlier steps' above them, and

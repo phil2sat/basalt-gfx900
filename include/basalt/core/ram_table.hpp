@@ -39,11 +39,15 @@ public:
     bool held() const { return held_; }
     /// What the OS did, for the startup print ("hugetlb 2 MB pages; mlock", "mlock failed (raise ulimit -l)", ...).
     const std::string& note() const { return note_; }
+    /// The region as a card reads it, when the hold registered it with the driver; null when it did not (a gather on
+    /// the device cannot read a host address the driver does not know, so a caller must then keep to the host path).
+    const uint8_t* device() const { return device_; }
     /// Unlocks and releases the region and the memory for it.  A null table is fine.
     void close();
 
 private:
     uint8_t* data_ = nullptr;
+    const uint8_t* device_ = nullptr;   // set when the hold registered the region with the driver (none today)
     void* mapping_base_ = nullptr;
     uint64_t mapping_bytes_ = 0;
     uint64_t bytes_ = 0;

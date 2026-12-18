@@ -840,7 +840,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
                 m.T = T;
                 launch_multi(m, v + 1, st, nullptr, 0);
             }
-            if (T == 1) fused_gr_read(a[3][0], st);
+            if (T == 1) basalt::kernels::fused_gr_read(a[3][0], st);   // the entry point, not this shape's copy
             if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(st) != cudaSuccess) {
                 why[0] = "a kernel of the check failed";
                 ok = false;

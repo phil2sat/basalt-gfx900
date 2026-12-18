@@ -42,6 +42,25 @@ __device__ __forceinline__ float warp_max(float value) {
     for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, __shfl_xor_sync(0xffffffffu, value, mask, 32));
     return value;
 }
+// The warp's largest / smallest unsigned word.  The CUDA sm_80 `__reduce_{max,min}_sync` intrinsics have no HIP
+// equivalent; this is the same reduction by shuffles, and the same bits - an integer maximum is associative and has no
+// NaN to order, so the shape of the tree cannot change the answer.
+__device__ __forceinline__ uint32_t warp_max_u32(uint32_t value) {
+#pragma unroll
+    for (int mask = 16; mask; mask >>= 1) {
+        const uint32_t other = __shfl_xor_sync(0xffffffffu, value, mask, 32);
+        value = other > value ? other : value;
+    }
+    return value;
+}
+__device__ __forceinline__ uint32_t warp_min_u32(uint32_t value) {
+#pragma unroll
+    for (int mask = 16; mask; mask >>= 1) {
+        const uint32_t other = __shfl_xor_sync(0xffffffffu, value, mask, 32);
+        value = other < value ? other : value;
+    }
+    return value;
+}
 // a float's bits as an unsigned key in the floats' order
 __device__ __forceinline__ uint32_t ordered_bits(float v) {
     const uint32_t b = __float_as_uint(v);
@@ -63,7 +82,7 @@ __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32
     for (int i = 0; i < REG; ++i) maximum = max(maximum, values[i]);
     // the warp's largest logit as one integer reduction over the ordered bits (a lane's maximum is never a NaN; +0 and -0
     // subtract alike below)
-    maximum = ordered_float(__reduce_max_sync(0xffffffffu, ordered_bits(maximum)));
+    maximum = ordered_float(warp_max_u32(ordered_bits(maximum)));
     float sum = 0.0f;
 #pragma unroll
     for (int i = 0; i < REG; ++i) {
@@ -102,8 +121,8 @@ __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32
         // the warp's largest value, the lowest expert on a tie: two integer reductions on the heads' ordered bits (a value
         // here is a softmax probability or -FLT_MAX, never a NaN or a denormal, so the bits order as the floats)
         const uint32_t head = (uint32_t) (key[0] >> 32);
-        const uint32_t top = __reduce_max_sync(0xffffffffu, head);
-        const int expert = (int) __reduce_min_sync(0xffffffffu, head == top ? ~(uint32_t) key[0] : 0xffffffffu);
+        const uint32_t top = warp_max_u32(head);
+        const int expert = (int) warp_min_u32(head == top ? ~(uint32_t) key[0] : 0xffffffffu);
         const float best = ordered_float(top);
         if ((expert & 31) == lane) {
 #pragma unroll

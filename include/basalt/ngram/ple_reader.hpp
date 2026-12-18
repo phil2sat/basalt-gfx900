@@ -113,4 +113,10 @@ private:
     Impl* impl_ = nullptr;
 };
 
+/// Asks the OS for the pages of `n` rows of a mapped table (`row r` at `data + r * row_bytes`).  A hint, and only a
+/// hint: the read that follows faults in what it did not bring, so a row out of range is skipped rather than trusted.
+/// It exists because the mapped path's reads otherwise fault one page at a time while the GPU waits, and it is the
+/// Mmap arm's prefetch (`PleTable::prefetch_rows` / `prefetch_batch` / `gather`).
+void prefetch_mapped_rows(const uint8_t* data, uint64_t n_rows, uint32_t row_bytes, const uint32_t* rows, size_t n);
+
 }  // namespace basalt::ngram
