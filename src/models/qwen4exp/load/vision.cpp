@@ -22,7 +22,20 @@ int vision(Context& context) {
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     {
+        // The n-gram hash constants are the PACK's (qwen4exp.ple.layer_multipliers, head_vocab_sizes,
+        // head_offsets, eos_token_id): another config hashes into another table.  The artifact's are the
+        // fallback for a pack that states none (ple_consts_from_meta reports the missing key).
+        basalt::kernels::PleConsts ple_consts;
+        {
+            basalt::GgufFile model_gguf(o.native_shards.front());
+            if (const std::string why = basalt::kernels::ple_consts_from_meta(model_gguf, ple_consts); !why.empty()) {
+                basalt::log::error("basalt generate", "%s: the PLE table's n-gram constants: %s", o.model.c_str(),
+                                   why.c_str());
+                return 1;
+            }
+        }
         basalt::kernels::PleIoOptions pio;
+        pio.consts = ple_consts;
         pio.mode = o.ple_io == "ram" ? basalt::kernels::PleIo::Mmap : basalt::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
         const auto tpl = Clock::now();
@@ -106,7 +119,7 @@ int vision(Context& context) {
             return 1;
         }
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
-        ss.ple.consts = basalt::kernels::ple_artifact_consts();
+        ss.ple.consts = ple_consts;
         if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
         ss.ple.table = &ple_table;
         ss.ple.token = &ss.ple_token;
