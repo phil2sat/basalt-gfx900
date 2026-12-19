@@ -51,7 +51,28 @@ bool MtpDrafter::plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint6
         }
         dense = kept;
     }
-    out = dense + (uint64_t) g.n_expert * basalt::kernels::cpu::BLOB;
+    // the experts' blob: the layout's (native GGUF blocks) or the drafter's Q2_0 blob
+    uint64_t blob = basalt::kernels::cpu::BLOB;
+    if (!files.experts_layout.empty() && files.experts_layout.exists()) {
+        std::vector<uint8_t> text;
+        if (!read_file(files.experts_layout, text)) { err = "mtp: cannot read " + files.experts_layout.path; return false; }
+        std::istringstream ls(std::string(text.begin(), text.end()));
+        std::string line;
+        int gu = -1, dn = -1, up = -1;
+        bool got = false;
+        while (std::getline(ls, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream is(line);
+            long long layer = 0, off = 0, b = 0;
+            if (!(is >> layer >> gu >> dn >> off >> b)) { err = "mtp: malformed expert layout line: " + line; return false; }
+            if (!(is >> up)) up = gu;
+            got = true;
+            break;
+        }
+        if (!got) { err = "mtp: the expert layout has no row"; return false; }
+        blob = basalt::kernels::native_expert_layout(gu, dn, g.n_embd, g.n_ff, 0.0f, up).bytes;
+    }
+    out = dense + (uint64_t) g.n_expert * blob;
     return true;
 }
 

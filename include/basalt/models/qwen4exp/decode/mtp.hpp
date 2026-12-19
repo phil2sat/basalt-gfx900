@@ -22,6 +22,8 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/cpu/expert.hpp"
 
 #include <cuda_runtime.h>
 
@@ -43,12 +45,15 @@ constexpr int kMtpChainMax = 16;
 
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
-    FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)
+    /// dense, dense.index, experts, draft_vocab (optional), and the experts' layout: present when the experts are
+    /// the pack's native GGUF blocks (a GGUF's next-n block) instead of the drafter's own Q2_0 blobs
+    FileRange dense, index, experts, experts_layout, draft_vocab;
     static MtpFiles from(const ModelSources& s) {
         MtpFiles f;
         f.dense = s.mtp_dense;
         f.index = s.mtp_dense_index;
         f.experts = s.mtp_experts;
+        f.experts_layout = s.mtp_experts_layout;
         f.draft_vocab = s.mtp_draft_vocab;
         return f;
     }
@@ -269,6 +274,11 @@ private:
     uint8_t* dense_ = nullptr;
     uint64_t dense_bytes_ = 0;
     uint8_t* experts_ = nullptr;
+    /// The experts' form: `mtp/experts` either holds the drafter's Q2_0 blobs (`blob_bytes_` = cpu::BLOB, read by
+    /// moe_grouped_s2) or the pack's native GGUF blocks (`native_experts_`, `nlayout_`: native_expert_grouped)
+    bool native_experts_ = false;
+    basalt::kernels::NativeExpertLayout nlayout_;
+    int64_t blob_bytes_ = 0;
     void* state_arena_ = nullptr;
     QsaState st_;
     void* arena_ = nullptr;

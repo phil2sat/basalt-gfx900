@@ -146,12 +146,16 @@ class SourceModel:
         return self.bytes_len(name, self.size_of(name, self.where[name][1]))
 
     def bytes_len(self, name: str, n: int) -> np.ndarray:
-        """The tensor's raw bytes, the first `n` of them (a row type larger than the GGUF's block geometry)."""
+        """The tensor's raw bytes, the first `n` of them (a row type larger than the GGUF's block geometry).
+        One big read: a numpy memmap over a network file page-faults a page at a time (a tenth of the link's speed)."""
         g, t, p = self.where[name]
-        if p not in self._maps:
-            self._maps[p] = np.memmap(p, dtype=np.uint8, mode="r")
         a = g.data_start + t.offset
-        return self._maps[p][a:a + n]
+        with open(p, "rb") as f:
+            f.seek(a)
+            buf = f.read(n)
+        if len(buf) != n:
+            raise ConvertError("%s: %d of %d bytes read from %s" % (name, len(buf), n, p))
+        return np.frombuffer(buf, dtype=np.uint8)
 
     def abs_range(self, name: str):
         """(shard path, absolute offset, size) of a tensor's bytes."""
@@ -604,6 +608,157 @@ class Mtp:
             return
         for j in jobs:
             yield _mtp_expert_job(j)
+
+
+class MtpFromGguf:
+    """A GGUF's next-n block (one draft layer) as the qwen4exp drafter's sections: the engine's tensor names, the
+    kinds it reads (the Q8_0 projections as stored, BF16 for the hyper-connection matrices and the router, F32
+    norms), and the routed experts as the pack's native GGUF blocks (`mtp/experts` + `mtp/experts.layout`).
+
+    Nothing is requantized: the Q8_0 projections and the expert blocks are copied bit for bit; the BF16 copies are
+    the dequantized values of the Q8_0/F32 tensors the engine's kernels read in BF16."""
+
+    # engine tensor name, source tensor (without blk.N. and .weight), how it is written:
+    #   "q8":  the Q8_0 blocks as stored;  "f32": the F32 values as stored;  "bf16": BF16 of the values
+    #   "eh_lo" / "eh_hi": the embedding / hidden half of the next-n eh_proj (their columns)
+    TENSORS = [
+        ("fc_embedding.weight", "nextn.eh_proj", "eh_lo"),
+        ("fc_hidden.weight", "nextn.eh_proj", "eh_hi"),
+        ("pre_fc_norm_embedding.weight", "nextn.enorm", "f32"),
+        ("pre_fc_norm_hidden.weight", "nextn.hnorm", "f32"),
+        ("self_attn.q_proj.weight", "attn_q", "q8"),
+        ("self_attn.k_proj.weight", "attn_k", "q8"),
+        ("self_attn.v_proj.weight", "attn_v", "q8"),
+        ("self_attn.o_proj.weight", "attn_output", "q8"),
+        ("self_attn.q_norm.weight", "attn_q_norm", "f32"),
+        ("self_attn.k_norm.weight", "attn_k_norm", "f32"),
+        ("mlp.shared_expert.gate_proj.weight", "ffn_gate_shexp", "q8"),
+        ("mlp.shared_expert.up_proj.weight", "ffn_up_shexp", "q8"),
+        ("mlp.shared_expert.down_proj.weight", "ffn_down_shexp", "q8"),
+        ("mlp.shared_expert_gate.weight", "ffn_gate_inp_shexp", "bf16"),
+        ("mlp.gate.weight", "ffn_gate_inp", "bf16"),
+        ("attn_hyper_connection.hc_norm.weight", "hc_attn_norm", "f32"),
+        ("attn_hyper_connection.input_mix_weight_down.weight", "hc_attn_down", "bf16"),
+        ("attn_hyper_connection.input_mix_weight_up.weight", "hc_attn_up", "bf16"),
+        ("attn_hyper_connection.block_inject_weight.weight", "hc_attn_inject", "bf16"),
+        ("mlp_hyper_connection.hc_norm.weight", "hc_ffn_norm", "f32"),
+        ("mlp_hyper_connection.input_mix_weight_down.weight", "hc_ffn_down", "bf16"),
+        ("mlp_hyper_connection.input_mix_weight_up.weight", "hc_ffn_up", "bf16"),
+        ("mlp_hyper_connection.block_inject_weight.weight", "hc_ffn_inject", "bf16"),
+        ("hyper_connection_mixer.hc_norm.weight", "nextn.hc_head_norm", "f32"),
+        ("hyper_connection_mixer.input_mix_weight_down.weight", "nextn.hc_head_down", "bf16"),
+        ("hyper_connection_mixer.input_mix_weight_up.weight", "nextn.hc_head_up", "bf16"),
+    ]
+
+    def __init__(self, model: SourceModel, layers, n_expert: int):
+        self.model = model
+        self.layers = list(layers)
+        if len(self.layers) != 1:
+            raise ConvertError("a qwen4exp drafter is one next-n layer, the GGUF has %d" % len(self.layers))
+        self.layer = self.layers[0]
+        self.n_expert = int(n_expert)
+        self.dense_lines: list[str] = []
+        self.dense_bytes = 0
+
+    def _source(self, suffix: str):
+        name = "blk.%d.%s.weight" % (self.layer, suffix)
+        if name not in self.model.where:
+            raise ConvertError("%s is missing: the draft layer needs it" % name)
+        return name, self.model.where[name][1]
+
+    def _entries(self):
+        """[(engine name, kind, rows, cols, bytes)] for the dense section, in index order."""
+        out = []
+        for engine, suffix, how in self.TENSORS:
+            src, t = self._source(suffix)
+            shape = [int(d) for d in t.shape]
+            raw = self.model.bytes(src)
+            if how == "f32":
+                if t.type_name != "F32" or len(shape) != 1:
+                    raise ConvertError("%s is %s%s; the drafter reads %s as F32" % (src, t.type_name, shape, engine))
+                out.append((engine, "f32", 1, shape[0], raw.tobytes()))
+            elif how == "q8":
+                if t.type_name != "Q8_0" or len(shape) != 2 or shape[0] % 32:
+                    raise ConvertError("%s is %s%s; the drafter reads %s as Q8_0 blocks (a quantized draft layer of another "
+                                       "type has no drafter: the engine would have to requantize it)"
+                                       % (src, t.type_name, shape, engine))
+                out.append((engine, "q8_0", shape[1], shape[0], raw.tobytes()))
+            elif how in ("eh_lo", "eh_hi"):
+                if t.type_name != "Q8_0" or len(shape) != 2 or shape[0] % 64:
+                    raise ConvertError("%s is %s%s; the drafter reads %s as Q8_0 blocks" % (src, t.type_name, shape, engine))
+                half = shape[0] // 2
+                blocks = raw.reshape(shape[1], shape[0] // 32, 34)
+                part = blocks[:, : half // 32] if how == "eh_lo" else blocks[:, half // 32:]
+                out.append((engine, "q8_0", shape[1], half, np.ascontiguousarray(part).tobytes()))
+            elif how == "bf16":
+                if len(shape) > 2:
+                    raise ConvertError("%s is %s; not a matrix" % (src, shape))
+                try:
+                    data = bf16_bytes(raw, t.type_name)
+                except ValueError as e:
+                    raise ConvertError("%s: %s" % (src, e))
+                if len(shape) == 1:
+                    out.append((engine, "bf16", 1, shape[0], data))
+                else:
+                    out.append((engine, "bf16", shape[1], shape[0], data))
+            else:
+                raise ConvertError("unknown draft tensor form %r" % how)
+        return out
+
+    def dense_chunks(self):
+        """The dense section: the engine's tensors, each starting at a multiple of 256; fills `dense_lines`."""
+        off = 0
+        for name, kind, rows, cols, data in self._entries():
+            pad = (-off) % 256
+            if pad:
+                yield b"\0" * pad
+                off += pad
+            yield data
+            self.dense_lines.append("%s %s %d %d %d %d" % (name, kind, rows, cols, off, len(data)))
+            off += len(data)
+        self.dense_bytes = off
+
+    def dense_index(self) -> bytes:
+        return ("\n".join(self.dense_lines) + "\n").encode("utf-8")
+
+    def _expert_info(self):
+        names = ["blk.%d.ffn_%s_exps.weight" % (self.layer, r) for r in ROLES]
+        for n in names:
+            if n not in self.model.where:
+                raise ConvertError("%s is missing: the draft layer needs it" % n)
+        ts = [self.model.where[n][1] for n in names]
+        for n, t in zip(names, ts):
+            if len(t.shape) != 3 or int(t.shape[2]) != self.n_expert or t.expected_bytes() is None:
+                raise ConvertError("%s is not [*, *, %d] of whole blocks" % (n, self.n_expert))
+        per = [t.expected_bytes() // self.n_expert for t in ts]
+        return names, ts, per
+
+    @property
+    def expert_bytes(self) -> int:
+        return sum(self._expert_info()[2]) * self.n_expert
+
+    def expert_chunks(self, group: int = 32):
+        """One native blob per expert: [gate rows | up rows | down rows], the GGUF blocks as stored."""
+        names, _, _ = self._expert_info()
+        arrays = [self.model.bytes(n).reshape(self.n_expert, -1) for n in names]
+        for s in range(0, self.n_expert, group):
+            yield np.concatenate([a[s:s + group] for a in arrays], axis=1).tobytes()
+
+    def layout_text(self) -> bytes:
+        """v5: one row for the drafter's own layer (`0  gu_type  d_type  offset  blob_bytes`)."""
+        names, ts, per = self._expert_info()
+        blob = sum(per)
+        head = ("# experts v5: layer gu_type d_type offset blob_bytes (n_expert %d, total %d)\n"
+                % (self.n_expert, blob * self.n_expert))
+        return (head + "0 %d %d 0 %d\n" % (ts[0].type_id, ts[2].type_id, blob)).encode("utf-8")
+
+    def meta(self) -> dict:
+        names, ts, per = self._expert_info()
+        return {"source": "gguf", "layers": self.layers, "expert_format": "native",
+                "sections": ["mtp/dense", "mtp/dense.index", "mtp/experts", "mtp/experts.layout"],
+                "dense_kinds": {n: k for n, k, _, _, _ in self._entries()},
+                "experts": {"layers": [0], "n_expert": self.n_expert, "gate_type_id": ts[0].type_id,
+                            "down_type_id": ts[2].type_id, "bytes": sum(per) * self.n_expert}}
 
 
 def draft_vocab_bytes(path, n_vocab: int | None = None) -> bytes:

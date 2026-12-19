@@ -459,12 +459,16 @@ def convert(a) -> None:
         mtp_ids = arch.mtp_layers(kv)
         in_mtp = lambda n: (m := re.match(r"blk\.(\d+)\.", n)) is not None and int(m.group(1)) in mtp_ids
         mtp_gguf = None
+        mtp_native = None
         if mtp_ids:
             # the drafter's layers come from the GGUF itself: its own dense pool and experts, the main sections without them
             tensors = [x for x in tensors if not in_mtp(x[0])]
             dense = S.Dense(model, a.compat_bf16, arch, only=lambda n: not in_mtp(n))
             experts = S.Experts(model, [l for l in range(min(mtp_ids)) if f"blk.{l}.ffn_gate_exps.weight" in model.where])
-            mtp_gguf = (S.Dense(model, a.compat_bf16, arch, only=in_mtp), S.Experts(model, mtp_ids))
+            build = getattr(arch, "mtp_from_gguf", None)
+            mtp_native = build(model, kv, mtp_ids) if build is not None else None
+            if mtp_native is None:
+                mtp_gguf = (S.Dense(model, a.compat_bf16, arch, only=in_mtp), S.Experts(model, mtp_ids))
         else:
             dense = S.Dense(model, a.compat_bf16, arch)
             # a dense model (no routed experts, qwen4exp's n_expert 0) has no experts section
@@ -548,7 +552,7 @@ def convert(a) -> None:
                 own_entries[name] = {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                      "bytes": size, "offset": 0, "section": section}
             if base is not None:
-                prefixes = ("vision/", "dspark/") if mtp_gguf is not None else ("mtp/", "vision/", "dspark/")
+                prefixes = ("vision/", "dspark/") if (mtp_gguf is not None or mtp_native is not None) else ("mtp/", "vision/", "dspark/")
                 for name in base.names():
                     if name != "vision/text_vocab" and (name == "dfly" or name.startswith(prefixes)):
                         off, size = base.section(name)
@@ -565,6 +569,11 @@ def convert(a) -> None:
                             break
                     else:
                         die("none of the source GGUF files carries the tokenizer metadata the vision sidecar needs")
+            if mtp_native is not None:
+                job.chunks("mtp/dense", mtp_native.dense_chunks())
+                job.bytes("mtp/dense.index", mtp_native.dense_index())
+                job.chunks("mtp/experts", mtp_native.expert_chunks(), mtp_native.expert_bytes)
+                job.bytes("mtp/experts.layout", mtp_native.layout_text())
             if mtp_gguf is not None:
                 m_dense, m_experts = mtp_gguf
                 job.chunks("mtp/dense", m_dense.chunks())
@@ -624,6 +633,8 @@ def convert(a) -> None:
                 **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
             }
+            if mtp_native is not None:
+                meta["mtp"] = mtp_native.meta()
             if mtp_gguf is not None:
                 meta["mtp"] = {"source": "gguf", "layers": mtp_ids, "format": "as stored in the GGUF",
                                "sections": ["mtp/dense", "mtp/dense.index", "mtp/experts", "mtp/experts.layout"],
