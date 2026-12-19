@@ -39,7 +39,11 @@ Flow Request::read_prompt() {
     if (runtime_.o.prompt_cache > 0 && runtime_.o.turn_token >= 0)
         for (int64_t i = turn_end - 1; i > resume; --i)
             if (ids[(size_t) i] == runtime_.o.turn_token) { turn_at = i; break; }
-    if (runtime_.o.prompt_cache > 0 && turn_checkpoint_at_last_token() && turn_end - 1 > resume) turn_at = turn_end - 1;
+    // the fallback only where the prompt has no turn token of its own: overwritten, every chat that continues its last
+    // turn in other pieces than the tokenizer cut it into (an assistant prefill, a re-rendered reply) found the
+    // checkpoint past the first token that differs and read the whole history again
+    if (runtime_.o.prompt_cache > 0 && turn_checkpoint_at_last_token() && turn_at < 0 && turn_end - 1 > resume)
+        turn_at = turn_end - 1;
     // (opt-in) a short turn of --tail-role-token's role right before the new assistant turn (the server's
     // trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another effort, or the
     // next turn of the chat - finds the conversation without it

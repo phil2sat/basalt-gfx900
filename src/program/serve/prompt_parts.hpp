@@ -19,7 +19,12 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     for (int64_t i = 1; i < below && i < (int64_t) ids.size(); ++i)
         if (ids[(size_t) i] == turn_token) {
             const bool reply = reply_role >= 0 && i + 1 < (int64_t) ids.size() && ids[(size_t) i + 1] == reply_role;
-            return i >= min_tokens && !reply ? i : -1;
+            if (reply) return -1;
+            // a boundary too early to be the end of the system prompt is passed over, not taken as "no root": a
+            // template that opens with a short turn of its own beside the system prompt (the reasoning-effort line,
+            // a developer message) put its first boundary a few tokens in and left every chat of this model without
+            // a root checkpoint, so each message read its whole system prompt again
+            if (i >= min_tokens) return i;
         }
     return -1;
 }
