@@ -4,9 +4,10 @@ Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt
 
 ## Start-up
 
-On an AMD `gfx900` card (this fork): `"vision": "0"` runs the sidecar encoder on the card (projector load 1.4 s, one
-warm-up at 4096 image tokens ~43 s, ~1.7 GiB of VRAM off the expert cache); `"vision": "cpu"` runs it on the host (6.8 s
-per image, ~4 min load for the 862 MB Qwen4 projector then); `"vision": "off"` skips the sidecar. Numbers and the rest of
+On an AMD `gfx900` card (this fork) the image encoder runs on the card too: `"vision": "dynamic"` encodes inside the
+engine and borrows 284 expert-cache slots for ~1 s per image, giving them back afterwards (no VRAM held between
+images; it needs `prefill` ≥ 2048 so the prompt loan region is large enough); `"0"` is a sidecar on the card (0.4 s per
+image, ~1.7 GiB of VRAM held for the whole run); `"cpu"` runs it on the host (6.8 s per image). Numbers and the rest of
 the `gfx900` behaviour: [rocm-gfx900](rocm-gfx900.md).
 
 The page is up at once and the model loads behind it. The header reads `Loading` with the percent over a progress bar while weights load; choosing a model in the picker loads it, and the Unload button beside the model name unloads the loaded one until the next request; each reads `Loading…` or `Unloading…` until the server shows the change, and a refused one shows its error in the header. `/health` and `/metrics`

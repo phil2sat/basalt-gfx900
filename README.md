@@ -78,14 +78,15 @@ Convert a GGUF (shard 1; the PLE table comes from its own GGUF, the vision proje
   --compat-bf16 --out MODEL.basalt
 ```
 
-`basalt_config.json` for it (16-bit KV is **BF16** on this card — fp16 overflows; `"vision": "0"` runs the image
-encoder on the card, `"cpu"` on the host):
+`basalt_config.json` for it (16-bit KV is **BF16** on this card — fp16 overflows; `"vision": "dynamic"` encodes images
+on the GPU inside the engine, borrowing expert-cache slots only while it encodes — `prefill` has to be 2048 for that;
+`"0"` is a sidecar on the card, `"cpu"` is the host):
 
 ```json
 {
   "version": 2,
-  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "0" }],
-  "engine": { "expert-cache": "auto", "prefill": 512, "spec": 2 },
+  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "dynamic" }],
+  "engine": { "expert-cache": "auto", "prefill": 2048, "spec": 2 },
   "server": { "host": "0.0.0.0", "port": 8080 }
 }
 ```

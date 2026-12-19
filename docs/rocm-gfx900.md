@@ -20,7 +20,7 @@ What it does today, measured on that machine (both packs in this document):
 | Decode, short prompt (`--spec 2`, MTP) | 22–35 token/s | **33–35 token/s** (84 % drafts accepted, 2.3 tokens per window) |
 | Prefill, 959-token prompt | 130–140 token/s | **234 token/s** |
 | Long prompt TTFT (5 555 tokens, Q8_0) | — | 41 s (the prompt read), 0 reused at the time; 2 258 of 3 083 reused after the checkpoint fix |
-| Vision (image encoder) | **GPU** (`--gpu`): 421 ms per image, sidecar loads in 1.4 s (CPU fallback: 6.8 s, 248 s load) | same |
+| Vision (image encoder) | **GPU**: `"vision": "dynamic"` encodes in the engine, borrowing 284 expert-cache slots for ~1 s per image and giving them back (no VRAM held between images); `"vision": "0"` runs a sidecar on the card (421 ms/image, 1.7 GiB held); `"cpu"` 6.8 s/image, no VRAM | same |
 
 ---
 
@@ -174,13 +174,13 @@ Check a finished pack against its source:
     "gpu": "0",
     "max-context": 32768,
     "kv": "bf16",
-    "vision": "0",
+    "vision": "dynamic",
     "parallel": 1
   }],
   "engine": {
     "expert-cache": "auto",
     "expert-profile": "/home/phil2sat/basalt-gfx900/data/profiles/qwen4exp-40x256.prof",
-    "prefill": 512,
+    "prefill": 2048,
     "spec": 2,
     "ram-reserve-mib": 1024,
     "checkpoint-pool-mib": 2048
@@ -192,10 +192,10 @@ Check a finished pack against its source:
 | key | value | why on `gfx900` |
 |---|---|---|
 | `kv` | **`bf16`** | 16-bit KV is stored as **BF16** on HIP. fp16 saturates at 65 504 (`70000 -> inf`) and one bad V row poisons every later attention page on this card; BF16 is native and has fp32's range. `--kv bf16` is accepted as an alias of the engine flag. The other usable formats are `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl`. `fp16`/`int8`/`k8v4`/`fp8`/`nvfp4` are not usable here (`int8` requires the NVIDIA-only i8 path). |
-| `vision` | `0` | the sidecar encoder on card 0 (GPU: 421 ms per image, 1.4 s load, warm-up 43 s, ~1.7 GiB of VRAM off the expert cache). `cpu` runs the same encoder on the host (6.8 s per image, 248 s load, no VRAM); `off` turns images off. |
+| `vision` | `dynamic` | the encoder runs **inside the engine and borrows VRAM only while it encodes**: its 864 MiB of weights stay in pinned host RAM, an image lends 284 expert-cache slots (0.88 GiB) for ~1 s (weights 74 ms, encode 407 ms, refill 619 ms) and gives them back — the expert cache keeps all 3 406 slots between images. It needs the prompt path's loan region to be at least that large, i.e. **`prefill` ≥ 2048** (the loan region is 177 slots at 512, 258 at 1024, 420 at 2048; an image needs 284 → the engine refuses with `the image needs 284 expert-cache slots and N can be lent`). `0` runs a `basalt-vision` sidecar on the card instead (421 ms/image, 1.4 s load, 43 s warm-up, but it holds ~1.7 GiB of VRAM for the whole run: `placed cuda0` 14.1 → 12.4 GiB, ~180 experts spill to the SSD). `cpu` runs the encoder on the host (6.8 s/image, 248 s load, no VRAM). `off` turns images off. |
 | `expert-cache` | `auto` | sizes the VRAM expert slots from what is free after weights, the session and the 700 MiB reserve. On the 16 GB card with the Q8_0 pack that is **3 406 slots (10.6 GiB, 33 % of the 10 240 experts)**; with the IQ3_XXS pack all 10 240 fit. |
 | `expert-profile` | `qwen4exp-40x256.prof` | the server is not started from the repository root, so the profile path is absolute. `auto` places the profile's hottest experts first (a flat profile without one leaves the GPU with 40 % hits on a long prompt). |
-| `prefill` | `512` | the prompt chunk size. `256` is slower, `512` and `1024` measure the same. |
+| `prefill` | `2048` | the prompt chunk size, and with it the prompt path's loan region (`--vision dynamic` borrows from it). `256` is slower; `512`/`1024` measure ~234 tok/s, `2048` ~268 tok/s (1 623-token prompt). With image input the chunk must be large enough for the encoder's arena (see `vision`). |
 | `spec` | `2` | verify windows of up to 2 drafts (a window of 3 tokens). The pack has an MTP drafter, so the server would default to 8, but this drafter's acceptance drops past 2 drafts (the same finding as llama.cpp's `--spec-draft-n-max 2`). `0` turns speculation off. |
 | `ram-reserve-mib` | `1024` | RAM kept free beside the expert copy (default 2048). Lowering it (and the checkpoint pool) is what lets the Q8_0 pack hold **all** its experts in VRAM + RAM on a 32 GB machine. |
 | `checkpoint-pool-mib` | `2048` | page-locked RAM shared by the conversation checkpoints (default 4096). Two checkpoints of this model need ~0.9 GiB each. |
@@ -263,17 +263,33 @@ printf 'ENC assets/basalt-lockup-dark.png /tmp/enc.bin\n' | bin/basalt-vision --
 # OK 232 29 8 6746          <- tokens, grid x, grid y, ms
 ```
 
-- **`--gpu` runs the encoder on the card**; the server's `"vision": "0"` starts the sidecar on card 0. Measured:
-  one image 232 tokens in **421 ms** on the GPU against 6 806 ms on the CPU, and the sidecar's model load takes
-  **1.4 s** on the GPU against 248 s for the CPU encoder (which pulls the mmproj's tensors out to FP32). The GPU
-  sidecar warms up once at 4096 image tokens (`warmed up at 4096 image tokens in 43.1 s`), then prints `READY`.
-  - Embeddings match the CPU encoder: rel L2 **5.0e-3**, min row cosine **0.99972** (BF16 rounding).
-  - The encoder holds ~1.7 GiB of VRAM while the sidecar runs, before the engine sizes the expert cache: on the
-    16 GB card `placed cuda0` drops from 14.1 to 12.4 GiB (3 406 → ~2 900 slots) and ~180 experts go to the SSD
-    (`warning: 181 experts on SSD (0.6 GiB)` — the RAM copy covers the rest). With `"vision": "cpu"` the encoder takes
-    no VRAM but 6.8 s per image.
-- The CPU encoder remains available (`"vision": "cpu"` or `basalt-vision` without `--gpu`).
-- On a HIP build the server checks the sidecar's card against the engine's own plan (there is no `nvidia-smi`).
+- **`basalt-vision --gpu`** runs the encoder on the card: one image (232 tokens) **421 ms** against 6 806 ms on the
+  CPU, and the sidecar's model load **1.4 s** against 248 s for the CPU encoder (which pulls the mmproj's tensors out
+  to FP32). The GPU sidecar warms up once at 4096 image tokens (`warmed up at 4096 image tokens in 43.1 s`).
+  Embeddings match the CPU encoder: rel L2 **5.0e-3**, min row cosine **0.99972** (BF16 rounding).
+- **In the server, `"vision": "dynamic"` is the setting that keeps the VRAM free**: the encoder lives in the engine
+  process, its weights are staged in pinned host memory at start (`image encoder staged: 864 MiB of weights in pinned
+  memory, an image borrows up to 1.51 GiB of expert-cache slots while it is read`), and an image request lends the
+  expert cache's tail slots, runs the encode and gives them back:
+
+  ```
+  image encoder: 1 image(s) up to 232 tokens in 284 cache slots (0.88 GiB), 284 expert rows lent;
+                 decode 8 ms, lend 1 ms, weights 74 ms, encode 407 ms, refill 619 ms
+  ```
+
+  Per request that is ~1 s of borrowed VRAM; between images the cache keeps all 3 406 slots (`placed cuda0
+  14.1 GiB`). The borrowable room is the prompt path's loan region: it is sized by `--prefill` (177 slots at 512,
+  258 at 1024, 420 at 2048) and an image needs 284 (the weights plus work buffers for a 232-token image), so
+  **`prefill` has to be 2048** for images on the Q8_0 pack (with 512 the engine answers `the image needs 284
+  expert-cache slots and 177 can be lent`). The engine's start takes ~45 s longer in this mode: the one-time warm-up
+  encode (a 2048×2048 grey image at 4096 tokens) runs before the expert cache is sized.
+- `"vision": "0"` starts a `basalt-vision --gpu` **sidecar** on the card instead: it answers in ~0.4 s per image and
+  does not need the loan region, but it holds ~1.7 GiB of VRAM for the whole run: on the 16 GB card `placed cuda0`
+  drops from 14.1 to 12.4 GiB (3 406 → ~2 900 slots) and ~180 experts go to the SSD
+  (`warning: 181 experts on SSD (0.6 GiB)`). `"vision": "cpu"` runs the encoder on the host (6.8 s per image, no VRAM,
+  248 s load). `"off"` turns images off.
+- On a HIP build the server checks a numbered sidecar card against the cards the engine's `--gpu-plan` reports (there
+  is no `nvidia-smi`).
 
 ### 3.4 MTP drafting
 
@@ -532,7 +548,8 @@ they showed up.
 | `warning: 283 experts on SSD (0.9 GiB)` with 30 GB free RAM | the RAM floor (2 GiB reserve + 4 GiB checkpoint pool + pin tracking + file-cache floor) left only 21.6 GiB for the copy | `ram-reserve-mib 1024`, `checkpoint-pool-mib 2048` → 0 experts on the SSD |
 | every chat message re-read the whole history (`0 reused`) | `root_boundary` stopped at the template's leading short system turn (`Reasoning effort is set to low.`), below `--prompt-cache-root`, so no root checkpoint was made; and the last-token checkpoint overwrote the turn one | `prompt_parts.hpp: root_boundary` passes over a boundary too early to be the system prompt's end; the last-token fallback applies only when there is no turn token (2 258 of 3 083 tokens reused, 7 s instead of 24 s) |
 | prefill 159 tok/s where llama.cpp gets 330 | the GDN prompt recurrence walked the 2 MB state per layer through global memory per token with 32 blocks | `gdn_recurrence_lds_kernel`: 64 state columns in shared memory per block, 64 blocks (GDN 2.8 s → 0.9 s, prefill 159 → 234 tok/s) |
-| `GPU vision encoding is not implemented for GFX900` | the gfx900 build linked `encoder_hip_stub.cpp`: the encoder's `vision_kernels.cu` leans on WMMA (`mma16816`, `ldsm`, the RDNA4 `wmma_bf16` intrinsic) | SIMT forms for gfx900 (`attention_simt_k`, `gemm_bf16_simt_k`), the encoder built for HIP; `basalt-vision --gpu`: 421 ms/image (CPU 6.8 s), sidecar load 1.4 s (CPU 248 s), rel L2 5.0e-3 |
+| `GPU vision encoding is not implemented for GFX900` | the gfx900 build linked `encoder_hip_stub.cpp`: the encoder's `vision_kernels.cu` leans on WMMA (`mma16816`, `ldsm`, the RDNA4 `wmma_bf16` intrinsic) | SIMT forms for gfx900 (`attention_simt_k`, `gemm_bf16_simt_k`), the encoder built for HIP for both `basalt-vision` and the engine; `basalt-vision --gpu`: 421 ms/image (CPU 6.8 s), sidecar load 1.4 s (CPU 248 s), rel L2 5.0e-3 |
+| `the image needs 284 expert-cache slots and N can be lent` with `vision: dynamic` | the borrowable room is the prompt loan region, sized by `--prefill` (177 at 512, 258 at 1024, 420 at 2048) | `prefill: 2048` (also the fastest chunk here: 268 tok/s on a 1 623-token prompt) |
 | `vision: GPU 0 is not found by nvidia-smi` | the server checked the sidecar's card with nvidia-smi only | the check also accepts the cards the engine's `--gpu-plan` reports (a HIP build has no nvidia-smi) |
 | a 75 GiB conversion over a CIFS mount took 2 h | a numpy memmap over a network file page-faults a page at a time | `SourceModel.bytes_len` reads a tensor with one big read (`f.read(n)`) |
 
