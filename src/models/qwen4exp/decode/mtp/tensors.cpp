@@ -18,6 +18,12 @@ const void* MtpDrafter::q8(const char* name) const {
     return nullptr;
 }
 
+const ModelGeometry& mtp_geometry(const MtpFiles& files, const ModelGeometry& g) {
+    if (!files.experts_layout.empty() && files.experts_layout.exists()) return g;
+    static const ModelGeometry canonical{};
+    return canonical;
+}
+
 bool MtpDrafter::parse_index(const FileRange& index, std::vector<Tensor>& out, std::string& err) {
     std::vector<uint8_t> idx_text;
     if (!read_file(index, idx_text)) { err = "mtp: cannot open " + index.path; return false; }
