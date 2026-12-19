@@ -1143,7 +1143,10 @@ class Service:
         lead = self._continue_lead(messages, tools, kwargs)
         if lead is None or not lead[0]:
             return None
-        return lead[0], ("reasoning" if lead[1] else "content")
+        text, opens = lead
+        if opens and text.startswith("\n"):
+            text = text[1:]          # the newline after the `<think>` the generation prompt opened (in the prompt it stays)
+        return text, ("reasoning" if opens else "content")
 
     def render_prompt(self, messages, tools, kwargs, add_generation_prompt=True, continue_final=True) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
