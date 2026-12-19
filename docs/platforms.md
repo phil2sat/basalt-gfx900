@@ -22,7 +22,7 @@ Two HIP tracks live in this repository, each with its own guide:
 - **`gfx900` (Vega 10)** — [rocm-gfx900](rocm-gfx900.md): the Qwen4 / Flash-Next (`qwen4exp`) architecture on one Vega 10
   card, built from a normal GGUF with the repository's converter. No CUDA, no NVIDIA runtime. 16-bit KV is BF16 on this
   card (fp16 saturates), the vision encoder runs on the CPU, the PLE table streams from the SSD, the MTP drafter comes
-  from the GGUF's next-n block. Everything NVIDIA-only (int8/FP8 planes, FP4, K8V5, multi-GPU, GPU vision) is refused with
+  from the GGUF's next-n block, the vision encoder runs on the card (CPU fallback). Everything NVIDIA-only (int8/FP8 planes, FP4, K8V5, multi-GPU, GPU vision) is refused with
   a message.
 - **`gfx1201` (RDNA4)** — [rocm-gfx1201](rocm-gfx1201.md): the Inkling 2 Mini port for the Radeon AI PRO R9700.
 

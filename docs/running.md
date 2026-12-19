@@ -4,10 +4,10 @@ Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt
 
 ## Start-up
 
-On an AMD `gfx900` card (this fork) a start takes longer than on the NVIDIA builds: the vision sidecar reads the whole
-`vision/mmproj` section on the CPU first (~4 min for the 862 MB Qwen4 projector), then the engine loads the weights and the
-RAM expert tier. `"vision": "off"` skips the sidecar. Numbers and the rest of the `gfx900` behaviour:
-[rocm-gfx900](rocm-gfx900.md).
+On an AMD `gfx900` card (this fork): `"vision": "0"` runs the sidecar encoder on the card (projector load 1.4 s, one
+warm-up at 4096 image tokens ~43 s, ~1.7 GiB of VRAM off the expert cache); `"vision": "cpu"` runs it on the host (6.8 s
+per image, ~4 min load for the 862 MB Qwen4 projector then); `"vision": "off"` skips the sidecar. Numbers and the rest of
+the `gfx900` behaviour: [rocm-gfx900](rocm-gfx900.md).
 
 The page is up at once and the model loads behind it. The header reads `Loading` with the percent over a progress bar while weights load; choosing a model in the picker loads it, and the Unload button beside the model name unloads the loaded one until the next request; each reads `Loading…` or `Unloading…` until the server shows the change, and a refused one shows its error in the header. `/health` and `/metrics`
 show the load: `load.percent` and `load.gib`, the GiB placed so far in one figure over every byte the model loads (a card, a second card, RAM), where it was one figure per target. A failed start-up load ends the server. Requests wait during a load and get a 503 if it fails.

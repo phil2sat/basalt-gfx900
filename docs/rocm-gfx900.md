@@ -20,7 +20,7 @@ What it does today, measured on that machine (both packs in this document):
 | Decode, short prompt (`--spec 2`, MTP) | 22–35 token/s | **33–35 token/s** (84 % drafts accepted, 2.3 tokens per window) |
 | Prefill, 959-token prompt | 130–140 token/s | **234 token/s** |
 | Long prompt TTFT (5 555 tokens, Q8_0) | — | 41 s (the prompt read), 0 reused at the time; 2 258 of 3 083 reused after the checkpoint fix |
-| Vision (image encoder) | CPU only (`--gpu` refused) | same |
+| Vision (image encoder) | **GPU** (`--gpu`): 421 ms per image, sidecar loads in 1.4 s (CPU fallback: 6.8 s, 248 s load) | same |
 
 ---
 
@@ -74,7 +74,7 @@ cmake --build build-gfx900 -j8 --target gdn_parity gr_parity ple_parity qsa_pari
 | `data/profiles/qwen4exp-40x256.prof` | 40 layers × 256 experts, so a Q8_0/IQ pack of Qwen4-35B-A3B starts with `--expert-cache auto` without an explicit profile |
 | `src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu` | GDN prompt kernels for HIP (gates, conv, the recurrence, output norm) |
 | `src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp` | refusals / fallbacks for the NVIDIA-only pieces |
-| `src/kernels/hip_stubs/`, `src/vision/encoder_hip_stub.cpp` | stubs that keep the API linkable and refuse what gfx900 cannot run |
+| `src/kernels/hip_stubs/` | stubs that keep the API linkable and refuse what gfx900 cannot run (the vision encoder's stub `src/vision/encoder_hip_stub.cpp` is no longer linked: the encoder is built for HIP, see §3.3) |
 | `include/basalt/hip_shim/`, `include/basalt/core/hip_arch.hpp` | the CUDA→HIP shim and `kHipTargetArch` |
 
 ---
@@ -174,7 +174,7 @@ Check a finished pack against its source:
     "gpu": "0",
     "max-context": 32768,
     "kv": "bf16",
-    "vision": "cpu",
+    "vision": "0",
     "parallel": 1
   }],
   "engine": {
@@ -192,7 +192,7 @@ Check a finished pack against its source:
 | key | value | why on `gfx900` |
 |---|---|---|
 | `kv` | **`bf16`** | 16-bit KV is stored as **BF16** on HIP. fp16 saturates at 65 504 (`70000 -> inf`) and one bad V row poisons every later attention page on this card; BF16 is native and has fp32's range. `--kv bf16` is accepted as an alias of the engine flag. The other usable formats are `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl`. `fp16`/`int8`/`k8v4`/`fp8`/`nvfp4` are not usable here (`int8` requires the NVIDIA-only i8 path). |
-| `vision` | `cpu` | the GPU image encoder is a CUDA/WMMA kernel and is refused on `gfx900` (`GPU vision encoding is not implemented for GFX900`); `cpu` runs the same encoder through `basalt-vision` on the host. `off` turns images off. |
+| `vision` | `0` | the sidecar encoder on card 0 (GPU: 421 ms per image, 1.4 s load, warm-up 43 s, ~1.7 GiB of VRAM off the expert cache). `cpu` runs the same encoder on the host (6.8 s per image, 248 s load, no VRAM); `off` turns images off. |
 | `expert-cache` | `auto` | sizes the VRAM expert slots from what is free after weights, the session and the 700 MiB reserve. On the 16 GB card with the Q8_0 pack that is **3 406 slots (10.6 GiB, 33 % of the 10 240 experts)**; with the IQ3_XXS pack all 10 240 fit. |
 | `expert-profile` | `qwen4exp-40x256.prof` | the server is not started from the repository root, so the profile path is absolute. `auto` places the profile's hottest experts first (a flat profile without one leaves the GPU with 40 % hits on a long prompt). |
 | `prefill` | `512` | the prompt chunk size. `256` is slower, `512` and `1024` measure the same. |
@@ -219,9 +219,10 @@ curl http://192.168.1.100:8080/v1/chat/completions -H 'Content-Type: application
 There is no API key by default (the server warns `no api key, open to the network`); pass `--api-key KEY` on the
 command line if the LAN is not trusted (it also switches off the DNS-rebinding / Origin checks).
 
-A **server restart is slow (~4–5 min)** on this machine: the vision sidecar reads the 862 MB `vision/mmproj` section on
-the CPU first (the log's `basalt-vision: model files loaded in 248 s`), then the engine loads 14 GiB of VRAM and the
-RAM expert tier. `"vision": "off"` removes the sidecar wait when no images are sent.
+A **server restart takes ~1.5–2 min** on this machine: the vision sidecar loads its projector in 1.4 s on the GPU and
+warms up once (`basalt-vision: warmed up at 4096 image tokens in 43.1 s`), then the engine loads the weights (19 s) and
+the RAM expert tier (47 s). With `"vision": "cpu"` the sidecar's own load takes 248 s instead (the CPU encoder pulls the
+mmproj out to FP32); `"vision": "off"` skips the sidecar entirely.
 
 ### 3.2 The expert tiers on a 16 GB card
 
@@ -262,11 +263,17 @@ printf 'ENC assets/basalt-lockup-dark.png /tmp/enc.bin\n' | bin/basalt-vision --
 # OK 232 29 8 6746          <- tokens, grid x, grid y, ms
 ```
 
-- **`--gpu` is refused** on `gfx900`: `this build cannot run on this card: GPU vision encoding is not implemented for
-  GFX900` (the encoder's attention/GEMM kernels are CUDA/WMMA). The CPU path works and is what the server's
-  `"vision": "cpu"` uses.
-- The server starts a `basalt-vision` sidecar (`--vision-external`) and accepts images and video (FFmpeg) in chat
-  messages; `basalt-vision --gpu` is not needed for that.
+- **`--gpu` runs the encoder on the card**; the server's `"vision": "0"` starts the sidecar on card 0. Measured:
+  one image 232 tokens in **421 ms** on the GPU against 6 806 ms on the CPU, and the sidecar's model load takes
+  **1.4 s** on the GPU against 248 s for the CPU encoder (which pulls the mmproj's tensors out to FP32). The GPU
+  sidecar warms up once at 4096 image tokens (`warmed up at 4096 image tokens in 43.1 s`), then prints `READY`.
+  - Embeddings match the CPU encoder: rel L2 **5.0e-3**, min row cosine **0.99972** (BF16 rounding).
+  - The encoder holds ~1.7 GiB of VRAM while the sidecar runs, before the engine sizes the expert cache: on the
+    16 GB card `placed cuda0` drops from 14.1 to 12.4 GiB (3 406 → ~2 900 slots) and ~180 experts go to the SSD
+    (`warning: 181 experts on SSD (0.6 GiB)` — the RAM copy covers the rest). With `"vision": "cpu"` the encoder takes
+    no VRAM but 6.8 s per image.
+- The CPU encoder remains available (`"vision": "cpu"` or `basalt-vision` without `--gpu`).
+- On a HIP build the server checks the sidecar's card against the engine's own plan (there is no `nvidia-smi`).
 
 ### 3.4 MTP drafting
 
@@ -404,7 +411,7 @@ half-implemented:
 | Feature | On `gfx900` |
 |---|---|
 | int8 tensor-core GEMM plane, FP8 hyper-connection chain, K8V5 KV rotation, NVFP4/FP4 experts and prefill, MXFP8 prefill | **refused / stubbed**: `NVFP4 WMMA prefill is unavailable on GFX900`, `peer prompt sharing is disabled in the GFX900 baseline`; `hc8` int8 copies are not used by the kernels (`hc8_enabled()` false), the BF16 `dense` matrices are read instead |
-| GPU image encoder | refused (`GPU vision encoding is not implemented for GFX900`); `basalt-vision` runs on the CPU |
+| GPU image encoder | **supported**: the encoder's CUDA/WMMA kernels have plain wave64 SIMT forms (`attention_simt_k`, `gemm_bf16_simt_k` in `src/vision/vision_kernels.cu`); the CPU encoder stays as the fallback |
 | Multi-GPU (peer card, split, tensor) | not available in this build (`peer prompt sharing is disabled in the GFX900 baseline`) |
 | Video frame decoding on the GPU | CPU (FFmpeg) |
 | `--kv int8`, `k8v4`, `fp8`, `nvfp4` | refused by the pack/engine; use `bf16`, `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl` |
@@ -495,7 +502,6 @@ Long prompt: 5 555 tokens read in 41.1 s (135 token/s) — linear in tokens, so 
 
 | Message | Meaning |
 |---|---|
-| `GPU vision encoding is not implemented for GFX900` | `basalt-vision --gpu` or `"vision": "<gpu number>"` on this card; use `--vision cpu` / `"vision": "cpu"` |
 | `NVFP4 WMMA prefill is unavailable on GFX900` | an FP4/NVFP4 pack or flag; `gfx900` has no such kernels |
 | `peer prompt sharing is disabled in the GFX900 baseline` | multi-GPU (`gpu-mode peer` / `split` / `tensor`) is not built for `gfx900` |
 | `format not supported for decode` | a layer's expert format has no grouped kernels (see [§4.6](#46-what-the-engine-refuses-on-gfx900)) |
@@ -526,6 +532,8 @@ they showed up.
 | `warning: 283 experts on SSD (0.9 GiB)` with 30 GB free RAM | the RAM floor (2 GiB reserve + 4 GiB checkpoint pool + pin tracking + file-cache floor) left only 21.6 GiB for the copy | `ram-reserve-mib 1024`, `checkpoint-pool-mib 2048` → 0 experts on the SSD |
 | every chat message re-read the whole history (`0 reused`) | `root_boundary` stopped at the template's leading short system turn (`Reasoning effort is set to low.`), below `--prompt-cache-root`, so no root checkpoint was made; and the last-token checkpoint overwrote the turn one | `prompt_parts.hpp: root_boundary` passes over a boundary too early to be the system prompt's end; the last-token fallback applies only when there is no turn token (2 258 of 3 083 tokens reused, 7 s instead of 24 s) |
 | prefill 159 tok/s where llama.cpp gets 330 | the GDN prompt recurrence walked the 2 MB state per layer through global memory per token with 32 blocks | `gdn_recurrence_lds_kernel`: 64 state columns in shared memory per block, 64 blocks (GDN 2.8 s → 0.9 s, prefill 159 → 234 tok/s) |
+| `GPU vision encoding is not implemented for GFX900` | the gfx900 build linked `encoder_hip_stub.cpp`: the encoder's `vision_kernels.cu` leans on WMMA (`mma16816`, `ldsm`, the RDNA4 `wmma_bf16` intrinsic) | SIMT forms for gfx900 (`attention_simt_k`, `gemm_bf16_simt_k`), the encoder built for HIP; `basalt-vision --gpu`: 421 ms/image (CPU 6.8 s), sidecar load 1.4 s (CPU 248 s), rel L2 5.0e-3 |
+| `vision: GPU 0 is not found by nvidia-smi` | the server checked the sidecar's card with nvidia-smi only | the check also accepts the cards the engine's `--gpu-plan` reports (a HIP build has no nvidia-smi) |
 | a 75 GiB conversion over a CIFS mount took 2 h | a numpy memmap over a network file page-faults a page at a time | `SourceModel.bytes_len` reads a tensor with one big read (`f.read(n)`) |
 
 ### Verification done on this port

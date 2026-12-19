@@ -68,12 +68,7 @@ endif()
 target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
 
 # device side
-if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # GFX900 baseline: keep the API linkable but reject GPU image encoding until its attention/GEMM kernels are ported.
-  add_library(vision_cuda STATIC ${VISION_ROOT}/src/vision/encoder_hip_stub.cpp)
-  target_include_directories(vision_cuda PUBLIC ${VISION_ROOT}/include ${VISION_ROOT}/src/vision ${_gpu_include_directories})
-  target_link_libraries(vision_cuda PUBLIC vision_core ${_gpu_runtime_target})
-elseif(BASALT_BACKEND STREQUAL "HIP")
+if(BASALT_BACKEND STREQUAL "HIP")
   set(_vision_cuda_sources
     ${VISION_ROOT}/src/vision/encoder_cuda.cu
     ${VISION_ROOT}/src/vision/vision_kernels.cu)

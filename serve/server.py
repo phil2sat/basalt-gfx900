@@ -171,7 +171,11 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
                 fail(f"{a.model}: {e}")
             card = vision_card(mode)
             if card is not None:                       # a numbered sidecar card: the engine's sm_120 rule is the
-                if gpu_card_name(card) is None:        # engine's; the sidecar is its own build and says whether
+                # engine's; the sidecar is its own build and says whether it can run there, but a card the machine
+                # does not have fails here.  nvidia-smi lists an NVIDIA build's cards; a HIP build (AMD, no
+                # nvidia-smi) has the cards the engine's own plan reports.
+                known = [c.get("smi") for c in plan.get("cards") or [] if isinstance(c.get("smi"), int)]
+                if card not in known and gpu_card_name(card) is None:
                     fail(f"vision: GPU {card} is not found by nvidia-smi")   # the sidecar checks the card itself
             for note in plan.get("notes") or []:
                 lines.append(f"[server] {note}")

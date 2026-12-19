@@ -118,6 +118,7 @@ __global__ void qkv_epilogue_k(const float* g, const float* bias, const float* r
     }
 }
 
+#if !defined(BASALT_HIP_GFX900)
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
 #if defined(BASALT_HIP)
     basalt::kernels::hip_wmma::mma_m16n8k16_f16(c, a[0], a[1], a[2], a[3], b0, b1);
@@ -128,6 +129,9 @@ __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b
 #endif
 }
 
+#endif  // !BASALT_HIP_GFX900
+
+#if !defined(BASALT_HIP_GFX900)
 __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
     const __half2 h = __floats2half2_rn(lo, hi);
 #if defined(BASALT_HIP)
@@ -262,6 +266,8 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
         if (rb < q_end) *reinterpret_cast<__nv_bfloat162*>(&O[(size_t) (rb - q_begin) * OW + col]) = __floats2bfloat162_rn(o[dt][2] * i1, o[dt][3] * i1);
     }
 }
+
+#endif  // !BASALT_HIP_GFX900
 
 __global__ void bias_residual_k(float* x, const float* g, const float* bias, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -479,6 +485,7 @@ __device__ __forceinline__ void load_bf16_tile_row8(uint16_t* dst, const __nv_bf
     }
 }
 
+#if !defined(BASALT_HIP_GFX900)
 __global__ void __launch_bounds__(128) gemm_bf16_k(const __nv_bfloat16* __restrict__ X,
                                                    const __nv_bfloat16* __restrict__ W,
                                                    float* __restrict__ Y, int M, int N, int K) {
@@ -547,6 +554,8 @@ __global__ void __launch_bounds__(128) gemm_bf16_k(const __nv_bfloat16* __restri
         }
 }
 
+#endif  // !BASALT_HIP_GFX900
+
 __global__ void __launch_bounds__(256) gemm_f32_k(const float* __restrict__ X, const float* __restrict__ W,
                                                   float* __restrict__ Y, int M, int N, int K) {
     __shared__ float sA[64][17], sB[64][17];
@@ -592,6 +601,118 @@ __global__ void __launch_bounds__(256) gemm_f32_k(const float* __restrict__ X, c
 }
 #endif
 
+#if defined(BASALT_HIP_GFX900)
+// GFX900 (wave64, no WMMA): the two kernels above that lean on matrix cores have plain shared-memory forms here.  The
+// same tiling and the same arithmetic, a thread per output element in register blocks.
+__global__ void __launch_bounds__(256) gemm_bf16_simt_k(const __nv_bfloat16* __restrict__ X,
+                                                        const __nv_bfloat16* __restrict__ W,
+                                                        float* __restrict__ Y, int M, int N, int K) {
+    __shared__ float sA[64][17], sB[64][17];
+    const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * 16 + tx;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 64;
+    float acc[4][4] = {};
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+#pragma unroll
+        for (int i = tid; i < 64 * 16; i += 256) {
+            const int r = i >> 4, c = i & 15, gk = k0 + c;
+            const int gm = m0 + r, gn = n0 + r;
+            sA[r][c] = (gm < M && gk < K) ? __bfloat162float(X[(size_t) gm * K + gk]) : 0.f;
+            sB[r][c] = (gn < N && gk < K) ? __bfloat162float(W[(size_t) gn * K + gk]) : 0.f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+            float a[4], b[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) a[i] = sA[i * 16 + ty][k];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) b[j] = sB[j * 16 + tx][k];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(a[i], b[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int gm = m0 + i * 16 + ty;
+        if (gm < M) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int gn = n0 + j * 16 + tx;
+                if (gn < N) Y[(size_t) gm * N + gn] = acc[i][j];
+            }
+        }
+    }
+}
+
+// Flash attention, 64 queries of one head a block over all n keys: two threads per query row, each holding half of the
+// head dims (36 or 32) in registers; the two halves' dot products meet in a lane-xor(1) shuffle (lanes t and t^1 stay in
+// one wave on wave64).  The keys of a 64-row tile are staged to shared as floats (HDP = head dim zero padded to 80).
+template <int HD, int HDP>
+__global__ void __launch_bounds__(128) attention_simt_k(const __half* __restrict__ Q, const __half* __restrict__ K,
+                                                        const __half* __restrict__ V, __nv_bfloat16* __restrict__ O, int n,
+                                                        int q_begin, int q_end, float scale_log2) {
+    constexpr int BQ = 64, BK = 64, HALF = HD / 2;
+    __shared__ float sK[BK][HDP], sV[BK][HDP];
+    const int h = blockIdx.y, q0 = q_begin + blockIdx.x * BQ, tid = threadIdx.x;
+    const int row = tid >> 1, side = tid & 1, qr = q0 + row;
+    const int OW = H * HD;
+    const __half* Qh = Q + (size_t) h * n * HDP;
+    const __half* Kh = K + (size_t) h * n * HDP;
+    const __half* Vh = V + (size_t) h * n * HDP;
+
+    float qreg[HALF], oreg[HALF];
+    const int c0 = side * HALF;
+#pragma unroll
+    for (int i = 0; i < HALF; ++i) {
+        qreg[i] = qr < q_end ? __half2float(Qh[(size_t) qr * HDP + c0 + i]) : 0.f;
+        oreg[i] = 0.f;
+    }
+    float m = -INFINITY, l = 0.f;
+
+    for (int k0 = 0; k0 < n; k0 += BK) {
+        for (int idx = tid; idx < BK * HDP; idx += 128) {
+            const int r = idx / HDP, c = idx % HDP, kk = k0 + r;
+            const bool ok = kk < n && c < HD;
+            sK[r][c] = ok ? __half2float(Kh[(size_t) kk * HDP + c]) : 0.f;
+            sV[r][c] = ok ? __half2float(Vh[(size_t) kk * HDP + c]) : 0.f;
+        }
+        __syncthreads();
+        const int kend = n - k0 < BK ? n - k0 : BK;
+        for (int kk = 0; kk < kend; ++kk) {
+            float dot = 0.f;
+#pragma unroll
+            for (int i = 0; i < HALF; ++i) dot = fmaf(qreg[i], sK[kk][c0 + i], dot);
+            dot += __shfl_xor_sync(0xffffffffu, dot, 1);
+            const float s = dot * scale_log2;
+            if (s > m) {
+                const float a = exp2f(m - s);
+                l *= a;
+#pragma unroll
+                for (int i = 0; i < HALF; ++i) oreg[i] *= a;
+                m = s;
+            }
+            const float p = exp2f(s - m);
+            l += p;
+#pragma unroll
+            for (int i = 0; i < HALF; ++i) oreg[i] = fmaf(p, sV[kk][c0 + i], oreg[i]);
+        }
+        __syncthreads();
+    }
+
+    if (qr < q_end) {
+        const float inv = 1.0f / l;
+        __nv_bfloat16* orow = O + (size_t) (qr - q_begin) * OW + h * HD + c0;
+#pragma unroll
+        for (int i = 0; i < HALF; ++i) orow[i] = __float2bfloat16_rn(oreg[i] * inv);
+    }
+}
+#endif
+
 inline unsigned blocks(size_t total, int per) { return (unsigned) ((total + per - 1) / per); }
 
 }  // namespace
@@ -613,8 +734,13 @@ void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, _
 void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
                       int head_dim, float scale_log2, cudaStream_t s) {
     const dim3 grid(blocks((size_t) (q_end - q_begin), BQ), H);
+#if defined(BASALT_HIP_GFX900)
+    if (head_dim == 64) attention_simt_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+    else attention_simt_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+#else
     if (head_dim == 64) attention_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
     else attention_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+#endif
 }
 void launch_bias_residual(float* x, const float* g, const float* bias, int n, int cols, cudaStream_t s) {
     bias_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, (size_t) n * cols, cols);
@@ -674,7 +800,12 @@ void launch_to_bf16(const float* x, __nv_bfloat16* y, size_t count, cudaStream_t
 void launch_gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K, cudaStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));
+#if defined(BASALT_HIP_GFX900)
+    const dim3 block(16, 16);
+    gemm_bf16_simt_k<<<grid, block, 0, s>>>(X, W, Y, M, N, K);
+#else
     gemm_bf16_k<<<grid, 128, 0, s>>>(X, W, Y, M, N, K);
+#endif
 }
 void launch_gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K, cudaStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;

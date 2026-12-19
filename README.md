@@ -6,8 +6,7 @@ on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the DGX Spa
 
 **This fork adds AMD Radeon (`gfx900` / Vega 10: MI25, Radeon Pro WX 9100) support through ROCm/HIP**, no NVIDIA runtime needed,
 for the Qwen4-35B-A3B / Flash-Next (`qwen4exp`) architecture: a normal GGUF (Q8_0, IQ3_XXS, …) converted with the repository's
-converter, BF16 16-bit KV, streaming PLE table from the SSD, the MTP drafter built from the GGUF's own next-n block, vision on the
-CPU. Build, conversion, configuration, the measured numbers and everything that is refused on that card: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
+converter, BF16 16-bit KV, streaming PLE table from the SSD, the MTP drafter built from the GGUF's own next-n block, vision on the GPU (or CPU). Build, conversion, configuration, the measured numbers and everything that is refused on that card: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
@@ -79,12 +78,13 @@ Convert a GGUF (shard 1; the PLE table comes from its own GGUF, the vision proje
   --compat-bf16 --out MODEL.basalt
 ```
 
-`basalt_config.json` for it (16-bit KV is **BF16** on this card — fp16 overflows; the vision encoder runs on the CPU):
+`basalt_config.json` for it (16-bit KV is **BF16** on this card — fp16 overflows; `"vision": "0"` runs the image
+encoder on the card, `"cpu"` on the host):
 
 ```json
 {
   "version": 2,
-  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "cpu" }],
+  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "0" }],
   "engine": { "expert-cache": "auto", "prefill": 512, "spec": 2 },
   "server": { "host": "0.0.0.0", "port": 8080 }
 }
