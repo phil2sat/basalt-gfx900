@@ -583,6 +583,21 @@ bool FileExpertSource::plan_cache_complement(
         }
     }
 
+    // No --resident-budget-gib (auto): the RAM has room for one reading of the complement, and the free places the
+    // adaptive swaps need may not fit beside the whole of it.  Then the complement is packed by profile rank into
+    // what is left after the places, the coldest experts staying on the files: dropping the places instead turned the
+    // adaptive tier off for the whole run, so the GPU cache kept its start-up placement for every request (a flat
+    // profile left it at 40% hits on a long prompt against 95% with the swaps).
+    if (budget_bytes == 0 && spares_want_ > 0 && spare_bytes > 0 && rank != nullptr) {
+        uint64_t physical = 0;
+        if (available_memory_bytes(physical)) {
+            const uint64_t room = ram_tier_room(physical, headroom_bytes, pin);
+            if (bytes + spare_bytes > room) {
+                budget_bytes = room;
+                budget_physical = physical;
+            }
+        }
+    }
     uint64_t lend_cap = std::numeric_limits<uint64_t>::max();   // the RAM the lend region and the spares may fill up to
     const uint64_t lend_room = what_fits ? 0 : detail::budget_lend_room(budget_bytes, bytes + spare_bytes);
     if (lend_room > 0) {
