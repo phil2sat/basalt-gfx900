@@ -230,30 +230,42 @@ __global__ void gdn_recurrence_lds_kernel(float* __restrict__ state, const In* _
     const int column = cblk * CB + lane;
     const int key_head = head % kKeyHeads;
     __shared__ float st[CB][kState + 1];
+    // the token's q, k (and this block's CB v values) staged twice over: the loads of one token are issued together
+    // instead of one latency per unrolled row inside the two dependent loops
+    __shared__ float sk[2][kState], sq[2][kState], sv[2][CB];
     float* const col = st[lane];
     for (int i = 0; i < kState; ++i)
         col[i] = state[(static_cast<size_t>(i) * value_heads + head) * kState + column];
     for (int64_t token = 0; token < tokens; ++token) {
+        const int slot = static_cast<int>(token & 1);
         const In* row = h + token * channels;
-        const In* q = row + key_head * kState;
-        const In* k = row + kKeyHeads * kState + key_head * kState;
-        const In* v = row + 2 * kKeyHeads * kState + head * kState;
+        const In* gq = row + key_head * kState;
+        const In* gk = row + kKeyHeads * kState + key_head * kState;
+        const In* gv = row + 2 * kKeyHeads * kState + head * kState;
+        for (int i = lane; i < kState; i += CB) {
+            sk[slot][i] = load_value(gk + i);
+            sq[slot][i] = load_value(gq + i);
+        }
+        if (lane < CB) sv[slot][lane] = load_value(gv + column);
+        __syncthreads();
         const float decay = expf(gate[token * value_heads + head]);
         const float learning_rate = beta[token * value_heads + head];
+        const float* const tk = sk[slot];
+        const float* const tq = sq[slot];
         float key_dot = 0.0f;
 #pragma unroll 8
         for (int i = 0; i < kState; ++i) {
             const float decayed = col[i] * decay;
             col[i] = decayed;
-            key_dot = fmaf(decayed, load_value(k + i), key_dot);
+            key_dot = fmaf(decayed, tk[i], key_dot);
         }
-        const float delta = (load_value(v + column) - key_dot) * learning_rate;
+        const float delta = (sv[slot][lane] - key_dot) * learning_rate;
         float result = 0.0f;
 #pragma unroll 8
         for (int i = 0; i < kState; ++i) {
-            const float updated = col[i] + load_value(k + i) * delta;
+            const float updated = col[i] + tk[i] * delta;
             col[i] = updated;
-            result = fmaf(updated, load_value(q + i), result);
+            result = fmaf(updated, tq[i], result);
         }
         output[(token * value_heads + head) * kState + column] = result * kInvSqrtState;
     }
