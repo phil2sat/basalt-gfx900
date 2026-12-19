@@ -1089,31 +1089,73 @@ class Service:
                 "ram": {"used_gib": scaled(ram.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(ram.get("ram_total"), 2 ** 30, 1)} if ram.get("ram_total") else None}}
 
-    def render_prompt(self, messages, tools, kwargs) -> str:
+    @staticmethod
+    def continue_text(messages):
+        """The text of a final assistant message this request continues (an assistant prefill, llama.cpp's
+        prefill_assistant / continue_final_message): the last message, of the assistant role, with no tool calls and
+        a string content -- or its `reasoning_content` when that is all it holds (a thinking being continued).
+        None: no continuation, the prompt takes a new turn."""
+        if not messages:
+            return None
+        last = messages[-1]
+        if last.get("role") != "assistant" or last.get("tool_calls"):
+            return None
+        content = last.get("content")
+        if not isinstance(content, str):
+            return None                      # content parts (an image, a list): no text to continue
+        reasoning = last.get("reasoning_content")
+        text = reasoning if (isinstance(reasoning, str) and reasoning and not content) else content
+        return text if text else None
+
+    def render_prompt(self, messages, tools, kwargs, add_generation_prompt=True, continue_final=True) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
-        (same prefix, cache kept) and follows as a short system turn right before it."""
+        (same prefix, cache kept) and follows as a short system turn right before it.  A final assistant message is
+        continued (`continue_text`): the history up to it, the template's generation prompt, then the message's text
+        open -- no closing turn token and no second assistant header, the prompt ends where the model is to write on
+        (llama.cpp applies `continue_final_message` the same way)."""
         kwargs = self.minimal_off(kwargs)
         if kwargs.get("reasoning_effort") not in (None, ""):
             kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
         kwargs = self.dialect.template_kwargs(kwargs)
+        cont = self.continue_text(messages) if (continue_final and add_generation_prompt) else None
+        if cont is None:
+            return self._render(messages, tools, kwargs, add_generation_prompt)
+        head = messages[:-1]
+        history = self._render(head, tools, kwargs, False)
+        with_gen = self._render(head, tools, kwargs, True)
+        gen = with_gen[len(history):] if with_gen.startswith(history) else ""
+        # the template's generation prompt may have opened the thinking itself (`<think>`, or `<think>\n` with the
+        # newline of its header): a prefill that starts with its own `<think>` (as written, or marked as literal text
+        # by mark_think_literals) would open it a second time
+        if gen.endswith("<think>") or gen.endswith("<think>\n"):
+            sep = "\n" if gen.endswith("<think>\n") else ""
+            mark = self.literals.get("<think>")
+            for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
+                if cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    break
+        return history + gen + cont
+
+    def _render(self, messages, tools, kwargs, add_generation_prompt=True) -> str:
+        """The template rendered as asked; with `effort_end`, the effort turn is split off (`render_prompt`)."""
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
         if not self.effort_end or not self.dialect.effort_turn or (not off and effort in (None, "", "xhigh", "high")):
-            return self.template.render(messages, tools=tools, **kwargs)
+            return self.template.render(messages, tools=tools, add_generation_prompt=add_generation_prompt, **kwargs)
         base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
         history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
-        full = self.template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
+        full = self.template.render(messages, tools=tools, add_generation_prompt=add_generation_prompt, **kwargs)
         mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
         if not full.startswith(mine):                  # a template that cannot be split: render as asked
             return full
         tail = "" if off else self.dialect.effort_turn.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
         return history + tail + full[len(mine):]
 
-    def render_text(self, messages, tools, kwargs) -> tuple[str, list]:
+    def render_text(self, messages, tools, kwargs, continue_final=True) -> tuple[str, list]:
         """The rendered prompt and the character spans in it where special-token text stays plain text: think tags
         and control-token text inside messages are text; only the template's own are special."""
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
-        prompt = self.render_prompt(marked, marked_tools, kwargs)
+        prompt = self.render_prompt(marked, marked_tools, kwargs, continue_final=continue_final)
         if not changed:
             return prompt, []
         return unmark_think_literals(prompt, self.literals)
@@ -1132,12 +1174,12 @@ class Service:
             return kwargs
         return {**kwargs, **effort_kwargs(self.reasoning_effort)}
 
-    def encode_prompt(self, messages, tools, kwargs, videos=None) -> list[int]:
+    def encode_prompt(self, messages, tools, kwargs, videos=None, continue_final=True) -> list[int]:
         """The rendered, tokenized prompt (see render_text). `videos`: the text standing for each video in prompt order,
         put in place of the template's marker before the prompt is tokenized, so its timestamps are tokenized with the
         text around them as the reference processor's are."""
         kwargs = self.thinking_kwargs(kwargs)
-        prompt, plain = self.render_text(messages, tools, kwargs)
+        prompt, plain = self.render_text(messages, tools, kwargs, continue_final=continue_final)
         if videos is not None:
             prompt, plain = self._splice_videos(prompt, plain, videos)
         if not plain:
@@ -1215,7 +1257,7 @@ class Service:
     def _prepare_text(self, messages, tools, kwargs, max_new, force):
         """The text path: the engine tokenizes, so the server sends the rendered prompt as it is and settles the
         answer cap with the engine (clip: cut to the room the context leaves)."""
-        text, plain = self.render_text(messages, tools, kwargs)
+        text, plain = self.render_text(messages, tools, kwargs, continue_final=not force)
         tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
         ctx = self.engine.max_context
         if ctx <= 0:
@@ -1255,7 +1297,7 @@ class Service:
             results = self._encode_media(media, images, videos, image_access)
             # each video's marker becomes its groups' text before the prompt is tokenized
             spliced = [self.dialect.video_text(r.times, r.rows) for r in results if not isinstance(r, int)] if videos else None
-        ids = self.encode_prompt(messages, tools, kwargs, spliced)
+        ids = self.encode_prompt(messages, tools, kwargs, spliced, continue_final=not force)
         if force and kwargs.get("enable_thinking", True) is False:
             ids = ids + self.tok.encode(self.dialect.nothink_lead + force, parse_special=True)
         if images:

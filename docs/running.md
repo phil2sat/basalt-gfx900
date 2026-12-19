@@ -134,6 +134,29 @@ RAM, a session, or at exit. Only the system prompt's and the last three turns' s
 they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 
+## Continuing the last assistant message (an assistant prefill)
+
+A request whose **last message is an assistant message** is continued, the way llama.cpp does it
+(`prefill_assistant` / `continue_final_message`): the history up to that message is rendered, then the template's
+generation prompt (`<|im_start|>assistant\n<think>` here) and then the message's text **open** — no
+`<|im_end|>`, no second assistant header. The model writes on from there, inside the thinking block when the
+template's generation prompt opened it (the reply's text arrives as `reasoning_content` until it closes with
+`</think>`), or as the answer when thinking is off.
+
+- The text continued is the last message's `content`; a message with only `reasoning_content` continues that.
+- A message with `tool_calls` is not continued, nor is a request that forces a tool call (`tool_choice`): those
+  open a new reply.
+- A `content` that starts with its own `<think>` does not double the tag: the template's generation prompt already
+  opened the thinking, so that opening tag is dropped from the prefill text.
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "qwen4",
+  "messages": [{"role": "user", "content": "start"},
+               {"role": "assistant", "content": "<think>\nDenk Prozess:\n\n1. "}],
+  "max_tokens": 200}'
+```
+
 ## Sleep: `--idle-sleep`
 
 After the given seconds without requests, the engine frees its VRAM (the driver moves the GPU state to host memory). The process and its
