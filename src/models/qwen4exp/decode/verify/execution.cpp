@@ -244,6 +244,18 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
                     return -1;
                 }
             }
+            if (now - fl_.wait_t0 > std::chrono::seconds(1)) {   // DMDBG (temporary)
+                static long long last_ms = 0;
+                const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - fl_.wait_t0).count();
+                if (ms - last_ms >= 2000) {
+                    last_ms = ms;
+                    auto rdv = [](const volatile uint32_t* p) { return p != nullptr ? (uint32_t) *p : 0u; };
+                    const uint32_t sq = rdv(h_seq_);
+                    basalt::log::warn("basalt verify dbg", "layer %lld (lb %lld) want %u: seq %u flag %u flagA %u flagB %u stage %08x (waited %lld ms)",
+                                      (long long) l, (long long) lb_, want, sq, rdv(h_flag_), rdv(h_flagA_), rdv(h_flagB_),
+                                      rdv(h_flag_ + 4), ms);
+                }
+            }
             if (now - fl_.wait_t0 > std::chrono::seconds(20)) {
                 // the caller ends the engine; no spin kernel may outlive it
                 const std::string words = dm_note();   // read before the release overwrites them

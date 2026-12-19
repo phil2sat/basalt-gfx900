@@ -410,6 +410,10 @@ bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int
     return true;
 }
 
+// The blobs the mapping keeps resident for a reader: a window's entries are few, a hand-over to another buffer happens
+// right after the read, so this is well below one layer's experts.
+constexpr size_t kKeepRecentBlobs = 16;
+
 bool FileExpertSource::advise_pairs(const std::pair<int32_t, int32_t>* pairs, int64_t n) const {
     if (base_ == nullptr || !basalt::platform::read_ahead_enabled()) return false;
     for (int64_t i = 0; pairs != nullptr && i < n; ++i) {
@@ -461,6 +465,27 @@ bool FileExpertSource::file_extent(int64_t layer, int64_t expert, int& fd, uint6
     fd = fd_;
     offset = file_off_ + (uint64_t) (b - base_);
     return true;
+}
+
+void FileExpertSource::drop_older_file_blobs(int64_t layer, int64_t expert) const {
+    if (base_ == nullptr) return;
+    std::pair<int32_t, int32_t> drop[8];
+    size_t nd = 0;
+    {
+        std::lock_guard<std::mutex> lk(recent_mu_);
+        recent_file_blobs_.emplace_back((int32_t) layer, (int32_t) expert);
+        while (recent_file_blobs_.size() > kKeepRecentBlobs && nd < sizeof drop / sizeof drop[0]) {
+            drop[nd++] = recent_file_blobs_.front();
+            recent_file_blobs_.erase(recent_file_blobs_.begin());
+        }
+        if (recent_file_blobs_.size() > kKeepRecentBlobs * 4) recent_file_blobs_.clear();   // (a race with another reader)
+    }
+    for (size_t i = 0; i < nd; ++i) {
+        const int64_t l = drop[i].first, e = drop[i].second;
+        const uint8_t* b = mapped_blob(l, e);
+        if (b == nullptr) continue;
+        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, (uint64_t) (b - base_), layer_blob_bytes_[(size_t) l]);
+    }
 }
 
 const uint8_t* FileExpertSource::mapped_blob(int64_t layer, int64_t expert) const {
@@ -1350,6 +1375,7 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
         if (result != nullptr)
             file_read_bytes_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
         if (complement_ready_ && result != nullptr) file_reads_.fetch_add(1, std::memory_order_relaxed);
+        if (result != nullptr) drop_older_file_blobs(layer, expert);
     }
     if (result != nullptr) ++reads_;
     return result;

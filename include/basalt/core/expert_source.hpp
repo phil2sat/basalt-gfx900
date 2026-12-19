@@ -402,6 +402,12 @@ private:
     mutable std::unique_ptr<AdviseWorker> advise_worker_;
     mutable std::once_flag advise_once_;
     const uint8_t* mapped_blob(int64_t layer, int64_t expert) const;
+    /// Drops the pages of the file's blobs read before the last `kKeepRecentBlobs` from the page cache: an expert read
+    /// through the mapping for the CPU pool or a GPU fill is read once, and a 75 GiB pack's pages the kernel keeps
+    /// for it are the RAM a long context has none of (they are reclaimed under pressure and faulted in again, one
+    /// major fault a page).  Linux: madvise(MADV_DONTNEED) on the blob's range; a page read again later comes back
+    /// from the drive (an SSD: a few ms, this tier is the drive's by definition).
+    void drop_older_file_blobs(int64_t layer, int64_t expert) const;
     /// The blob's bytes from the mapped file into `dst`.
     bool copy_from_files(int64_t layer, int64_t expert, uint8_t* dst) const;
     static constexpr uint64_t kNoComplement = detail::kNoCacheComplement;
@@ -415,6 +421,8 @@ private:
     int64_t n_layers_ = 0;
     int64_t n_expert_ = 0;
     uint64_t mapped_bytes_ = 0;
+    mutable std::mutex recent_mu_;
+    mutable std::vector<std::pair<int32_t, int32_t>> recent_file_blobs_;   ///< the last blobs returned from the mapping
     std::vector<uint64_t> layer_offsets_, layer_blob_bytes_;
     void* complement_arena_ = nullptr;
     const uint8_t* complement_host_ = nullptr;

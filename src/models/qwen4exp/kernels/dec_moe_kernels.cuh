@@ -231,8 +231,16 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
         dm_stat_record(stats, plan, layer);
         return;
     }
+    {   // DMDBG: the wait kernel's ring, visible to the host (host_flag word 4)
+        volatile uint32_t* w = const_cast<volatile uint32_t*>(host_flag) + 4;
+        *w = 0x10000000u | ((uint32_t) plan->counts[2] << 12) | ((uint32_t) plan->counts[3] << 2) | ((trigger & 2) ? 1u : 0u)
+             | (uint32_t) (ring & 0x3fffu) << 16;
+        __threadfence_system();
+    }
     if (plan->counts[2] > 0 && (trigger & 2) == 0) while (*peer_done < ring) spin_pause();
     if (plan->counts[3] > 0) while (*host_flag < ring) spin_pause();
+    { volatile uint32_t* w = const_cast<volatile uint32_t*>(host_flag) + 4;
+      *w = 0x30000000u | ((uint32_t) *host_flag & 0xffffu) | (uint32_t) (ring & 0x3fffu) << 16; __threadfence_system(); }
     __threadfence_system();
     pdl_wait();   // started during the down kernel: its rows are complete once this returns
 }
