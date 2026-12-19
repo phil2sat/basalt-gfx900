@@ -134,6 +134,24 @@ class Loading(unittest.TestCase):
         self.finish(t, out)
         self.assertTrue(ready.wait(5))
 
+    def test_ready_is_503_with_the_loads_progress_until_loaded(self):
+        self.svc.start_load()
+        self.assertTrue(self.engine.entered.wait(5))
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(self.base + "/ready", timeout=5)
+        self.assertEqual(cm.exception.code, 503)
+        body = json.loads(cm.exception.read().decode())
+        self.assertEqual(body["status"], "loading")
+        self.assertEqual(body["progress"], 0.42)
+        self.assertIn("12.3 GiB", body["message"])
+        self.engine.go.set()
+        deadline = time.time() + 5
+        while (not self.svc.loaded() or self.svc.loading) and time.time() < deadline:
+            time.sleep(0.05)
+        with urllib.request.urlopen(self.base + "/ready", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(json.loads(r.read().decode())["status"], "ok")
+
     def test_open_waits_for_the_load_and_fires_once(self):
         opened, ready = [], threading.Event()
         self.svc.on_loaded = ready.set

@@ -336,6 +336,45 @@ Two fixes make this work for templates like this model's:
 Relevant flags: `--prompt-cache N` (6), `--prompt-cache-root N` (2048), `--checkpoint-pool-mib N`, `--turn-token N`
 (248045 = `<|im_start|>`), `--prompt-cache-every`, `--conversation-cache-disk-mib` (parking conversations on disk).
 
+### 3.6 Running under llama-swap (start on demand)
+
+llama-swap starts the model on the first request for it and swaps it out for another. Two things make that work with
+basalt on this machine:
+
+- **`/ready`** (`serve/handler.py`) is the readiness endpoint for a proxy: `200` only while the engine is loaded, else
+  `503` with `{"progress": 0..1, "message": "loading the model, N GiB placed"}` — llama-swap polls `checkEndpoint`
+  and waits (showing the progress) instead of sending a request while the engine is still loading (its default
+  `/health` answers 200 from the first second).
+- **A load takes ~95 s** here (encoder warm-up 45 s, weights 20 s, RAM expert tier 47 s over the run) — the first
+  request after a start waits that long, the next ones answer in <1 s. `healthCheckTimeout` has to be above it.
+
+`/etc/llama-swap/config.yaml`:
+
+```yaml
+healthCheckTimeout: 300
+models:
+  qwen4:
+    name: "Qwen4-35B-A3B Unbound Q8_0 (basalt, AMD gfx900)"
+    description: "basalt engine (ROCm/HIP gfx900), MTP drafting, bf16 KV, images"
+    checkEndpoint: /ready
+    cmd: |
+      /home/phil2sat/basalt-gfx900/bin/basalt serve
+      --config /models/qwen4/basalt_config.json
+      --host 0.0.0.0
+      --port ${PORT}
+groups:
+  chat:
+    swap: true
+    exclusive: true
+    members: [qwen4, ...]
+```
+
+The llama-swap service runs as a dynamic user (`DynamicUser=yes`, home `/var/lib/llama-swap`), so the tree it execs
+must be reachable: `/home/phil2sat` is `700` by default and needs `chmod o+x /home/phil2sat` (traverse only); the
+repo, the `.venv` and the TheRock HIP libraries are world-readable already. The engine log lands in
+`/var/lib/llama-swap/.cache/basalt/<hash>/engine.log`; the totals file beside the config (`/models/qwen4`) is not
+writable for that user and the server warns once and carries on.
+
 ### 3.6 Profiling the prompt path
 
 `BASALT_PREFILL_PROF=1` prints the layers' phase times from GPU events (a diagnostic; nothing is recorded without it):

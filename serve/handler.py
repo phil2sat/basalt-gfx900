@@ -489,6 +489,23 @@ def make_handler(target: Service | Router):
                                  "images": shown.vision is not None, "api_key": bool(svc.api_key),
                                  "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
                                  "percent": load.get("percent") if load else None, "swap": router.swap_status()})
+            elif path == "/ready":
+                # readiness for a proxy in front of the server (llama-swap and the like): 200 only while the model can
+                # take a request, else 503 with the load's progress (0..1) so the proxy waits instead of sending it
+                shown = router.shown()
+                if shown.loaded() and not shown.loading:
+                    self._json(200, {"status": "ok", "model": shown.model})
+                else:
+                    load = shown.load_progress() or {}
+                    pct, gib = load.get("percent"), load.get("gib")
+                    note = "loading the model"
+                    if shown.boot_error is not None:
+                        note = "the model failed to load: " + str(shown.boot_error)
+                    elif isinstance(gib, (int, float)):
+                        note = f"loading the model, {gib} GiB placed"
+                    self._json(503, {"status": "loading" if shown.boot_error is None else "error", "model": shown.model,
+                                     "progress": (pct / 100.0) if isinstance(pct, (int, float)) else None,
+                                     "message": note})
             elif path == "/status":
                 if not self._authorized():                  # it shows the last answer's tail
                     return
