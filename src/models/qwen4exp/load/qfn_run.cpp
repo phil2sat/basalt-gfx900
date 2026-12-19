@@ -263,10 +263,16 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
     }
-    if (basalt::platform::kX86 && !basalt::kernels::cpu::cpu_avx512_ok())
-        basalt::log::warn("basalt generate", "this CPU has no AVX-512: the expert kernels run on %s "
-                             "(multi-token for the i-quant gate/up rows)",
-                     !basalt::kernels::cpu::cpu_avx2_ok() ? "ggml-cpu vec_dot (no AVX2)" : "AVX-2");
+    if (basalt::platform::kX86 && !basalt::kernels::cpu::cpu_avx512_ok()) {
+        // the AVX-2 kernels are the normal path on a CPU without AVX-512: a line, not a warning (only a CPU with
+        // neither AVX-512 nor AVX 2 falls back to the generic vec_dot, and that one is worth a warning)
+        const bool avx2 = basalt::kernels::cpu::cpu_avx2_ok();
+        if (avx2)
+            basalt::log::info("basalt generate", "CPU expert kernels: AVX-2 fallback active (no AVX-512 on this CPU; "
+                                 "multi-token for the i-quant gate/up rows)");
+        else
+            basalt::log::warn("basalt generate", "this CPU has no AVX2: the expert kernels run on ggml-cpu vec_dot");
+    }
 
     context.o = &o;
     context.ppl_base = &ppl_base;

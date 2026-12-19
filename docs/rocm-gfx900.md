@@ -472,9 +472,9 @@ half-implemented:
 | `--kv int8`, `k8v4`, `fp8`, `nvfp4` | refused by the pack/engine; use `bf16`, `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl` |
 | Expert formats | native GGUF blocks of the **I-quants and K-quants** the grouped kernels cover (Q2_0, Q4_0, Q5_0, Q8_0, Q3_K..Q6_K, IQ1..IQ4, NVFP4); a layer with another format stops with `format not supported for decode` |
 
-Known warnings that are **not** errors: `the device-planned MoE tail is off: an expert format the kernels do not cover`
-(Q8_0 experts), `this CPU has no AVX-512: the expert kernels run on AVX-2` (the pool runs AVX2 kernels; on this CPU the
-multi-token I-quant gate/up rows use AVX2).
+Known lines that are **not** errors: the warning `the device-planned MoE tail is off: an expert format the kernels do
+not cover` (Q8_0 experts, see §8: the tail's 640 gate) and the info line `CPU expert kernels: AVX-2 fallback active`
+(a CPU without AVX-512 runs the AVX2 kernels, as this one does; the multi-token I-quant gate/up rows are AVX2).
 
 ---
 
@@ -565,7 +565,7 @@ Long prompt: 5 555 tokens read in 41.1 s (135 token/s) — linear in tokens, so 
 | `warning: N experts on SSD (…)` | the RAM tier could not hold the complement + the swap places; lower `ram-reserve-mib` / `checkpoint-pool-mib` or use `resident-budget-gib` |
 | `mtp: prefill (device inputs) instantiate: out of device memory` + `… its rows run without a graph from here on` | the draft layer's prompt graph could not be instantiated (a long context has the KV pools grown, the cache in its last slots); its rows run through the same recording launched directly — the request is served, one `basalt mtp` warning names the free VRAM |
 | `warning: the device-planned MoE tail is off: an expert format the kernels do not cover` | this pack's `expert_feed_forward_length` is 512, the gate is still `n_ff == 640` (see §8: with the gate lifted the verify window hangs at the first layer with CPU-tier entries) |
-| `basalt: warning: this CPU has no AVX-512 …` | informational: the expert pool runs AVX2 kernels |
+| `CPU expert kernels: AVX-2 fallback active (no AVX-512 on this CPU …)` | an info line, not a warning: a CPU without AVX-512 runs the AVX2 kernels; only a CPU with neither AVX-512 nor AVX2 warns (`this CPU has no AVX2 …`) |
 | `amdgpu: SVM mapping failed, exceeds resident system memory limit` in dmesg, requests 10–30× slower at long context | the machine ran out of RAM beside the engine (23 GiB pinned expert copy + encoder staging + embedding copy + pools — check `VmRSS` and `MemAvailable`): the kernel swaps, mapped pages fault, and each refused mapping prints a line |
 
 ---
