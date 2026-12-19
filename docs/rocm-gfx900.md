@@ -172,7 +172,7 @@ Check a finished pack against its source:
     "model": "/models/qwen4/Qwen4-35B-A3B-Unbound-Q8_0.basalt",
     "alias": "qwen4",
     "gpu": "0",
-    "max-context": 32768,
+    "max-context": 65536,
     "kv": "bf16",
     "vision": "dynamic",
     "parallel": 1

@@ -85,7 +85,7 @@ on the GPU inside the engine, borrowing expert-cache slots only while it encodes
 ```json
 {
   "version": 2,
-  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "dynamic" }],
+  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 65536, "kv": "bf16", "vision": "dynamic" }],
   "engine": { "expert-cache": "auto", "prefill": 2048, "spec": 2 },
   "server": { "host": "0.0.0.0", "port": 8080 }
 }
