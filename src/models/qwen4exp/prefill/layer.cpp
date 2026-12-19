@@ -7,9 +7,47 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include <algorithm>
 #include <string>
+#include <map>
+#include <cstdlib>
+#include <vector>
 
 namespace basalt::prefill {
 using namespace detail;
+
+// BASALT_PREFILL_PROF=1 (common.hpp): GPU events at the layer's phases, summed in Run::finish
+namespace {
+struct ProfEv { const char* tag; cudaEvent_t e; };
+std::vector<ProfEv>& prof_events() { static std::vector<ProfEv> v; return v; }
+bool prof_on() { static const bool on = std::getenv("BASALT_PREFILL_PROF") != nullptr; return on; }
+}  // namespace
+
+namespace detail {
+void prof_mark(const char* tag, void* stream) {
+    if (!prof_on()) return;
+    cudaEvent_t e;
+    cudaEventCreate(&e);
+    cudaEventRecord(e, static_cast<cudaStream_t>(stream));
+    prof_events().push_back({tag, e});
+}
+
+void prof_report() {
+    using namespace detail;
+    auto& v = prof_events();
+    if (v.empty()) return;
+    std::map<std::string, double> ms;
+    std::map<std::string, int> cnt;
+    for (size_t i = 0; i + 1 < v.size(); ++i) {
+        float t = 0;
+        if (cudaEventElapsedTime(&t, v[i].e, v[i + 1].e) != cudaSuccess) continue;
+        ms[v[i].tag] += t;
+        cnt[v[i].tag]++;
+    }
+    for (auto& [k, val] : ms)
+        basalt::log::info("basalt prefill prof", "%-14s %8.1f ms  (%d x, %.2f ms avg)", k.c_str(), val, cnt[k], val / cnt[k]);
+    for (auto& e : v) cudaEventDestroy(e.e);
+    v.clear();
+}
+}  // namespace detail
 
 bool Prefill::Run::Chunk::layer(int64_t l) {
     core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
@@ -21,6 +59,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
     if (!ple_layer(l)) return false;
     for (int half = 0; half < 2; ++half) {
+        prof_mark(half == 0 ? "hc_attn_prep" : "hc_ffn_prep", m.cs);
         // ---- the hyper-connection read of this half
         const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
         const std::string sn = std::string(pre) + "norm.weight", sd = std::string(pre) + "down.weight",
@@ -41,6 +80,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                half == 0 ? nullptr : m.mixed, m.mixed_bf, m.mixed_h, T, m.cs);
         if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err)) return false;
 
+        prof_mark(half == 0 ? (core::is_qsa_layer(g, l) ? "qsa" : "gdn") : "moe", m.cs);
         if (half == 0 && !core::is_qsa_layer(g, l)) {
             if (!gdn(v)) return false;
         } else if (half == 0) {
@@ -48,6 +88,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         } else {
             if (!moe(l, v)) return false;
         }
+        prof_mark(half == 0 ? "hc_attn_write" : "hc_ffn_write", m.cs);
         // ---- the hyper-connection write of this half; fused with the next half's norm when nothing else
         // touches R in between (not the stage's last half, not before the PLE block of layer 1, not under a
         // control vector)

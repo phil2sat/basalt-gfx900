@@ -83,4 +83,8 @@ bool proj(Gemm& gm, const core::WeightRef* w, const uint16_t* x_f16, const uint1
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;
+/// BASALT_PREFILL_PROF=1: GPU events at the layer's phases (hyper-connection read and write, the attention block, the
+/// MoE), summed and printed per run.  A diagnostic only: nothing is recorded without the variable.
+void prof_mark(const char* tag, void* stream);
+void prof_report();
 }  // namespace basalt::prefill::detail

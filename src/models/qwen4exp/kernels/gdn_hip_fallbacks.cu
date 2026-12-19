@@ -214,6 +214,53 @@ __global__ void gdn_recurrence_kernel(float* __restrict__ state, const In* __res
     }
 }
 
+// The delta-rule recurrence with the state columns in shared memory: `gdn_recurrence_kernel` above walks each
+// column's 128 floats in global memory once per token with one block per value head (32 blocks of 128 threads: about
+// 45 GFLOP/s on a WX 9100, 47 ms per 512-token layer).  Here a block holds CB columns of one head's state in shared
+// memory, read once at the start of the chunk and written once at its end; the per-token arithmetic is the same
+// expressions in the same order.
+template <typename In, int CB>
+__global__ void gdn_recurrence_lds_kernel(float* __restrict__ state, const In* __restrict__ h,
+                                          const float* __restrict__ gate, const float* __restrict__ beta,
+                                          float* __restrict__ output, int64_t tokens, int channels, int value_heads) {
+    const int blocks_per_head = kState / CB;
+    const int head = static_cast<int>(blockIdx.x) / blocks_per_head;
+    const int cblk = static_cast<int>(blockIdx.x) % blocks_per_head;
+    const int lane = static_cast<int>(threadIdx.x);
+    const int column = cblk * CB + lane;
+    const int key_head = head % kKeyHeads;
+    __shared__ float st[CB][kState + 1];
+    float* const col = st[lane];
+    for (int i = 0; i < kState; ++i)
+        col[i] = state[(static_cast<size_t>(i) * value_heads + head) * kState + column];
+    for (int64_t token = 0; token < tokens; ++token) {
+        const In* row = h + token * channels;
+        const In* q = row + key_head * kState;
+        const In* k = row + kKeyHeads * kState + key_head * kState;
+        const In* v = row + 2 * kKeyHeads * kState + head * kState;
+        const float decay = expf(gate[token * value_heads + head]);
+        const float learning_rate = beta[token * value_heads + head];
+        float key_dot = 0.0f;
+#pragma unroll 8
+        for (int i = 0; i < kState; ++i) {
+            const float decayed = col[i] * decay;
+            col[i] = decayed;
+            key_dot = fmaf(decayed, load_value(k + i), key_dot);
+        }
+        const float delta = (load_value(v + column) - key_dot) * learning_rate;
+        float result = 0.0f;
+#pragma unroll 8
+        for (int i = 0; i < kState; ++i) {
+            const float updated = col[i] + load_value(k + i) * delta;
+            col[i] = updated;
+            result = fmaf(updated, load_value(q + i), result);
+        }
+        output[(token * value_heads + head) * kState + column] = result * kInvSqrtState;
+    }
+    for (int i = 0; i < kState; ++i)
+        state[(static_cast<size_t>(i) * value_heads + head) * kState + column] = col[i];
+}
+
 template <typename In>
 __global__ void gdn_output_norm_kernel(const In* __restrict__ z, const float* __restrict__ gamma,
                                        float eps, float* __restrict__ output, uint16_t* __restrict__ output_half,
@@ -351,7 +398,11 @@ void gdn_recurrence_impl(float* state, const In* h, const float* gate, const flo
     const unsigned output_rows = static_cast<unsigned>(tokens * value_heads);
 
     gdn_qk_normalize_kernel<In><<<qk_rows, kState, 0, gpu_stream>>>(const_cast<In*>(h), tokens, channels, eps);
-    gdn_recurrence_kernel<In><<<value_heads, kState, 0, gpu_stream>>>(state, h, gate, beta, output, tokens, channels, value_heads);
+    {
+        constexpr int kCB = 64;   // one GCN wavefront; 32 heads x 2 blocks of 33 KiB of shared memory
+        gdn_recurrence_lds_kernel<In, kCB><<<value_heads * (kState / kCB), kCB, 0, gpu_stream>>>(
+            state, h, gate, beta, output, tokens, channels, value_heads);
+    }
 
     const bool need_norm = output_half || output_float || output_e4m3 || output_bf16 || rowmax;
     if (need_norm) {
