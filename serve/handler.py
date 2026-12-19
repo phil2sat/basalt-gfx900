@@ -921,7 +921,8 @@ def make_handler(target: Service | Router):
             def events():
                 yield from asm.start()
                 done = None
-                lead = None if force else self.svc.prefill_lead(messages, tools, kw)
+                lead = None if force else self.svc.prefill_lead(
+                    responses_api.input_messages(req), None, responses_api.template_kwargs(req))
                 with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
                                           session=self._session_id(req), live=self.live, prefill=lead)) as inference:
                     for kind, x in inference:
