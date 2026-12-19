@@ -94,13 +94,24 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
                 rows = relay_ + (size_t) (c - blk0) * HCN;
             }
             if (!capture_prefill_dev(T, err)) return false;
-            if (cudaMemcpyAsync(tok_, d_tk + c, (size_t) T * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(step_, d_stp + c * 4, (size_t) T * 16, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(pos_, d_ps + c * NHp, (size_t) (T * NHp) * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(Rin_, rows, (size_t) T * HCN * sizeof(float), cudaMemcpyDefault,   // (or pinned host rows)
-                                cs_) != cudaSuccess ||
-                cudaGraphLaunch(prefill_dev_exec_[T], cs_) != cudaSuccess) {
-                err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
+            cudaError_t ce = cudaSuccess;
+            const auto copy = [&](void* dst, const void* src, size_t bytes, cudaMemcpyKind kind) {
+                if (ce == cudaSuccess) ce = cudaMemcpyAsync(dst, src, bytes, kind, cs_);
+            };
+            copy(tok_, d_tk + c, (size_t) T * 4, cudaMemcpyDeviceToDevice);
+            copy(step_, d_stp + c * 4, (size_t) T * 16, cudaMemcpyDeviceToDevice);
+            copy(pos_, d_ps + c * NHp, (size_t) (T * NHp) * 4, cudaMemcpyDeviceToDevice);
+            copy(Rin_, rows, (size_t) T * HCN * sizeof(float), cudaMemcpyDefault);   // (or pinned host rows)
+            if (ce != cudaSuccess) {
+                err = std::string("mtp prefill: ") + cudaGetErrorString(ce);
+                return false;
+            }
+            if (prefill_dev_exec_[T] != nullptr) {   // the captured graph, else the same recording launched directly
+                if (const cudaError_t le = cudaGraphLaunch(prefill_dev_exec_[T], cs_); le != cudaSuccess) {
+                    err = std::string("mtp prefill: ") + cudaGetErrorString(le);
+                    return false;
+                }
+            } else if (!record_forward(T, -1, cs_, err)) {
                 return false;
             }
         }

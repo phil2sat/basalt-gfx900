@@ -613,8 +613,8 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
 // wrote, then times the 48 calls in a graph.  The launches cover n_ff 640 and the down formats IQ4_NL / Q2_0
 // (dec_moe_formats_ok); any other shape is refused.
 void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, int pool, int rounds,
-                bool mess = false, int up = -1) {
-    const int64_t H = 2560;
+                bool mess = false, int up = -1, int64_t h = 2560) {
+    const int64_t H = h;
     if (!k::dec_moe_formats_ok(gu, dt, H, ff, up)) {
         std::printf("glue %s/%s ff %d: not a shape the glue launches cover  FAIL\n", name_of(gu), name_of(dt), ff);
         ++g_fail;
@@ -740,7 +740,7 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
 
 int main(int argc, char** argv) {
     bool do_bench = false, gu2 = false, do_glue = false, glue_one = false;
-    int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0;
+    int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0, glue_h = 2560;
     BenchOptions bo;
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--glue") { bo.down = 20; bo.ff = 640; }   // the shape the glue launches cover
@@ -763,6 +763,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench-gu") { num(bo.gu); glue_one = true; }
         else if (a == "--bench-down") { num(bo.down); glue_one = true; }
         else if (a == "--bench-ff") { num(bo.ff); glue_one = true; }
+        else if (a == "--bench-h") { num(glue_h); glue_one = true; }   // the glue call's n_embd (2560 Flash-Next, 2048 this pack)
         else if (a == "--bench-t") num(bo.t);
         else if (a == "--bench-gy") num(bo.gy);
         else if (a == "--bench-phase") num(bo.phase);
@@ -784,7 +785,7 @@ int main(int argc, char** argv) {
     }
     if (do_glue) {   // only the engine-shaped glue call: no format sweep
         if (glue_one) {   // one configuration, as the options give it
-            glue_bench(s, rng, bo.gu, bo.down, bo.ff, glue_t, glue_pool, 60);
+            glue_bench(s, rng, bo.gu, bo.down, bo.ff, glue_t, glue_pool, 60, false, -1, glue_h);
         } else {   // every format pair the launches cover, every window width
             for (int gu : {16, 17, 18, 21, 22, 42})
                 for (int dt : {20, 42, 6})

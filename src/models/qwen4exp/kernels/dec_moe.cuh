@@ -812,9 +812,9 @@ __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, con
     }
 }
 
-// native_down_multi_kernel's body (hb == 20) for block row `rb` of one group (`rows`: the address of its first row),
-// from the group's q8_1 rows in s_hq
-// (entry e at s_hq + (e - e0) * 20); row r of entry e lands in s_out[(e - e0) * ROWS + r - rb * R], R the item's
+// native_down_multi_kernel's body (hb = n_ff / 32 q8_1 blocks a row; hb == 20 at n_ff 640) for block row `rb` of one
+// group (`rows`: the address of its first row), from the group's q8_1 rows in s_hq
+// (entry e at s_hq + (e - e0) * hb); row r of entry e lands in s_out[(e - e0) * ROWS + r - rb * R], R the item's
 // rows (dm_down_rows) and ROWS the stride of s_out's entries.  `blob` is the expert's blob (expert_out_scale).
 template<int TD>
 __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1, const block_q8_1* s_hq,
@@ -822,13 +822,14 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                                              unsigned long long blob) {
     const int nb = (int) (L.n_ff / Fmt<TD>::qk);
     (void) nb;
+    const int hb = (int) (L.n_ff / 32);   // q8_1 blocks a row: the stride of the group's entries in s_hq
     [[maybe_unused]] const float sc = expert_out_scale<TD>(blob, L, 2);
     if constexpr (kDown40<TD>) {   // K = 40 calls per row: 8 lanes a row
         const int rl = tid >> 3, r = rb * 32 + rl, t = tid & 7;
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) rl * L.d_row;
         for (int e = e0; e < e1; e += GRP_NC) {
-            const int n = min(GRP_NC, e1 - e), b = (e - e0) * 20;
+            const int n = min(GRP_NC, e1 - e), b = (e - e0) * hb;
             if (n == 1) {
                 const int off1[1] = { b };
                 float s1[1];
@@ -836,7 +837,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                 tail_scale<TD>(s1, sc);
                 if (t == 0) s_out[(e - e0) * ROWS + rl] = s1[0];
             } else if (n == 2) {
-                const int off2[2] = { b, b + 20 };
+                const int off2[2] = { b, b + hb };
                 float s2[2];
                 row_dot_40_sub8<TD, 2, true>(wr, s_hq, off2, 2, t, s2);
                 tail_scale<TD>(s2, sc);
@@ -844,7 +845,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
             } else {
                 int off[GRP_NC];
 #pragma unroll
-                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * 20;
+                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
                 float s[GRP_NC];
                 row_dot_40_sub8<TD, GRP_NC>(wr, s_hq, off, n, t, s);
                 tail_scale<TD>(s, sc);
@@ -858,7 +859,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) rl * L.d_row;
         for (int e = e0; e < e1; e += GRP_NC) {
-            const int n = min(GRP_NC, e1 - e), b = (e - e0) * 20;
+            const int n = min(GRP_NC, e1 - e), b = (e - e0) * hb;
             if (n == 1) {
                 const int off1[1] = { b };
                 float s1[1];
@@ -866,7 +867,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                 tail_scale<TD>(s1, sc);
                 if (t == 0) s_out[(e - e0) * ROWS + rl] = s1[0];
             } else if (n == 2) {
-                const int off2[2] = { b, b + 20 };
+                const int off2[2] = { b, b + hb };
                 float s2[2];
                 row_dot_20_sub16<TD, 2, true>(wr, s_hq, off2, 2, t, s2);
                 tail_scale<TD>(s2, sc);
@@ -874,7 +875,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
             } else {
                 int off[GRP_NC];
 #pragma unroll
-                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * 20;
+                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
                 float s[GRP_NC];
                 row_dot_20_sub16<TD, GRP_NC>(wr, s_hq, off, n, t, s);
                 tail_scale<TD>(s, sc);
@@ -888,7 +889,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) warp * L.d_row;
         for (int e = e0; e < e1; e += GRP_NC) {
-            const int n = min(GRP_NC, e1 - e), b = (e - e0) * 20;
+            const int n = min(GRP_NC, e1 - e), b = (e - e0) * hb;
             if (n == 1) {
                 const int off1[1] = { b };
                 float s1[1];
@@ -896,7 +897,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                 tail_scale<TD>(s1, sc);
                 if (lane == 0) s_out[(e - e0) * ROWS + warp] = s1[0];
             } else if (n == 2) {
-                const int off2[2] = { b, b + 20 };
+                const int off2[2] = { b, b + hb };
                 float s2[2];
                 row_dot_multi<TD, 2, true>(wr, s_hq, off2, 2, nb, lane, s2);
                 tail_scale<TD>(s2, sc);
@@ -904,7 +905,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
             } else {
                 int off[GRP_NC];
 #pragma unroll
-                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * 20;
+                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
                 float s[GRP_NC];
                 row_dot_multi<TD, GRP_NC>(wr, s_hq, off, n, nb, lane, s);
                 tail_scale<TD>(s, sc);
@@ -921,7 +922,7 @@ constexpr int kDmSpan = 64;               // down rows per work item
 
 struct DmShared {
     alignas(16) uint32_t grid[2048];                       // the format's codebook grid (stage_iq_grid)
-    alignas(16) block_q8_1 hq[kDmMaxEnt * 20];             // one group's SwiGLU rows (n_ff == 640)
+    alignas(16) block_q8_1 hq[kDmMaxEnt * 20];             // one group's SwiGLU rows (n_ff <= 640: 20 q8_1 blocks)
     alignas(16) float out[kDmMaxEnt * kDmSpan];            // one item's rows per entry
     int32_t ids[kDmCap], kind[kDmCap], first[kDmCap], cnt[kDmCap], gstart[kDmCap], gidx[kDmCap], pos[kDmCap];
     int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];

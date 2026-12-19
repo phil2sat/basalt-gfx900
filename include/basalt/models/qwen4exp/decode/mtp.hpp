@@ -263,6 +263,7 @@ private:
     uint8_t* xqr_ = nullptr;
     cudaGraphExec_t prefill_exec_[9] = {};
     cudaGraphExec_t prefill_dev_exec_[9] = {};
+    bool prefill_dev_graphless_[9] = {};   ///< its graph found no device memory: the recording runs directly
     int32_t* pf_dev_ = nullptr;   ///< a prompt's rows' token / step / position records, uploaded at once
     int64_t pf_cap_ = 0;          ///< its capacity in ints
     cudaGraphExec_t round_exec_[2][9] = {};   ///< [tier_]
