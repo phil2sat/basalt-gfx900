@@ -25,3 +25,13 @@ file and picks the chat format, tool syntax and thinking switch. Several models 
 | `basalt-bench --quality` | yes | yes, one row per window | yes | yes | yes | yes |
 | Guide | [guide](qwen38-flash-next.md) | [guide](deepseek41.md) | [guide](qwen38-27b.md) | [guide](hy4-flash.md) | [guide](inkling2.md) | [guide](ernie55.md) |
 | Precision | [precision](../precision/qwen38-flash-next.md) | [precision](../precision/deepseek41.md) | [precision](../precision/qwen38-27b.md) | [precision](../precision/hy4-flash.md) | [precision](../precision/inkling2.md) | [precision](../precision/ernie55.md) |
+
+### Qwen4-35B-A3B from a GGUF (AMD `gfx900`)
+
+Qwen4-35B-A3B is the smaller member of the `qwen4exp` architecture and the block shape the AMD `gfx900` build is sized for:
+40 layers (30 GDN + 10 QSA, every 4th layer full attention), 256 routed experts top-8 of width 512, `n_embd` 2048, 16 query /
+2 KV heads × 256, hyper-connection multiplicity 4 with low rank 256, vocabulary 248 320, and the PLE (n-gram) table streamed
+from the SSD. Any llama.cpp-style GGUF of it (Q8_0, IQ3_XXS, …) converts with `tools/convert/convert.py --gguf … --ple
+… --mmproj … --compat-bf16`; the drafter comes from the GGUF's own next-n block. Pack layout, the `gfx900` build and the
+measurements: [the `.basalt` file](../model-file.md#qwen4-pack-from-a-gguf-and-the-amd-gfx900-path) and
+[ROCm / gfx900](../rocm-gfx900.md).

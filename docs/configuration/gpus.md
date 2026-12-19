@@ -6,6 +6,9 @@ the proportions, and a mode the model cannot run, or a card that would hold noth
 They mean the same in the server (`"gpu"`, `"gpu-mode"` and `"gpu-share"` in a model entry, or `--gpu`, `--gpu-mode`, `--gpu-share`),
 in `basalt` itself, in `basalt-bench` and in `basalt-probe`.
 
+On an AMD `gfx900` card (this fork) only **one card** is supported: multi-GPU modes (`peer`, `split`, `tensor`) are refused with
+`peer prompt sharing is disabled in the GFX900 baseline` — [rocm-gfx900](../rocm-gfx900.md).
+
 | Setting | Values | Default |
 | --- | --- | --- |
 | `gpu` | a number (`0`), a list (`0,1`, `1,0,2`) or `all` | GPU 0 alone; one warning at start names the other visible cards (only when `gpu` is unset) |

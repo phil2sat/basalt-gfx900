@@ -20,6 +20,47 @@ python3 tools/convert/convert.py --gguf MODEL-00001-of-0000N.gguf --mmproj MMPRO
 `--help` describes every input. `--compat-bf16` converts GGUF projections stored as BF16 in another type. A pack built this way
 without the official tuned drafter is slower than the official file.
 
+### Qwen4 pack from a GGUF (and the AMD `gfx900` path)
+
+A Qwen4 GGUF (Qwen4-35B-A3B and Flash-Next's own GGUF quantizations) converts with the same tool. Four things are specific to it:
+
+- **`--ple FILE`** — the per-layer-embedding (n-gram) table `per_layer_token_embd.weight` lives in a GGUF of its own for this
+  model. `--ple` reads the table from that file and leaves the model's second shard out: **only shard 1 of the model is read**
+  (`--gguf …-00001-of-0000N.gguf`). The table stays in the `gguf` section and the engine streams it from the SSD
+  (`--ple-io direct`, the default); it is never loaded into RAM. BF16 and Q8_0 tables stream at the same speed, so the BF16
+  table is fine.
+- **`--mmproj FILE`** — writes `vision/mmproj` and `vision/text_vocab` (the vision projector and a vocabulary-only GGUF of the
+  text model for the sidecar). `--no-vision` leaves them out.
+- **`--compat-bf16`** — the engine's hyper-connection kernels read BF16; a quantized source (the Q8_0 pack has its
+  hyper-connection matrices as Q8_0) is written to `dense` as BF16 copies with this flag (`meta.conversions` records each
+  conversion and its error). `hc8` is packed from the source's own Q8_0 blocks either way: the codes and the fp16 scales as
+  they are, no second rounding.
+- **the drafter comes from the GGUF itself** — llama.cpp conversions store the MTP layer as the GGUF's last block
+  (`qwen4exp.nextn_predict_layers = 1`, `blk.40` with its attention, MoE, hyper-connection and `nextn.*` tensors). The
+  converter writes it to `mtp/dense` + `mtp/dense.index`, `mtp/experts` + `mtp/experts.layout` (v5, native GGUF blocks) in
+  the names the drafter reads (`fc_embedding.weight`, `fc_hidden.weight`, `self_attn.*`, `mlp.shared_expert.*`,
+  `attn_hyper_connection.*`, `mlp_hyper_connection.*`, `hyper_connection_mixer.*`), while the main model's metadata and
+  sections are the GGUF without that block (40 layers, arrays one entry shorter). Nothing is requantized: the Q8_0
+  projections are copied as their own blocks (`nextn.eh_proj` split column-wise into its embedding and hidden halves,
+  `hc_*_down_inject` split by rows into the down and inject matrices), the draft experts stay native blocks, only the
+  hyper-connection matrices and the router become BF16 as above. `meta.mtp.expert_format` is `"native"`; no
+  `--mtp-source` (Hugging Face checkpoint fetch) is needed. A draft layer whose dense projections are not Q8_0 is refused
+  (the drafter's dense kernels read Q8_0).
+
+```sh
+python3 tools/convert/convert.py \
+    --gguf  Qwen4-35B-A3B-Unbound-Q8_0-00001-of-00002.gguf \
+    --ple   Qwen4-35B-A3B-Unbound-engram-BF16.gguf_file \
+    --mmproj mmproj-Qwen4-35B-A3B-BF16.gguf \
+    --compat-bf16 --out Qwen4-35B-A3B-Unbound-Q8_0.basalt
+```
+
+Qwen4-35B-A3B Q8_0 pack (18 sections, 75.7 GiB): `dense` 0.723, `experts` 31.875, `gguf` 41.018 (of it the PLE table
+38.15), `mtp/dense` 0.063, `mtp/experts` 0.797, `hc8` 0.351, `vision/mmproj` 0.841, `vision/text_vocab` 0.010 GiB. The same
+model as IQ3_XXS (RCO) is 14 sections, 55.1 GiB (`experts` 11.277, `dense` 1.740). Convert with the target disk in mind:
+the converter holds one tensor at a time (peak RSS ~20 GiB) and writes with one big read per tensor (a network mount is
+read at the link's speed).
+
 ## DeepSeek pack
 
 - `dense`: F32 and BF16 tensors. `gguf`: quantized non-expert tensors. `experts`: routed experts per layer.

@@ -4,6 +4,11 @@ Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Ne
 on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the DGX Spark (GB10, Arm64), with what does not fit in VRAM
 (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basalt.jgulfo.com](https://basalt.jgulfo.com).
 
+**This fork adds AMD Radeon (`gfx900` / Vega 10: MI25, Radeon Pro WX 9100) support through ROCm/HIP**, no NVIDIA runtime needed,
+for the Qwen4-35B-A3B / Flash-Next (`qwen4exp`) architecture: a normal GGUF (Q8_0, IQ3_XXS, …) converted with the repository's
+converter, BF16 16-bit KV, streaming PLE table from the SSD, the MTP drafter built from the GGUF's own next-n block, vision on the
+CPU. Build, conversion, configuration, the measured numbers and everything that is refused on that card: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
+
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
 **Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
@@ -20,7 +25,8 @@ Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakY
 
 - Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Blackwell GPU (compute capability 12.0) ([platforms](docs/platforms.md)).
 - Or a DGX Spark or another GB10 machine: Linux Arm64 with its integrated Blackwell GPU (12.1) ([Arm64](docs/arm64.md)).
-- CUDA 13.
+- Or, on this fork, an **AMD Radeon `gfx900` (Vega 10)** with AMD's TheRock HIP SDK and hipBLAS, Linux x86-64, AVX2 CPU: no CUDA ([ROCm / gfx900](docs/rocm-gfx900.md)).
+- CUDA 13 (NVIDIA builds).
 - CMake 3.24+, GCC 13+ (Linux), Python 3.10+, and enough system RAM for the experts that do not fit in VRAM.
 
 ## Quick start
@@ -55,6 +61,43 @@ bin/basalt serve --config basalt_config.json
 The server listens on 127.0.0.1. Every setting: [configuration](docs/configuration/index.md). More examples:
 [example configurations](docs/configuration/examples.md).
 
+## AMD Radeon (ROCm / HIP, `gfx900`)
+
+The `gfx900` preset builds the HIP backend for one AMD Vega 10 card with the TheRock SDK (`qwen4exp` = Qwen4 / Flash-Next;
+everything else is NVIDIA-only or `gfx1201`-only):
+
+```sh
+cmake --preset gfx900
+cmake --build --preset gfx900 -j"$(nproc)"     # bin/basalt, bin/basalt-vision
+```
+
+Convert a GGUF (shard 1; the PLE table comes from its own GGUF, the vision projector from the mmproj file):
+
+```sh
+.venv/bin/python tools/convert/convert.py \
+  --gguf MODEL-00001-of-00002.gguf --ple PLE-BF16.gguf --mmproj mmproj-BF16.gguf \
+  --compat-bf16 --out MODEL.basalt
+```
+
+`basalt_config.json` for it (16-bit KV is **BF16** on this card — fp16 overflows; the vision encoder runs on the CPU):
+
+```json
+{
+  "version": 2,
+  "models": [{ "model": "MODEL.basalt", "alias": "qwen4", "gpu": "0", "max-context": 32768, "kv": "bf16", "vision": "cpu" }],
+  "engine": { "expert-cache": "auto", "prefill": 512, "spec": 2 },
+  "server": { "host": "0.0.0.0", "port": 8080 }
+}
+```
+
+```sh
+bin/basalt serve --config basalt_config.json
+```
+
+What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the prompt cache, the prefill breakdown and the
+measured numbers: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**. The RDNA4 (`gfx1201`) port is a separate track:
+[rocm-gfx1201](docs/rocm-gfx1201.md).
+
 ## Models
 
 | | Qwen3.8-Flash-Next | DeepSeek-V4.1-Flash | Qwen3.8-27B | Hy4-flash | Inkling 2 Mini | ERNIE-5.5-Flash |
@@ -88,6 +131,7 @@ How a request names a video, and the limits: [video](docs/running.md#video).
 - **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
   [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
+- **AMD ROCm / HIP:** [`gfx900` (Vega 10) — this fork](docs/rocm-gfx900.md), [`gfx1201` (RDNA4)](docs/rocm-gfx1201.md).
 
 ## Credits
 

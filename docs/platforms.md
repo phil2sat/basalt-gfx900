@@ -8,11 +8,25 @@ The main card is always sm_120, with one exception in the multi-GPU tier: when b
 computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-card)); every other path and every other
 architecture is Blackwell-only.
 
-| | Linux | Windows | Linux Arm64 |
-| --- | --- | --- | --- |
-| OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, an integrated sm_121 GPU |
-| Compiler, build | GCC 13+, CMake 3.24+ | MSVC 19.44 (VS 2022), CMake 3.24+, Ninja | GCC 13+, CMake 3.24+ |
-| CUDA, Python | 13, 3.10+ | 13, 3.10+ | 13, 3.10+ |
+| | Linux | Windows | Linux Arm64 | AMD ROCm/HIP (this fork) |
+| --- | --- | --- | --- | --- |
+| OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, an integrated sm_121 GPU | x86-64, AVX2 |
+| GPU | NVIDIA Blackwell sm_120 | same | GB10 (sm_121) | AMD Radeon `gfx900` (Vega 10: MI25, WX 9100) for `qwen4exp`; `gfx1201` (RDNA4) for `inkling2` |
+| Compiler, build | GCC 13+, CMake 3.24+ | MSVC 19.44 (VS 2022), CMake 3.24+, Ninja | GCC 13+, CMake 3.24+ | Clang HIP (TheRock SDK) + hipBLAS, CMake 3.24+ |
+| CUDA, Python | 13, 3.10+ | 13, 3.10+ | 13, 3.10+ | no CUDA; HIP only, 3.10+ |
+
+## AMD Radeon (ROCm / HIP)
+
+Two HIP tracks live in this repository, each with its own guide:
+
+- **`gfx900` (Vega 10)** — [rocm-gfx900](rocm-gfx900.md): the Qwen4 / Flash-Next (`qwen4exp`) architecture on one Vega 10
+  card, built from a normal GGUF with the repository's converter. No CUDA, no NVIDIA runtime. 16-bit KV is BF16 on this
+  card (fp16 saturates), the vision encoder runs on the CPU, the PLE table streams from the SSD, the MTP drafter comes
+  from the GGUF's next-n block. Everything NVIDIA-only (int8/FP8 planes, FP4, K8V5, multi-GPU, GPU vision) is refused with
+  a message.
+- **`gfx1201` (RDNA4)** — [rocm-gfx1201](rocm-gfx1201.md): the Inkling 2 Mini port for the Radeon AI PRO R9700.
+
+The `gfx900` build needs AMD's TheRock HIP SDK and hipBLAS; it does not use CUDA at all.
 
 ## Release archives
 

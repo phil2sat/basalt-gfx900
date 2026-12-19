@@ -13,19 +13,35 @@ The build commands are in the [README](../README.md). Windows: [platforms](platf
 The build fetches nothing. The ggml and llama.cpp parts Basalt uses (quantization formats, CPU dot products, MMQ) are in `src/` and
 `include/basalt/ggml/`, under the MIT licence in `THIRD_PARTY_LICENSES`.
 
-## AMD GFX900 (MI25)
+## AMD GFX900 (MI25 / Radeon Pro WX 9100) — ROCm / HIP
 
 The repository includes a TheRock HIP preset for the single-GPU `gfx900` build. It uses the SDK path configured in the top-level
 `CMakeLists.txt`, builds `qwen4exp` in Release mode, disables tests, and selects only the `basalt` target.
 
 ```sh
 cmake --preset gfx900
-cmake --build --preset gfx900 -j
+cmake --build --preset gfx900 -j"$(nproc)"
 ```
 
-The preset requires CMake 3.24 or newer. The configure preset writes to `build-gfx900/`; the build preset targets `basalt`.
-The equivalent explicit configure is `cmake -S . -B build-gfx900`; the backend, architecture, model, SDK path, compiler,
-Release mode and test default are already set by the repository.
+The preset requires CMake 3.24 or newer. The configure preset writes to `build-gfx900/`; the build preset targets `basalt`
+(`bin/basalt`, plus `bin/basalt-vision` from the same build). The equivalent explicit configure is `cmake -S . -B build-gfx900`;
+the backend, architecture, model, SDK path, compiler, Release mode and test default are already set by the repository.
+
+Requirements: AMD's TheRock HIP SDK (Clang HIP + hipBLAS), no CUDA, an x86-64 CPU with AVX2 for the expert pool. The HIP
+backend defines `BASALT_HIP_GFX900=1` (GCN5 / wave64 compatibility paths). **`BASALT_HIP_ARCH=gfx900` supports only
+`BASALT_MODELS=qwen4exp`**; any other model id stops the configure and says so (the `gfx1201` / RDNA4 target is for
+`inkling2`, see [rocm-gfx1201](rocm-gfx1201.md)).
+
+Parity tests for this target (`-DBUILD_TESTING=ON`):
+
+```sh
+cmake -S . -B build-gfx900 -DBUILD_TESTING=ON
+cmake --build build-gfx900 -j8 --target gdn_parity gr_parity ple_parity qsa_parity hip_gfx900_compat
+./build-gfx900/gdn_parity        # GDN prompt kernels vs the reference: 0 failures
+```
+
+Building, converting a GGUF, the configuration, the measured performance and what is refused on that card:
+**[ROCm / gfx900](rocm-gfx900.md)**.
 
 `-DWERROR=ON` makes project warnings errors (CI sets it on Linux).
 

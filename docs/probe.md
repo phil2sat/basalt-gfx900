@@ -3,6 +3,9 @@
 `bin/basalt-probe` starts the engine (as `basalt-bench` does), measures the machine's rates and the cold speed on three fixtures, and
 prints suggested values. It is manual: it changes and saves nothing.
 
+On AMD `gfx900` (this fork) the build is `basalt` and `basalt-vision` only; the card's host-to-device bandwidth the engine probes
+itself is reported at start (`PCIe probe: 12.2 GB/s host->device -> pcie_frac 0.34`) — [rocm-gfx900](rocm-gfx900.md).
+
 ```
 basalt-probe --model PACK.basalt -- ENGINE FLAGS...
 ```
