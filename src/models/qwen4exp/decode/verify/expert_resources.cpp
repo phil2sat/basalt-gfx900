@@ -93,7 +93,11 @@ bool Verifier::dm_init(std::string& err) {
         ok = cudaMalloc((void**) &d->route_counts, 8 * 8) == cudaSuccess && cudaMemset(d->route_counts, 0, 8 * 8) == cudaSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * K * N);
-    d->tags = d->wstat == nullptr;
+    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the CUDA combine's
+    // dm_combine4_kernel<..., WAITC>: on HIP the combine is dm_combine_kernel, and record_moe.cpp hands it no
+    // peer_done/host_flag words, so tags on a HIP build means nothing waits for the CPU rows at all.  The wait
+    // kernel (dec_moe_wait, its spin path without --wait-stats) runs on every build.
+    d->tags = false;
     d->shadow0.assign((size_t) LE, INT32_MIN);
     d->shadow1.assign((size_t) LE, -1);
     d->pin_stride = (size_t) LE * 24;   // [res0 | ptab0 | res1 | ptab1] per slot

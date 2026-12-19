@@ -176,6 +176,10 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
     }
+    // the ring kernel (the side stream that publishes the ring the host's CPU pool answers) is a dependency of the
+    // wait kernel below: a graph may run ready nodes one at a time (HIP does), and a wait kernel spinning on the
+    // host's flag would then hold back the ring kernel the flag comes from
+    if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without

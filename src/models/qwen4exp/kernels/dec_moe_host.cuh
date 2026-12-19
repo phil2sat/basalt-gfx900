@@ -27,6 +27,11 @@ void dec_moe_stage(const DmRouteArgs& a, uint8_t* staging, int64_t stride, int64
     check("dec_moe_stage");
 }
 
+// The device-planned MoE tail's widths: the group's SwiGLU rows live in DmShared's q8_1 array (kDmMaxEnt * 20 blocks,
+// so n_ff up to 640) in whole q8_1 blocks of 32 values; the row dots take the width from the layout at run time
+// (dm_gu_row, dm_down_item).  Flash-Next is 640, Qwen4-35B-A3B's pack is 512.
+inline bool dm_width_ok(int64_t n_ff) { return n_ff > 0 && n_ff % 32 == 0 && n_ff <= 640; }
+
 bool dec_moe_glue_ok(const NativeExpertLayout& L) {
     bool tg = L.gu_type == 16 || L.gu_type == 17 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
               L.gu_type == 23 || L.gu_type == 42;
@@ -47,7 +52,7 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
         default: break;
     }
     const bool t1 = L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14;   // gate/up without gu2 row pairs: dm_glue_gu1_kernel
-    return (tg || t1) && td && (t1 || gu2_usable(L)) && L.n_ff == 640 && native_grouped_gu2() >= 2 && !iq_old_kernels() && !native_grouped_v1() &&
+    return (tg || t1) && td && (t1 || gu2_usable(L)) && dm_width_ok(L.n_ff) && native_grouped_gu2() >= 2 && !iq_old_kernels() && !native_grouped_v1() &&
            native_expert_phase() == 0;
 }
 
@@ -295,7 +300,7 @@ bool dec_moe_formats_ok(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, i
 #undef DM_PAIR_OK
         default: break;
     }
-    return pair && gu && d && n_ff == 640 && n_embd % 256 == 0 && !iq_old_kernels() && !native_grouped_v1();
+    return pair && gu && d && dm_width_ok(n_ff) && n_embd % 256 == 0 && !iq_old_kernels() && !native_grouped_v1();
 }
 
 static const void* dm_peer_fn(bool q2, bool mix = false) {
