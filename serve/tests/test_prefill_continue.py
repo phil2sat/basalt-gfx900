@@ -2,6 +2,7 @@
 prefill_assistant / continue_final_message) instead of closing the turn and opening a second one."""
 from __future__ import annotations
 
+import threading
 import unittest
 from pathlib import Path
 
@@ -63,6 +64,25 @@ class PrefillContinue(unittest.TestCase):
                      "tool_calls": [{"id": "1", "type": "function",
                                      "function": {"name": "f", "arguments": {}}}]}])
         self.assertTrue(p.endswith(THINK_OPEN), p[-40:])
+
+
+    def test_prefill_lead_is_the_start_of_the_reply(self):
+        """The continued text is the reply's beginning (llama.cpp returns it so): a client's "start reply with" is
+        an answer that starts with it, not only a prompt that does."""
+        svc = service()
+        msgs = [{"role": "user", "content": "start"},
+                {"role": "assistant", "content": "<think>\nDenk Prozess: \n\n  1. "}]
+        lead = svc.prefill_lead(msgs, None, {"enable_thinking": True})
+        self.assertEqual(lead, ("Denk Prozess: \n\n  1. ", "reasoning"))
+        ids = svc.tok.encode(svc.render_text(msgs, None, {"enable_thinking": True})[0], parse_special=True)
+        events = list(svc.run(ids, True, None, 64, {}, threading.Event(), prefill=lead))
+        first = next(x for k, x in events if k == "event" and x.kind == "reasoning")
+        self.assertTrue(first.text.startswith("Denk Prozess: \n\n  1. "), first.text)
+
+    def test_prefill_lead_with_thinking_off_is_content(self):
+        svc = service()
+        msgs = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "Antwort: "}]
+        self.assertEqual(svc.prefill_lead(msgs, None, {"enable_thinking": False}), ("Antwort: ", "content"))
 
 
 if __name__ == "__main__":

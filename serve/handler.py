@@ -921,8 +921,9 @@ def make_handler(target: Service | Router):
             def events():
                 yield from asm.start()
                 done = None
+                lead = None if force else self.svc.prefill_lead(messages, tools, kw)
                 with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
-                                          session=self._session_id(req), live=self.live)) as inference:
+                                          session=self._session_id(req), live=self.live, prefill=lead)) as inference:
                     for kind, x in inference:
                         if kind == "ping":
                             yield None

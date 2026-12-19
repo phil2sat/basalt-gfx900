@@ -1107,6 +1107,44 @@ class Service:
         text = reasoning if (isinstance(reasoning, str) and reasoning and not content) else content
         return text if text else None
 
+    def _continue_lead(self, messages, tools, kwargs):
+        """(cont, thinking_open): the text of a final assistant message this request continues, for the prompt (the
+        `<think>` of its own dropped when the template's generation prompt opened the thinking) and whether that
+        generation prompt opened the thinking -- the text then continues inside it.  None: no continuation."""
+        cont = self.continue_text(messages)
+        if cont is None:
+            return None
+        head = messages[:-1]
+        history = self._render(head, tools, kwargs, False)
+        with_gen = self._render(head, tools, kwargs, True)
+        gen = with_gen[len(history):] if with_gen.startswith(history) else ""
+        # the template's generation prompt may have opened the thinking itself (`<think>`, or `<think>\n` with the
+        # newline of its header): a prefill that starts with its own `<think>` (as written, or marked as literal text
+        # by mark_think_literals) would open it a second time
+        opens = gen.endswith("<think>") or gen.endswith("<think>\n")
+        if opens:
+            sep = "\n" if gen.endswith("<think>\n") else ""
+            mark = self.literals.get("<think>")
+            for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
+                if cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    break
+        return cont, opens
+
+    def prefill_lead(self, messages, tools, kwargs):
+        """(text, channel) of the continuation this request's final assistant message is: the text as it belongs to the
+        *reply* and the channel it opens.  llama.cpp's continue_final_message returns the continued text in the reply,
+        so a client's "start reply with" is the beginning of the answer (or of its thinking: channel "reasoning" when
+        the generation prompt opened the thinking, else "content").  None: no continuation."""
+        kwargs = self.minimal_off(self.thinking_kwargs(kwargs))
+        if kwargs.get("reasoning_effort") not in (None, ""):
+            kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
+        kwargs = self.dialect.template_kwargs(kwargs)
+        lead = self._continue_lead(messages, tools, kwargs)
+        if lead is None or not lead[0]:
+            return None
+        return lead[0], ("reasoning" if lead[1] else "content")
+
     def render_prompt(self, messages, tools, kwargs, add_generation_prompt=True, continue_final=True) -> str:
         """Render the template. With `effort_end`, a non-default effort is rendered as the default up to the answer
         (same prefix, cache kept) and follows as a short system turn right before it.  A final assistant message is
@@ -1117,24 +1155,14 @@ class Service:
         if kwargs.get("reasoning_effort") not in (None, ""):
             kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
         kwargs = self.dialect.template_kwargs(kwargs)
-        cont = self.continue_text(messages) if (continue_final and add_generation_prompt) else None
-        if cont is None:
+        lead = self._continue_lead(messages, tools, kwargs) if (continue_final and add_generation_prompt) else None
+        if lead is None:
             return self._render(messages, tools, kwargs, add_generation_prompt)
         head = messages[:-1]
         history = self._render(head, tools, kwargs, False)
         with_gen = self._render(head, tools, kwargs, True)
         gen = with_gen[len(history):] if with_gen.startswith(history) else ""
-        # the template's generation prompt may have opened the thinking itself (`<think>`, or `<think>\n` with the
-        # newline of its header): a prefill that starts with its own `<think>` (as written, or marked as literal text
-        # by mark_think_literals) would open it a second time
-        if gen.endswith("<think>") or gen.endswith("<think>\n"):
-            sep = "\n" if gen.endswith("<think>\n") else ""
-            mark = self.literals.get("<think>")
-            for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
-                if cont.startswith(tag):
-                    cont = cont[len(tag):]
-                    break
-        return history + gen + cont
+        return history + gen + lead[0]
 
     def _render(self, messages, tools, kwargs, add_generation_prompt=True) -> str:
         """The template rendered as asked; with `effort_end`, the effort turn is split off (`render_prompt`)."""
@@ -1486,7 +1514,7 @@ class Service:
         return now
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
-            live=None, stream_tools: bool = True) -> Iterator[tuple[str, object]]:
+            live=None, stream_tools: bool = True, prefill=None) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
         `force`: the opening of the call the reply must make (see prepare). `live` (serve.live.LiveRequest): the state
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
@@ -1663,6 +1691,19 @@ class Service:
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     for ev in opening:
                         yield "event", ev
+                    if prefill is not None and prefill[0]:
+                        # the continued assistant text is the reply's beginning (llama.cpp returns it so): its own
+                        # `<think>` is gone (the generation prompt opened the thinking), so it opens the answer or the
+                        # thinking it was written in
+                        lead_text, lead_chan = prefill
+                        lead_n = len(self.tok.encode(lead_text, parse_special=True))
+                        yield "event", Event(lead_chan, lead_text)
+                        n += lead_n
+                        if lead_chan == "reasoning":
+                            thought += lead_n
+                            thinking_n += lead_n
+                        else:
+                            answered = True
                     while True:
                         # answer now stops the engine at its own pace: the tokens it still writes are kept, so the
                         # next pass extends exactly what it holds and reads only the close

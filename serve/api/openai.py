@@ -6,7 +6,7 @@ import time
 import uuid
 
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
-from serve.frontend import Event
+from serve.frontend import Event, openai_to_messages
 from serve.service import Service
 
 
@@ -60,12 +60,14 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         return c
 
     yield chunk({"role": "assistant", "content": ""})
+    # a request whose last message is an assistant message continues it: that text is the reply's beginning too
+    lead = None if force else svc.prefill_lead(*openai_to_messages(req))
     reading = progress                             # the prompt is still being read
     calls = 0
     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
     finished = set()                               # ... and the ones whose final tool_call came
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
-                           stream_tools=bool(req.get("stream"))):
+                           stream_tools=bool(req.get("stream")), prefill=lead):
         if reading and kind != "ping":
             reading = False                        # the first answer: the read is over
             c = progress_chunk(final=True)

@@ -5,7 +5,7 @@ import json
 import uuid
 
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
-from serve.frontend import Event
+from serve.frontend import Event, anthropic_to_messages
 from serve.prompt import tokens_known
 from serve.service import Service
 
@@ -42,8 +42,9 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
         return "content_block_delta", e
 
     streamed, finished = set(), set()              # calls sent piece by piece; those whose final tool_call came
+    lead = None if force else svc.prefill_lead(*anthropic_to_messages(req, svc.anthropic_think_unasked))
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
-                           stream_tools=bool(req.get("stream"))):
+                           stream_tools=bool(req.get("stream")), prefill=lead):
         if not started and (kind != "ping" or tokens_known(ids)):
             started = True
             yield start()
