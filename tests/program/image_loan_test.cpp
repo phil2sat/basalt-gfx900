@@ -14,23 +14,6 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
-    // every expert in RAM: the whole cache is lendable
-    {
-        const std::vector<int32_t> slot_of = {0, 5, -1, 9};
-        CHECK(image_lend_floor(slot_of, {}, 10) == 0);
-        CHECK(image_lend_floor(slot_of, {1, 1, 1, 1}, 10) == 0);
-    }
-    // an expert only in VRAM pins every slot up to its own
-    {
-        const std::vector<int32_t> slot_of = {0, 5, 7, 9};
-        CHECK(image_lend_floor(slot_of, {0, 1, 1, 1}, 10) == 1);
-        CHECK(image_lend_floor(slot_of, {1, 0, 1, 1}, 10) == 6);
-        CHECK(image_lend_floor(slot_of, {1, 0, 0, 1}, 10) == 8);
-        // a slot past the live cache (lent to the KV) does not count
-        CHECK(image_lend_floor(slot_of, {1, 1, 1, 0}, 9) == 0);
-        // an unplaced expert without a RAM copy does not count either
-        CHECK(image_lend_floor({-1, 3}, {0, 1}, 10) == 0);
-    }
     // idle sessions first, largest spare first; never below keep or the floor; nothing spare is left out
     {
         std::vector<KvHold> h(4);

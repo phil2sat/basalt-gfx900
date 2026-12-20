@@ -203,6 +203,22 @@ private:
 };
 
 // Flash-Next's serving state over the shared one.
+/// The pinned bounce buffers a lent slot's expert is read into when it lives only in the pack: two, so the drive
+/// reads the next blob while the card copies this one.  Both landings (the prompt path's refill and the image
+/// encoder's) use their own instance, so no two landings share a buffer.
+struct RefillBounce {
+    static constexpr int kRing = 2;
+    uint8_t* buf[kRing]{};
+    cudaEvent_t ev[kRing]{};
+    size_t cap{};
+    unsigned next{};
+    int dev{-1};
+    ~RefillBounce() { free(); }
+    void free();
+    /// Makes room for `bytes` (page-rounded) with its events on device `dev`; keeps what is there when it fits.
+    bool fit(size_t bytes, int dev, std::string& e);
+};
+
 class QfnRuntime final : public Runtime, private Context {
 public:
     explicit QfnRuntime(Context& context)
@@ -260,6 +276,7 @@ private:
         std::vector<std::pair<int32_t, int32_t>> lent;
     };
     std::vector<PfPart> pf_parts{};
+    struct RefillBounce refill_vis_bounce{};   // the image encoder's refill (refill_lent) bounce buffers
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
     static constexpr int64_t kLendCapDecoding = 1216;
@@ -461,6 +478,11 @@ private:
     void make_view(basalt::core::SessionState& v, int b);
     int32_t loan_plan(int64_t live, int64_t& chunk);
     void relend();
+    /// Gives `p`'s lent slots their experts back: one held in RAM is copied from its pinned place, one that lives
+    /// only in the pack is read unbuffered into `bounce` (the descriptor that bypasses the page cache) and copied
+    /// from there - the mapped view is never touched, so no pack page is faulted into the process; `assign` puts the
+    /// rows back into `host_res`.  Queued copies: the caller syncs.
+    bool refill_lent(PfPart& p, struct RefillBounce& bounce, std::string& e, bool assign = true);
     bool home_given_up(int64_t live, std::string& e);
     bool vram_command(const std::string& cmd, std::string& e, bool for_sleep, std::string* reply = nullptr) override;
     int64_t cache_floor_slots();

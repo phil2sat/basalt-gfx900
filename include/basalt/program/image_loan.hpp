@@ -10,11 +10,6 @@
 
 namespace basalt::program {
 
-/// The first cache slot an encode may borrow from: every slot from it up to `live` is empty or holds an expert its
-/// refill can read back from RAM.  `slot_of[i]`: the slot expert i sits in (negative: none).  `in_ram[i]`: expert i
-/// has a RAM copy; empty means every expert has one.
-int64_t image_lend_floor(const std::vector<int32_t>& slot_of, const std::vector<uint8_t>& in_ram, int64_t live);
-
 /// One session's elastic KV: the cells it backs now, the cells it must keep (what it holds, and a decoding slot's
 /// next window), and whether a request is decoding in it.
 struct KvHold {

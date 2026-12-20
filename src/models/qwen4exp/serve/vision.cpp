@@ -147,25 +147,23 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     PfPart& p = pf_parts[0];
     if (!p.lent.empty()) { reply_err("a prompt's loan is still out"); return; }
     const int64_t k = serve_loans::cache_slots_for(*p.cache, vis_enc.arena_bytes(tokens));
-    // the room: the cache's tail down to the first slot whose expert has no RAM copy to refill it from (never
-    // less than the prompt path's loan region, which always has one)
+    // the room: the cache is the loan's to borrow, from its tail down.  Every slot's expert is restored when the
+    // encode is over - from its RAM copy, or, one that lives only in the pack (no RAM copy, or a RAM home given up
+    // below the prompt path's loan), read unbuffered from it: the same refill the prompt path's own loan uses.  The
+    // image must not be refused over slots the refill can serve, and while slots decode the loan stays within
+    // kLendCapDecoding.
     auto lendable = [&]() -> int64_t {
-        std::vector<uint8_t> in_ram;
-        if (srcp == &src && src.complement_ready()) {
-            in_ram.resize(host_res.size());
-            for (size_t i = 0; i < host_res.size(); ++i)
-                in_ram[i] = src.resident_blob((int64_t) i / g.n_expert, (int64_t) i % g.n_expert) != nullptr;
-        }
-        const int64_t floor = basalt::program::image_lend_floor(host_res, in_ram, p.cache->slots());
-        int64_t r = p.cache->slots() - std::min<int64_t>(floor, p.first);
+        int64_t r = p.cache->slots();
         if (batch_on()) r = std::min<int64_t>(r, kLendCapDecoding);
         return r;
     };
     int64_t room = lendable();
-    // short of room: the elastic KV gives back the cells no session holds (idle slots first), and the cache
-    // maps that VRAM again; the sessions take cells back on demand after the encode
+    // short of room: the elastic KV gives back the cells no session holds (idle slots first) so the cache maps that
+    // VRAM again - only when it can: a segmented cache grows back into it, one cudaMalloc block cannot, and giving
+    // the cells back would cost the sessions their KV for nothing.  They take cells back on demand after the encode.
+    const bool kv_can_regrow = xcache.segmented();
     int64_t kv_given = 0;
-    if (k > room && kv_floor > 0 &&
+    if (k > room && kv_floor > 0 && kv_can_regrow &&
         !kv_give_back((int64_t) live.size(), nullptr, -1, [&] { room = lendable(); return k <= room; }, kv_given, e)) {
         reply_err(e);
         return;
@@ -176,7 +174,7 @@ void QfnRuntime::enc_command(const std::string& cmd) {
                      (long long) k, (long long) room, (long long) p.cache->slots(), (long long) kv_given);
         reply_err("the image needs " + std::to_string((long long) k) + " expert-cache slots and " +
                   std::to_string((long long) room) + " can be lent" +
-                  (kv_floor > 0 ? ", with every spare KV cell given back" : ""), true);
+                  (kv_floor > 0 && kv_can_regrow ? ", with every spare KV cell given back" : ""), true);
         return;
     }
     if (kv_given > 0)
@@ -225,18 +223,9 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     }
     vis_enc.detach();
     const auto t_enc = Clock::now();
-    // the slots get their experts back from RAM, in the same slots, then the table goes up again
-    for (const auto& [i, slot] : p.lent) {
-        const uint8_t* b = srcp->blob(i / g.n_expert, i % g.n_expert);
-        const int64_t nb = (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert);
-        if (b == nullptr || !p.cache->fill_slot_queued(slot, b, e, nb)) {
-            basalt::log::error("basalt serve", "image encoder: refilling the expert cache failed: %s", e.c_str());
-            reply_err("refilling the expert cache failed: " + e, true);
-            return;
-        }
-        host_res[(size_t) i] = slot;
-    }
-    if (!p.cache->sync_queued(e)) {
+    // the slots get their experts back, in the same slots - from RAM, or unbuffered from the pack for an expert that
+    // has no RAM copy - then the table goes up again
+    if (!refill_lent(p, refill_vis_bounce, e) || !p.cache->sync_queued(e)) {
         basalt::log::error("basalt serve", "image encoder: refilling the expert cache failed: %s", e.c_str());
         reply_err("refilling the expert cache failed: " + e, true);
         return;

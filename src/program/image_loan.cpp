@@ -5,17 +5,6 @@
 
 namespace basalt::program {
 
-int64_t image_lend_floor(const std::vector<int32_t>& slot_of, const std::vector<uint8_t>& in_ram, int64_t live) {
-    int64_t floor = 0;
-    if (in_ram.empty()) return floor;
-    for (size_t i = 0; i < slot_of.size(); ++i) {
-        const int64_t s = slot_of[i];
-        if (s < 0 || s >= live) continue;
-        if (i >= in_ram.size() || in_ram[i] == 0) floor = std::max<int64_t>(floor, s + 1);
-    }
-    return floor;
-}
-
 std::vector<std::pair<int, int64_t>> kv_giveback_order(const std::vector<KvHold>& holds, int64_t floor) {
     struct Spare { int i; int64_t kept, spare; bool active; };
     std::vector<Spare> v;
