@@ -39,7 +39,7 @@ struct Stager {
     static constexpr size_t kAhead = 64;
     // a job whose bytes are only in the model file (fd >= 0) is read into the buffer with pread at `off`; the others
     // are copied from `src`
-    struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; };
+    struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; int fd_direct = -1; };
     // reader threads for the file-backed jobs: each blocks in its read, so the threads are the reads in flight
     static constexpr int kIoThreads = 16;
     std::vector<uint8_t*> buf;
@@ -111,7 +111,14 @@ struct Stager {
                 cudaEventSynchronize(dma_done[b]);
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
-                    if (!read_file(jb, buf[b])) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
+                    // unbuffered first: the blob is read once, and its pages in the page cache would be RAM the engine
+                    // needs (with the swap forbidden the kernel would scan them back out of the cache on every
+                    // allocation, a direct-reclaim stall inside the next request)
+                    const bool aligned = jb.fd_direct >= 0 && jb.off % 4096 == 0 && jb.bytes % 4096 == 0 &&
+                                         (uintptr_t) buf[b] % 4096 == 0;
+                    bool ok = aligned && read_file(jb.fd_direct, buf[b], jb.bytes, jb.off);
+                    if (!ok) ok = read_file(jb.fd, buf[b], jb.bytes, jb.off);
+                    if (!ok) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
                 } else {
                     const size_t a = (size_t) j + kAhead;
                     if (a < jobs.size() && jobs[a].fd < 0) basalt::platform::advise_willneed(jobs[a].src, jobs[a].bytes);
@@ -122,11 +129,11 @@ struct Stager {
             }
         }
     }
-    static bool read_file(const Job& jb, uint8_t* dst) {
+    static bool read_file(int fd, uint8_t* dst, size_t bytes, uint64_t off) {
         size_t done = 0;
-        while (done < jb.bytes) {
+        while (done < bytes) {
             // One chunk per call, so a count short of the rest is normal and this loop picks up where it stopped.
-            const int64_t n = basalt::platform::pread(jb.fd, dst + done, jb.bytes - done, jb.off + done);
+            const int64_t n = basalt::platform::pread(fd, dst + done, bytes - done, off + done);
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) return false;
             done += (size_t) n;
@@ -185,7 +192,7 @@ inline Stager::Job make_job(core::ExpertSource& src, int64_t l, int32_t e, const
     Stager::Job j{b, bytes};
     int fd = -1;
     uint64_t off = 0;
-    if (src.file_extent(l, e, fd, off)) { j.fd = fd; j.off = off; }
+    if (src.file_extent(l, e, fd, off)) { j.fd = fd; j.off = off; j.fd_direct = src.file_direct_fd(); }
     return j;
 }
 

@@ -264,6 +264,7 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
     // bulk fills read it unbuffered through the loader.  A failure here is not fatal - the caller
     // falls back to copying from the view.
     fd_ = platform::open_fd_utf8(path);
+    fd_direct_ = platform::open_unbuffered(path);
     path_ = path;
     view_ = std::move(*view_map);
     file_off_ = experts.offset;
@@ -349,6 +350,7 @@ void FileExpertSource::close() {
     view_.reset();
     platform::close_fd(fd_);
     fd_ = -1;
+    fd_direct_ = -1;
     path_.clear();
     base_ = nullptr;
     blobs_ = 0;

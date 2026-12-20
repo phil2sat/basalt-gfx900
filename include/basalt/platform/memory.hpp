@@ -126,6 +126,16 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo = "", const
 /// files, so a container's memory limit lowers it as it does the RAM tiers' plan; the OS reading where that fails.
 uint64_t available_memory();
 
+/// MemFree in bytes (Linux /proc/meminfo MemFree), 0 when unknown.  Unlike available_memory() it does not count the
+/// clean file-backed pages (the pack's mapping among them): with the swap forbidden the kernel can only take those
+/// back by scanning the page cache inside the allocating task (a direct reclaim stall), so this is the reading that
+/// says whether an allocation will stall.
+uint64_t free_memory();
+
+/// The bytes of a whole file in the page cache (Linux cachestat(), kernel 6.5+).  False when the kernel has no
+/// cachestat or refuses the descriptor.
+bool file_cache_bytes(int fd, uint64_t& cached);
+
 /// The RAM left free for the rest of the system (--ram-reserve-mib): the expert tiers leave it, and while serving the
 /// RAM guard holds that line.  0: nothing is kept and the guard is off.
 uint64_t ram_reserve();

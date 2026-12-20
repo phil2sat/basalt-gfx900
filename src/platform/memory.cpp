@@ -23,6 +23,7 @@
 #include <linux/mman.h>   // MAP_HUGE_2MB
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -374,6 +375,50 @@ uint64_t available_memory() {
     return host_available_memory(m) ? m.available : os_available_memory();
 }
 
+uint64_t free_memory() {
+#if defined(_WIN32)
+    return 0;
+#else
+    std::ifstream in(meminfo_path().empty() ? "/proc/meminfo" : meminfo_path());
+    std::string key;
+    uint64_t kb = 0;
+    std::string unit;
+    while (in >> key) {
+        if (key != "MemFree:") { std::getline(in, unit); continue; }
+        if (in >> kb) return kb * 1024;
+        return 0;
+    }
+    return 0;
+#endif
+}
+
+bool file_cache_bytes(int fd, uint64_t& cached) {
+#if defined(_WIN32)
+    (void) fd; (void) cached;
+    return false;
+#else
+    cached = 0;
+    if (fd < 0) return false;
+#if !defined(SYS_cachestat) && (defined(__x86_64__) || defined(__aarch64__))
+#define SYS_cachestat 451
+#endif
+#if defined(SYS_cachestat)
+    struct cachestat {
+        uint64_t nr_cache, nr_dirty, nr_writeback, nr_evicted, nr_recently_evicted;
+    } cs{};
+    struct cachestat_range {
+        uint64_t off, len;
+    } range{0, ~0ull};
+    if (::syscall(SYS_cachestat, fd, &range, &cs, 0) != 0) return false;
+    const long ps = sysconf(_SC_PAGE_SIZE);
+    cached = cs.nr_cache * (uint64_t) (ps > 0 ? ps : 4096);
+    return true;
+#else
+    return false;
+#endif
+#endif
+}
+
 namespace {
 std::atomic<uint64_t> g_ram_reserve{kDefaultRamReserveBytes};
 }  // namespace
@@ -519,16 +564,27 @@ RamLevel g_judged = RamLevel::Ok;   // the level the last judgement left (under 
 BelowFloorClock g_below;            // how long the reading has been below the floor (under g_judge_mu)
 
 // Judges the reading `avail` against the floor: sets the level, counts a drop below the floor, logs a change.
+constexpr uint64_t kFreeFloorBytes = 512ull << 20;   // MemFree under which a stalling system counts as under pressure
+
 void guard_judge(uint64_t avail) {
     std::lock_guard<std::mutex> judge(g_judge_mu);
     const uint64_t floor = g_guard_floor.load();
     const uint64_t hard = ram_hard_floor(floor);
-    // the stall reading only matters below the floor
-    const MemoryStalls stalls = ram_below_floor(avail, floor) ? memory_stalls() : MemoryStalls{};
+    // the stall reading is taken always: MemAvailable counts the mapped pack's pages as free, so the reading alone
+    // misses the pressure the page cache puts on the next allocation (see free_memory)
+    const MemoryStalls stalls = memory_stalls();
+    const uint64_t free = free_memory();
+    const bool low_avail = ram_below_floor(avail, floor);
+    // the pack's mapped pages fill MemFree while MemAvailable still looks fine: a freeing system that stalls on
+    // memory with almost no MemFree is under pressure the available reading does not show
+    const bool low_free = floor > 0 && free < std::min<uint64_t>(floor, kFreeFloorBytes) && stalls.known &&
+                          stalls.some >= kStallSomePct;
     const uint64_t below_ms = g_below.update(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
-        ram_below_floor(avail, floor));
-    const RamLevel level = ram_level(avail, floor, hard, stalls, below_ms);
+        low_avail || low_free);
+    RamLevel level = ram_level(avail, floor, hard, stalls, below_ms);
+    if (!low_avail && low_free)
+        level = stalls.full >= kStallFullPct ? RamLevel::Critical : RamLevel::Low;
     const RamLevel was = g_judged;
     {
         std::lock_guard<std::mutex> lock(g_guard_mu);
@@ -541,14 +597,17 @@ void guard_judge(uint64_t avail) {
     if (was == RamLevel::Ok && level != RamLevel::Ok)
         basalt::log::warn("basalt", "RAM low: %llu MiB free < %llu MiB guard", mib, (unsigned long long) (floor >> 20));
     if (level == RamLevel::Critical && was != RamLevel::Critical && stalls.known)
-        basalt::log::warn("basalt", "RAM critical: %llu MiB free, hard floor %llu MiB, memory stalls some "
-                          "%.0f%% full %.0f%%", mib, (unsigned long long) (hard >> 20), stalls.some, stalls.full);
+        basalt::log::warn("basalt", "RAM critical: %llu MiB free (MemFree %llu MiB), hard floor %llu MiB, memory stalls "
+                          "some %.0f%% full %.0f%%", mib, (unsigned long long) (free >> 20),
+                          (unsigned long long) (hard >> 20), stalls.some, stalls.full);
     if (level == RamLevel::Critical && was != RamLevel::Critical && !stalls.known && avail >= hard)
         basalt::log::warn("basalt", "RAM critical: %llu MiB free, below the %llu MiB guard for %llu s", mib,
                           (unsigned long long) (floor >> 20), (unsigned long long) (below_ms / 1000));
     if (level == RamLevel::Low && was == RamLevel::Critical)
-        basalt::log::info("basalt", "RAM low, no longer critical: %llu MiB free", mib);
-    if (level == RamLevel::Ok && was != RamLevel::Ok) basalt::log::info("basalt", "RAM back: %llu MiB free", mib);
+        basalt::log::info("basalt", "RAM low, no longer critical: %llu MiB free (MemFree %llu MiB)", mib,
+                          (unsigned long long) (free >> 20));
+    if (level == RamLevel::Ok && was != RamLevel::Ok)
+        basalt::log::info("basalt", "RAM back: %llu MiB free (MemFree %llu MiB)", mib, (unsigned long long) (free >> 20));
     g_judged = level;
 }
 #if defined(_WIN32)

@@ -15,6 +15,22 @@ void Runtime::start_guard() {
         if (basalt::platform::forbid_swap(note)) basalt::log::info("basalt serve", "no swap: %s", note.c_str());
         else basalt::log::error("basalt serve", "NOT PROTECTED FROM SWAP: %s", note.c_str());
     }
+    // READY: the RAM the load left, read as the OS sees it.  MemAvailable counts the mapped pack's pages as free, but
+    // with the swap forbidden the kernel can only take those back by scanning the page cache in the allocating task
+    // (a direct reclaim stall), so MemFree and the pressure reading say whether the next allocation stalls.
+    {
+        const uint64_t free = basalt::platform::free_memory();
+        const uint64_t avail = basalt::platform::available_memory();
+        const basalt::platform::MemoryStalls st = basalt::platform::memory_stalls();
+        basalt::log::info("basalt serve", "RAM at READY: %.2f GiB MemFree, %.2f GiB available, reserve %.2f GiB, "
+                          "memory stalls %.0f%% some / %.0f%% full%s", (double) free / 1073741824.0,
+                          (double) avail / 1073741824.0, (double) guard_floor / 1073741824.0, st.some, st.full,
+                          st.known ? "" : " (no PSI)");
+        if (guard_floor > 0 && free < guard_floor)
+            basalt::log::error("basalt serve", "RAM at READY: %.2f GiB MemFree is below the %.2f GiB the plan keeps "
+                               "free: the next allocation will go into reclaim (lower --resident-budget-gib, or raise "
+                               "--ram-reserve-mib)", (double) free / 1073741824.0, (double) guard_floor / 1073741824.0);
+    }
     disk_floor = guard_floor + (1ull << 30);
     // what a stop's error compares against, to tell the engine's own growth from other programs'
     ready_avail = basalt::platform::available_memory();

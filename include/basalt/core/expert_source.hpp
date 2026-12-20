@@ -172,6 +172,10 @@ public:
     virtual bool file_extent(int64_t layer, int64_t expert, int& fd, uint64_t& offset) const {
         (void) layer; (void) expert; (void) fd; (void) offset; return false;
     }
+    /// An unbuffered descriptor on the same file for bulk blob reads (page-aligned bytes go straight into the caller's
+    /// buffer, the page cache is not touched at all): a blob read off the file is read once, and its pages in the page
+    /// cache are RAM the engine's own working set needs.  -1 when the file offers none.
+    virtual int file_direct_fd() const { return -1; }
 
     /// The blob's bytes into `dst` (blob_bytes(layer) of them).
     virtual bool copy_blob(int64_t layer, int64_t expert, uint8_t* dst);
@@ -389,6 +393,9 @@ public:
     void advise_cpu(int64_t layer, const int32_t* ids, int64_t n) const override;
     bool pinned(int64_t layer, int64_t expert) const override;
     bool file_extent(int64_t layer, int64_t expert, int& fd, uint64_t& offset) const override;
+    int file_direct_fd() const override { return fd_direct_; }
+    /// How many bytes of the pack are in the page cache now (cachestat on the pack's descriptor).
+    bool pack_cache_bytes(uint64_t& bytes) const { return basalt::platform::file_cache_bytes(fd_, bytes); }
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
     uint64_t places_generation() const override { return places_gen_; }
     bool pcie_layer(int64_t layer) const override;
@@ -496,6 +503,7 @@ private:
     std::atomic<int64_t> file_reads_{0};
     int64_t reads_ = 0;
     int fd_ = -1;
+    int fd_direct_ = -1;                      ///< the same file, opened unbuffered (the bulk blob reads)
     std::string path_;   ///< the mapped file, which the bulk reads open unbuffered
 };
 

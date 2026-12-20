@@ -126,13 +126,16 @@ int resident_load(Context& context) {
             context.after->push_back([&](std::string& e) {
                 if (!src.finish_complement(context.loader->unbuffered(), e)) return false;
                 if (o.serve) basalt::platform::watch_resident_ram(true, src.resident_bytes());
+                uint64_t pack_cached = 0;
+                const bool pack_cs = src.pack_cache_bytes(pack_cached);
                 basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
-                                     "cache; adaptive swaps %s",
+                                     "cache; adaptive swaps %s; the pack holds %.2f GiB of the page cache (%s)",
                              (double) src.resident_bytes() / 1073741824.0,
                              src.complement_pinned() ? "page-locked" : src.locked_bytes() > 0 ? "locked" : "pageable",
                              (long long) xcache.resident(),
                              o.adapt_every > 0 && o.adapt_swaps > 0 ? "exchange them with the GPU cache (no file reads)"
-                                                                    : "off");
+                                                                    : "off",
+                             (double) pack_cached / 1073741824.0, pack_cs ? "cachestat" : "no cachestat");
                 measure_pinned_share();   // the loans sized from here on see the pinned complement
                 auto_lend_pct = lend_pct_for_share();
                 if (o.prefill_auto)

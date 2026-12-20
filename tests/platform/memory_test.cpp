@@ -206,7 +206,7 @@ int drop_view_cases() {
     }
 #endif
     if (base == nullptr) {
-        std::printf("drop view %-58s   <-- cannot map\n", "read-only view");
+        std::printf("cold view %-58s   <-- cannot map\n", "read-only view");
         std::filesystem::remove(path);
         return 1;
     }
@@ -227,13 +227,13 @@ int drop_view_cases() {
     for (const Case& c : cases) {
         volatile uint8_t sink = 0;
         for (uint64_t i = 0; i < bytes; i += 4096) sink = (uint8_t) (sink + base[i]);   // pages in, so there is something to give up
-        const bool got = drop_mapped_view(base, bytes, c.off, c.n);
+        const bool got = advise_cold_view(base, bytes, c.off, c.n);
         const bool ok = got == c.want && intact();
-        std::printf("drop view %-58s -> %s%s\n", c.what, got ? "ok" : "refused", ok ? "" : "   <-- WRONG");
+        std::printf("cold view %-58s -> %s%s\n", c.what, got ? "ok" : "refused", ok ? "" : "   <-- WRONG");
         fail |= !ok;
     }
-    const bool null_ok = drop_mapped_view(nullptr, 0, 0, 4096);
-    std::printf("drop view %-58s -> %s%s\n", "null base", null_ok ? "ok" : "refused", null_ok ? "" : "   <-- WRONG");
+    const bool null_ok = advise_cold_view(nullptr, 0, 0, 4096);
+    std::printf("cold view %-58s -> %s%s\n", "null base", null_ok ? "ok" : "refused", null_ok ? "" : "   <-- WRONG");
     fail |= !null_ok;
 #if defined(_WIN32)
     UnmapViewOfFile((void*) base);
