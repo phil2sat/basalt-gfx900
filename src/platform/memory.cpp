@@ -772,7 +772,8 @@ void advise_hugepages(void* p, uint64_t bytes) {
 #endif
 }
 
-bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes) {
+bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes, bool cold) {
+    (void) cold;   // Windows: a hint either way
     if (base == nullptr || bytes == 0) return true;
 #if defined(_WIN32)
     // Unlocking a range that is not locked takes its pages out of this process's working set, which is the only
@@ -800,6 +801,9 @@ bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint6
     const uint64_t extra = remainder == 0 ? 0 : page - remainder;
     const uint64_t wide = extra > view_bytes - end ? view_bytes : end + extra;
     if (wide <= start) return true;
+#ifdef MADV_COLD
+    if (cold && madvise((void*) ((const uint8_t*) base + (size_t) start), (size_t) (wide - start), MADV_COLD) == 0) return true;
+#endif
     return madvise((void*) ((const uint8_t*) base + (size_t) start), (size_t) (wide - start), MADV_DONTNEED) == 0;
 #endif
 }

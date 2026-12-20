@@ -410,6 +410,9 @@ bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int
     return true;
 }
 
+// Older blobs are marked cold (MADV_COLD), not unmapped: a blob read again within the same RAM finds its pages still
+// mapped (an unmapping costs ~800 minor faults per 3.3 MB blob, ~100 tok/s of prefill), and under RAM pressure the OS
+// takes them back before it swaps the engine's heap.
 // The blobs the mapping keeps resident for a reader: a window's entries are few, a hand-over to another buffer happens
 // right after the read, so this is well below one layer's experts.
 constexpr size_t kKeepRecentBlobs = 16;
@@ -484,7 +487,7 @@ void FileExpertSource::drop_older_file_blobs(int64_t layer, int64_t expert) cons
         const int64_t l = drop[i].first, e = drop[i].second;
         const uint8_t* b = mapped_blob(l, e);
         if (b == nullptr) continue;
-        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, (uint64_t) (b - base_), layer_blob_bytes_[(size_t) l]);
+        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, (uint64_t) (b - base_), layer_blob_bytes_[(size_t) l], true);
     }
 }
 

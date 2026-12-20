@@ -42,7 +42,10 @@ void advise_hugepages(void* p, uint64_t bytes);
 /// `view_bytes` long: the range widened to whole pages, because those are what can be given back, and clipped to the
 /// view. False when the OS refused or the range leaves the view. Windows takes the pages out of the process's working
 /// set (they then wait on the standby list as available memory) and does not report a refusal: it is a hint there.
-bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes);
+bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes, bool cold = false);
+/// `cold`: the pages stay mapped and resident, but the OS is told to take them back first when it needs RAM (Linux
+/// MADV_COLD, kernel 5.4+; where that is refused the pages are dropped as without it).  A reader that comes back to the
+/// range finds it still mapped while RAM is plentiful, and the OS reclaims it before it swaps anonymous memory.
 
 /// What backs a host region from `alloc_region`.
 enum class RegionBacking { LargePages, NormalPages };
