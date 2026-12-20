@@ -9,6 +9,12 @@ void Runtime::start_guard() {
     basalt::platform::stop_memory_watchdog();
     guard_floor = basalt::platform::ram_reserve();
     if (guard_floor > 0) basalt::platform::start_ram_guard(guard_floor);
+    // READY: from here on nothing of the engine goes to swap (a swapped heap stalls a verify window for seconds)
+    {
+        std::string note;
+        if (basalt::platform::forbid_swap(note)) basalt::log::info("basalt serve", "no swap: %s", note.c_str());
+        else basalt::log::error("basalt serve", "NOT PROTECTED FROM SWAP: %s", note.c_str());
+    }
     disk_floor = guard_floor + (1ull << 30);
     // what a stop's error compares against, to tell the engine's own growth from other programs'
     ready_avail = basalt::platform::available_memory();

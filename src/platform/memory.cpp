@@ -22,6 +22,7 @@
 #include <malloc.h>   // malloc_trim
 #include <linux/mman.h>   // MAP_HUGE_2MB
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -569,7 +570,7 @@ void reclaim_view_now() {
     for (uint64_t off = 0; base != nullptr && off < bytes; off += kReclaimChunk) {
         std::lock_guard<std::mutex> lock(g_reclaim_mu);
         if (g_reclaim_base != base) return;
-        (void) drop_mapped_view(base, bytes, off, std::min(kReclaimChunk, bytes - off));
+        (void) advise_cold_view(base, bytes, off, std::min(kReclaimChunk, bytes - off));
     }
 }
 #endif
@@ -582,6 +583,46 @@ void ram_guard_reclaim_view(const void* base, uint64_t bytes) {
     g_reclaim_bytes = g_reclaim_base != nullptr ? bytes : 0;
 #else
     (void) base, (void) bytes;   // MemAvailable already counts a view's pages
+#endif
+}
+
+bool forbid_swap(std::string& note) {
+#if defined(_WIN32)
+    note = "not on this platform";
+    return true;
+#else
+#ifndef MCL_ONFAULT
+#define MCL_ONFAULT 4
+#endif
+    struct rlimit rl {};
+    if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur != rl.rlim_max) {
+        rl.rlim_cur = rl.rlim_max;
+        (void) setrlimit(RLIMIT_MEMLOCK, &rl);
+    }
+    if (mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0) {
+        note = std::string("mlockall failed (") + std::strerror(errno) +
+               "): the engine can be swapped out; raise the memlock limit (systemd: LimitMEMLOCK=infinity, or "
+               "ulimit -l unlimited) or run the service with MemorySwapMax=0";
+        return false;
+    }
+    // the big file mappings go back to cache that the OS may reclaim and the engine may drop
+    uint64_t unlocked = 0;
+    if (FILE* f = std::fopen("/proc/self/maps", "r")) {
+        char line[1024];
+        while (std::fgets(line, sizeof line, f)) {
+            unsigned long long a = 0, b = 0, off = 0, inode = 0;
+            char perms[8] = {}, dev[16] = {};
+            int n = 0;
+            if (std::sscanf(line, "%llx-%llx %7s %llx %15s %llu %n", &a, &b, perms, &off, dev, &inode, &n) < 6) continue;
+            const char* path = line + n;
+            if (inode == 0 || *path != '/' || b - a < (64ull << 20)) continue;
+            if (munlock((void*) (uintptr_t) a, (size_t) (b - a)) == 0) unlocked += b - a;
+        }
+        std::fclose(f);
+    }
+    note = "mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT); " + std::to_string((unsigned long long) (unlocked >> 20)) +
+           " MiB of big file mappings left unlocked";
+    return true;
 #endif
 }
 
@@ -772,8 +813,7 @@ void advise_hugepages(void* p, uint64_t bytes) {
 #endif
 }
 
-bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes, bool cold) {
-    (void) cold;   // Windows: a hint either way
+bool advise_cold_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes) {
     if (base == nullptr || bytes == 0) return true;
 #if defined(_WIN32)
     // Unlocking a range that is not locked takes its pages out of this process's working set, which is the only
@@ -802,9 +842,10 @@ bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint6
     const uint64_t wide = extra > view_bytes - end ? view_bytes : end + extra;
     if (wide <= start) return true;
 #ifdef MADV_COLD
-    if (cold && madvise((void*) ((const uint8_t*) base + (size_t) start), (size_t) (wide - start), MADV_COLD) == 0) return true;
+    return madvise((void*) ((const uint8_t*) base + (size_t) start), (size_t) (wide - start), MADV_COLD) == 0;
+#else
+    return false;   // no cold marking on this kernel: the pages wait for the ordinary reclaim
 #endif
-    return madvise((void*) ((const uint8_t*) base + (size_t) start), (size_t) (wide - start), MADV_DONTNEED) == 0;
 #endif
 }
 

@@ -487,7 +487,7 @@ void FileExpertSource::drop_older_file_blobs(int64_t layer, int64_t expert) cons
         const int64_t l = drop[i].first, e = drop[i].second;
         const uint8_t* b = mapped_blob(l, e);
         if (b == nullptr) continue;
-        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, (uint64_t) (b - base_), layer_blob_bytes_[(size_t) l], true);
+        (void) basalt::platform::advise_cold_view(base_, mapped_bytes_, (uint64_t) (b - base_), layer_blob_bytes_[(size_t) l]);
     }
 }
 
@@ -722,7 +722,7 @@ bool FileExpertSource::plan_cache_complement(
     // The experts the GPU cache was filled from sit in the file cache and the mapping; give them back first, so the
     // arena below does not have to reclaim them while the drive is being read.
     if (bytes > 0) {
-        (void) basalt::platform::drop_mapped_view(base_, mapped_bytes_, 0, mapped_bytes_);
+        (void) basalt::platform::advise_cold_view(base_, mapped_bytes_, 0, mapped_bytes_);
         basalt::platform::advise_dontneed(fd_, file_off_, mapped_bytes_);
     }
 

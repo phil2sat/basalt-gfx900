@@ -42,10 +42,11 @@ void advise_hugepages(void* p, uint64_t bytes);
 /// `view_bytes` long: the range widened to whole pages, because those are what can be given back, and clipped to the
 /// view. False when the OS refused or the range leaves the view. Windows takes the pages out of the process's working
 /// set (they then wait on the standby list as available memory) and does not report a refusal: it is a hint there.
-bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes, bool cold = false);
-/// `cold`: the pages stay mapped and resident, but the OS is told to take them back first when it needs RAM (Linux
-/// MADV_COLD, kernel 5.4+; where that is refused the pages are dropped as without it).  A reader that comes back to the
-/// range finds it still mapped while RAM is plentiful, and the OS reclaims it before it swaps anonymous memory.
+bool advise_cold_view(const void* base, uint64_t view_bytes, uint64_t off, uint64_t bytes);
+/// The pages stay mapped and resident, but the OS is told to take them back first when it needs RAM (Linux MADV_COLD,
+/// kernel 5.4+).  A reader that comes back to the range finds it still mapped while RAM is plentiful, and the OS
+/// reclaims it before it swaps anonymous memory.  Never an unmap: unmapping costs a re-fault on the next read of the
+/// same bytes (an SSD read and ~800 minor faults per 3.2 MiB blob), which is slower than letting the OS choose.
 
 /// What backs a host region from `alloc_region`.
 enum class RegionBacking { LargePages, NormalPages };
@@ -250,6 +251,13 @@ std::string ram_stop_message(uint64_t avail, uint64_t floor, uint64_t hard, cons
 /// While serving: polls available_memory() against `floor_bytes` (and, below it, memory_stalls()) and keeps the
 /// level for ram_guard_level. Nothing is shrunk or exited here; the serve loop acts on the level.
 void start_ram_guard(uint64_t floor_bytes);
+/// From now on none of this process's memory is swapped out (Linux: mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT),
+/// RLIMIT_MEMLOCK raised to its hard limit first).  ONFAULT locks what is resident and what a later fault brings in, and
+/// populates nothing.  Mapped files of 64 MiB or more (the pack's experts) are unlocked again afterwards: their pages are
+/// clean cache the OS may always take back, and a locked page cannot be given back by madvise(MADV_DONTNEED).  False
+/// with `note` set (what to raise) when the OS refuses; no-op true elsewhere.  The free heap is not handed back to the
+/// OS afterwards (a locked range refuses MADV_DONTNEED), it stays resident for reuse.
+bool forbid_swap(std::string& note);
 /// The level of the guard's last reading; `avail`, `floor` and `stalls` get the reading it was judged on.
 RamLevel ram_guard_level(uint64_t* avail = nullptr, uint64_t* floor = nullptr, MemoryStalls* stalls = nullptr);
 /// How many times the reading has gone below the floor since the guard started: the serve loop sheds once per drop.
