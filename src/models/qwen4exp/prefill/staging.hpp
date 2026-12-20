@@ -43,6 +43,12 @@ struct Stager {
     // reader threads for the file-backed jobs: each blocks in its read, so the threads are the reads in flight
     static constexpr int kIoThreads = 16;
     std::vector<uint8_t*> buf;
+    // where the blob starts in buf[b]: an unbuffered read starts at the page boundary under the blob, so the blob sits
+    // `shift[b]` bytes into the buffer (written before ready[j], read after it)
+    std::vector<uint32_t> shift;
+    size_t cap = 0;   // bytes of each buffer: the largest blob plus the two pages an aligned read adds
+    static constexpr size_t kPage = 4096;
+    std::atomic<uint64_t> n_direct{0}, n_fallback{0};
     std::vector<char> pinned;
     std::vector<std::vector<uint8_t>> pageable;   // the fallback when no more RAM can be pinned
     std::vector<cudaEvent_t> dma_done;
@@ -61,15 +67,17 @@ struct Stager {
     int device = 0;
 
     bool init(size_t blob_bytes, int nthreads) {
+        cap = blob_bytes + 2 * kPage;
         buf.assign((size_t) kRing, nullptr);
+        shift.assign((size_t) kRing, 0);
         pinned.assign((size_t) kRing, 0);
         dma_done.assign((size_t) kRing, nullptr);
         pageable.resize(kRing);
         for (int i = 0; i < kRing; ++i) {
-            pinned[i] = cudaHostAlloc((void**) &buf[i], blob_bytes, cudaHostAllocDefault) == cudaSuccess;
+            pinned[i] = cudaHostAlloc((void**) &buf[i], cap, cudaHostAllocDefault) == cudaSuccess;
             if (!pinned[i]) {
                 cudaGetLastError();
-                pageable[(size_t) i].resize(blob_bytes);
+                pageable[(size_t) i].resize(cap);
                 buf[i] = pageable[(size_t) i].data();
             }
             if (cudaEventCreateWithFlags(&dma_done[i], cudaEventDisableTiming) != cudaSuccess) return false;
@@ -80,6 +88,9 @@ struct Stager {
     }
     ~Stager() {
         finish();
+        if (n_direct.load() + n_fallback.load() > 0)
+            basalt::log::info("basalt", "prefill stager: %llu blobs read unbuffered, %llu through the page cache or the mapping",
+                              (unsigned long long) n_direct.load(), (unsigned long long) n_fallback.load());
         { std::lock_guard<std::mutex> lk(mu); quit = true; }
         cv.notify_all();
         for (auto& t : threads) t.join();
@@ -111,29 +122,52 @@ struct Stager {
                 cudaEventSynchronize(dma_done[b]);
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
-                    // unbuffered first: the blob is read once, and its pages in the page cache would be RAM the engine
-                    // needs (with the swap forbidden the kernel would scan them back out of the cache on every
-                    // allocation, a direct-reclaim stall inside the next request)
-                    const bool aligned = jb.fd_direct >= 0 && jb.off % 4096 == 0 && jb.bytes % 4096 == 0 &&
-                                         (uintptr_t) buf[b] % 4096 == 0;
-                    bool ok = aligned && read_file(jb.fd_direct, buf[b], jb.bytes, jb.off);
-                    if (!ok) ok = read_file(jb.fd, buf[b], jb.bytes, jb.off);
-                    if (!ok) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
+                    shift[(size_t) b] = read_blob(jb, buf[b]);
                 } else {
                     const size_t a = (size_t) j + kAhead;
                     if (a < jobs.size() && jobs[a].fd < 0) basalt::platform::advise_willneed(jobs[a].src, jobs[a].bytes);
                     std::memcpy(buf[b], jb.src, jb.bytes);
+                    shift[(size_t) b] = 0;
                 }
                 ready[(size_t) j].store(1, std::memory_order_release);
                 active.fetch_sub(1, std::memory_order_acq_rel);
             }
         }
     }
-    static bool read_file(int fd, uint8_t* dst, size_t bytes, uint64_t off) {
+    // Reads a file-backed blob into `dst` and returns how many bytes into `dst` it starts.  The blob is read once, and its
+    // pages in the page cache would be RAM the engine needs (with the swap forbidden the kernel would scan them back
+    // out of the cache on every allocation: a direct-reclaim stall inside the next request).  So the read is unbuffered
+    // whenever it can be: it covers the pages around the blob (the blob need not start or end on one), which is why the
+    // buffers hold two pages more than a blob.  The buffered read and the mapping are the fallbacks; whatever they leave
+    // in the cache is given back at once.
+    size_t read_blob(const Job& jb, uint8_t* dst) {
+        if (jb.fd_direct >= 0 && (uintptr_t) dst % kPage == 0) {
+            const uint64_t a = jb.off & ~(uint64_t) (kPage - 1);
+            const size_t lead = (size_t) (jb.off - a), need = lead + jb.bytes;
+            const size_t len = (need + kPage - 1) & ~(kPage - 1);
+            if (len <= cap && read_file(jb.fd_direct, dst, len, a, need)) {
+                n_direct.fetch_add(1, std::memory_order_relaxed);
+                return lead;
+            }
+        }
+        const uint64_t n = n_fallback.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n == 1 || n % 4096 == 0)
+            basalt::log::warn("basalt", "prefill stager: blob read through the page cache (%llu so far): %s",
+                              (unsigned long long) n, jb.fd_direct < 0 ? "no unbuffered descriptor" : "unbuffered read refused");
+        if (read_file(jb.fd, dst, jb.bytes, jb.off, jb.bytes)) {
+            basalt::platform::advise_dontneed(jb.fd, jb.off, jb.bytes);
+            return 0;
+        }
+        std::memcpy(dst, jb.src, jb.bytes);   // the mapping
+        (void) basalt::platform::advise_cold_view(jb.src, jb.bytes, 0, jb.bytes);
+        return 0;
+    }
+    // Reads at least `need` of the `len` bytes at `off`; a read at the end of the file comes up short of `len`.
+    static bool read_file(int fd, uint8_t* dst, size_t len, uint64_t off, size_t need) {
         size_t done = 0;
-        while (done < bytes) {
+        while (done < need) {
             // One chunk per call, so a count short of the rest is normal and this loop picks up where it stopped.
-            const int64_t n = basalt::platform::pread(fd, dst + done, bytes - done, off + done);
+            const int64_t n = basalt::platform::pread(fd, dst + done, len - done, off + done);
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) return false;
             done += (size_t) n;
@@ -173,7 +207,7 @@ struct Stager {
     /// Job j's bytes, in a pinned buffer (waits for the copy).
     const uint8_t* wait(int j) {
         while (!ready[(size_t) j].load(std::memory_order_acquire)) std::this_thread::yield();
-        return buf[j % kRing];
+        return buf[j % kRing] + shift[(size_t) (j % kRing)];
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
     void issued_one(int j, cudaStream_t copy) {
