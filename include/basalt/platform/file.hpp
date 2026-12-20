@@ -90,6 +90,17 @@ int64_t pread(int fd, void* dst, size_t n, uint64_t off);
 /// transferred anything being restarted. False when the file ends first or a read fails.
 bool pread_all(int fd, void* dst, uint64_t n, uint64_t off);
 
+/// Reads the `bytes` at `off` from `fd` (a descriptor `open_unbuffered` returned) in one unbuffered read that covers the
+/// pages around the range, and returns how many bytes into `dst` the range starts: a blob is not page-aligned, and a
+/// direct read must be (address, offset and count).  `dst` must be page-aligned and hold `bytes` plus the two pages the
+/// read can add (the one under `off` and the one after the range).  -1 when the read fails or does not fit, and the
+/// caller reads the same bytes another way.  A read that ends at the file's end comes up short of the page-rounded
+/// count and is fine as long as the range itself landed.
+int64_t pread_unbuffered(int fd, uint8_t* dst, uint64_t cap, uint64_t off, uint64_t bytes);
+
+/// The alignment an unbuffered read needs of address, offset and count (the page).
+constexpr uint64_t kDirectAlign = 4096;
+
 /// The size of the regular file at `path`, in bytes. False for anything else - a missing file, a directory.
 bool file_size(const std::string& path, uint64_t& out);
 

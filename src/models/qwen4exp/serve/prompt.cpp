@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/prompt.cpp - prompt operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/platform/file.hpp"
 #include "qfn_request.hpp"
 
 namespace basalt::models::qwen4exp::serve {
@@ -71,13 +72,74 @@ bool QfnRuntime::split_region(PromptStage& st, int64_t cells, int64_t chunk, int
 // its own cache and its own device - a slot refilled into the wrong cache would leave that stage's cache
 // holding an expert it does not own, which is silent and produces plausible tokens.
 // (split in two halves so a layer split can queue every stage's copies before it waits for any)
+QfnRequest::~QfnRequest() { refill_bounce_free(); }
+
+void QfnRequest::refill_bounce_free() {
+    for (int i = 0; i < 2; ++i) {
+        if (refill_ev[i]) { cudaEventDestroy(refill_ev[i]); refill_ev[i] = nullptr; }
+        if (refill_buf[i]) { cudaFreeHost(refill_buf[i]); refill_buf[i] = nullptr; }
+    }
+    refill_cap = 0;
+    refill_next = 0;
+    refill_dev = -1;
+}
+
+bool QfnRequest::refill_bounce_fit(size_t bytes, int dev, std::string& e) {
+    if (refill_cap >= bytes && refill_buf[0] != nullptr && refill_dev == dev) return true;
+    refill_bounce_free();
+    const size_t align = basalt::platform::kDirectAlign;
+    const size_t cap = (bytes + align - 1) & ~(align - 1);
+    for (int i = 0; i < 2; ++i) {
+        if (cudaHostAlloc((void**) &refill_buf[i], cap, cudaHostAllocDefault) != cudaSuccess ||
+            cudaEventCreateWithFlags(&refill_ev[i], cudaEventDisableTiming) != cudaSuccess) {
+            e = std::string("the prompt refill's bounce buffer: ") + cudaGetErrorString(cudaGetLastError());
+            cudaGetLastError();
+            refill_bounce_free();
+            return false;
+        }
+    }
+    refill_cap = cap;
+    refill_next = 0;
+    refill_dev = dev;
+    return true;
+}
+
+// A lent slot gets its expert back from the arena or from the pack's file: one held in RAM is copied from its pinned
+// place, one that lives only in the pack is read unbuffered into a bounce buffer (two, so the drive reads the next
+// blob while the card copies this one) and copied from there.  The mapped view is never touched on this path: a
+// faulted pack page is cache RAM the kernel has to take back, and with the swap forbidden it does that inside the task
+// that allocates, holding mmap_lock while it waits for the drive - a stall in the middle of a prompt.
 bool QfnRequest::refill_issue(PfPart& p, std::string& e, bool assign) {
     const basalt::core::OnDevice on(p.dev);
+    int cur = 0;
+    cudaGetDevice(&cur);
+    const int direct = runtime_.srcp->file_direct_fd();
     for (const auto& [i, slot] : p.lent) {   // queued, one wait
-        const uint8_t* b = runtime_.srcp->blob(i / runtime_.g.n_expert, i % runtime_.g.n_expert);
-        const int64_t nb = (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(i / runtime_.g.n_expert);
+        const int64_t layer = i / runtime_.g.n_expert, expert = i % runtime_.g.n_expert;
+        const int64_t nb = (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(layer);
+        const uint8_t* b = nullptr;
+        int k = -1;
+        int fd = -1;
+        uint64_t off = 0;
+        if (direct >= 0 && runtime_.srcp->file_extent(layer, expert, fd, off)) {
+            const size_t room = (size_t) nb + 2 * (size_t) basalt::platform::kDirectAlign;
+            if (!refill_bounce_fit(room, cur, e)) return false;
+            k = refill_next++ & 1;
+            cudaEventSynchronize(refill_ev[k]);   // the copy queued from this buffer before
+            const int64_t lead = basalt::platform::pread_unbuffered(direct, refill_buf[k], refill_cap, off, (uint64_t) nb);
+            if (lead >= 0) {
+                b = refill_buf[k] + lead;
+            } else if (basalt::platform::pread_all(fd, refill_buf[k], (uint64_t) nb, off)) {
+                b = refill_buf[k];
+                basalt::platform::advise_dontneed(fd, off, (uint64_t) nb);
+            } else {
+                k = -1;   // the mapping stays the last resort
+            }
+        }
+        if (b == nullptr) b = runtime_.srcp->blob(layer, expert);
         if (b == nullptr || !(p.cache->fill_slot_queued(slot, b, e, nb)))
             return false;
+        if (k >= 0) cudaEventRecord(refill_ev[k], (cudaStream_t) 0);
         if (assign) runtime_.host_res[(size_t) i] = slot;
     }
     return true;

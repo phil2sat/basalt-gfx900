@@ -632,50 +632,6 @@ void reclaim_view_now() {
         (void) advise_cold_view(base, bytes, off, std::min(kReclaimChunk, bytes - off));
     }
 }
-#else
-// Linux: MemAvailable counts a mapped view's clean pages as free, but with the swap forbidden the kernel can only take
-// them back by scanning the cache inside the task that allocates (a direct-reclaim stall in the middle of a request).
-// So the guard takes them back itself, ahead of any allocation: when MemFree falls below kPageoutBelow it pages the view
-// out in chunks (MADV_PAGEOUT: clean file pages are dropped, nothing is written anywhere) until MemFree is back over
-// kPageoutTo.  A page the engine reads again is a minor fault from the page cache or a read from the file.
-constexpr uint64_t kPageoutBelow = 768ull << 20;
-constexpr uint64_t kPageoutTo = 1280ull << 20;
-constexpr uint64_t kPageoutChunk = 64ull << 20;     // bytes per call and per lock hold
-constexpr int kPageoutChunksPerTick = 16;           // at most 1 GiB per guard tick (100 ms)
-#ifndef MADV_PAGEOUT
-#define MADV_PAGEOUT 21
-#endif
-std::mutex g_view_mu;   // held per chunk, so a withdrawn view is not touched afterwards
-const void* g_view_base = nullptr;
-uint64_t g_view_bytes = 0;
-uint64_t g_view_cursor = 0;
-uint64_t g_pageout_total = 0;
-bool g_pageout_logged = false;
-
-void pageout_view_if_low() {
-    uint64_t free = free_memory();
-    if (free == 0 || free >= kPageoutBelow) return;
-    const long ps = sysconf(_SC_PAGE_SIZE);
-    if (ps <= 0) return;
-    for (int i = 0; i < kPageoutChunksPerTick && free < kPageoutTo; ++i) {
-        {
-            std::lock_guard<std::mutex> lock(g_view_mu);
-            if (g_view_base == nullptr || g_view_bytes == 0) return;
-            if (g_view_cursor >= g_view_bytes) g_view_cursor = 0;
-            const uint64_t off = g_view_cursor - g_view_cursor % (uint64_t) ps;
-            const uint64_t len = std::min<uint64_t>(kPageoutChunk, g_view_bytes - off);
-            (void) madvise((void*) ((uintptr_t) g_view_base + (uintptr_t) off), (size_t) len, MADV_PAGEOUT);
-            g_view_cursor = off + len;
-            g_pageout_total += len;
-        }
-        free = free_memory();
-    }
-    if (!g_pageout_logged) {
-        g_pageout_logged = true;
-        basalt::log::info("basalt", "RAM guard: MemFree %llu MiB: the mapped experts' pages are given back ahead of the "
-                          "allocations (further reclaim is not logged)", (unsigned long long) (free >> 20));
-    }
-}
 #endif
 }  // namespace
 
@@ -685,10 +641,7 @@ void ram_guard_reclaim_view(const void* base, uint64_t bytes) {
     g_reclaim_base = bytes > 0 ? base : nullptr;
     g_reclaim_bytes = g_reclaim_base != nullptr ? bytes : 0;
 #else
-    std::lock_guard<std::mutex> lock(g_view_mu);
-    g_view_base = bytes > 0 ? base : nullptr;
-    g_view_bytes = g_view_base != nullptr ? bytes : 0;
-    g_view_cursor = 0;
+    (void) base, (void) bytes;   // MemAvailable already counts a view's pages
 #endif
 }
 
@@ -770,9 +723,6 @@ void start_ram_guard(uint64_t floor_bytes) {
                     last_reclaim = std::chrono::steady_clock::now();
                 }
             }
-#endif
-#if !defined(_WIN32)
-            pageout_view_if_low();
 #endif
             guard_judge(avail);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));

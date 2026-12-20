@@ -141,38 +141,24 @@ struct Stager {
     // buffers hold two pages more than a blob.  The buffered read and the mapping are the fallbacks; whatever they leave
     // in the cache is given back at once.
     size_t read_blob(const Job& jb, uint8_t* dst) {
-        if (jb.fd_direct >= 0 && (uintptr_t) dst % kPage == 0) {
-            const uint64_t a = jb.off & ~(uint64_t) (kPage - 1);
-            const size_t lead = (size_t) (jb.off - a), need = lead + jb.bytes;
-            const size_t len = (need + kPage - 1) & ~(kPage - 1);
-            if (len <= cap && read_file(jb.fd_direct, dst, len, a, need)) {
+        if (jb.fd_direct >= 0) {
+            const int64_t lead = basalt::platform::pread_unbuffered(jb.fd_direct, dst, cap, jb.off, jb.bytes);
+            if (lead >= 0) {
                 n_direct.fetch_add(1, std::memory_order_relaxed);
-                return lead;
+                return (size_t) lead;
             }
         }
         const uint64_t n = n_fallback.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n == 1 || n % 4096 == 0)
             basalt::log::warn("basalt", "prefill stager: blob read through the page cache (%llu so far): %s",
                               (unsigned long long) n, jb.fd_direct < 0 ? "no unbuffered descriptor" : "unbuffered read refused");
-        if (read_file(jb.fd, dst, jb.bytes, jb.off, jb.bytes)) {
+        if (basalt::platform::pread_all(jb.fd, dst, jb.bytes, jb.off)) {
             basalt::platform::advise_dontneed(jb.fd, jb.off, jb.bytes);
             return 0;
         }
         std::memcpy(dst, jb.src, jb.bytes);   // the mapping
         (void) basalt::platform::advise_cold_view(jb.src, jb.bytes, 0, jb.bytes);
         return 0;
-    }
-    // Reads at least `need` of the `len` bytes at `off`; a read at the end of the file comes up short of `len`.
-    static bool read_file(int fd, uint8_t* dst, size_t len, uint64_t off, size_t need) {
-        size_t done = 0;
-        while (done < need) {
-            // One chunk per call, so a count short of the rest is normal and this loop picks up where it stopped.
-            const int64_t n = basalt::platform::pread(fd, dst + done, len - done, off + done);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return false;
-            done += (size_t) n;
-        }
-        return true;
     }
     int claim(uint32_t g) {
         uint64_t cur = head.load(std::memory_order_acquire);

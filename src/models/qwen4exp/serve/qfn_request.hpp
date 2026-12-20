@@ -11,6 +11,7 @@ namespace basalt::models::qwen4exp::serve {
 class QfnRequest final : public Request {
 public:
     explicit QfnRequest(QfnRuntime& runtime) : Request(runtime), runtime_(runtime) {}
+    ~QfnRequest() override;
 
     static constexpr bool kSpeculates = true;
     // ---- the window loop's calls; defined in the one file that instantiates it
@@ -182,6 +183,15 @@ private:
     int64_t req_offload{};
     bool windows_ok(int64_t a, int64_t b);
     bool read_windows(int64_t a, int64_t b, std::string& e);
+    // A lent slot whose expert lives in the pack's file is read unbuffered into one of these two pinned buffers before
+    // its copy to the card (see prompt.cpp): the pack's pages are then never faulted into the process.
+    uint8_t* refill_buf[2]{};
+    cudaEvent_t refill_ev[2]{};
+    size_t refill_cap{};
+    int refill_next{};
+    int refill_dev{-1};
+    bool refill_bounce_fit(size_t bytes, int dev, std::string& e);
+    void refill_bounce_free();
     bool refill_issue(PfPart& p, std::string& e, bool assign = true);
     bool refill_wait(PfPart& p, std::string& e);
     bool refill_one(PfPart& p, std::string& e);

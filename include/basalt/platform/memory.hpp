@@ -279,8 +279,6 @@ void ram_guard_pause(bool paused);
 void release_free_heap();
 /// A mapped file view the guard gives back (drop_mapped_view) when a reading comes within 1 GiB of its floor, then
 /// reads again; see reclaim_due for when it gives back again.
-/// Linux: the guard pages the view out (MADV_PAGEOUT, clean file pages only) in chunks whenever MemFree is under
-/// 768 MiB, until it is back over 1280 MiB, so a reclaim never has to run inside an allocation of the engine.
 /// Windows keeps a view's pages in the process once read and does not count them as available, where Linux counts
 /// them in MemAvailable; without this the guard would stop a request over pages the OS can reclaim.
 /// A null `base` withdraws the view; once that returns, the guard no longer touches it, so it can be unmapped.

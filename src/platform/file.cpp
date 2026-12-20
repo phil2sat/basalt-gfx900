@@ -477,6 +477,21 @@ bool pread_all(int fd, void* dst, uint64_t n, uint64_t off) {
     return true;
 }
 
+int64_t pread_unbuffered(int fd, uint8_t* dst, uint64_t cap, uint64_t off, uint64_t bytes) {
+    if (fd < 0 || dst == nullptr || bytes == 0 || (uintptr_t) dst % kDirectAlign != 0) return -1;
+    const uint64_t a = off & ~(kDirectAlign - 1), lead = off - a, need = lead + bytes;
+    const uint64_t len = (need + kDirectAlign - 1) & ~(kDirectAlign - 1);
+    if (len > cap) return -1;
+    uint64_t done = 0;
+    while (done < need) {
+        const int64_t got = pread(fd, dst + done, (size_t) (len - done), a + done);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return -1;
+        done += (uint64_t) got;
+    }
+    return (int64_t) lead;
+}
+
 std::string install_root() {
     std::string dir = module_path();
     for (int up = 0; up < 2; ++up) {   // the executable's name, then its directory
