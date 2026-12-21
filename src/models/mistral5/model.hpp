@@ -23,6 +23,12 @@ public:
     model::Result copy_logits(int row, float* out) override;
     model::Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     model::Result set_history(const int32_t* tokens, int64_t n) override;
+    size_t running_bytes() const override;
+    model::Result running_state(int64_t pos, bool save, core::RunningState& rs) override;
+    model::Result running_restored(int64_t pos, const uint8_t* head) override;
+    size_t cells_bytes(int64_t positions) const override;
+    model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
     int64_t position() const { return pos_; }
 
 private:

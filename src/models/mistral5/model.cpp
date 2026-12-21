@@ -1,6 +1,7 @@
 // src/models/mistral5/model.cpp - the Mistral 5 load plan and sessions.
 #include "models/mistral5/model.hpp"
 
+#include "basalt/core/conversation_cache.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/pack.hpp"
@@ -188,6 +189,84 @@ model::Result Mistral5Session::row_logprobs(int row0, int n, const int32_t* pick
 model::Result Mistral5Session::set_history(const int32_t* tokens, int64_t n) {
     if (tokens && n > 0) seen_.assign(tokens, tokens + n);
     else seen_.clear();
+    return {model::Status::Ok, {}};
+}
+
+size_t Mistral5Session::running_bytes() const { return engine_->fixed_bytes(); }
+
+model::Result Mistral5Session::running_state(int64_t /*pos*/, bool /*save*/, core::RunningState& rs) {
+    rs.stream = engine_->stream();
+    rs.head.clear();
+    rs.regions.clear();
+    rs.regions.push_back({(void*) state_.streams, engine_->fixed_bytes()});
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::running_restored(int64_t /*pos*/, const uint8_t* /*head*/) {
+    return {model::Status::Ok, {}};
+}
+
+size_t Mistral5Session::cells_bytes(int64_t positions) const {
+    return (size_t) std::max<int64_t>(positions, 0) * engine_->kv_row_bytes();
+}
+
+model::Result Mistral5Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > state_.max_ctx) return fail("mistral5: positions past context");
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: save_cells sync");
+    kv.clear();
+    if (positions == 0) return {model::Status::Ok, {}};
+    const Geometry& g = engine_->geometry();
+    const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
+    kv.reserve((size_t) engine_->n_attn());
+    const auto down = [](const uint8_t* dev, core::ConversationBuffer& to) {
+        return to.visit(0, to.size(), [&](uint8_t* p, size_t n, size_t at) {
+            return cudaMemcpy(p, dev + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+        });
+    };
+    for (int64_t i = 0; i < engine_->n_attn(); ++i) {
+        core::ConversationKv e;
+        e.format = 0;   // f32 rows
+        e.cells = positions;
+        e.heads = 1;
+        e.head_dim = hd;
+        e.idx_dim = id;
+        e.page_size = 1;
+        e.k.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
+        e.v.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
+        e.pooled.resize_for_overwrite((size_t) positions * (size_t) id * 4);
+        const uint8_t* kc = (const uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
+        const uint8_t* vc = (const uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
+        const uint8_t* ik = (const uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
+        if (!down(kc, e.k) || !down(vc, e.v) || !down(ik, e.pooled)) return fail("mistral5: save_cells copy");
+        kv.push_back(std::move(e));
+    }
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > state_.max_ctx) return fail("mistral5: positions past context");
+    if (positions == 0) return {model::Status::Ok, {}};
+    if ((int64_t) kv.size() != engine_->n_attn()) return fail("mistral5: restore_cells: the cell count differs");
+    const Geometry& g = engine_->geometry();
+    const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
+    const auto up = [](const core::ConversationBuffer& from, uint8_t* dev) {
+        core::ConversationBuffer& f = const_cast<core::ConversationBuffer&>(from);
+        return f.visit(0, f.size(), [&](uint8_t* p, size_t n, size_t at) {
+            return cudaMemcpy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
+        });
+    };
+    for (int64_t i = 0; i < engine_->n_attn(); ++i) {
+        const core::ConversationKv& e = kv[(size_t) i];
+        if (e.cells != positions || e.k.size() != (size_t) positions * (size_t) hd * 4)
+            return fail("mistral5: restore_cells: a cell's shape differs");
+        uint8_t* kc = (uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
+        uint8_t* vc = (uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
+        uint8_t* ik = (uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
+        if (!up(e.k, kc) || !up(e.v, vc) || !up(e.pooled, ik)) return fail("mistral5: restore_cells copy");
+    }
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: restore_cells sync");
     return {model::Status::Ok, {}};
 }
 

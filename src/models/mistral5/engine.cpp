@@ -5,6 +5,8 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/platform/file.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/log.hpp"
 // The fork's gfx900 kernels (built into libmodel_qwen4exp_kernels): the DeltaProduct's recurrence and its
@@ -19,6 +21,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <thread>
 
 namespace basalt::models::mistral5 {
@@ -55,8 +63,13 @@ const float* Engine::f(const std::string& name) const {
 
 const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
     const ExpLayout& x = expl_[(size_t) l];
-    if (x.bytes == 0 || !map_) return nullptr;
+    if (x.bytes == 0) return nullptr;
     const uint64_t at = x.off + (uint64_t) e * x.bytes;
+    if (!ram_experts_.empty()) {
+        if (at + x.bytes > ram_experts_.size()) return nullptr;
+        return ram_experts_.data() + at;
+    }
+    if (!map_) return nullptr;
     if (at + x.bytes > map_.size()) return nullptr;
     return map_.data() + at;
 }
@@ -96,17 +109,60 @@ bool Engine::experts_open(std::string& err) {
         expl_[(size_t) l] = x;
         max_blob = std::max(max_blob, x.bytes);
     }
-    // the experts section mapped: the page cache is the RAM tier (22.7 GiB does not stay resident in 32 GiB)
-    std::string merr;
-    platform::MapOptions mo;
-    mo.offset = srcs.experts.offset;
-    mo.bytes = srcs.experts.bytes;
-    auto mapped = platform::MappedFile::open_ro(srcs.experts.path, &merr, mo);
-    if (!mapped) {
-        err = "the experts section cannot be mapped: " + merr;
-        return false;
+    // the experts in system RAM (qwen4exp's default): the arena holds the whole section; the mmap is the
+    // fallback when the machine cannot hold it
+    const uint64_t need = srcs.experts.bytes + (4ull << 30);
+    const uint64_t avail = basalt::platform::available_memory();
+    if (avail == 0 || avail >= need) {
+        const auto t0 = std::chrono::steady_clock::now();
+        ram_experts_.resize((size_t) srcs.experts.bytes);
+        const uint64_t chunk = 256ull << 20;
+        std::vector<std::thread> th;
+        const int nth = 4;
+        std::atomic<uint64_t> next{0};
+        std::string rerr;
+        std::mutex rmu;
+        for (int i = 0; i < nth; ++i) {
+            th.emplace_back([&] {
+                std::string e2;
+                for (;;) {
+                    const uint64_t off = next.fetch_add(chunk);
+                    if (off >= srcs.experts.bytes) break;
+                    const uint64_t n = std::min<uint64_t>(chunk, srcs.experts.bytes - off);
+                    core::FileRange r(srcs.experts.path, srcs.experts.offset + off, n);
+                    if (!core::read_range_at(r, 0, ram_experts_.data() + off, n, e2)) {
+                        std::lock_guard<std::mutex> lk(rmu);
+                        if (rerr.empty()) rerr = e2;
+                        break;
+                    }
+                }
+            });
+        }
+        for (auto& t : th) t.join();
+        if (!rerr.empty()) {
+            ram_experts_.clear();
+            err = "the experts section cannot be read into RAM: " + rerr;
+            return false;
+        }
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        basalt::log::info("basalt mistral5", "experts: %.1f GiB in RAM (%.1f s, %.2f GiB/s)",
+                          (double) srcs.experts.bytes / 1073741824.0, secs,
+                          (double) srcs.experts.bytes / 1073741824.0 / (secs > 0 ? secs : 1.0));
+    } else {
+        basalt::log::info("basalt mistral5",
+                          "experts: %.1f GiB, only %.1f GiB RAM available: the section is mapped (page cache)",
+                          (double) srcs.experts.bytes / 1073741824.0, (double) avail / 1073741824.0);
+        std::string merr;
+        platform::MapOptions mo;
+        mo.offset = srcs.experts.offset;
+        mo.bytes = srcs.experts.bytes;
+        auto mapped = platform::MappedFile::open_ro(srcs.experts.path, &merr, mo);
+        if (!mapped) {
+            err = "the experts section cannot be mapped: " + merr;
+            return false;
+        }
+        map_ = std::move(*mapped);
     }
-    map_ = std::move(*mapped);
 
     // the VRAM slot cache from what the card has left after the weights
     size_t free_b = 0, total_b = 0;
@@ -121,10 +177,9 @@ bool Engine::experts_open(std::string& err) {
             slots = 0;
         }
     }
-    basalt::log::info("basalt mistral5", "experts: %.1f GiB mapped; %lld VRAM slots of %.2f MiB (%.1f GiB), %lld experts total",
-                      (double) srcs.experts.bytes / 1073741824.0, (long long) cache_.slots(),
-                      (double) max_blob / 1048576.0, (double) cache_.bytes() / 1073741824.0,
-                      (long long) (g.n_block * g.n_expert));
+    basalt::log::info("basalt mistral5", "experts: %lld VRAM slots of %.2f MiB (%.1f GiB), %lld experts over %d MoE blocks",
+                      (long long) cache_.slots(), (double) max_blob / 1048576.0,
+                      (double) cache_.bytes() / 1073741824.0, (long long) (g.n_block * g.n_expert), n_moe_blocks());
     return true;
 }
 
@@ -145,6 +200,15 @@ bool Engine::upload(std::string& err) {
         if (!core::read_range(r, buf, err)) return false;
         if (ck(cudaMemcpy((char*) gguf_dev_ + off, buf.data(), (size_t) n, cudaMemcpyHostToDevice), "upload", err))
             return false;
+    }
+    // the gguf section lives in VRAM now: its file pages must not hold RAM (MemFree is what the serve's
+    // start guard reads, and the experts' mapping needs the page cache)
+    {
+        const int fd = ::open(gguf.path.c_str(), O_RDONLY);
+        if (fd >= 0) {
+            basalt::platform::advise_dontneed(fd, gguf.offset, gguf.bytes);
+            ::close(fd);
+        }
     }
     for (const auto& [name, e] : tensors->members) {
         const core::Json* ty = e.get("type_id");
@@ -213,6 +277,7 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     for (int64_t l = 0; l < g.n_block; ++l) {
         if (pack.blocks[(size_t) l].mixer == Mixer::Gdp) gdp_slot_[(size_t) l] = n_gdp_++;
         else attn_slot_[(size_t) l] = n_attn_++;
+        if (pack.blocks[(size_t) l].ffn == Ffn::Moe) ++n_moe_;
     }
 
     const size_t scratch_bytes = (size_t) 48 << 20;
@@ -274,6 +339,19 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     h_sel_.assign((size_t) g.idx_topk, 0);
     d_yexp_ = (float*) take((size_t) g.latent * 4);
     return experts_open(err);
+}
+
+size_t Engine::fixed_bytes() const {
+    const Geometry& g = *g_;
+    const int64_t C = g.gdp_head * (g.gdp_d + g.gdp_r * (g.gdp_d + g.gdp_v));
+    size_t n = (size_t) g.n_stream * g.n_embd;
+    n += (size_t) n_gdp_ * ((size_t) C * (g.gdp_conv - 1) + (size_t) g.gdp_head * g.gdp_d * g.gdp_d);
+    return n * 4 + 4096;   // the block's alignment padding is inside the prefix
+}
+
+size_t Engine::kv_row_bytes() const {
+    const Geometry& g = *g_;
+    return (size_t) n_attn_ * (size_t) (2 * g.head_dim + g.idx_dim) * 4;
 }
 
 size_t Engine::session_bytes(int64_t max_ctx) const {

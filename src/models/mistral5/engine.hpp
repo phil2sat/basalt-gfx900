@@ -45,6 +45,13 @@ public:
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
     int64_t n_vocab() const { return g_->n_vocab; }
+    const Geometry& geometry() const { return *g_; }
+    /// The state's fixed part (streams, conv histories, DeltaProduct states) and the position-indexed caches.
+    size_t fixed_bytes() const;
+    size_t kv_row_bytes() const;      ///< one position's caches (k, v, indexer key) over all attention blocks
+    int64_t n_attn() const { return n_attn_; }
+    int64_t n_gdp() const { return n_gdp_; }
+    int n_moe_blocks() const { return n_moe_; }
     /// The last scored row's logits on the device, and the engine's stream (the sampler reads them there).
     float* logits_dev() const { return d_logits_; }
     void* stream() const { return stream_; }
@@ -91,6 +98,7 @@ private:
     void* scratch_ = nullptr;
     std::vector<int64_t> gdp_slot_, attn_slot_;   ///< block -> compact state slot (-1: none)
     int64_t n_gdp_ = 0, n_attn_ = 0;
+    int n_moe_ = 0;
     // scratch (f32 unless noted)
     float* d_emb_ = nullptr;
     float* d_cur_ = nullptr;
@@ -132,7 +140,8 @@ private:
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
     std::vector<int32_t> h_ids_, h_sel_;
     std::vector<uint8_t> h_raw_;
-    platform::MappedFile map_;            ///< the pack's experts section, mapped
+    std::vector<uint8_t> ram_experts_;    ///< the whole experts section in system RAM (the default, like qwen4exp)
+    platform::MappedFile map_;            ///< the section mapped, when RAM cannot hold it
     core::ExpertCache cache_;             ///< the VRAM expert slots (the hits run on the GPU)
     std::vector<ExpLayout> expl_;         ///< per block
 };
