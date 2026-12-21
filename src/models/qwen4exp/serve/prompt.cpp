@@ -47,6 +47,7 @@ int QfnRuntime::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: fai
     if (!multi_gpu && o.batch <= 0 && !o.no_pool) { sp.set_cpu_pool(&pool); sp.set_cpu_share(o.prefill_cpu_share); }   // the pool is idle while a prompt is read
     if (!sp.init(wt, g, ss, srcp, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes))
         return err.find("do not fit") != std::string::npos ? 2 : 1;
+    prepare_refill_bounces();   // once, here: out of the request path (see prepare_refill_bounces)
     return 0;
 }
 
@@ -90,8 +91,8 @@ bool RefillBounce::fit(size_t bytes, int dev, std::string& e) {
     for (int i = 0; i < kRing; ++i) {
         if (cudaHostAlloc((void**) &buf[i], want, cudaHostAllocDefault) != cudaSuccess ||
             cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming) != cudaSuccess) {
-            e = std::string("the refill's bounce buffer: ") + cudaGetErrorString(cudaGetLastError());
-            cudaGetLastError();
+            const cudaError_t err = cudaGetLastError();   // consumed: a refused host buffer is no poisoned context
+            e = std::string("the refill's bounce buffer: ") + cudaGetErrorString(err);
             free();
             return false;
         }
@@ -102,6 +103,22 @@ bool RefillBounce::fit(size_t bytes, int dev, std::string& e) {
     return true;
 }
 
+// The bounce sets of both landings, once, at start-up - while the RAM the load left is still there to take.  A landing
+// that has to allocate mid-request can be refused (an engine loaded into a tight RAM starts at its guard floor) and
+// a refused 3 MB host buffer must not end a request: `unavailable` is the mapped view's way in (see refill_lent).
+void QfnRuntime::prepare_refill_bounces() {
+    const size_t room = (size_t) basalt::kernels::cpu::expert_layout().max_blob +
+                        2 * (size_t) basalt::platform::kDirectAlign;
+    int cur = 0;
+    cudaGetDevice(&cur);
+    for (RefillBounce* b : {&refill_bounce, &refill_vis_bounce}) {
+        std::string be;
+        if (b->fit(room, cur, be)) continue;
+        b->unavailable = true;
+        basalt::log::warn("basalt serve", "refill bounce buffers: %s - refills read the mapped view", be.c_str());
+    }
+}
+
 // A lent slot gets its expert back from the arena or from the pack's file: one held in RAM is copied from its
 // pinned place, one that lives only in the pack is read unbuffered into a bounce buffer and copied from there.  The
 // mapped view is not touched on this path: a faulted pack page is cache RAM the kernel has to take back, and with
@@ -109,6 +126,7 @@ bool RefillBounce::fit(size_t bytes, int dev, std::string& e) {
 // a stall in the middle of a prompt.
 bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bool assign) {
     const basalt::core::OnDevice on(p.dev);
+    std::lock_guard<std::mutex> lock(bounce.mu);
     int cur = 0;
     cudaGetDevice(&cur);
     const int direct = srcp->file_direct_fd();
@@ -119,9 +137,19 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
         int k = -1;
         int fd = -1;
         uint64_t off = 0;
-        if (direct >= 0 && srcp->file_extent(layer, expert, fd, off)) {
+        if (direct >= 0 && !bounce.unavailable && srcp->file_extent(layer, expert, fd, off)) {
             const size_t room = (size_t) nb + 2 * (size_t) basalt::platform::kDirectAlign;
-            if (!bounce.fit(room, cur, e)) return false;
+            if (!bounce.fit(room, cur, e)) {
+                // no room for the bounce: the mapped view twice over is worse than a buffer, never than a failure
+                bounce.unavailable = true;
+                if (!bounce.warned) {
+                    bounce.warned = true;
+                    basalt::log::warn("basalt serve", "refill bounce buffers: %s - refills read the mapped view", e.c_str());
+                }
+                e.clear();
+            }
+        }
+        if (direct >= 0 && !bounce.unavailable && srcp->file_extent(layer, expert, fd, off)) {
             k = (int) (bounce.next++ % (unsigned) RefillBounce::kRing);
             cudaEventSynchronize(bounce.ev[k]);   // the copy queued from this buffer before
             const int64_t lead = basalt::platform::pread_unbuffered(direct, bounce.buf[k], bounce.cap, off, (uint64_t) nb);
@@ -144,7 +172,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
 }
 
 bool QfnRequest::refill_issue(PfPart& p, std::string& e, bool assign) {
-    return runtime_.refill_lent(p, refill_bounce_, e, assign);
+    return runtime_.refill_lent(p, runtime_.refill_bounce, e, assign);
 }
 
 bool QfnRequest::refill_wait(PfPart& p, std::string& e) {

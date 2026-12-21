@@ -213,9 +213,15 @@ struct RefillBounce {
     size_t cap{};
     unsigned next{};
     int dev{-1};
+    // the allocation was refused once (the engine was loaded into a tight RAM): the refill reads the mapped view
+    // instead and says so once.  A 3 MB host buffer never ends a request.
+    bool unavailable{};
+    bool warned{};
+    std::mutex mu;   // the prompt path's refill can be issued beside a window's
     ~RefillBounce() { free(); }
     void free();
     /// Makes room for `bytes` (page-rounded) with its events on device `dev`; keeps what is there when it fits.
+    /// False when no room was granted; the CUDA error is consumed here so the caller can fail softly.
     bool fit(size_t bytes, int dev, std::string& e);
 };
 
@@ -276,7 +282,11 @@ private:
         std::vector<std::pair<int32_t, int32_t>> lent;
     };
     std::vector<PfPart> pf_parts{};
-    struct RefillBounce refill_vis_bounce{};   // the image encoder's refill (refill_lent) bounce buffers
+    struct RefillBounce refill_bounce{};       // the prompt path's refill (refill_lent) bounce buffers
+    struct RefillBounce refill_vis_bounce{};   // the image encoder's, its own so no two landings share a buffer
+    /// Allocates both bounce sets at start-up, out of the request path: taken while the request is being read, an
+    /// allocation that finds no room would end the request (and, with the CUDA error left standing, the engine).
+    void prepare_refill_bounces();
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
     static constexpr int64_t kLendCapDecoding = 1216;
@@ -483,6 +493,7 @@ private:
     /// from there - the mapped view is never touched, so no pack page is faulted into the process; `assign` puts the
     /// rows back into `host_res`.  Queued copies: the caller syncs.
     bool refill_lent(PfPart& p, struct RefillBounce& bounce, std::string& e, bool assign = true);
+
     bool home_given_up(int64_t live, std::string& e);
     bool vram_command(const std::string& cmd, std::string& e, bool for_sleep, std::string* reply = nullptr) override;
     int64_t cache_floor_slots();
