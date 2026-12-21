@@ -1,7 +1,7 @@
 // src/kernels/cuda/gdn_commit.cu - the plain GDN commit: see include/basalt/kernels/gdn_window.hpp.
 #include "basalt/kernels/gdn_commit.cuh"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdlib>
 #include "basalt/log.hpp"
@@ -12,8 +12,8 @@ namespace {
 using namespace gdn_dev;
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e)); std::exit(1); }
 }
 
 __global__ void gdn_conv_commit_kernel(float* __restrict__ hist, const float* __restrict__ qkv, int C,
@@ -34,13 +34,13 @@ void gdn_commit_layers(const GdnCommitLayers& a, void* stream, int blocks, int m
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     const dim3 grid((unsigned) (blocks > 0 ? blocks : 1)), block(32, RG);
-    if (max_n <= 8) gdn_commit_layers_pipe_kernel<8><<<grid, block, 0, (cudaStream_t) stream>>>(a, conv_blocks);
-    else gdn_commit_layers_pipe_kernel<kDecMaxT><<<grid, block, 0, (cudaStream_t) stream>>>(a, conv_blocks);
+    if (max_n <= 8) gdn_commit_layers_pipe_kernel<8><<<grid, block, 0, reinterpret_cast<hipStream_t>(stream)>>>(a, conv_blocks);
+    else gdn_commit_layers_pipe_kernel<kDecMaxT><<<grid, block, 0, reinterpret_cast<hipStream_t>(stream)>>>(a, conv_blocks);
     check("gdn_commit_layers");
 }
 
 void gdn_conv_commit(float* history, const float* qkv, int channels, const int32_t* n_keep, void* stream) {
-    gdn_conv_commit_kernel<<<(unsigned) ((channels + 255) / 256), 256, 0, (cudaStream_t) stream>>>(history, qkv,
+    gdn_conv_commit_kernel<<<(unsigned) ((channels + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(history, qkv,
                                                                                                  channels, n_keep);
     check("gdn_conv_commit");
 }
