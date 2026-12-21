@@ -11,7 +11,7 @@ add_library(model_mistral5 STATIC
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
 target_link_libraries(model_mistral5 PUBLIC model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
-  model_qwen4exp_kernels mistral5_kernels ${_gpu_runtime_target})
+  model_qwen4exp_kernels mistral5_kernels mistral5_gemm ${_gpu_runtime_target})
 
 set(_mistral5_kernel_sources src/models/mistral5/kernels/ops.cu)
 if(BASALT_BACKEND STREQUAL "HIP")
@@ -20,6 +20,17 @@ endif()
 add_library(mistral5_kernels STATIC ${_mistral5_kernel_sources})
 target_include_directories(mistral5_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
+
+# the batched prompt GEMM (qwen4exp's prefill gemm: GGUF blocks dequantized to f16 + rocBLAS/cuBLAS)
+if(BASALT_BACKEND STREQUAL "HIP")
+  set(_m5_gemm_src src/models/mistral5/prefill/gemm_hip.cu)
+  set_source_files_properties(${_m5_gemm_src} PROPERTIES LANGUAGE HIP)
+else()
+  set(_m5_gemm_src src/models/mistral5/prefill/gemm.cu)
+endif()
+add_library(mistral5_gemm STATIC ${_m5_gemm_src})
+target_include_directories(mistral5_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+target_link_libraries(mistral5_gemm PUBLIC kernels ggml_quants model_qwen4exp_kernels ${_gpu_blas_target} ${_gpu_runtime_target})
 
 # the reference's own oracle: token ids in, logits out (parity against llama.cpp's logits-all)
 add_executable(mistral5_ref src/models/mistral5/cpu/ref_tool.cpp)

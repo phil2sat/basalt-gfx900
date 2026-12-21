@@ -92,3 +92,18 @@ Nächster Schritt: die qwen4exp-Host-Schicht (`load/context.hpp`, Geometrie, Ses
 mistral5's SDSA/GDP/MoE) mitkopieren und anpassen, dann baut das Ziel; danach `prefill_chunk` darauf umstellen
 (Chunk 2048) und den mmvq-Abbruch bei ~2k Tokens (eigener KV-Puffer vs. qwen4exp-KV-Pool: Verdacht des Users)
 mit erledigen.
+
+## Prefill-Bau: erledigt / nächster Schritt
+
+Erledigt und gebaut:
+- `include/basalt/models/mistral5/prefill/gemm.hpp` + `src/models/mistral5/prefill/gemm_hip.cu` (qwen4exp's
+  Batched-GEMM: GGUF-Blöcke -> f16-Scratch -> hipBLAS) als Ziel `mistral5_gemm` (an `model_mistral5` gelinkt).
+- `kernels/prefill_ops.cu`: die T-Token-Formen — `stream_read_rows`, `stream_write_rows`, `gdp_conv_rows`
+  (4-Tap-Conv + SiLU + History über T), `gdp_unpack_rows`, `gdp_gate_rows`, `gdp_scan_rows` (r Schritte, Decay
+  Schritt 0, Read Schritt r-1, State-Layout wie `native_gdn_step`), `gdp_out_norm_rows`, `layernorm_rows`,
+  `router_sigmoid_topk_rows`, `sdsa_attend_rows` (kausal, optional Top-k-ids), `indexer_scores_rows`.
+
+Nächster Schritt: `Engine::prefill_tokens(s, tokens, T, pos0)` (T ≤ 512, Chunk 2048 wird intern in 512er
+geschnitten) — Projektionen über `Gemm::native`, dann die `*_rows`-Kernel; MoE: Router/Latent/Shared über `Gemm`,
+Experten gruppiert über `iq_mmvq` mit `ncols` (Gather-/Scatter-Add-Kernel) statt pro Token; danach
+`Mistral5Session::prefill_chunk` darauf umstellen und messen.

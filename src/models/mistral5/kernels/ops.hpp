@@ -58,3 +58,61 @@ void indexer_scores(const float* q_idx, const float* w, const float* k_idx, int6
                     float wscale, float* scores, void* stream);
 
 }  // namespace basalt::models::mistral5
+
+namespace basalt::models::mistral5 {
+
+// ---- the batched (prompt chunk) forms: T tokens, row-major, the token the slow index ----------------
+
+/// out[t][i] = sum_s w[s] * streams[t][s * n_embd + i]  (streams is [T][n_stream][n_embd]).
+void stream_read_rows(float* out, const float* streams, const float* w, int64_t T, int64_t n_embd, int n_stream,
+                      void* stream);
+/// streams_new[t][s][i] = sum_k mix[s * n_stream + k] * streams[t][k][i] + w[s] * update[t][i]  (in place).
+void stream_write_rows(float* streams, const float* mix, const float* w, const float* update, int64_t T,
+                       int64_t n_embd, int n_stream, void* stream);
+
+/// The DeltaProduct's 4-tap conv over T tokens with the carried history ([channels][3], oldest first), then SiLU.
+/// qkv is [T][channels]; the history is updated to the chunk's last three inputs.
+void gdp_conv_rows(float* history, const float* qkv, const float* conv_w, float* silu_out, int64_t T,
+                   int64_t channels, void* stream);
+
+/// Splits the mixed conv rows [T][channels] into contiguous q [T][h*d], k [T][r*h*d] and v [T][r*h*d] (v zero-padded
+/// from v_dim to d).
+void gdp_unpack_rows(const float* mixed, float* q, float* k, float* vpad, int64_t T, int64_t heads, int64_t d,
+                     int64_t v_dim, int64_t steps, void* stream);
+
+/// gate[t][h] = softplus(alpha[t][h] + dt[h]) * ssm_a[h]  over T tokens.
+void gdp_gate_rows(const float* alpha, const float* dt, const float* ssm_a, float* gate, int64_t T, int64_t heads,
+                   void* stream);
+
+/// The DeltaProduct recurrence over T tokens: r steps each, decay at step 0, read at step r-1, state [h][d][d].
+/// q/k: [T][h*d] (and [T][r*h*d] for k), v: [T][r*h*d] (padded), beta: [T][r*h], gate: [T][h], out: [T][h*d]
+/// (the state's first v_dim columns copied to the first v_dim of each head's row, zeroed past it).
+void gdp_scan_rows(float* state, const float* q, const float* k, const float* v, const float* gate,
+                   const float* beta, float* out, int64_t T, int64_t heads, int64_t d, int64_t v_dim,
+                   int64_t steps, void* stream);
+
+/// out[t][h][j] = rms(o[t][h] * silu(z[t][h]), eps) * ssm_norm[h][j]  (T rows of `heads` groups of `cols`).
+void gdp_out_norm_rows(const float* o, const float* z, const float* ssm_norm, float* y, int64_t T, int64_t heads,
+                       int64_t cols, float eps, void* stream);
+
+/// y[t][c] = (x - mean) / sqrt(var + eps) * w[c] + b[c] over T rows of `cols`.
+void layernorm_rows(const float* x, const float* w, const float* b, float* y, int64_t T, int64_t cols, float eps,
+                    void* stream);
+
+/// The MoE router over T rows: probs = sigmoid(logits t), top-k of probs + bias, weights as router_sigmoid_topk.
+void router_sigmoid_topk_rows(const float* logits, const float* bias, int32_t* ids, float* weights, int64_t T,
+                              int n_expert, int k, float scale, void* stream);
+
+/// Sparse MQA attention for T queries at positions pos0..pos0+T-1 against a cache of n_kv rows (rows 0..pos0+t are
+/// visible to query t).  `ids` (optional, [n_ids] shared by all queries): the selected key rows per query are
+/// intersected with the causal bound.  q is [T][n_head][head_dim], out the same.
+void sdsa_attend_rows(const float* q, const float* kc, const float* vc, int64_t n_kv, int64_t pos0,
+                      const int32_t* ids, int64_t n_ids, float* out, int64_t T, int n_head, int head_dim, float scale,
+                      void* stream);
+
+/// The indexer scores for T queries against the cached key rows:
+/// scores[t][j] = sum_h w[t][h] * wscale * relu(dot(q_idx[t][h], k_idx[j]))  (j in 0..n_kv-1)
+void indexer_scores_rows(const float* q_idx, const float* w, const float* k_idx, int64_t T, int64_t n_kv,
+                         int n_head, int dim, float wscale, float* scores, void* stream);
+
+}  // namespace basalt::models::mistral5
