@@ -106,11 +106,11 @@ __device__ __forceinline__ float row_dot_s2_q8(const uint8_t* __restrict__ codes
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
     for (int off = 32; off > 0; off >>= 1)
-        v += __shfl_down_sync(0xffffffffffffffffull, v, off);
+        v += __shfl_down_sync(0xffffffffffffffffull, v, off, 64);
     return v;
 }
 
-/// GATE AND UP, ONE WARP PER ROW.
+/// GATE AND UP, ONE NATIVE WAVE64 PER ROW.
 ///
 /// **THE ROWS ARE INTERLEAVED, AND GETTING IT WRONG IS SILENT.**  In the blob, row-SLOT `i` of the
 /// `2*FF` gate/up rows is gate row `i/2` when `i` is even and up row `(i-1)/2` when it is odd - that is what
