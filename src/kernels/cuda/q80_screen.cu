@@ -16,7 +16,9 @@
 namespace basalt::kernels {
 namespace {
 
-constexpr int WARP = 32;
+constexpr int kScreenWave = 64;
+constexpr unsigned long long kScreenMask = 0xffffffffffffffffull;
+constexpr int kRowsPerFinalBlock = 512 / (4 * kScreenWave);
 
 struct Q80B {
     __half d;
@@ -28,9 +30,10 @@ struct Q81B {
 };
 static_assert(sizeof(Q80B) == 34 && sizeof(Q81B) == 36);
 
-__device__ __forceinline__ float warp_sum(float x) {
+__device__ __forceinline__ float wave_sum(float x) {
 #pragma unroll
-    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += __shfl_xor_sync(0xffffffff, x, offset, WARP);
+    for (int offset = kScreenWave / 2; offset > 0; offset >>= 1)
+        x += __shfl_xor_sync(kScreenMask, x, offset, kScreenWave);
     return x;
 }
 
@@ -57,7 +60,7 @@ __global__ void q80_screen_pack_kernel(const Q80B* __restrict__ head, int64_t n_
 }
 
 template <int N_IN>
-__global__ void __launch_bounds__(128) q80_screen_score_kernel(const uint4* __restrict__ wq,
+__global__ void __launch_bounds__(256) q80_screen_score_kernel(const uint4* __restrict__ wq,
                                                                const uint32_t* __restrict__ sc,
                                                                const px::X81* __restrict__ x, int n_rows,
                                                                float2* __restrict__ cand, float2* __restrict__ part) {
@@ -65,61 +68,26 @@ __global__ void __launch_bounds__(128) q80_screen_score_kernel(const uint4* __re
     px::score_tile<N_IN, false>(sh, (int) blockIdx.x, wq, sc, x, n_rows, nullptr, cand, part);
 }
 
-// ---- one row by one warp, in native_mmvq's order
-//
-// native_mmvq's one-column Q8_0 kernel for rows of 32 blocks or more runs a row on four warps: thread t takes blocks
-// t / 4 + 32 p (p = 0, 1, ...) at words 2 (t % 4), +1, summing in p order; warp 0 adds the other warps' sums in warp
-// order before the xor tree.  Lane L stands for its threads L + 32 v (v = 0..3).
+// One Q8_0 output row is split over four native waves, matching native_mmvq's small-Q80 GFX900 mapping.
+// Each wave owns 16 Q8_0 blocks per lane group and advances by 64 blocks; the four wave partials are added
+// in wave order before the final Wave64 reduction.
 template <int NB>
-struct Q80Row {
-    static constexpr int NP = (NB + 31) / 32;
-    int v0[4][NP], v1[4][NP];
-    float d[4][NP];
-};
-
-template <int NB>
-__device__ __forceinline__ void q80_row_load(const Q80B* __restrict__ w, int lane, Q80Row<NB>& r) {
+__device__ __forceinline__ float q80_row_partial(const Q80B* __restrict__ w, const int4* __restrict__ xe,
+                                                  int lane, int wave_in_row) {
     const int kqs = 2 * (lane % 4);
-#pragma unroll
-    for (int v = 0; v < 4; ++v)
-#pragma unroll
-        for (int p = 0; p < Q80Row<NB>::NP; ++p) {
-            const int kbx = 8 * v + lane / 4 + 32 * p;
-            if (kbx < NB) {
-                r.v0[v][p] = q80_word(w[kbx].qs, kqs);
-                r.v1[v][p] = q80_word(w[kbx].qs, kqs + 1);
-                r.d[v][p] = __half2float(w[kbx].d);
-            }
-        }
-}
-
-// xe: per q8_1 block b and word pair p (0..3), {q[2p], q[2p + 1], the block's scale as float}
-template <int NB>
-__device__ __forceinline__ float q80_row_dot(const Q80Row<NB>& r, const int4* __restrict__ xe, int lane) {
-    float s[4];
-#pragma unroll
-    for (int v = 0; v < 4; ++v) {
-        s[v] = 0.0f;
-#pragma unroll
-        for (int p = 0; p < Q80Row<NB>::NP; ++p) {
-            const int kbx = 8 * v + lane / 4 + 32 * p;
-            if (kbx < NB) {
-                const int4 e = xe[kbx * 4 + lane % 4];
-                int sumi = 0;
-                sumi = DP4A(r.v0[v][p], e.x, sumi);
-                sumi = DP4A(r.v1[v][p], e.y, sumi);
-                s[v] += r.d[v][p] * __int_as_float(e.z) * float(sumi);
-            }
-        }
+    float acc = 0.0f;
+    for (int kbx = 16 * wave_in_row + lane / 4; kbx < NB; kbx += kScreenWave) {
+        const Q80B* weight = w + kbx;
+        const int4 activation = xe[kbx * 4 + lane % 4];
+        int sumi = DP4A(q80_word(weight->qs, kqs), activation.x, 0);
+        sumi = DP4A(q80_word(weight->qs, kqs + 1), activation.y, sumi);
+        const float d = __half2float(weight->d);
+        acc += d * __int_as_float(activation.z) * float(sumi);
     }
-    float t = s[0];
-#pragma unroll
-    for (int v = 1; v < 4; ++v) t += s[v];
-    return warp_sum(t);
+    return acc;
 }
 
-// One block: the rows near the best approximate score are scored exactly (a warp per row, two rows in flight), the
-// exact best is the pick.
+// One block scores two candidate rows at a time; each row uses four Wave64 partials, matching native MMVQ.
 template <int N_IN>
 __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __restrict__ head,
                                                                const Q81B* __restrict__ x, int n_tiles,
@@ -129,7 +97,12 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
     static_assert(NB >= 32, "the one-column layout of rows of 32 blocks or more");
     __shared__ __align__(16) int4 xe[NB * 4];
     __shared__ px::Final f;
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    __shared__ float row_partials[kRowsPerFinalBlock][4][kScreenWave];
+    const int tid = threadIdx.x;
+    const int lane = tid % kScreenWave;
+    const int wave = tid / kScreenWave;
+    const int row_group = wave / 4;
+    const int wave_in_row = wave % 4;
     pdl_wait();
     if (tid == 0) f.cnt = 0;
     for (int i = tid; i < NB * 4; i += blockDim.x) {
@@ -143,22 +116,33 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
         if (out_logit && tid == 0) *out_logit = __int_as_float(0xff800000);
         return;
     }
-    Q80Row<NB> cur, nxt;
-    if (warp < n) q80_row_load<NB>(head + (size_t) f.list[warp] * NB, lane, cur);
-    for (int c = warp; c < n; c += 16) {
-        if (c + 16 < n) q80_row_load<NB>(head + (size_t) f.list[c + 16] * NB, lane, nxt);
-        const float y = q80_row_dot<NB>(cur, xe, lane);
-        if (lane == 0) f.ex[c] = y;
-        cur = nxt;
+    const int batches = (n + kRowsPerFinalBlock - 1) / kRowsPerFinalBlock;
+    for (int batch = 0; batch < batches; ++batch) {
+        const int candidate = row_group + batch * kRowsPerFinalBlock;
+        float partial = 0.0f;
+        if (candidate < n) {
+            const Q80B* row = head + (size_t) f.list[candidate] * NB;
+            partial = q80_row_partial<NB>(row, xe, lane, wave_in_row);
+        }
+        row_partials[row_group][wave_in_row][lane] = partial;
+        __syncthreads();
+        if (wave_in_row == 0 && candidate < n) {
+            float total = row_partials[row_group][0][lane];
+            total += row_partials[row_group][1][lane];
+            total += row_partials[row_group][2][lane];
+            total += row_partials[row_group][3][lane];
+            total = wave_sum(total);
+            if (lane == 0) f.ex[candidate] = total;
+        }
+        __syncthreads();
     }
-    __syncthreads();
-    if (warp != 0) return;
+    if (wave != 0) return;
     px::pick<false, false>(f, n, n_tiles, nullptr, nullptr, out_id, nullptr);
     if (out_logit && lane == 0) {
         float best = __int_as_float(0xff800000);
         const int32_t picked = *out_id;
-        for (int c = 0; c < n; ++c)
-            if (f.list[c] == picked) { best = f.ex[c]; break; }
+        for (int candidate = 0; candidate < n; ++candidate)
+            if (f.list[candidate] == picked) { best = f.ex[candidate]; break; }
         *out_logit = best;
     }
 }
@@ -203,7 +187,7 @@ void q80_screen_top1(const void* screen, const void* head_q8_0, const void* x_q8
     const int tiles = (int) px::tiles(n_rows);
     float2* cand = (float2*) scratch;
     float2* part = cand + (size_t) tiles * px::kPer;
-    launch_pdl(q80_screen_score_kernel<3072>, dim3((unsigned) tiles), dim3(128), 0, s, (const uint4*) screen,
+    launch_pdl(q80_screen_score_kernel<3072>, dim3((unsigned) tiles), dim3(256), 0, s, (const uint4*) screen,
                (const uint32_t*) px::scales(const_cast<void*>(screen), n_rows, n_in), (const px::X81*) x_q8_1,
                (int) n_rows, cand, part);
     launch_pdl(q80_screen_final_kernel<3072>, dim3(1), dim3(512), 0, s, (const Q80B*) head_q8_0, (const Q81B*) x_q8_1,
