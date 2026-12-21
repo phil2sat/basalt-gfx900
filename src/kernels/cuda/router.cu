@@ -167,7 +167,7 @@ __global__ void __launch_bounds__(192)
 router_logits_2304_rows1_kernel(const float* __restrict__ x, const W* __restrict__ gate, int n_expert,
                                 int n_tokens, float* __restrict__ logits) {
     constexpr int kThreads = 192;
-    constexpr int kWarps = kThreads / 32;
+    constexpr int kWarps = kThreads / kRouterWave;
     constexpr int NV = 3;
     __shared__ float red[kMaxTok * kWarps];
     const int r = blockIdx.x, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
@@ -206,7 +206,7 @@ __global__ void __launch_bounds__(192)
 router_logits_2304_rows_kernel(const float* __restrict__ x, const W* __restrict__ gate, int n_expert,
                                int n_tokens, float* __restrict__ logits) {
     constexpr int kThreads = 192;
-    constexpr int kWarps = kThreads / 32;
+    constexpr int kWarps = kThreads / kRouterWave;
     constexpr int NV = 3;
     __shared__ float red[G][kMaxTok * kWarps];
     const int r0 = blockIdx.x * G, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
@@ -782,10 +782,10 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
         launch_pdl(router_select_warp_kernel<128>, dim3((n_tokens + 1) / 2), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
                    (int) a.gate, ids, weights);
     else if (a.n_expert == 256)
-        launch_pdl(router_select_warp_kernel<256>, dim3((n_tokens + 3) / 4), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
+        launch_pdl(router_select_warp_kernel<256>, dim3((n_tokens + 1) / 2), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
                    (int) a.gate, ids, weights);
     else
-        launch_pdl(router_select_kernel<false>, dim3(n_tokens), dim3(a.n_expert), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
+        launch_pdl(router_select_kernel<false>, dim3(n_tokens), dim3(((a.n_expert + 63) / 64) * 64), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
                    (int) a.gate, ids, weights, a.held, 0.0f);
     if (!stream) hipStreamSynchronize(nullptr);
 }
