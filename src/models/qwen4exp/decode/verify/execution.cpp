@@ -251,9 +251,23 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
                     last_ms = ms;
                     auto rdv = [](const volatile uint32_t* p) { return p != nullptr ? (uint32_t) *p : 0u; };
                     const uint32_t sq = rdv(h_seq_);
-                    basalt::log::warn("basalt verify dbg", "layer %lld (lb %lld) want %u: seq %u flag %u flagA %u flagB %u stage %08x (waited %lld ms)",
+                    // what hung: the last ring the host read (its layer, its CPU entries) and the warm-up's job
+                    std::string extra;
+                    if (dm_ != nullptr && sq >= 1 && (int64_t) sq <= dm_->rings) {
+                        const basalt::kernels::DmRing& r = dm_->h_ring[sq - 1];
+                        extra += "; ring " + std::to_string(sq - 1) + " (layer " + std::to_string(r.layer) + "): VRAM " +
+                                 std::to_string(r.n_vram) + ", CPU " + std::to_string(r.n_cpu);
+                    }
+                    if (dm_ != nullptr && dm_->warm != nullptr) {
+                        const CpuWarm& w = *dm_->warm;
+                        extra += "; warm-up layer " + std::to_string(w.layer) + ", arrive " +
+                                 std::to_string(w.arrive.load(std::memory_order_relaxed)) + ", ready " +
+                                 std::to_string(w.ready.load(std::memory_order_relaxed)) +
+                                 (w.blob != nullptr ? ", holds a blob" : ", no blob");
+                    }
+                    basalt::log::warn("basalt verify dbg", "layer %lld (lb %lld) want %u: seq %u flag %u flagA %u flagB %u stage %08x (waited %lld ms)%s",
                                       (long long) l, (long long) lb_, want, sq, rdv(h_flag_), rdv(h_flagA_), rdv(h_flagB_),
-                                      rdv(h_flag_ + 4), ms);
+                                      rdv(h_flag_ + 4), ms, extra.c_str());
                 }
             }
             if (now - fl_.wait_t0 > std::chrono::seconds(20)) {

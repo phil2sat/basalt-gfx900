@@ -103,6 +103,16 @@ std::string Verifier::dm_note() const {
         const basalt::kernels::DmRing& r = d->h_ring[seq - 1];
         s += " (entries: VRAM " + std::to_string(r.n_vram) + ", peer " + std::to_string(r.n_peer) + ", CPU " +
              std::to_string(r.n_cpu) + ")";
+        // the ring the host read last: its layer, each token's routed experts and the tier each one was given
+        // (g CUDA0's VRAM, c the CPU pool, p<kind> a peer)
+        const int k = ss_ != nullptr ? (int) ss_->k : 0;
+        const int n = std::min(r.n_tok * (k > 0 ? k : 1), basalt::kernels::kDmCap);
+        s += "; ring " + std::to_string(seq - 1) + " (layer " + std::to_string(r.layer) + ", " + std::to_string(r.n_tok) +
+             " tokens):";
+        for (int i = 0; i < n; ++i) {
+            const int32_t kd = r.kind[i];
+            s += " " + std::to_string(r.ids[i]) + (kd == -1 ? "c" : kd == 0 ? "g" : "p" + std::to_string(kd));
+        }
     }
     s += ", host flag " + std::to_string(rd(h_flag_));
     if (d->pdev >= 0) {
@@ -125,6 +135,43 @@ std::string Verifier::dm_note() const {
              ((w >> 28) & 1u ? " (with entries)" : "") + ", finished ring " + std::to_string(done);
         const std::string ab = basalt::kernels::dec_moe_peer_diag(x.h_w + 32);
         if (!ab.empty()) s += ", its window " + ab;
+    }
+    // the host's own words of the serve loop, and where the loop stands
+    if (h_flag_ != nullptr) {
+        char stage[16];
+        std::snprintf(stage, sizeof stage, "%08x", rd(h_flag_ + 4));
+        s += "; stage " + std::string(stage) + ", the words at +8 " + std::to_string(rd(h_flag_ + 8)) + " and +12 " +
+             std::to_string(rd(h_flag_ + 12));
+    }
+    s += "; serve loop at layer " + std::to_string(lb_ + fl_.k) + " (step " + std::to_string(fl_.k) + " of " +
+         std::to_string(le_ - lb_) + "), " + std::to_string(fl_.spins) + " spins" + (released_ ? ", released" : "");
+    // the CPU tier's warm-up: the one host job that runs between the doorbells
+    if (d->warm != nullptr) {
+        const CpuWarm& w = *d->warm;
+        s += "; warm-up: layer " + std::to_string(w.layer) + ", " + std::to_string(w.n_tok) + " tokens, arrive " +
+             std::to_string(w.arrive.load(std::memory_order_relaxed)) + ", ready " +
+             std::to_string(w.ready.load(std::memory_order_relaxed)) + (w.blob != nullptr ? ", holds a blob" : ", no blob");
+    }
+    // the CPU pool, whose entries the host serves out of the ring
+    if (const auto fn = basalt::core::diag_pool_fn().load()) {
+        if (std::FILE* tf = std::tmpfile()) {
+            fn(tf);
+            std::fflush(tf);
+            std::rewind(tf);
+            char buf[2048];
+            const size_t n = std::fread(buf, 1, sizeof buf - 1, tf);
+            std::fclose(tf);
+            std::string t(buf, n);
+            while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
+            for (size_t i = 0; i < t.size(); ++i) {
+                if (t[i] != '\n') continue;
+                size_t j = i + 1;
+                while (j < t.size() && t[j] == ' ') ++j;
+                t.replace(i, j - i, "; ");
+            }
+            while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+            if (!t.empty()) s += "; " + t;
+        }
     }
     return s;
 }
