@@ -569,8 +569,8 @@ int32_t* step_scratch() {
 
 void step_upload_raw(const int32_t* h_step) {
     int32_t* d = step_scratch();
-    if (basalt::core::device_copy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != hipSuccess) {
-        basalt::log::error("basalt", "qsa: step upload: cudaMemcpy failed");
+    if (basalt::core::device_copy(d, h_step, qsa_step_bytes(), hipMemcpyHostToDevice) != hipSuccess) {
+        basalt::log::error("basalt", "qsa: step upload: hipMemcpy failed");
         std::exit(1);
     }
 }
