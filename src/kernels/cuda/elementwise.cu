@@ -17,6 +17,8 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int THREADS = 256;
+constexpr int kElementwiseWave = 64;
+constexpr unsigned long long kElementwiseMask = 0xffffffffffffffffull;
 
 __global__ void embedding_gather_kernel(const uint8_t* __restrict__ codes,
                                        const float* __restrict__ scales,
@@ -102,14 +104,13 @@ inline unsigned grid_for_strided(int64_t n) {
     return (unsigned) (blocks > 65535 ? 65535 : blocks);
 }
 
-/// One WARP per row, reduced through shuffles.  The rows here are short and few - (24, 256), (2, 256),
-/// (4, 128) - so a block-per-row tree would spend its time in `__syncthreads` for 8 warps of 32, and the whole
-/// call is 30 rows.  A warp reduction with NO shared memory and NO barrier is the shape that fits.
+/// One native wave64 per row, reduced through shuffles without shared memory or block barriers.
 __global__ void rms_norm_weighted_kernel(float* __restrict__ x, const float* __restrict__ w, int64_t rows,
                                          int64_t cols, float eps) {
-
-    const int lane = threadIdx.x & 31;
-    const int64_t row = ((int64_t) blockIdx.x * (blockDim.x >> 5)) + (threadIdx.x >> 5);
+    const int lane = threadIdx.x % kElementwiseWave;
+    const int wave = threadIdx.x / kElementwiseWave;
+    const int64_t waves_per_block = blockDim.x / kElementwiseWave;
+    const int64_t row = (int64_t) blockIdx.x * waves_per_block + wave;
     // **THE ROW GUARD IS NOT DECORATION, AND ITS ABSENCE WAS THE QSA BUG.**  The launcher rounds the grid up to
     // whole 4-warp blocks, so a call with `rows` = 2 - the QSA k-norm, the only non-multiple-of-4 row count in
     // the engine - runs EIGHT warps: rows 0 and 1 are the data, and rows 2 and 3 write 2*cols floats PAST the
@@ -119,15 +120,16 @@ __global__ void rms_norm_weighted_kernel(float* __restrict__ x, const float* __r
     if (row >= rows) return;
     float* r = x + row * cols;
     float acc = 0.0f;
-    for (int64_t c = lane; c < cols; c += 32) acc += r[c] * r[c];
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+    for (int64_t c = lane; c < cols; c += kElementwiseWave) acc += r[c] * r[c];
+    for (int off = kElementwiseWave / 2; off > 0; off >>= 1)
+        acc += __shfl_down_sync(kElementwiseMask, acc, off, kElementwiseWave);
     // The MEAN, not the sum: the Python reference divides by `np.mean(np.square(x))`.  Broadcasting the
     // reciprocal from lane 0 keeps all 32 lanes on the same value - computing `rsqrt` per lane would be the
     // same number but a needless 32-way divergence in the last bit.
     float inv = 0.0f;
     if (lane == 0) inv = rsqrtf(acc / (float) cols + eps);
-    inv = __shfl_sync(0xFFFFFFFFu, inv, 0);
-    for (int64_t c = lane; c < cols; c += 32) r[c] = (w ? r[c] * w[c] : r[c]) * inv;
+    inv = __shfl_sync(kElementwiseMask, inv, 0, kElementwiseWave);
+    for (int64_t c = lane; c < cols; c += kElementwiseWave) r[c] = (w ? r[c] * w[c] : r[c]) * inv;
 }
 
 void sync_if_needed(hipStream_t stream, const char* what) {
@@ -444,11 +446,11 @@ void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t*
 
 void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, float eps, hipStream_t stream) {
     if (rows <= 0 || cols <= 0) return;
-    // 4 warps per block, so a row count that is not a multiple of 4 wastes at most 3 warps rather than
+    // 4 native waves per block, so a row count that is not a multiple of 4 wastes at most 3 warps rather than
     // launching a block per row for a 2-row call.
-    const unsigned warps_per_block = 4;
-    const unsigned grid = (unsigned) ((rows + warps_per_block - 1) / warps_per_block);
-    rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, stream>>>(x, w, rows, cols, eps);
+    const unsigned waves_per_block = THREADS / kElementwiseWave;
+    const unsigned grid = (unsigned) ((rows + waves_per_block - 1) / waves_per_block);
+    rms_norm_weighted_kernel<<<grid, waves_per_block * kElementwiseWave, 0, stream>>>(x, w, rows, cols, eps);
     check_launch("rms_norm_weighted");
     sync_if_needed(stream, "rms_norm_weighted");
 }
