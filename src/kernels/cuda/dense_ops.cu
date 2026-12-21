@@ -29,6 +29,13 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int HD = 256;   // attention head width
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int kDenseWave = 64;
+constexpr unsigned long long kDenseMask = 0xffffffffffffffffull;
+#else
+constexpr int kDenseWave = 32;
+constexpr unsigned int kDenseMask = 0xffffffffu;
+#endif
 
 inline __hip_bfloat162 make_bfloat162_rn(float lo, float hi) {
     return __hip_bfloat162{__float2bfloat16(lo), __float2bfloat16(hi)};
@@ -43,7 +50,8 @@ unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
+    for (int o = kDenseWave / 2; o > 0; o >>= 1)
+        v += __shfl_xor_sync(kDenseMask, v, o, kDenseWave);
     return v;
 }
 
@@ -51,12 +59,13 @@ __device__ __forceinline__ void lds_barrier() {
     __syncthreads();
 }
 
-// sum over the block (blockDim.x a multiple of 32, at most 1024); every thread gets the total
+// Sum over a block of native waves; every thread receives the total.
 __device__ __forceinline__ float block_sum(float v, float* red) {
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nw = blockDim.x >> 5;
+    const int lane = threadIdx.x % kDenseWave, wave = threadIdx.x / kDenseWave;
+    const int nw = blockDim.x / kDenseWave;
     v = warp_sum(v);
     __syncthreads();
-    if (lane == 0) red[warp] = v;
+    if (lane == 0) red[wave] = v;
     __syncthreads();
     float t = 0.0f;
     for (int i = 0; i < nw; ++i) t += red[i];
@@ -65,7 +74,7 @@ __device__ __forceinline__ float block_sum(float v, float* red) {
 
 __global__ void rms_norm_rows_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __restrict__ out,
                                      int64_t cols, int64_t ld_out, float eps) {
-    __shared__ float red[32];
+    __shared__ float red[1024 / kDenseWave];
     const float* xr = x + (int64_t) blockIdx.x * cols;
     float* yr = out + (int64_t) blockIdx.x * ld_out;
     float ss = 0.0f;
@@ -246,18 +255,19 @@ __global__ void __launch_bounds__(128) bf16_rows_dot_hip_kernel(const float* __r
                                                                  const uint16_t* __restrict__ w,
                                                                  float* __restrict__ y, int64_t T, int64_t N,
                                                                  int64_t K) {
-    const int warp = (int) (threadIdx.x >> 5);
-    const int lane = (int) (threadIdx.x & 31);
+    const int wave = (int) (threadIdx.x / kDenseWave);
+    const int lane = (int) (threadIdx.x % kDenseWave);
     const int64_t t = (int64_t) blockIdx.x;
-    const int64_t n = (int64_t) blockIdx.y * 4 + warp;
+    const int64_t n = (int64_t) blockIdx.y * 2 + wave;
     if (t >= T || n >= N) return;
     const float* xr = x + t * K;
     const uint16_t* wr = w + n * K;
     float acc = 0.0f;
-    for (int64_t k = lane; k < K; k += 32) {
+    for (int64_t k = lane; k < K; k += kDenseWave) {
         acc = fmaf(xr[k], __uint_as_float(static_cast<uint32_t>(wr[k]) << 16), acc);
     }
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o, 32);
+    for (int o = kDenseWave / 2; o > 0; o >>= 1)
+        acc += __shfl_xor_sync(kDenseMask, acc, o, kDenseWave);
     if (lane == 0) y[t * N + n] = acc;
 }
 
@@ -279,18 +289,19 @@ __device__ __forceinline__ float fp8_e4m3_to_f32(uint8_t v) {
 __global__ void __launch_bounds__(128) fp8_rows_dot_f32w_fallback_kernel(
         const uint8_t* __restrict__ x_fp8, const float* __restrict__ x_scale,
         const float* __restrict__ w, float* __restrict__ y, int64_t T, int64_t N, int64_t K) {
-    const int warp = (int) (threadIdx.x >> 5), lane = (int) (threadIdx.x & 31);
-    const int64_t t = (int64_t) blockIdx.x, n = (int64_t) blockIdx.y * 4 + warp;
+    const int wave = (int) (threadIdx.x / kDenseWave), lane = (int) (threadIdx.x % kDenseWave);
+    const int64_t t = (int64_t) blockIdx.x, n = (int64_t) blockIdx.y * 2 + wave;
     if (t >= T || n >= N) return;
     const uint8_t* xr = x_fp8 + t * K;
     const float* wr = w + n * K;
     float acc = 0.0f;
-    for (int64_t k = lane; k < K; k += 32) {
+    for (int64_t k = lane; k < K; k += kDenseWave) {
         const float xf = fp8_e4m3_to_f32(xr[k]);
         acc = fmaf(xf, wr[k], acc);
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o, 32);
+    for (int o = kDenseWave / 2; o > 0; o >>= 1)
+        acc += __shfl_xor_sync(kDenseMask, acc, o, kDenseWave);
     if (lane == 0) y[t * N + n] = acc * x_scale[t];
 }
 #endif
@@ -683,7 +694,7 @@ __global__ void __launch_bounds__(256) gdn_gating_proj_gcn_kernel(
         const float* __restrict__ dt, const float* __restrict__ ssm_a,
         float* __restrict__ gate, float* __restrict__ beta,
         int64_t HV, int64_t K) {
-    __shared__ float red[32];
+    __shared__ float red[256 / kDenseWave];
     const int64_t row = static_cast<int64_t>(blockIdx.x);
     const int64_t token = row / (2 * HV);
     const int64_t head_row = row - token * (2 * HV);
@@ -730,8 +741,8 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
                                                             int64_t cap, const int32_t* cell0_dev, KvInt8 q8, KvFar far_kv) {
     pdl_launch_dependents();
     pdl_wait();
-    __shared__ float red[HDW / 32];
-    __shared__ float xs[HDW], ks8[HDW], vs8[HDW];
+    __shared__ float red[HDW / kDenseWave];
+    __shared__ float xs[HDW], ks8[HDW / 64], vs8[HDW / 64];
     const int64_t t = blockIdx.x;
     const int j = blockIdx.y, d = threadIdx.x;
     const bool is_q = j < n_head;
@@ -781,7 +792,7 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
         const int64_t row = cell * n_kv + head;
         const uint32_t sk = kv4_group_scale(kv4_amax16(y)), sv = kv4_group_scale(kv4_amax16(vv));
         const uint32_t ck = kv4_group_code(y, kv4_e4m3_value(sk)), cv = kv4_group_code(vv, kv4_e4m3_value(sv));
-        const uint32_t nk = __shfl_down_sync(0xffffffffu, ck, 1, 32), nv = __shfl_down_sync(0xffffffffu, cv, 1, 32);
+        const uint32_t nk = __shfl_down_sync(kDenseMask, ck, 1, kDenseWave), nv = __shfl_down_sync(kDenseMask, cv, 1, kDenseWave);
         if ((d & 1) == 0) {
             reinterpret_cast<uint8_t*>(q8.k)[row * (HDW / 2) + d / 2] = (uint8_t) (ck | (nk << 4));
             reinterpret_cast<uint8_t*>(q8.v)[row * (HDW / 2) + d / 2] = (uint8_t) (cv | (nv << 4));
@@ -792,22 +803,20 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
         }
         return;
     }
-    // int8: per 64 values, scale = amax / 127 (stored fp16), codes rounded to nearest against the stored scale; a group
-    // is two warps: each warp's max by shuffles, then the pair's (a max is exact in any order)
+    // Int8 uses one native wave64 for each 64-value quantization group.
     float ak = fabsf(y), av = fabsf(vv);
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        ak = fmaxf(ak, __shfl_xor_sync(0xffffffffu, ak, o, 32));
-        av = fmaxf(av, __shfl_xor_sync(0xffffffffu, av, o, 32));
+    for (int o = 32; o > 0; o >>= 1) {
+        ak = fmaxf(ak, __shfl_xor_sync(0xffffffffffffffffull, ak, o, 64));
+        av = fmaxf(av, __shfl_xor_sync(0xffffffffffffffffull, av, o, 64));
     }
-    if ((d & 31) == 0) {
-        ks8[d >> 5] = ak;
-        vs8[d >> 5] = av;
+    if ((d & 63) == 0) {
+        ks8[d >> 6] = ak;
+        vs8[d >> 6] = av;
     }
     __syncthreads();
-    const int w0 = (d >> 5) & ~1;
-    ak = fmaxf(ks8[w0], ks8[w0 + 1]);
-    av = fmaxf(vs8[w0], vs8[w0 + 1]);
+    ak = ks8[d >> 6];
+    av = vs8[d >> 6];
     const __half hk = __float2half_rn(ak / 127.0f), hv = __float2half_rn(av / 127.0f);
     const float sk = __half2float(hk), sv = __half2float(hv);
     const float qk = sk > 0.0f ? rintf(y / sk) : 0.0f, qv = sv > 0.0f ? rintf(vv / sv) : 0.0f;
@@ -844,20 +853,23 @@ __global__ void candidate_path_kernel(const float* __restrict__ lp_rows, int str
     extern __shared__ float ph[];   // [rank]
     __shared__ float score[64];
     __shared__ int32_t prev_s;
-    const int r = threadIdx.x, lane = r & 31, warp = r >> 5, warps = blockDim.x >> 5;
+    const int r = threadIdx.x, lane = r % kDenseWave, wave = r / kDenseWave;
+    const int waves = blockDim.x / kDenseWave;
     if (r == 0) prev_s = *anchor;
     __syncthreads();
     for (int p = 0; p < n; ++p) {
         const float* row = lp_rows + (size_t) p * stride;
-        ph[r] = prev_s >= 0 ? __uint_as_float((uint32_t) pred[(size_t) prev_s * rank + r] << 16) * h[(size_t) p * rank + r] : 0.0f;
+        if (r < rank)
+            ph[r] = prev_s >= 0 ? __uint_as_float((uint32_t) pred[(size_t) prev_s * rank + r] << 16) * h[(size_t) p * rank + r] : 0.0f;
         __syncthreads();
-        for (int k = warp; k < top; k += warps) {
+        for (int k = wave; k < top; k += waves) {
             const int32_t cand = __float_as_int(row[2 + 2 * k]);
             float v = 0.0f;
             if (cand >= 0)
-                for (int i = lane; i < rank; i += 32) v += ph[i] * __uint_as_float((uint32_t) succ[(size_t) cand * rank + i] << 16);
+                for (int i = lane; i < rank; i += kDenseWave) v += ph[i] * __uint_as_float((uint32_t) succ[(size_t) cand * rank + i] << 16);
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
+            for (int o = kDenseWave / 2; o > 0; o >>= 1)
+                v += __shfl_xor_sync(0xffffffffffffffffull, v, o, kDenseWave);
             if (lane == 0) score[k] = cand >= 0 ? row[3 + 2 * k] + v : -INFINITY;
         }
         __syncthreads();
@@ -982,12 +994,13 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
         }
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o, 32));
-    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = m;
+    for (int o = kDenseWave / 2; o > 0; o >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(kDenseMask, m, o, kDenseWave));
+    if ((threadIdx.x % kDenseWave) == 0) red[threadIdx.x / kDenseWave] = m;
     __syncthreads();
     float amax = 0.0f;
 #pragma unroll
-    for (int i = 0; i < 8; ++i) amax = fmaxf(amax, red[i]);
+    for (int i = 0; i < 256 / kDenseWave; ++i) amax = fmaxf(amax, red[i]);
     if constexpr (E4M3) {
         if (threadIdx.x == 0) scales[t] = amax / 448.0f;
         const float q = amax > 0.0f ? 448.0f / amax : 0.0f;
@@ -1068,7 +1081,7 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
                                         (unsigned) ((N + FD_N - 1) / FD_N)),
                                    128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     } else {
-        bf16_rows_dot_hip_kernel<<<dim3((unsigned) T, (unsigned) ((N + 3) / 4)), 128, 0,
+        bf16_rows_dot_hip_kernel<<<dim3((unsigned) T, (unsigned) ((N + 1) / 2)), 128, 0,
                                    reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     }
     check("bf16_rows_dot");
@@ -1250,7 +1263,8 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
         basalt::log::error("basalt", "candidate_path: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
-    candidate_path_kernel<<<1, rank, (size_t) rank * sizeof(float), reinterpret_cast<hipStream_t>(stream)>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw);
+    const int threads = ((rank + kDenseWave - 1) / kDenseWave) * kDenseWave;
+    candidate_path_kernel<<<1, threads, (size_t) rank * sizeof(float), reinterpret_cast<hipStream_t>(stream)>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw);
     check("candidate_path");
 }
 
