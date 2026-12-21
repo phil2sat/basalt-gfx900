@@ -1,7 +1,7 @@
 // src/kernels/cuda/logprobs.cu - a pick's log probability and its row's likeliest tokens (see the header).
 #include "basalt/kernels/logprobs.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 
@@ -181,7 +181,7 @@ void row_logprobs(const float* logits, int n_rows, int n_vocab, const int32_t* p
                   void* stream) {
     if (n_rows <= 0 || n_vocab <= 0 || n_vocab > kMaxVocab) return;
     top = top < 0 ? 0 : top > kLogprobMaxTop ? kLogprobMaxTop : top;
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     chunk_kernel<<<dim3((unsigned) row_logprobs_chunks(n_vocab), (unsigned) n_rows), kThreads, 0, st>>>(logits, n_vocab, top,
                                                                                                         scratch);
     merge_kernel<<<n_rows, kThreads, 0, st>>>(logits, n_vocab, picks, top, out, scratch);
