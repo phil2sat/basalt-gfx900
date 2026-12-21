@@ -489,7 +489,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
         double sum = 0.0;
         if (lane == 0)
             for (int i = 0; i < k; ++i) sum += ex[i];
-        sum = __shfl_sync(kFullMask, sum, 0);
+        sum = __shfl_sync(kFullMask, sum, 0, kSamplerWave);
         __syncwarp();                            // lane 0 has read every `ex` before it is overwritten
         for (int i = lane; i < k; i += kSamplerWave) ex[i] = ex[i] / sum;
         __syncwarp();
@@ -501,7 +501,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
                 if (cum >= (double) p.top_p) { cut = i + 1; break; }
             }
         }
-        cut = __shfl_sync(kFullMask, cut, 0);
+        cut = __shfl_sync(kFullMask, cut, 0, kSamplerWave);
         if (cut < p.min_keep) cut = p.min_keep < k ? p.min_keep : k;
         n_keep = cut;
         __syncwarp();                            // `ex` is written again below
@@ -522,7 +522,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
     double sum = 0.0;
     if (lane == 0)
         for (int i = 0; i < n_keep; ++i) sum += ex[i];
-    sum = __shfl_sync(kFullMask, sum, 0);
+    sum = __shfl_sync(kFullMask, sum, 0, kSamplerWave);
     __syncwarp();
     for (int i = lane; i < n_keep; i += kSamplerWave) ex[i] = ex[i] / sum;
     __syncwarp();
@@ -944,7 +944,7 @@ __device__ __forceinline__ Cand warp_sort_wave(Cand c) {
 // sequence, which the half-cleaners then sort
 __device__ __forceinline__ Cand warp_merge_wave(const Cand& a, const Cand& b) {
     const int lane = (int) (threadIdx.x % kSamplerWave);
-    const Cand rb = {__shfl_sync(kFullMask, b.v, kSamplerWave - 1 - lane), __shfl_sync(kFullMask, b.id, kSamplerWave - 1 - lane)};
+    const Cand rb = {__shfl_sync(kFullMask, b.v, kSamplerWave - 1 - lane, kSamplerWave), __shfl_sync(kFullMask, b.id, kSamplerWave - 1 - lane, kSamplerWave)};
     Cand c = cand_first(rb, a) ? rb : a;
 #pragma unroll
     for (int stride = kSamplerWave / 2; stride > 0; stride >>= 1) c = cand_exchange(c, stride, (lane & stride) == 0);
@@ -1015,10 +1015,10 @@ __device__ __forceinline__ Cand warp_first_k(Cand (&c)[kSortPer], int k, int n_v
     int lo = 0, hi = k - 1;
     while (lo < hi) {
         const int mid = (lo + hi) >> 1;
-        if (live_count(__shfl_sync(kFullMask, sm, mid)) >= k) hi = mid;
+        if (live_count(__shfl_sync(kFullMask, sm, mid, kSamplerWave)) >= k) hi = mid;
         else lo = mid + 1;
     }
-    const float tau = __shfl_sync(kFullMask, sm, lo);
+    const float tau = __shfl_sync(kFullMask, sm, lo, kSamplerWave);
     unsigned long long bal[kSortPer];
     int total = 0;
 #pragma unroll
@@ -1099,7 +1099,7 @@ __device__ void sampled_tail_pair(TailShared& ts, int k, const SamplerParams& p,
         __syncwarp();
         double sum = 0.0;
         if (lane == 0) ordered_scan(ts.e1, k, [&](int, double acc) { sum = acc; return false; });
-        sum = __shfl_sync(kFullMask, sum, 0);
+        sum = __shfl_sync(kFullMask, sum, 0, kSamplerWave);
         if (mine) ts.e1[lane] = ts.e1[lane] / sum;
         __syncwarp();
         int cut = k;
@@ -1108,7 +1108,7 @@ __device__ void sampled_tail_pair(TailShared& ts, int k, const SamplerParams& p,
                 if (cut == k && cum >= (double) p.top_p) cut = i + 1;
                 return cut != k;
             });
-        cut = __shfl_sync(kFullMask, cut, 0);
+        cut = __shfl_sync(kFullMask, cut, 0, kSamplerWave);
         if (cut < p.min_keep) cut = p.min_keep < k ? p.min_keep : k;
         n_keep = cut;
     }
