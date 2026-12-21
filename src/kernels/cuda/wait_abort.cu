@@ -2,7 +2,7 @@
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,9 +18,9 @@ unsigned long long* g_abort_dev[kAbortDevs] = {};
 
 void wait_abort_init() {
     int dev = 0;
-    const cudaError_t device_error = cudaGetDevice(&dev);
-    if (device_error != cudaSuccess) {
-        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", cudaGetErrorString(device_error));
+    const hipError_t device_error = hipGetDevice(&dev);
+    if (device_error != hipSuccess) {
+        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", hipGetErrorString(device_error));
         std::exit(1);
     }
     if (dev < 0 || dev >= kAbortDevs) {
@@ -30,16 +30,16 @@ void wait_abort_init() {
     if (g_abort_dev[dev] != nullptr) return;
     if (g_abort_host == nullptr) {
         void* p = nullptr;
-        if (cudaHostAlloc(&p, 64, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
-            basalt::log::error("basalt", "wait abort word: %s", cudaGetErrorString(cudaGetLastError()));
+        if (hipHostMalloc(&p, 64, hipHostMallocMapped | hipHostMallocPortable) != hipSuccess) {
+            basalt::log::error("basalt", "wait abort word: %s", hipGetErrorString(hipGetLastError()));
             std::exit(1);
         }
         *(volatile unsigned long long*) p = 0;
         g_abort_host = (unsigned long long*) p;
     }
     void* d = nullptr;
-    if (cudaHostGetDevicePointer(&d, g_abort_host, 0) != cudaSuccess) {
-        basalt::log::error("basalt", "wait abort word: %s", cudaGetErrorString(cudaGetLastError()));
+    if (hipHostGetDevicePointer(&d, g_abort_host, 0) != hipSuccess) {
+        basalt::log::error("basalt", "wait abort word: %s", hipGetErrorString(hipGetLastError()));
         std::exit(1);
     }
     g_abort_dev[dev] = (unsigned long long*) d;
@@ -47,9 +47,9 @@ void wait_abort_init() {
 
 unsigned long long* wait_abort_device_word() {
     int dev = 0;
-    const cudaError_t device_error = cudaGetDevice(&dev);
-    if (device_error != cudaSuccess) {
-        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", cudaGetErrorString(device_error));
+    const hipError_t device_error = hipGetDevice(&dev);
+    if (device_error != hipSuccess) {
+        basalt::log::error("basalt", "wait abort word: cannot query current device: %s", hipGetErrorString(device_error));
         std::exit(1);
     }
     unsigned long long* const w = dev >= 0 && dev < kAbortDevs ? g_abort_dev[dev] : nullptr;
