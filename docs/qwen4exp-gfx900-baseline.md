@@ -88,3 +88,13 @@ This is a mixed implementation, not a fully native HIP translation unit. Its mig
 - Any CUDA-only implementation branches that remain compiled or referenced in the HIP build.
 
 Do not replace the CUDA FP8 header with a guessed HIP header. Verify the actual headers and supported types in the pinned SDK first. GFX900 does not provide the newer hardware FP8/tensor-core features, so existing GFX900 fallback behavior must remain unchanged.
+
+## IQ kernel migration update
+
+The IQ kernel implementation has been updated to include the HIP FP16, FP8, and runtime headers directly. Its shared error-checking path now uses `hipError_t`, `hipGetLastError`, `hipSuccess`, and `hipGetErrorString`. Kernel launch helpers and stream casts use `hipStream_t`.
+
+CUDA device-attribute and function-attribute calls remain in the NVIDIA-only preprocessor branch for tensor-core and persistent-stream implementations. Those branches are excluded from the AMD HIP compilation path; they have not been ported or removed as part of this GFX900 change.
+
+The public IQ-kernel API still accepts opaque `void* stream` parameters. This is intentionally unchanged in this step to avoid an uncoordinated API break across model and runtime call sites. Internally, launch sites convert the opaque handle to `hipStream_t`.
+
+This is a source migration only. The availability and exact definitions of `hip/hip_fp8.h` in the pinned TheRock SDK, compilation, and numerical parity remain to be verified on the target build environment.
