@@ -230,7 +230,7 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
 
 // The final kernel's shared state (one block of 512 threads).
 struct Final {
-    float wmax[16];
+    float wmax[kFinalWaves];
     int list[kMaxCand];
     float lp[kMaxCand], ex[kMaxCand];
     int cnt;
@@ -249,7 +249,7 @@ __device__ __forceinline__ unsigned long long cand_key(float2 c) {
 // The kMaxCand-th largest key among the nc candidates within kDelta of m (more than kMaxCand of them): a radix
 // select over the key's bytes, most significant first.
 __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const float2* __restrict__ cand, float m) {
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
     const float ninf = __int_as_float(0xff800000);
     if (tid == 0) { f.want = 0ull; f.need = kMaxCand; }
     unsigned long long mask = 0ull;
@@ -257,29 +257,32 @@ __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const fl
         if (tid < 256) f.hist[tid] = 0;
         __syncthreads();
         const unsigned long long want = f.want;
-        for (int i = tid; i < nc; i += 512) {
-            const float2 c = __ldcg(&cand[i]);
-            if (!(c.x > ninf && c.x >= m - kDelta)) continue;
-            const unsigned long long k = cand_key(c);
-            if ((k & mask) == want) atomicAdd(&f.hist[(int) ((k >> shift) & 255u)], 1);
+        for (int i = tid; i < nc; i += kFinalThreads) {
+            const float2 candidate = __ldcg(&cand[i]);
+            if (!(candidate.x > ninf && candidate.x >= m - kDelta)) continue;
+            const unsigned long long key = cand_key(candidate);
+            if ((key & mask) == want) atomicAdd(&f.hist[(int) ((key >> shift) & 255u)], 1);
         }
         __syncthreads();
-        if (warp == 0) {   // lane l holds bins 255 - 8l .. 248 - 8l; the digit is the bin where the count from the top reaches need
-            int b[8], s = 0;
+        if (wave == 0) {
+            int bins[4], count = 0;
 #pragma unroll
-            for (int j = 0; j < 8; ++j) { b[j] = f.hist[255 - 8 * lane - j]; s += b[j]; }
-            int incl = s;
-#pragma unroll
-            for (int o = 1; o < 32; o <<= 1) {
-                const int v = __shfl_up_sync(0xffffffffu, incl, o);
-                if (lane >= o) incl += v;
+            for (int j = 0; j < 4; ++j) {
+                bins[j] = f.hist[255 - 4 * lane - j];
+                count += bins[j];
             }
-            const int need = f.need, excl = incl - s;
-            if (excl < need && incl >= need) {
-                int acc = excl, j = 0;
-                while (acc + b[j] < need) acc += b[j++];
-                f.want = want | ((unsigned long long) (255 - 8 * lane - j) << shift);
-                f.need = need - acc;
+            int inclusive = count;
+#pragma unroll
+            for (int offset = 1; offset < kWaveSize; offset <<= 1) {
+                const int value = __shfl_up_sync(kWaveMask, inclusive, offset, kWaveSize);
+                if (lane >= offset) inclusive += value;
+            }
+            const int need = f.need, exclusive = inclusive - count;
+            if (exclusive < need && inclusive >= need) {
+                int accumulated = exclusive, j = 0;
+                while (accumulated + bins[j] < need) accumulated += bins[j++];
+                f.want = want | ((unsigned long long) (255 - 4 * lane - j) << shift);
+                f.need = need - accumulated;
             }
         }
         mask |= 255ull << shift;
@@ -287,7 +290,6 @@ __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const fl
     }
     return f.want;
 }
-
 // After pdl_wait, with f.cnt zeroed by thread 0: the best approximate score, then the rows within kDelta of it into
 // f.list in ascending row order; when more than kMaxCand qualify, the kMaxCand best by approximate score (the lower row
 // on a tie).  The list depends on the scores alone, never on the order threads arrive in.  Returns the number listed;
@@ -296,18 +298,19 @@ template <bool MAPPED, bool PROB>
 __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __restrict__ map,
                                        const float2* __restrict__ cand, int* __restrict__ out_id,
                                        float* __restrict__ out_prob) {
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
     const int nc = n_tiles * kPer;
     float m = __int_as_float(0xff800000);
-    for (int i = tid; i < nc; i += 512) m = fmaxf(m, __ldcg(&cand[i].x));
+    for (int i = tid; i < nc; i += kFinalThreads) m = fmaxf(m, __ldcg(&cand[i].x));
 #pragma unroll
-    for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    if (lane == 0) f.wmax[warp] = m;
+    for (int offset = kWaveSize / 2; offset; offset >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(kWaveMask, m, offset, kWaveSize));
+    if (lane == 0) f.wmax[wave] = m;
     __syncthreads();
     m = f.wmax[0];
-    for (int i = 1; i < 16; ++i) m = fmaxf(m, f.wmax[i]);
+    for (int i = 1; i < kFinalWaves; ++i) m = fmaxf(m, f.wmax[i]);
     const float ninf = __int_as_float(0xff800000);
-    if (m == ninf) {   // every row is masked
+    if (m == ninf) {
         if (tid == 0) {
             if constexpr (MAPPED) *out_id = map[0] < 0 ? 0 : map[0];
             else *out_id = 0;
@@ -315,11 +318,11 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         }
         return 0;
     }
-    for (int i = tid; i < nc; i += 512) {
-        const float2 c = __ldcg(&cand[i]);
-        if (c.x > ninf && c.x >= m - kDelta) {
+    for (int i = tid; i < nc; i += kFinalThreads) {
+        const float2 candidate = __ldcg(&cand[i]);
+        if (candidate.x > ninf && candidate.x >= m - kDelta) {
             const int p = atomicAdd(&f.cnt, 1);
-            if (p < kMaxCand) { f.list[p] = __float_as_int(c.y); f.lp[p] = c.x; }
+            if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
         }
     }
     __syncthreads();
@@ -328,11 +331,11 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         const unsigned long long kth = kth_key(f, nc, cand, m);
         if (tid == 0) f.cnt = 0;
         __syncthreads();
-        for (int i = tid; i < nc; i += 512) {
-            const float2 c = __ldcg(&cand[i]);
-            if (c.x > ninf && c.x >= m - kDelta && cand_key(c) >= kth) {
+        for (int i = tid; i < nc; i += kFinalThreads) {
+            const float2 candidate = __ldcg(&cand[i]);
+            if (candidate.x > ninf && candidate.x >= m - kDelta && cand_key(candidate) >= kth) {
                 const int p = atomicAdd(&f.cnt, 1);
-                if (p < kMaxCand) { f.list[p] = __float_as_int(c.y); f.lp[p] = c.x; }
+                if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
             }
         }
         __syncthreads();
@@ -350,7 +353,6 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
     __syncthreads();
     return n;
 }
-
 // Warp 0, after f.ex holds the n listed rows' exact scores: the largest exact score (the lowest row on a tie) is the
 // pick; with PROB its probability is the tiles' softmax sums with the rescored rows' approximate terms swapped for exact
 // ones.
@@ -358,100 +360,116 @@ template <bool MAPPED, bool PROB>
 __device__ __forceinline__ void pick(const Final& f, int n, int n_tiles, const int32_t* __restrict__ map,
                                      const float2* __restrict__ part, int* __restrict__ out_id,
                                      float* __restrict__ out_prob) {
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x % kWaveSize;
     const float ninf = __int_as_float(0xff800000);
-    float bv = ninf;
-    int bi = 0x7fffffff;
-    for (int c = lane; c < n; c += 32)
-        if (f.ex[c] > bv || (f.ex[c] == bv && f.list[c] < bi)) { bv = f.ex[c]; bi = f.list[c]; }
+    float best_value = ninf;
+    int best_id = 0x7fffffff;
+    for (int c = lane; c < n; c += kWaveSize) {
+        if (f.ex[c] > best_value || (f.ex[c] == best_value && f.list[c] < best_id)) {
+            best_value = f.ex[c];
+            best_id = f.list[c];
+        }
+    }
 #pragma unroll
-    for (int o = 16; o; o >>= 1) {
-        const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
-        const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
-        if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+    for (int offset = kWaveSize / 2; offset; offset >>= 1) {
+        const float other_value = __shfl_xor_sync(kWaveMask, best_value, offset, kWaveSize);
+        const int other_id = __shfl_xor_sync(kWaveMask, best_id, offset, kWaveSize);
+        if (other_value > best_value || (other_value == best_value && other_id < best_id)) {
+            best_value = other_value;
+            best_id = other_id;
+        }
     }
     if constexpr (!PROB) {
         if (lane == 0) {
             if constexpr (MAPPED) {
-                const int32_t id = map[bi < 0x7fffffff ? bi : 0];
+                const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
                 *out_id = id < 0 ? 0 : id;
             } else {
-                *out_id = bi < 0x7fffffff ? bi : 0;
+                *out_id = best_id < 0x7fffffff ? best_id : 0;
             }
         }
         return;
     }
     float sum = 0.0f;
-    for (int t = lane; t < n_tiles; t += 32) {
-        const float2 p = __ldcg(&part[t]);
-        if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
+    for (int t = lane; t < n_tiles; t += kWaveSize) {
+        const float2 partial = __ldcg(&part[t]);
+        if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
     }
-    for (int c = lane; c < n; c += 32) sum += __expf(f.ex[c] - bv) - __expf(f.lp[c] - bv);
+    for (int item = lane; item < n; item += kWaveSize)
+        sum += __expf(f.ex[item] - best_value) - __expf(f.lp[item] - best_value);
 #pragma unroll
-    for (int o = 16; o; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+    for (int offset = kWaveSize / 2; offset; offset >>= 1)
+        sum += __shfl_xor_sync(kWaveMask, sum, offset, kWaveSize);
     if (lane == 0) {
-        float one = 0.0f;   // the pick's own term is exactly 1
-        for (int c = 0; c < n; ++c) if (f.list[c] == bi) one = 1.0f;
+        float one = 0.0f;
+        for (int item = 0; item < n; ++item) if (f.list[item] == best_id) one = 1.0f;
         sum = fmaxf(sum, one);
         if constexpr (MAPPED) {
-            const int32_t id = map[bi < 0x7fffffff ? bi : 0];
+            const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
             *out_id = id < 0 ? 0 : id;
         } else {
-            *out_id = bi < 0x7fffffff ? bi : 0;
+            *out_id = best_id < 0x7fffffff ? best_id : 0;
         }
-        *out_prob = bi < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
+        *out_prob = best_id < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
     }
 }
-
 // pick<MAPPED, true> on the whole block (every thread calls it, after f.ex holds the n listed rows' exact scores): the same
 // pick, its probability's sum over the tiles spread over the block's 512 threads (a different order of addition).
 template <bool MAPPED>
 __device__ __forceinline__ void pick_block(Final& f, int n, int n_tiles, const int32_t* __restrict__ map,
                                            const float2* __restrict__ part, int* __restrict__ out_id, float* __restrict__ out_prob) {
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
     const float ninf = __int_as_float(0xff800000);
-    if (warp == 0) {
-        float bv = ninf;
-        int bi = 0x7fffffff;
-        for (int c = lane; c < n; c += 32)
-            if (f.ex[c] > bv || (f.ex[c] == bv && f.list[c] < bi)) { bv = f.ex[c]; bi = f.list[c]; }
-#pragma unroll
-        for (int o = 16; o; o >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
-            const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
-            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+    if (wave == 0) {
+        float best_value = ninf;
+        int best_id = 0x7fffffff;
+        for (int item = lane; item < n; item += kWaveSize) {
+            if (f.ex[item] > best_value || (f.ex[item] == best_value && f.list[item] < best_id)) {
+                best_value = f.ex[item];
+                best_id = f.list[item];
+            }
         }
-        if (lane == 0) { f.wmax[0] = bv; f.cnt = bi; }
+#pragma unroll
+        for (int offset = kWaveSize / 2; offset; offset >>= 1) {
+            const float other_value = __shfl_xor_sync(kWaveMask, best_value, offset, kWaveSize);
+            const int other_id = __shfl_xor_sync(kWaveMask, best_id, offset, kWaveSize);
+            if (other_value > best_value || (other_value == best_value && other_id < best_id)) {
+                best_value = other_value;
+                best_id = other_id;
+            }
+        }
+        if (lane == 0) { f.wmax[0] = best_value; f.cnt = best_id; }
     }
     __syncthreads();
-    const float bv = f.wmax[0];
-    const int bi = f.cnt;
+    const float best_value = f.wmax[0];
+    const int best_id = f.cnt;
     float sum = 0.0f;
-    for (int t = tid; t < n_tiles; t += 512) {
-        const float2 p = __ldcg(&part[t]);
-        if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
+    for (int tile = tid; tile < n_tiles; tile += kFinalThreads) {
+        const float2 partial = __ldcg(&part[tile]);
+        if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
     }
-    for (int c = tid; c < n; c += 512) sum += __expf(f.ex[c] - bv) - __expf(f.lp[c] - bv);
+    for (int item = tid; item < n; item += kFinalThreads)
+        sum += __expf(f.ex[item] - best_value) - __expf(f.lp[item] - best_value);
 #pragma unroll
-    for (int o = 16; o; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-    __syncthreads();   // f.wmax is free again
-    if (lane == 0) f.wmax[warp] = sum;
+    for (int offset = kWaveSize / 2; offset; offset >>= 1)
+        sum += __shfl_xor_sync(kWaveMask, sum, offset, kWaveSize);
+    __syncthreads();
+    if (lane == 0) f.wmax[wave] = sum;
     __syncthreads();
     if (tid == 0) {
         sum = 0.0f;
-        for (int w = 0; w < 16; ++w) sum += f.wmax[w];
-        float one = 0.0f;   // the pick's own term is exactly 1
-        for (int c = 0; c < n; ++c) if (f.list[c] == bi) one = 1.0f;
+        for (int w = 0; w < kFinalWaves; ++w) sum += f.wmax[w];
+        float one = 0.0f;
+        for (int item = 0; item < n; ++item) if (f.list[item] == best_id) one = 1.0f;
         sum = fmaxf(sum, one);
         if constexpr (MAPPED) {
-            const int32_t id = map[bi < 0x7fffffff ? bi : 0];
+            const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
             *out_id = id < 0 ? 0 : id;
         } else {
-            *out_id = bi < 0x7fffffff ? bi : 0;
+            *out_id = best_id < 0x7fffffff ? best_id : 0;
         }
-        *out_prob = bi < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
+        *out_prob = best_id < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
     }
 }
-
 }  // namespace
 }  // namespace basalt::kernels::px
