@@ -787,7 +787,7 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
     }
     if (fa) q8 = far_kv.q8;
     if (q8.fp4) {
-        // NVFP4: per 16 values (16 lanes of a warp) the E4M3 scale amax / 6, each value the nearest E2M1 code against the
+        // NVFP4: per 16 values (a logical 16-lane data group inside native Wave64) the E4M3 scale amax / 6, each value the nearest E2M1 code against the
         // decoded scale; a lane pair packs its two codes into one byte, the even dim in the low nibble
         const int64_t row = cell * n_kv + head;
         const uint32_t sk = kv4_group_scale(kv4_amax16(y)), sv = kv4_group_scale(kv4_amax16(vv));
@@ -842,8 +842,8 @@ __global__ void dyn_conv2_kernel(const float* x, const float* dyn, int64_t ld_dy
     out[i] = acc;
 }
 
-// One block of `rank` threads walks the positions: the predecessor's row times h into shared memory, then each warp
-// scores its candidates (a warp sum over the rank), then one thread picks.  Two barriers a position.
+// A block of native waves walks the positions: the predecessor's row times h into shared memory, then each wave
+// scores its candidates (a wave64 sum over the rank), then one thread picks. Two barriers per position.
 // The pick: the best score (temperature <= 0), or a draw from softmax(score / temperature) on Philox's draft stream at
 // (seed, pos0 + position).  q gets that softmax (one-hot at the best for an argmax pick), conf the best entry's share.
 __global__ void candidate_path_kernel(const float* __restrict__ lp_rows, int stride, int top, const float* __restrict__ h,
@@ -951,7 +951,7 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
                                                               __hip_bfloat16* __restrict__ out16 = nullptr,
                                                               float* __restrict__ rowmax = nullptr) {
     constexpr int kPer = 8;   // values a thread keeps: n_head * HD <= 256 * 4 * kPer
-    __shared__ float red[8];
+    __shared__ float red[256 / kDenseWave];
     const int64_t t = blockIdx.x;
     const int cols = n_head * HD;
     float4 v[kPer];
