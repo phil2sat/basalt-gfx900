@@ -75,3 +75,16 @@ Before removing the global shim:
 ## Known validation limitation
 
 No GFX900 device build or GPU test has been run as part of this repository update. The native DP4A and existing parity-test changes are source-level changes only until verified with the private TheRock SDK on actual GFX900 hardware.
+
+## Additional shared-kernel audit: IQ kernels
+
+The shared IQ kernel translation unit `src/kernels/cuda/iq_kernels.cu` already contains AMD-specific implementations for selected operations, including AMD byte-permutation code and GFX900-compatible workgroup barriers. However, the translation unit still includes CUDA-named FP16, FP8, and runtime headers and uses CUDA runtime types and calls for host-side launch checks and device attribute queries.
+
+This is a mixed implementation, not a fully native HIP translation unit. Its migration must preserve the existing `__HIP_PLATFORM_AMD__` device paths and separately resolve:
+
+- FP16 and FP8 type/header compatibility on the pinned TheRock SDK.
+- Runtime status and device-attribute APIs.
+- Stream type boundaries in the public IQ-kernel API.
+- Any CUDA-only implementation branches that remain compiled or referenced in the HIP build.
+
+Do not replace the CUDA FP8 header with a guessed HIP header. Verify the actual headers and supported types in the pinned SDK first. GFX900 does not provide the newer hardware FP8/tensor-core features, so existing GFX900 fallback behavior must remain unchanged.
