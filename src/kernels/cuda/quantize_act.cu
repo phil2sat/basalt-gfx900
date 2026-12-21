@@ -22,7 +22,7 @@
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -205,13 +205,13 @@ void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     const long long nb = n / QK8_0;
     const int threads = 128;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
-    quantize_q8_0_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, blocks, nb);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "quantize_q8_0 launch: %s", cudaGetErrorString(e));
+    quantize_q8_0_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, nb);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "quantize_q8_0 launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 /// Writes the same 34-byte `block_q8_0` layout as `quantize_q8_0`, plus
@@ -229,13 +229,13 @@ void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_
     }
     const long long nb = n / QK8_0;
     const unsigned grid = (unsigned) ((nb * 32 + 255) / 256);   // a warp per block
-    quantize_q8_0_scaled_warp_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(x, blocks, scales, nb);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "quantize_q8_0_scaled launch: %s", cudaGetErrorString(e));
+    quantize_q8_0_scaled_warp_kernel<<<grid, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, scales, nb);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "quantize_q8_0_scaled launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -243,13 +243,13 @@ void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     const long long nb = n / QK8_0;
     const int threads = 128;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
-    dequant_q8_0_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(blocks, x, nb);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dequant_q8_0 launch: %s", cudaGetErrorString(e));
+    dequant_q8_0_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(blocks, x, nb);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "dequant_q8_0 launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
@@ -261,13 +261,13 @@ void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     const long long nb = n / QK_K;
     const int threads = 64;                       // one block per thread, and a block is 256 elements
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
-    quantize_q8_K_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, blocks, nb);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "quantize_q8_K launch: %s", cudaGetErrorString(e));
+    quantize_q8_K_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, nb);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "quantize_q8_K launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -275,13 +275,13 @@ void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     const long long nb = n / QK_K;
     const int threads = 64;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
-    dequant_q8_K_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(blocks, x, nb);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dequant_q8_K launch: %s", cudaGetErrorString(e));
+    dequant_q8_K_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(blocks, x, nb);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "dequant_q8_K launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 }  // namespace basalt::kernels
