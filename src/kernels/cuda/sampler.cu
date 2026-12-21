@@ -123,13 +123,9 @@ inline constexpr cudaFuncAttribute sampler_func_attribute_max_dynamic_shared_mem
 #include <vector>
 #include "basalt/log.hpp"
 
-#if defined(__HIP_PLATFORM_AMD__)
+// This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kSamplerWave = 64;
 constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
-#else
-constexpr int kSamplerWave = 32;
-constexpr unsigned int kFullMask = 0xffffffffu;
-#endif
 constexpr int kSamplerBlockWaves = 1024 / kSamplerWave;
 
 namespace basalt::kernels {
