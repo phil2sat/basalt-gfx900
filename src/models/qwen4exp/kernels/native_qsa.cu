@@ -33,10 +33,13 @@
 
 namespace basalt::kernels {
 namespace {
-__device__ __forceinline__ float warp_sum(float value) {
+constexpr int kQsaWave = 64;
+constexpr unsigned long long kQsaMask = 0xffffffffffffffffull;
+
+__device__ __forceinline__ float wave_sum(float value) {
 #pragma unroll
-    for (int offset = 16; offset; offset >>= 1)
-        value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
+    for (int offset = kQsaWave / 2; offset; offset >>= 1)
+        value += __shfl_xor_sync(kQsaMask, value, offset, kQsaWave);
     return value;
 }
 template<int BlockSize>
@@ -50,15 +53,16 @@ __global__ void norm(const float* input, const float* __restrict__ gamma, float*
         const float x = input[col];
         partial += x * x;
     }
-    __shared__ float sums[32];
-    partial = warp_sum(partial);
-    const int lane = tid % 32;
-    if (lane == 0) sums[tid / 32] = partial;
+    __shared__ float sums[BlockSize / kQsaWave];
+    partial = wave_sum(partial);
+    const int lane = tid % kQsaWave;
+    const int wave = tid / kQsaWave;
+    if (lane == 0) sums[wave] = partial;
     // All reads of input for the reduction precede this barrier. Afterwards,
     // each thread reads/writes only its own elements, allowing exact in-place use.
     __syncthreads();
-    partial = lane < BlockSize / 32 ? sums[lane] : 0.0f;
-    partial = warp_sum(partial);
+    partial = lane < BlockSize / kQsaWave ? sums[lane] : 0.0f;
+    partial = wave_sum(partial);
     const float mean = partial / n_cols;
     const float scale = rsqrtf(mean + epsilon);
     for (std::size_t col = tid; col < std::size_t(n_cols); col += BlockSize)
