@@ -11,7 +11,7 @@ namespace {
 constexpr int kThreads = 256;
 constexpr int kWaveSize = 64;
 constexpr int kWaves = kThreads / kWaveSize;
-constexpr unsigned long long kWaveMask = 0xffffffffffffffffull
+constexpr unsigned long long kWaveMask = 0xffffffffffffffffull;
 constexpr int kPart = 4 + 2 * kLogprobMaxTop;   // a chunk's scratch: max, (pad), exp sum (double), top ids, top values
 constexpr int kMaxVocab = 1 << 20;              // the widest head the merge's shared memory holds
 
