@@ -19,6 +19,8 @@
 // output; a third copy would be two too many.
 #pragma once
 
+#include <hip/hip_runtime_api.h>
+
 #include <cstdint>
 
 namespace basalt::kernels {
@@ -30,17 +32,17 @@ namespace basalt::kernels {
 /// The caller validates positive, divisible dimensions and row/plane bounds.
 void embedding_gather(const uint8_t* codes, const float* scales, const float* offsets,
                       int64_t n, int code_bits, int code_bias, int group_elems,
-                      float* out, void* stream);
+                      float* out, hipStream_t stream);
 
 /// `y[t][h] = softplus(alpha[t][h] + dt[h]) * ssm_a[h]`, one thread per (t, h).  In place is not possible:
 /// `alpha` is read and `gate` is written, and they are different buffers by construction.
 ///
 /// `h_v` is the number of v heads (48) and `n_tokens` the leading dimension; the real call is (1, 48).
 void gdn_gate(const float* alpha, const float* dt, const float* ssm_a, float* gate, int64_t n_tokens,
-              int64_t h_v, void* stream);
+              int64_t h_v, hipStream_t stream);
 
 /// `x[i] *= s`, in place.
-void scale_inplace(float* x, int64_t n, float s, void* stream);
+void scale_inplace(float* x, int64_t n, float s, hipStream_t stream);
 /// `dst[i] += src[i]`.  **ADDED FOR R4's HIT/MISS SPLIT, WHERE THE TWO HALVES COME FROM DIFFERENT
 /// ENGINES.**  The CPU writes the misses into `parts` and the GPU writes the resident experts into a
 /// buffer of their own, so that the GPU's work can run CONCURRENTLY with the CPU's instead of after it -
@@ -49,10 +51,10 @@ void scale_inplace(float* x, int64_t n, float s, void* stream);
 /// The alternative - having the hit kernel write straight into `parts` - costs the whole overlap, because
 /// the copy of the misses into `parts` cannot happen until the pool has produced them, and the kernel is
 /// then ordered behind that copy.  The CPU drain gets shorter and the token does not move.
-void add_inplace(float* dst, const float* src, int64_t n, void* stream);
+void add_inplace(float* dst, const float* src, int64_t n, hipStream_t stream);
 
 /// `y[i] = f16(x[i])`, round-to-nearest-even, using the shared conversion in `f16_bits.hpp`.
-void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
+void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, hipStream_t stream);
 
 /// `y[i] = bf16(x[i])`, for the weights whose contract is a bf16 activation - the BF16 `hc_*`, `ssm_alpha`,
 /// `ssm_beta`, `indexer.*` and `ple_value` tensors.
@@ -61,17 +63,17 @@ void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
 /// variants of one idea: fp16 has 5 exponent bits and 10 mantissa bits, bf16 has 8 and 7.  A caller that
 /// picked the wrong one would get a plausible tensor at the wrong precision - 2^-11 against 2^-9, a factor of
 /// four - and nothing downstream could tell which was intended.
-void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
+void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, hipStream_t stream);
 
 /// `x[i] = x[i] / (1 + exp(-x[i]))`, in place.
-void silu_inplace(float* x, int64_t n, void* stream);
+void silu_inplace(float* x, int64_t n, hipStream_t stream);
 
 /// `y[i] = max(cap * tanh(x[i] / cap), 0)^2`.
 /// The source and destination may alias. The caller supplies a finite positive cap.
-void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream);
+void softcap_relu2(const float* x, float* y, int64_t n, float cap, hipStream_t stream);
 
 /// `y[i] = a[i] + b[i]`. The destination may alias either input.
-void add_values(const float* a, const float* b, float* y, int64_t n, void* stream);
+void add_values(const float* a, const float* b, float* y, int64_t n, hipStream_t stream);
 
 /// `build_norm`: `y[r][c] = x[r][c] / sqrt(MEAN_c(x[r]^2) + eps) * w[c]`, over the LAST axis.
 ///
@@ -86,51 +88,51 @@ void add_values(const float* a, const float* b, float* y, int64_t n, void* strea
 /// There is NO `(1 + w)` folding: the reference `rms_norm` is `y * w`, and `build_norm` in the source is
 /// `ggml_rms_norm` followed by a plain multiply. Some norms in this artifact DO fold (the GDN path records
 /// which); this one does not, and the same `sqrt(cols)`-sized argument applies to getting it wrong.
-void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, float eps, void* stream);
+void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, float eps, hipStream_t stream);
 
 /// Plan v0.3 P3 token graph: one thread spins until the host-written `*d_flag` equals the ring value `*d_seq`
 /// (both mapped pinned memory), then fences so everything the host wrote before the flag is visible to the
 /// nodes that follow.  Captured once per layer between `pre[l]` and the parts copy; it is what lets one graph
 /// hold the whole token (a handoff needs no driver call).
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream);
+void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, hipStream_t stream);
 /// Wait for sequence equality or a set abort word. A null abort word disables the abort check.
-void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, void* stream);
+void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, hipStream_t stream);
 /// Holds the stream until *word (mapped host memory the host writes) equals `value`, then fences so what the host wrote
 /// before the word is visible to the work queued after it.
-void wait_word(const uint32_t* word, uint32_t value, void* stream);
+void wait_word(const uint32_t* word, uint32_t value, hipStream_t stream);
 /// Spin until *flag >= value (a mapped host flag).  The value is fixed at capture, so several rings can be
 /// outstanding at once (the split verify window keeps two).
-void wait_flag_ge(const uint32_t* flag, uint32_t value, void* stream);
+void wait_flag_ge(const uint32_t* flag, uint32_t value, hipStream_t stream);
 /// Sets *flag = value (a mapped host flag) behind everything queued on the stream, written out to the system first: the
 /// other end of a wait_flag_ge on another device.
-void signal_flag(uint32_t* flag, uint32_t value, void* stream);
+void signal_flag(uint32_t* flag, uint32_t value, hipStream_t stream);
 
 /// Token graph: copy `n` floats from MAPPED pinned host memory (`src` is its device pointer) into
 /// device memory with a kernel, so the handoff stays on the compute queue (a memcpy node is a copy-engine
 /// operation, which is submitted separately and costs a flush per node).
-void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream);
+void copy_from_mapped(float* dst, const float* src, int64_t n, hipStream_t stream);
 /// `rows` rows of `width` floats from mapped memory, except the rows listed in hit_rows[0, *count) (device),
 /// which are written +0.0 instead (a verify window's GPU-computed entries: the pool leaves zeros there).
 /// multi-GPU: dst[rows[r] * width ..] = src[r * width ..] for r < n (float4; dst may be mapped host memory).  With
 /// `count` (device), only r < *count: n is then the most there can be.
-void scatter_rows_f32(const float* src, float* dst, const int32_t* rows, int64_t n, int64_t width, void* stream,
+void scatter_rows_f32(const float* src, float* dst, const int32_t* rows, int64_t n, int64_t width, hipStream_t stream,
                       const int32_t* count = nullptr);
 void copy_rows_from_mapped(float* dst, const float* src, int64_t rows, int64_t width, const int32_t* hit_rows,
-                           const int32_t* count, void* stream);
+                           const int32_t* count, hipStream_t stream);
 
 /// Plan v0.3 P3: the doorbell's payload and its ring in ONE kernel.  Copies `x` (n floats), `ids` and `weights`
 /// (k each) into the mapped host regions, fences, and increments the mapped sequence number - replacing three
 /// device-to-host memcpy nodes (copy-engine operations in the middle of the layer chain) and the ring kernel.
 void doorbell_publish(const float* x, const int32_t* ids, const float* weights, int64_t n, int64_t k, float* x_out,
-                      int32_t* ids_out, float* weights_out, uint32_t* d_seq, void* stream);
+                      int32_t* ids_out, float* weights_out, uint32_t* d_seq, hipStream_t stream);
 void doorbell_publish_res(const float* x, const int32_t* ids, const int32_t* d_res, int n_expert, int64_t n, int64_t k,
-                          float* x_out, int32_t* ids_out, uint32_t* d_seq, void* stream);
+                          float* x_out, int32_t* ids_out, uint32_t* d_seq, hipStream_t stream);
 
 /// Plan v0.3 P3: copy `n` int32 from mapped pinned host memory into device memory with a kernel (the QSA
 /// per-token step and positions), instead of a host-to-device memcpy node in the middle of a layer.
-void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* stream);
+void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, hipStream_t stream);
 /// Three such copies in one launch (sizes n0, n1, n2; a size may be 0).
 void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t* d1, const int32_t* s1, int64_t n1,
-                            int32_t* d2, const int32_t* s2, int64_t n2, void* stream);
+                            int32_t* d2, const int32_t* s2, int64_t n2, hipStream_t stream);
 
 }  // namespace basalt::kernels
