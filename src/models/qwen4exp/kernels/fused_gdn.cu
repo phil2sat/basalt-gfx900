@@ -1,7 +1,7 @@
 // src/models/qwen4exp/kernels/fused_gdn.cu - see include/basalt/models/qwen4exp/kernels/fused_gdn.hpp.
 #include "basalt/models/qwen4exp/kernels/fused_gdn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -131,9 +131,9 @@ void fused_gdn_conv_l2(float* history, const float* qkv, const float* conv_w, fl
         basalt::log::error("basalt", "fused_gdn_conv_l2: invalid arguments");
         std::exit(1);
     }
-    gdn_conv_l2_kernel<<<(unsigned) (channels / S), S, 0, (cudaStream_t) stream>>>(history, qkv, conv_w, h, qk_heads, eps);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "fused_gdn_conv_l2: %s", cudaGetErrorString(e)); std::exit(1); }
+    gdn_conv_l2_kernel<<<(unsigned) (channels / S), S, 0, reinterpret_cast<hipStream_t>(stream)>>>(history, qkv, conv_w, h, qk_heads, eps);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "fused_gdn_conv_l2: %s", hipGetErrorString(e)); std::exit(1); }
 }
 
 void fused_gdn_ab(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
@@ -142,10 +142,10 @@ void fused_gdn_ab(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
         basalt::log::error("basalt", "fused_gdn_ab: invalid arguments");
         std::exit(1);
     }
-    gdn_ab_kernel<<<(unsigned) ((2 * h_v + 7) / 8), 256, 0, (cudaStream_t) stream>>>(x, w_alpha, w_beta, dt, ssm_a, gate,
+    gdn_ab_kernel<<<(unsigned) ((2 * h_v + 7) / 8), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w_alpha, w_beta, dt, ssm_a, gate,
                                                                                      beta, n_embd, h_v);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "fused_gdn_ab: %s", cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "fused_gdn_ab: %s", hipGetErrorString(e)); std::exit(1); }
 }
 
 void fused_gdn_step_norm(float* state, const float* q, const float* k, const float* v, const float* gate,
@@ -155,11 +155,11 @@ void fused_gdn_step_norm(float* state, const float* q, const float* k, const flo
         basalt::log::error("basalt", "fused_gdn_step_norm: invalid arguments");
         std::exit(1);
     }
-    gdn_step_norm_kernel<<<(unsigned) h_v, dim3(S, RG), 0, (cudaStream_t) stream>>>(state, q, k, v, gate, beta, z,
+    gdn_step_norm_kernel<<<(unsigned) h_v, dim3(S, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(state, q, k, v, gate, beta, z,
                                                                                    gamma, eps, y, h_k, h_v);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "fused_gdn_step_norm: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "fused_gdn_step_norm: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
