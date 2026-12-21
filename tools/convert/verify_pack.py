@@ -129,27 +129,33 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
         else:
             have.append(loc)
 
+    roles = tuple(getattr(arch, "expert_roles", ROLES))
+    up_i = 1 if len(roles) >= 3 else 0
+    dn_i = len(roles) - 1
     for pre in ("", "mtp/"):
         if pre + "experts.layout" in m.sections:
             layers, n_exp, total = parse_layout(m.read(pre + "experts.layout"))
             if total != m.section(pre + "experts")[1]:
                 bad(f"{pre}experts.layout totals {total} bytes, the section is {m.section(pre + 'experts')[1]}")
             for l, (gt, ut, dt, off, blob) in layers.items():
-                names = [f"blk.{l}.ffn_{r}_exps.weight" for r in ROLES]
+                names = [f"blk.{l}.ffn_{r}_exps.weight" for r in roles]
                 if any(n not in src.where for n in names):
                     bad(f"{pre}experts layer {l}: the source lacks {names}")
                     continue
                 ts = [src.where[n][1] for n in names]
                 per = [t.expected_bytes() // n_exp for t in ts]
-                if sum(per) != blob or (ts[0].type_id, ts[1].type_id, ts[2].type_id) != (gt, ut, dt) \
+                types = tuple(t.type_id for t in ts)
+                if sum(per) != blob or (types[0], types[up_i], types[dn_i]) != (gt, ut, dt) \
                         or off < 0 or off + blob * n_exp > total:
                     bad(f"{pre}experts layer {l}: layout {gt}/{ut}/{dt}/{blob} does not match the source tensors")
-                role_off = [0, per[0], per[0] + per[1]]
+                role_off, at = [], 0
+                for p in per:
+                    role_off.append(at)
+                    at += p
                 for n, ro, p in zip(names, role_off, per):
                     place(n, (pre + "experts", off, blob, n_exp, ro, p))
-            n_in = sum(1 for n in src.where if EXPERT.match(n) and int(EXPERT.match(n).group(1)) in
-                       {l for l in layers})
-            if n_in != 3 * len(layers):
+            n_in = sum(1 for n in src.where if S.is_expert(n, roles) and int(n.split(".")[1]) in {l for l in layers})
+            if n_in != len(roles) * len(layers):
                 bad(f"{pre}experts: {len(layers)} layers listed, {n_in} source expert tensors of those layers")
     for pre in ("", "mtp/"):
         if pre + "dense.index" in m.sections:
