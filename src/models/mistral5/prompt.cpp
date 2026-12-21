@@ -184,7 +184,7 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
     cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
     cudaMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
     for (const auto& [type, rows] : std::initializer_list<std::pair<int, int64_t>>{{kTypeMxfp4, g.n_ff_exp}, {kTypeMxfp4, g.n_latent}})
-        if (loaded_.insert({type, rows}).second) mmq::load(type, rows, true);
+        if (loaded_.insert({type, rows}).second) mmq::load(type, rows);
     if (cudaStreamSynchronize(st) != cudaSuccess) {
         free_all();
         err = "cannot write the prompt's expert tables";
