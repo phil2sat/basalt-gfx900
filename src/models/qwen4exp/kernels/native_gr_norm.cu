@@ -34,10 +34,13 @@
 namespace basalt::kernels {
 namespace {
 
+constexpr int kNormWave = 64;
+constexpr unsigned long long kNormMask = 0xffffffffffffffffull;
+
 __device__ __forceinline__ float norm_warp_sum(float value) {
 #pragma unroll
-    for (int offset = 16; offset > 0; offset >>= 1) {
-        value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
+    for (int offset = kNormWave / 2; offset > 0; offset >>= 1) {
+        value += __shfl_xor_sync(kNormMask, value, offset, kNormWave);
     }
     return value;
 }
@@ -59,13 +62,14 @@ __global__ void weighted_rms_norm(const float* __restrict__ input,
 
     // Pinned block_reduce<SUM,BlockSize>: every warp repeats the final XOR
     // reduction. There is no warp-0-only broadcast or downward-shuffle tree.
-    __shared__ float sums[32];
+    __shared__ float sums[BlockSize / kNormWave];
     partial = norm_warp_sum(partial);
-    const int lane = tid % 32;
-    if (lane == 0) sums[tid / 32] = partial;
+    const int lane = tid % kNormWave;
+    const int wave = tid / kNormWave;
+    if (lane == 0) sums[wave] = partial;
     __syncthreads();
     partial = 0.0f;
-    if (lane < BlockSize / 32) partial = sums[lane];
+    if (lane < BlockSize / kNormWave) partial = sums[lane];
     partial = norm_warp_sum(partial);
 
     const float mean = partial / n_cols;
