@@ -8,11 +8,16 @@
 
 #if !defined(__HIP_PLATFORM_AMD__)
 #include <cooperative_groups.h>
-#endif
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
+#else
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
+#include <hip/hip_runtime.h>
+#endif
 
 #include <cmath>
 #include <climits>
@@ -25,9 +30,13 @@ namespace {
 
 constexpr int HD = 256;   // attention head width
 
+inline __hip_bfloat162 make_bfloat162_rn(float lo, float hi) {
+    return __hip_bfloat162{__float2bfloat16(lo), __float2bfloat16(hi)};
+}
+
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e)); std::exit(1); }
 }
 
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
@@ -74,10 +83,10 @@ __global__ void add_scaled_kernel(float* x, const float* y, const float* __restr
     if (i < n) x[i] += scale ? y[i] * *scale : y[i];
 }
 
-__global__ void rms_norm_rows_bf16_kernel(const __nv_bfloat16* __restrict__ x, const float* __restrict__ w,
+__global__ void rms_norm_rows_bf16_kernel(const __hip_bfloat16* __restrict__ x, const float* __restrict__ w,
                                           float* __restrict__ out, int64_t cols, float eps) {
     __shared__ float red[32];
-    const __nv_bfloat16* xr = x + (int64_t) blockIdx.x * cols;
+    const __hip_bfloat16* xr = x + (int64_t) blockIdx.x * cols;
     float* yr = out + (int64_t) blockIdx.x * cols;
     float ss = 0.0f;
     for (int64_t c = threadIdx.x; c < cols; c += blockDim.x) {
@@ -87,17 +96,17 @@ __global__ void rms_norm_rows_bf16_kernel(const __nv_bfloat16* __restrict__ x, c
     const float inv = rsqrtf(block_sum(ss, red) / (float) cols + eps);
     for (int64_t c = threadIdx.x; c < cols; c += blockDim.x) yr[c] = __bfloat162float(xr[c]) * inv * w[c];
 }
-__global__ void add_scaled_bf16_kernel(__nv_bfloat16* x, const float* y, const float* __restrict__ scale, int64_t n) {
+__global__ void add_scaled_bf16_kernel(__hip_bfloat16* x, const float* y, const float* __restrict__ scale, int64_t n) {
     pdl_launch_dependents();
     pdl_wait();
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] = __float2bfloat16_rn(__bfloat162float(x[i]) + (scale ? y[i] * *scale : y[i]));
+    if (i < n) x[i] = __float2bfloat16(__bfloat162float(x[i]) + (scale ? y[i] * *scale : y[i]));
 }
-__global__ void to_bf16_kernel(const float* __restrict__ x, __nv_bfloat16* __restrict__ y, int64_t n) {
+__global__ void to_bf16_kernel(const float* __restrict__ x, __hip_bfloat16* __restrict__ y, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) y[i] = __float2bfloat16_rn(x[i]);
+    if (i < n) y[i] = __float2bfloat16(x[i]);
 }
-__global__ void to_f32_kernel(const __nv_bfloat16* __restrict__ x, float* __restrict__ y, int64_t n) {
+__global__ void to_f32_kernel(const __hip_bfloat16* __restrict__ x, float* __restrict__ y, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) y[i] = __bfloat162float(x[i]);
 }
@@ -593,8 +602,8 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
 #pragma unroll
         for (int j = 0; j < GP_NF; ++j) qw[d][j] = *reinterpret_cast<const uint4*>(wp + (int64_t) 8 * j * K + k);
     };
-    auto bf2 = [](float lo, float hi) { return __floats2bfloat162_rn(lo, hi); };
-    auto bits = [](__nv_bfloat162 v) { return *reinterpret_cast<unsigned*>(&v); };
+    auto bf2 = [](float lo, float hi) { return make_bfloat162_rn(lo, hi); };
+    auto bits = [](__hip_bfloat162 v) { return *reinterpret_cast<unsigned*>(&v); };
 #pragma unroll
     for (int d = 0; d < GP_AHEAD; ++d) fetch(d, 32 * d);
     for (int64_t k = 0; k < kslice; k += 32 * GP_AHEAD) {
@@ -622,8 +631,8 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
                     continue;
                 }
                 const float4 xa4 = fx[step], xb4 = fx[2 + step];
-                const __nv_bfloat162 ha0 = bf2(xa4.x, xa4.y), ha1 = bf2(xa4.z, xa4.w);
-                const __nv_bfloat162 hb0 = bf2(xb4.x, xb4.y), hb1 = bf2(xb4.z, xb4.w);
+                const __hip_bfloat162 ha0 = bf2(xa4.x, xa4.y), ha1 = bf2(xa4.z, xa4.w);
+                const __hip_bfloat162 hb0 = bf2(xb4.x, xb4.y), hb1 = bf2(xb4.z, xb4.w);
                 const unsigned hi0 = bits(ha0), hi1 = bits(hb0), hi2 = bits(ha1), hi3 = bits(hb1);
                 const unsigned lo0 = bits(bf2(xa4.x - __low2float(ha0), xa4.y - __high2float(ha0)));
                 const unsigned lo1 = bits(bf2(xb4.x - __low2float(hb0), xb4.y - __high2float(hb0)));
@@ -708,9 +717,9 @@ __global__ void __launch_bounds__(256) gdn_gating_proj_gcn_kernel(
 
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
 __device__ __forceinline__ float ldf(const float* p) { return *p; }
-__device__ __forceinline__ float ldf(const __nv_bfloat16* p) { return __bfloat162float(*p); }
+__device__ __forceinline__ float ldf(const __hip_bfloat16* p) { return __bfloat162float(*p); }
 __device__ __forceinline__ void stf(float* p, float v) { *p = v; }
-__device__ __forceinline__ void stf(__nv_bfloat16* p, float v) { *p = __float2bfloat16_rn(v); }
+__device__ __forceinline__ void stf(__hip_bfloat16* p, float v) { *p = __float2bfloat16(v); }
 template <int HDW, class In = float, class QO = float>
 // (launched through launch_pdl: the earlier kernels' outputs are read after pdl_wait, so they are not __restrict__)
 __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, const In* k, const In* v,
@@ -927,7 +936,7 @@ __global__ void attn_gate_kernel(const float* __restrict__ attn, const float* __
 template <class Q, class A = float, bool E4M3 = true>
 __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restrict__ attn, const Q* __restrict__ q_full,
                                                               int n_head, uint8_t* __restrict__ codes, float* __restrict__ scales,
-                                                              __nv_bfloat16* __restrict__ out16 = nullptr,
+                                                              __hip_bfloat16* __restrict__ out16 = nullptr,
                                                               float* __restrict__ rowmax = nullptr) {
     constexpr int kPer = 8;   // values a thread keeps: n_head * HD <= 256 * 4 * kPer
     __shared__ float red[8];
@@ -945,8 +954,8 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
             a = *reinterpret_cast<const float4*>(attn + t * cols + i);
         } else {
             const uint2 u = *reinterpret_cast<const uint2*>(attn + t * cols + i);
-            const float2 x0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.x));
-            const float2 x1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.y));
+            const float2 x0 = __bfloat1622float2(*reinterpret_cast<const __hip_bfloat162*>(&u.x));
+            const float2 x1 = __bfloat1622float2(*reinterpret_cast<const __hip_bfloat162*>(&u.y));
             a = make_float4(x0.x, x0.y, x1.x, x1.y);
         }
         float4 g;
@@ -954,8 +963,8 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
             g = *reinterpret_cast<const float4*>(q_full + (t * n_head + h) * 2 * HD + HD + d);
         } else {
             const uint2 u = *reinterpret_cast<const uint2*>(q_full + (t * n_head + h) * 2 * HD + HD + d);
-            const float2 a = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.x));
-            const float2 b = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u.y));
+            const float2 a = __bfloat1622float2(*reinterpret_cast<const __hip_bfloat162*>(&u.x));
+            const float2 b = __bfloat1622float2(*reinterpret_cast<const __hip_bfloat162*>(&u.y));
             g = make_float4(a.x, a.y, b.x, b.y);
         }
         const float4 val = make_float4(a.x / (1.0f + expf(-g.x)), a.y / (1.0f + expf(-g.y)),
@@ -964,8 +973,8 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
             v[j] = val;
             m = fmaxf(m, fmaxf(fmaxf(fabsf(val.x), fabsf(val.y)), fmaxf(fabsf(val.z), fabsf(val.w))));
         } else {
-            const __nv_bfloat162 lo = __floats2bfloat162_rn(val.x, val.y);
-            const __nv_bfloat162 hi = __floats2bfloat162_rn(val.z, val.w);
+            const __hip_bfloat162 lo = make_bfloat162_rn(val.x, val.y);
+            const __hip_bfloat162 hi = make_bfloat162_rn(val.z, val.w);
             *reinterpret_cast<uint2*>(out16 + t * cols + i) =
                 make_uint2(*reinterpret_cast<const unsigned*>(&lo), *reinterpret_cast<const unsigned*>(&hi));
             m = fmaxf(m, fmaxf(fmaxf(fabsf(__low2float(lo)), fabsf(__high2float(lo))),
@@ -986,8 +995,8 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
         for (int j = 0; j < kPer; ++j) {
             const int i = (j * 256 + (int) threadIdx.x) * 4;
             if (i >= cols) break;
-            const __nv_fp8x2_storage_t lo = __nv_cvt_float2_to_fp8x2(make_float2(v[j].x * q, v[j].y * q), __NV_SATFINITE, __NV_E4M3);
-            const __nv_fp8x2_storage_t hi = __nv_cvt_float2_to_fp8x2(make_float2(v[j].z * q, v[j].w * q), __NV_SATFINITE, __NV_E4M3);
+            const __hip_fp8x2_storage_t lo = __hip_cvt_float2_to_fp8x2(make_float2(v[j].x * q, v[j].y * q), __HIP_SATFINITE, __HIP_E4M3);
+            const __hip_fp8x2_storage_t hi = __hip_cvt_float2_to_fp8x2(make_float2(v[j].z * q, v[j].w * q), __HIP_SATFINITE, __HIP_E4M3);
             *reinterpret_cast<uint32_t*>(codes + t * cols + i) = (uint32_t) lo | ((uint32_t) hi << 16);
         }
     } else {
@@ -1002,49 +1011,49 @@ __global__ void __launch_bounds__(256) attn_gate_token_kernel(const A* __restric
 void rms_norm_rows(const float* x, const float* w, float* out, int64_t rows, int64_t cols, float eps, void* stream,
                    int64_t ld_out) {
     if (rows <= 0) return;
-    rms_norm_rows_kernel<<<(unsigned) rows, 512, 0, (cudaStream_t) stream>>>(x, w, out, cols, ld_out > 0 ? ld_out : cols, eps);
+    rms_norm_rows_kernel<<<(unsigned) rows, 512, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, out, cols, ld_out > 0 ? ld_out : cols, eps);
     check("rms_norm_rows");
 }
 
 void add_scaled(float* x, const float* y, const float* scale, int64_t n, void* stream) {
     if (n <= 0) return;
-    launch_pdl(add_scaled_kernel, blocks_for(n), dim3(256), 0, (cudaStream_t) stream, x, y, scale, n);
+    launch_pdl(add_scaled_kernel, blocks_for(n), dim3(256), 0, reinterpret_cast<hipStream_t>(stream), x, y, scale, n);
     check("add_scaled");
 }
 
 void rms_norm_rows(const uint16_t* x, const float* w, float* out, int64_t rows, int64_t cols, float eps, void* stream) {
     if (rows <= 0) return;
-    rms_norm_rows_bf16_kernel<<<(unsigned) rows, 512, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), w, out,
+    rms_norm_rows_bf16_kernel<<<(unsigned) rows, 512, 0, reinterpret_cast<hipStream_t>(stream)>>>(reinterpret_cast<const __hip_bfloat16*>(x), w, out,
                                                                                   cols, eps);
     check("rms_norm_rows");
 }
 void add_scaled(uint16_t* x, const float* y, const float* scale, int64_t n, void* stream) {
     if (n <= 0) return;
-    launch_pdl(add_scaled_bf16_kernel, blocks_for(n), dim3(256), 0, (cudaStream_t) stream, reinterpret_cast<__nv_bfloat16*>(x), y,
+    launch_pdl(add_scaled_bf16_kernel, blocks_for(n), dim3(256), 0, reinterpret_cast<hipStream_t>(stream), reinterpret_cast<__hip_bfloat16*>(x), y,
                scale, n);
     check("add_scaled");
 }
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    to_bf16_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(x, reinterpret_cast<__nv_bfloat16*>(y), n);
+    to_bf16_kernel<<<blocks_for(n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, reinterpret_cast<__hip_bfloat16*>(y), n);
     check("to_bf16");
 }
 void to_f32(const uint16_t* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    to_f32_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), y, n);
+    to_f32_kernel<<<blocks_for(n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(reinterpret_cast<const __hip_bfloat16*>(x), y, n);
     check("to_f32");
 }
 
 void scale_values(float* y, const float* scale, int64_t n, void* stream) {
     if (n <= 0 || scale == nullptr) return;
-    scale_values_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(y, scale, n);
+    scale_values_kernel<<<blocks_for(n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(y, scale, n);
     check("scale_values");
 }
 
 void swiglu_scaled(const float* g, const float* u, const float* sg, const float* su, float* h, int64_t rows,
                    int64_t width, int64_t ld_gu, void* stream) {
     if (rows <= 0) return;
-    launch_pdl(swiglu_scaled_kernel, blocks_for(rows * width), dim3(256), 0, (cudaStream_t) stream, g, u, sg, su, h, rows, width,
+    launch_pdl(swiglu_scaled_kernel, blocks_for(rows * width), dim3(256), 0, reinterpret_cast<hipStream_t>(stream), g, u, sg, su, h, rows, width,
                ld_gu);
     check("swiglu_scaled");
 }
@@ -1057,21 +1066,21 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
     if (K % FD_K == 0) {
         bf16_rows_dot_gcn_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T),
                                         (unsigned) ((N + FD_N - 1) / FD_N)),
-                                   128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                                   128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     } else {
         bf16_rows_dot_hip_kernel<<<dim3((unsigned) T, (unsigned) ((N + 3) / 4)), 128, 0,
-                                   (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                                   reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     }
     check("bf16_rows_dot");
 #else
     if (tiles && N <= 64 && K >= 1024 && K % RT_KC == 0) {   // few outputs over a long K: a warp per 8 outputs, x staged once
         bf16_rows_dot_tiles_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + 8 * RT_W - 1) / (8 * RT_W))), 32 * RT_W, 0,
-                                     (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                                     reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
         check("bf16_rows_dot");
         return;
     }
     bf16_rows_dot_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + RD_N - 1) / RD_N)), 32, 0,
-                           (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                           reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     check("bf16_rows_dot");
 #endif
 }
@@ -1082,22 +1091,22 @@ void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N
 #if defined(__HIP_PLATFORM_AMD__)
     f32_rows_dot_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T),
                                (unsigned) ((N + FD_N - 1) / FD_N)),
-                          128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                          128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
 #else
     if (K % 32 == 0 && (((uintptr_t) x | (uintptr_t) w) & 15) == 0) {
         if (T < 1024) {
             f32_rows_dot_cpasync_kernel<16, 32, 32, 3, 8, 8, 6>
-                <<<dim3((unsigned) ((T + 15) / 16), (unsigned) ((N + 31) / 32)), 64, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                <<<dim3((unsigned) ((T + 15) / 16), (unsigned) ((N + 31) / 32)), 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
         } else if (T < 3072) {
             f32_rows_dot_cpasync_kernel<32, 64, 32, 3, 8, 16, 3>
-                <<<dim3((unsigned) ((T + 31) / 32), (unsigned) ((N + 63) / 64)), 128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                <<<dim3((unsigned) ((T + 31) / 32), (unsigned) ((N + 63) / 64)), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
         } else {
             f32_rows_dot_cpasync_kernel<48, 64, 16, 4, 8, 16, 3>
-                <<<dim3((unsigned) ((T + 47) / 48), (unsigned) ((N + 63) / 64)), 128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                <<<dim3((unsigned) ((T + 47) / 48), (unsigned) ((N + 63) / 64)), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
         }
     } else {
         f32_rows_dot_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T), (unsigned) ((N + FD_N - 1) / FD_N)), 128, 0,
-                              (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                              reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, T, N, K);
     }
 #endif
     check("f32_rows_dot");
@@ -1110,10 +1119,10 @@ void fp8_rows_dot_f32w(const uint8_t* x_fp8, const float* x_scale, const float* 
     if (K % FD_K == 0) {
         fp8_rows_dot_f32w_gcn_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T),
                                             (unsigned) ((N + FD_N - 1) / FD_N)),
-                                       128, 0, (cudaStream_t) stream>>>(x_fp8, x_scale, w, y, T, N, K);
+                                       128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x_fp8, x_scale, w, y, T, N, K);
     } else {
         fp8_rows_dot_f32w_fallback_kernel<<<dim3((unsigned) T, (unsigned) ((N + 3) / 4)), 128, 0,
-                                            (cudaStream_t) stream>>>(x_fp8, x_scale, w, y, T, N, K);
+                                            reinterpret_cast<hipStream_t>(stream)>>>(x_fp8, x_scale, w, y, T, N, K);
     }
     check("fp8_rows_dot_f32w");
 }
@@ -1126,7 +1135,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
     if (HV <= 0 || HV > INT_MAX / 2 || K <= 0 || T > INT_MAX / (2 * HV)) {
         throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
     }
-    gdn_gating_proj_gcn_kernel<float><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
+    gdn_gating_proj_gcn_kernel<float><<<(unsigned) (T * 2 * HV), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         x, w_ab, dt, ssm_a, gate, beta, HV, K);
     check("gdn_gating_proj");
 #else
@@ -1135,7 +1144,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-    gdn_gating_proj_kernel<float><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, (cudaStream_t) stream>>>(
+    gdn_gating_proj_kernel<float><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         x, w_ab, dt, ssm_a, gate, beta, T, K);
     check("gdn_gating_proj");
 #endif
@@ -1147,8 +1156,8 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     if (HV <= 0 || HV > INT_MAX / 2 || K <= 0 || T > INT_MAX / (2 * HV)) {
         throw std::invalid_argument("gdn_gating_proj: invalid dimensions");
     }
-    gdn_gating_proj_gcn_kernel<__nv_bfloat16><<<(unsigned) (T * 2 * HV), 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, HV, K);
+    gdn_gating_proj_gcn_kernel<__hip_bfloat16><<<(unsigned) (T * 2 * HV), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        reinterpret_cast<const __hip_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, HV, K);
     check("gdn_gating_proj");
 #else
     if (T <= 0) return;
@@ -1156,8 +1165,8 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-    gdn_gating_proj_kernel<__nv_bfloat16><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, T, K);
+    gdn_gating_proj_kernel<__hip_bfloat16><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        reinterpret_cast<const __hip_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, T, K);
     check("gdn_gating_proj");
 #endif
 }
@@ -1200,10 +1209,10 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
     const int qs = gated ? 2 * hd : hd;
     const RopeSpec r = rope_tables(rope);
     if (hd == 256)
-        launch_pdl(attn_qk_prepare_kernel<256>, grid, dim3(256), 0, (cudaStream_t) stream, q_full, k, v, q_norm, k_norm, eps, r,
+        launch_pdl(attn_qk_prepare_kernel<256>, grid, dim3(256), 0, reinterpret_cast<hipStream_t>(stream), q_full, k, v, q_norm, k_norm, eps, r,
                    pos, n_head, n_kv, q_out, (__half*) k_cache, (__half*) v_cache, cell0, qs, cap, cell0_dev, q8, far_kv);
     else
-        launch_pdl(attn_qk_prepare_kernel<128>, grid, dim3(128), 0, (cudaStream_t) stream, q_full, k, v, q_norm, k_norm, eps, r,
+        launch_pdl(attn_qk_prepare_kernel<128>, grid, dim3(128), 0, reinterpret_cast<hipStream_t>(stream), q_full, k, v, q_norm, k_norm, eps, r,
                    pos, n_head, n_kv, q_out, (__half*) k_cache, (__half*) v_cache, cell0, qs, cap, cell0_dev, q8, far_kv);
     check("attn_qk_prepare");
 }
@@ -1218,11 +1227,11 @@ void attn_qk_prepare_bf16(const uint16_t* q_full, const uint16_t* k, const uint1
     }
     const dim3 grid((unsigned) T, (unsigned) (n_head + n_kv));
     const RopeSpec r = rope_tables(rope);
-    const __nv_bfloat16* qf = reinterpret_cast<const __nv_bfloat16*>(q_full);
-    const __nv_bfloat16* kk = reinterpret_cast<const __nv_bfloat16*>(k);
-    const __nv_bfloat16* vv = reinterpret_cast<const __nv_bfloat16*>(v);
-    launch_pdl(attn_qk_prepare_kernel<256, __nv_bfloat16, __nv_bfloat16>, grid, dim3(256), 0, (cudaStream_t) stream, qf, kk, vv,
-               q_norm, k_norm, eps, r, pos, n_head, n_kv, reinterpret_cast<__nv_bfloat16*>(q_out), (__half*) k_cache, (__half*) v_cache, cell0, 512, (int64_t) 0,
+    const __hip_bfloat16* qf = reinterpret_cast<const __hip_bfloat16*>(q_full);
+    const __hip_bfloat16* kk = reinterpret_cast<const __hip_bfloat16*>(k);
+    const __hip_bfloat16* vv = reinterpret_cast<const __hip_bfloat16*>(v);
+    launch_pdl(attn_qk_prepare_kernel<256, __hip_bfloat16, __hip_bfloat16>, grid, dim3(256), 0, reinterpret_cast<hipStream_t>(stream), qf, kk, vv,
+               q_norm, k_norm, eps, r, pos, n_head, n_kv, reinterpret_cast<__hip_bfloat16*>(q_out), (__half*) k_cache, (__half*) v_cache, cell0, 512, (int64_t) 0,
                (const int32_t*) nullptr, q8, far_kv);
     check("attn_qk_prepare_bf16");
 }
@@ -1230,7 +1239,7 @@ void attn_qk_prepare_bf16(const uint16_t* q_full, const uint16_t* k, const uint1
 void dyn_conv2(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
                int group, void* stream) {
     if (T <= 0) return;
-    launch_pdl(dyn_conv2_kernel, blocks_for(T * H), dim3(256), 0, (cudaStream_t) stream, x, dyn, ld_dyn, base, out, T, H, group);
+    launch_pdl(dyn_conv2_kernel, blocks_for(T * H), dim3(256), 0, reinterpret_cast<hipStream_t>(stream), x, dyn, ld_dyn, base, out, T, H, group);
     check("dyn_conv2");
 }
 
@@ -1241,14 +1250,14 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
         basalt::log::error("basalt", "candidate_path: %d candidates of rank %d", top, rank);
         std::exit(1);
     }
-    candidate_path_kernel<<<1, rank, (size_t) rank * sizeof(float), (cudaStream_t) stream>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw);
+    candidate_path_kernel<<<1, rank, (size_t) rank * sizeof(float), reinterpret_cast<hipStream_t>(stream)>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw);
     check("candidate_path");
 }
 
 void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, int n_head, void* stream) {
     const int64_t n = T * n_head * HD;
     if (n <= 0) return;
-    attn_gate_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out, n, n_head);
+    attn_gate_kernel<<<blocks_for(n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(attn, q_full, out, n, n_head);
     check("attn_gate");
 }
 
@@ -1258,7 +1267,7 @@ void attn_gate_e4m3(const float* attn, const float* q_full, int64_t T, int n_hea
         basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
         std::abort();
     }
-    attn_gate_token_kernel<float><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(attn, q_full, n_head, codes, scales);
+    attn_gate_token_kernel<float><<<(unsigned) T, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(attn, q_full, n_head, codes, scales);
     check("attn_gate_e4m3");
 }
 void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales,
@@ -1268,8 +1277,8 @@ void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int
         basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
         std::abort();
     }
-    attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
+    attn_gate_token_kernel<__hip_bfloat16, __hip_bfloat16><<<(unsigned) T, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        reinterpret_cast<const __hip_bfloat16*>(attn), reinterpret_cast<const __hip_bfloat16*>(q_full), n_head, codes, scales);
     check("attn_gate_e4m3");
 }
 void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream) {
@@ -1278,8 +1287,8 @@ void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_
         basalt::log::error("basalt", "attn_gate_e4m3: %d heads", n_head);
         std::abort();
     }
-    attn_gate_token_kernel<__nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
+    attn_gate_token_kernel<__hip_bfloat16><<<(unsigned) T, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        attn, reinterpret_cast<const __hip_bfloat16*>(q_full), n_head, codes, scales);
     check("attn_gate_e4m3");
 }
 void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
@@ -1289,9 +1298,9 @@ void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int
         basalt::log::error("basalt", "attn_gate_bf16: %d heads", n_head);
         std::abort();
     }
-    attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr,
-        nullptr, reinterpret_cast<__nv_bfloat16*>(out), rowmax);
+    attn_gate_token_kernel<__hip_bfloat16, __hip_bfloat16, false><<<(unsigned) T, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        reinterpret_cast<const __hip_bfloat16*>(attn), reinterpret_cast<const __hip_bfloat16*>(q_full), n_head, nullptr,
+        nullptr, reinterpret_cast<__hip_bfloat16*>(out), rowmax);
     check("attn_gate_bf16");
 }
 void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
@@ -1301,9 +1310,9 @@ void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_
         basalt::log::error("basalt", "attn_gate_bf16: %d heads", n_head);
         std::abort();
     }
-    attn_gate_token_kernel<__nv_bfloat16, float, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
-        attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr, nullptr,
-        reinterpret_cast<__nv_bfloat16*>(out), rowmax);
+    attn_gate_token_kernel<__hip_bfloat16, float, false><<<(unsigned) T, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        attn, reinterpret_cast<const __hip_bfloat16*>(q_full), n_head, nullptr, nullptr,
+        reinterpret_cast<__hip_bfloat16*>(out), rowmax);
     check("attn_gate_bf16");
 }
 
