@@ -831,12 +831,15 @@ __device__ __forceinline__ iq_mask_t iq_subwave_mask(int width) {
     return ((iq_mask_t(1) << width) - 1) << (lane & ~(width - 1));
 }
 
-__device__ __forceinline__ float warp_sum(float v) {
+template<int WIDTH>
+__device__ __forceinline__ float iq_wave_sum(float v) {
+    const iq_mask_t mask = iq_subwave_mask(WIDTH);
 #pragma unroll
-    for (int o = kIqWave / 2; o > 0; o >>= 1)
-        v += __shfl_xor_sync(kIqMask, v, o, kIqWave);
+    for (int o = WIDTH / 2; o > 0; o >>= 1) v += __shfl_xor_sync(mask, v, o, WIDTH);
     return v;
 }
+
+__device__ __forceinline__ float warp_sum(float v) { return iq_wave_sum<kIqWave>(v); }
 
 // One row against one q8_1 activation, the whole warp: call k = (block, part) is lane-strided.
 template<int TY>
@@ -1582,7 +1585,8 @@ __host__ __device__ constexpr bool kDown40Type(int t) { return t == 20 || t == 4
 // summed in the same order, then the same warp_sum.  Only the weight side moves out of the per-activation loop.
 // KC > 0: the row is KC calls (nb * ipb == KC), known at compile time, so the loop unrolls and every weight load of the
 // lane is issued before its first dot (the same calls in the same order: the same bits).
-template<int TY, int NC, bool EXACT_N = false, bool STAGE_GRID = false, int KC = 0>
+template<int TY, int NC, bool EXACT_N = false, bool STAGE_GRID = false, int KC = 0, int WAVE = kIqWave>
+// WAVE defaults to physical Wave64; decode MoE selects 32 for independent quantized-row subwaves.
 __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8_1* x, const int (&off)[NC], int n,
                                               int nb, int lane, float (&s)[NC], const uint32_t* __restrict__ s_grid = nullptr) {
     using F = Fmt<TY>;
@@ -1603,17 +1607,17 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
     if constexpr (KC > 0) {
 #if defined(__HIP_PLATFORM_AMD__)
 #pragma clang loop unroll(disable)
-        for (int k = lane; k < KC; k += kIqWave) call(k);
+        for (int k = lane; k < KC; k += WAVE) call(k);
 #else
 #pragma unroll
-        for (int k = lane; k < KC; k += kIqWave) call(k);
+        for (int k = lane; k < KC; k += WAVE) call(k);
 #endif
     } else {
-        for (int k = lane; k < nb * F::ipb; k += kIqWave) call(k);
+        for (int k = lane; k < nb * F::ipb; k += WAVE) call(k);
     }
 #pragma unroll
     for (int c = 0; c < NC; ++c)
-        if (EXACT_N || c < n) s[c] = warp_sum(s[c]);
+        if (EXACT_N || c < n) s[c] = iq_wave_sum<WAVE>(s[c]);
 }
 
 // 8-lane sub-warp row dot for K = nb * ipb == 40 (IQ4_NL or NVFP4 down with n_ff == 640):

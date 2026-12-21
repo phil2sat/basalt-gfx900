@@ -10,6 +10,7 @@
 namespace basalt::kernels {
 namespace {
 
+// GFX900 executes physical Wave64. This decode path deliberately assigns two independent 32-lane subwaves per wave to preserve its quantized row layout; every subwave collective must use width 32 and its matching half-wave mask.
 constexpr int kDmThreads = 256;
 
 __device__ __forceinline__ unsigned long long dm_clock() {
@@ -133,10 +134,10 @@ __device__ __forceinline__ void dm_group_keys(const int32_t* s_key, int n, int t
         int fi = f[0] + f[1] + f[2] + f[3], ci = c[0] + c[1] + c[2] + c[3];
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int fu = __shfl_up_sync(0xffffffffu, fi, d), cu = __shfl_up_sync(0xffffffffu, ci, d);
+            const int fu = __shfl_up_sync(iq_subwave_mask(32), fi, d, 32), cu = __shfl_up_sync(iq_subwave_mask(32), ci, d, 32);
             if (tid >= d) { fi += fu; ci += cu; }
         }
-        const int ng = __shfl_sync(0xffffffffu, fi, 31), ne = __shfl_sync(0xffffffffu, ci, 31);
+        const int ng = __shfl_sync(iq_subwave_mask(32), fi, 31, 32), ne = __shfl_sync(iq_subwave_mask(32), ci, 31, 32);
         int gi = fi - (f[0] + f[1] + f[2] + f[3]), es = ci - (c[0] + c[1] + c[2] + c[3]);
 #pragma unroll
         for (int q = 0; q < 4; ++q) {
@@ -490,10 +491,10 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     if (warp < 4) {   // entries are at most kDmCap
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int v = __shfl_up_sync(0xffffffffu, cinc, d);
+            const int v = __shfl_up_sync(iq_subwave_mask(32), cinc, d, 32);
             if (lane >= d) cinc += v;
         }
-        fb = __ballot_sync(0xffffffffu, is_first);
+        fb = (__ballot_sync(iq_subwave_mask(32), is_first) >> (threadIdx.x & 32));
         if (lane == 31) s_wtot[warp] = make_int2(__popc(fb), cinc);
     }
     __syncthreads();
@@ -593,13 +594,13 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
         if (n == 1) {
             const int off1[1] = { ent_tok[e] * xb };
             float s1[1];
-            row_dot_multi<TG, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb, lane, s1, s_grid);
+            row_dot_multi<TG, 1, true, STAGE_GRID, 0, 32>(wr, xq, off1, 1, nb, lane, s1, s_grid);
             tail_scale<TG>(s1, sc);
             if (lane == 0) dst[(size_t) e * L.n_ff + r] = s1[0];
         } else if (n == 2) {
             const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
             float s2[2];
-            row_dot_multi<TG, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb, lane, s2, s_grid);
+            row_dot_multi<TG, 2, true, STAGE_GRID, 0, 32>(wr, xq, off2, 2, nb, lane, s2, s_grid);
             tail_scale<TG>(s2, sc);
             if (lane < 2) dst[(size_t) (e + lane) * L.n_ff + r] = s2[lane];
         } else {
@@ -607,7 +608,7 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c) off[c] = ent_tok[e + min(c, n - 1)] * xb;
             float s[GRP_NC];
-            row_dot_multi<TG, GRP_NC, false, STAGE_GRID>(wr, xq, off, n, nb, lane, s, s_grid);
+            row_dot_multi<TG, GRP_NC, false, STAGE_GRID, 0, 32>(wr, xq, off, n, nb, lane, s, s_grid);
             tail_scale<TG>(s, sc);
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c)
@@ -721,10 +722,10 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     if (warp < 4) {
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int v = __shfl_up_sync(0xffffffffu, cinc, d);
+            const int v = __shfl_up_sync(iq_subwave_mask(32), cinc, d, 32);
             if (lane >= d) cinc += v;
         }
-        fb = __ballot_sync(0xffffffffu, is_first);
+        fb = (__ballot_sync(iq_subwave_mask(32), is_first) >> (threadIdx.x & 32));
         if (lane == 31) s_wtot[warp] = make_int2(__popc(fb), cinc);
     }
     __syncthreads();
@@ -893,13 +894,13 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
             if (n == 1) {
                 const int off1[1] = { b };
                 float s1[1];
-                row_dot_multi<TD, 1, true>(wr, s_hq, off1, 1, nb, lane, s1);
+                row_dot_multi<TD, 1, true, false, 0, 32>(wr, s_hq, off1, 1, nb, lane, s1);
                 tail_scale<TD>(s1, sc);
                 if (lane == 0) s_out[(e - e0) * ROWS + warp] = s1[0];
             } else if (n == 2) {
                 const int off2[2] = { b, b + hb };
                 float s2[2];
-                row_dot_multi<TD, 2, true>(wr, s_hq, off2, 2, nb, lane, s2);
+                row_dot_multi<TD, 2, true, false, 0, 32>(wr, s_hq, off2, 2, nb, lane, s2);
                 tail_scale<TD>(s2, sc);
                 if (lane < 2) s_out[(e - e0 + lane) * ROWS + warp] = s2[lane];
             } else {
@@ -907,7 +908,7 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
 #pragma unroll
                 for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
                 float s[GRP_NC];
-                row_dot_multi<TD, GRP_NC>(wr, s_hq, off, n, nb, lane, s);
+                row_dot_multi<TD, GRP_NC, false, false, 0, 32>(wr, s_hq, off, n, nb, lane, s);
                 tail_scale<TD>(s, sc);
 #pragma unroll
                 for (int c = 0; c < GRP_NC; ++c)
@@ -1223,7 +1224,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
 #pragma unroll
             for (int t = 0; t < kDmWarmTok; ++t) {
                 if (t < pt) {
-                    const float v = warp_sum(acc[t]);
+                    const float v = iq_wave_sum<32>(acc[t]);
                     if (lane == 0) logits[t * kDmPredExperts + e] = v;
                 }
             }
@@ -1256,8 +1257,8 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
                     if (v[i] > best) { best = v[i]; ex = lane + i * 32; }
 #pragma unroll
                 for (int m = 16; m; m >>= 1) {
-                    const float ob = __shfl_xor_sync(0xffffffffu, best, m);
-                    const int oe = __shfl_xor_sync(0xffffffffu, ex, m);
+                    const float ob = __shfl_xor_sync(iq_subwave_mask(32), best, m, 32);
+                    const int oe = __shfl_xor_sync(iq_subwave_mask(32), ex, m, 32);
                     if (ob > best || (ob == best && oe < ex)) { best = ob; ex = oe; }
                 }
 #pragma unroll
@@ -1280,7 +1281,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
             for (int c = 0; c < n; c += 32) {
                 const int i = c + lane;
                 const unsigned long long p = i < n ? sm.gptr[i] : 0ull;
-                const unsigned int bal = __ballot_sync(0xffffffffu, p != 0ull);
+                const unsigned int bal = (__ballot_sync(iq_subwave_mask(32), p != 0ull) >> (threadIdx.x & 32));
                 if (p != 0ull) list[base + __popc(bal & ((1u << lane) - 1u))] = p;
                 base += __popc(bal);
             }
@@ -1328,7 +1329,7 @@ __device__ __forceinline__ void dm_mix_rows_t(const uint8_t* w, size_t rb, int r
     for (int c = 0; c < kVerifyMaxT; ++c) off[c] = min(c, nt - 1) * xs;
     for (int r = gw; r < rows; r += nw) {
         float s[kVerifyMaxT];
-        row_dot_multi<TY, kVerifyMaxT>(w + (size_t) r * rb, x, off, nt, nbk, lane, s);
+        row_dot_multi<TY, kVerifyMaxT, false, false, 0, 32>(w + (size_t) r * rb, x, off, nt, nbk, lane, s);
 #pragma unroll
         for (int c = 0; c < kVerifyMaxT; ++c)
             if (c < nt && lane == c) out[(size_t) c * ld + r] = s[c];
@@ -1361,7 +1362,7 @@ __device__ __forceinline__ void dm_mix_rows_m_t(const uint8_t* w, size_t rb, int
         const int r = r0 + wi;
         if (r < rows) {
             float s[kVerifyMaxT];
-            row_dot_multi<TY, kVerifyMaxT>(w + (size_t) r * rb, x, off, nt, nbk, lane, s);
+            row_dot_multi<TY, kVerifyMaxT, false, false, 0, 32>(w + (size_t) r * rb, x, off, nt, nbk, lane, s);
 #pragma unroll
             for (int c = 0; c < kVerifyMaxT; ++c)
                 if (c < nt && lane == c) sp[c][wi] = s[c];
@@ -1605,7 +1606,7 @@ __device__ __forceinline__ void rows_dot_multi(const uint8_t* const (&rows)[NR],
     for (int r = 0; r < NR; ++r)
 #pragma unroll
         for (int c = 0; c < NC; ++c)
-            if (EXACT_N || c < n) s[r][c] = warp_sum(s[r][c]);
+            if (EXACT_N || c < n) s[r][c] = iq_wave_sum<32>(s[r][c]);
 }
 
 // native_gu_multi_kernel with NR rows a warp (rows row0 + 8 i): block x covers 8 NR rows, block row y a group

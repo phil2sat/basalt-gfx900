@@ -1,13 +1,14 @@
+if(NOT BASALT_BACKEND STREQUAL "HIP")
+  message(FATAL_ERROR "Qwen4Exp in this repository requires the GFX900 HIP backend")
+endif()
+
 # QFN (Qwen3.8-Flash-Next) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
 
 # The model's CUDA kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, control vectors.
+# Qwen4Exp kernels for the GFX900 HIP target. NVIDIA-only variants are not part of this source list.
 set(_qwen4exp_kernel_sources
   src/models/qwen4exp/kernels/ngram.cpp
   src/models/qwen4exp/kernels/dec_moe.cu
-  src/models/qwen4exp/kernels/dec_moe_peer_q0_m0.cu
-  src/models/qwen4exp/kernels/dec_moe_peer_q0_m1.cu
-  src/models/qwen4exp/kernels/dec_moe_peer_q1_m0.cu
-  src/models/qwen4exp/kernels/dec_moe_peer_q1_m1.cu
   src/models/qwen4exp/kernels/s_gemv.cu
   src/models/qwen4exp/kernels/router_top10.cu
   src/models/qwen4exp/kernels/rope.cu
@@ -34,49 +35,25 @@ set(_qwen4exp_kernel_sources
   src/models/qwen4exp/kernels/fused_gr.cu
   src/models/qwen4exp/kernels/cvec.cu
   src/models/qwen4exp/kernels/qsa_decode_attn.cu
-  src/models/qwen4exp/kernels/qsa_dec_attn.cu
-  src/models/qwen4exp/kernels/qsa_dec_fused.cu
   src/models/qwen4exp/kernels/q5k_head.cu
-  src/models/qwen4exp/kernels/q6k_head.cu
   src/models/qwen4exp/kernels/q80_proxy.cu
   src/models/qwen4exp/kernels/q80_vhead.cu
-  src/models/qwen4exp/kernels/qsa_prompt_attn.cu
   src/models/qwen4exp/kernels/fused_gdn.cu
   src/models/qwen4exp/kernels/qsa_select.cu
   src/models/qwen4exp/kernels/verify_kernels.cu
-  src/models/qwen4exp/kernels/dense_tc.cu
-  src/models/qwen4exp/kernels/mid_chain.cu
-  src/models/qwen4exp/kernels/qsa_mid.cu
-  src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
 )
-if(BASALT_BACKEND STREQUAL "HIP")
-  # GFX900 uses the generic Qwen kernels; NVIDIA tensor-core, TMA and peer kernels are replaced by explicit fallbacks.
-  list(REMOVE_ITEM _qwen4exp_kernel_sources
-    src/models/qwen4exp/kernels/dec_moe_peer_q0_m0.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q0_m1.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q1_m0.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q1_m1.cu
-    src/models/qwen4exp/kernels/qsa_dec_attn.cu
-    src/models/qwen4exp/kernels/qsa_dec_fused.cu
-    src/models/qwen4exp/kernels/q6k_head.cu
-    src/models/qwen4exp/kernels/qsa_prompt_attn.cu
-    src/models/qwen4exp/kernels/dense_tc.cu
-    src/models/qwen4exp/kernels/mid_chain.cu
-    src/models/qwen4exp/kernels/qsa_mid.cu
-    src/models/qwen4exp/kernels/hc_fused.cu
-  )
-  set(_qwen4exp_hip_device_sources ${_qwen4exp_kernel_sources})
-  list(REMOVE_ITEM _qwen4exp_hip_device_sources src/models/qwen4exp/kernels/ngram.cpp)
-  set_source_files_properties(${_qwen4exp_hip_device_sources} PROPERTIES LANGUAGE HIP)
-  list(APPEND _qwen4exp_kernel_sources
-    src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp
-    src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu)
-  set_source_files_properties(
-    src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu
-    src/models/qwen4exp/prefill/kernels.cu
-    PROPERTIES LANGUAGE HIP)
-endif()
+set(_qwen4exp_hip_device_sources ${_qwen4exp_kernel_sources})
+list(REMOVE_ITEM _qwen4exp_hip_device_sources src/models/qwen4exp/kernels/ngram.cpp)
+set_source_files_properties(${_qwen4exp_hip_device_sources} PROPERTIES LANGUAGE HIP)
+list(APPEND _qwen4exp_kernel_sources
+  src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp
+  src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu
+)
+set_source_files_properties(
+  src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu
+  PROPERTIES LANGUAGE HIP
+)
 add_library(model_qwen4exp_kernels STATIC ${_qwen4exp_kernel_sources})
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels)
 
@@ -133,12 +110,8 @@ target_include_directories(model_qwen4exp_engine PUBLIC ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(model_qwen4exp_engine PUBLIC core model tiers model_qwen4exp_kernels kernels_cpu ${_gpu_runtime_target})
 
 # The prompt path: batched prompt processing.
-if(BASALT_BACKEND STREQUAL "HIP")
-  set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm_hip.cu)
-  set_source_files_properties(${_qwen4exp_gemm_source} PROPERTIES LANGUAGE HIP)
-else()
-  set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm.cu)
-endif()
+set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm_hip.cu)
+set_source_files_properties(${_qwen4exp_gemm_source} PROPERTIES LANGUAGE HIP)
 add_library(model_qwen4exp_prefill STATIC ${_qwen4exp_gemm_source} src/models/qwen4exp/prefill/kernels.cu
   src/models/qwen4exp/prefill/lifecycle.cpp
   src/models/qwen4exp/prefill/layout.cpp
@@ -168,8 +141,4 @@ add_library(model_qwen4exp_prefill STATIC ${_qwen4exp_gemm_source} src/models/qw
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
-if(BASALT_BACKEND STREQUAL "HIP")
-  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} ${_gpu_runtime_target})
-else()
-  target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
-endif()
+target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} ${_gpu_runtime_target})
