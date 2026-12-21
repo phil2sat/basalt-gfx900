@@ -12,6 +12,9 @@
 namespace basalt::kernels::nvfp4p {
 namespace {
 
+constexpr int kNvfp4Wave = 64;
+constexpr unsigned long long kNvfp4Mask = 0xffffffffffffffffull;
+
 // One thread per (row, 64-value block): 32 code bytes re-paired, 4 scale bytes to their tile slots.
 __global__ void from_blocks_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t K, uint8_t* __restrict__ dst) {
     const int64_t nb = K / 64;
@@ -75,8 +78,9 @@ __global__ void q8_amax_kernel(const uint8_t* __restrict__ blocks, int64_t n, un
     float m = 0.0f;
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
         m = fmaxf(m, fabsf(q8_value(blocks, i)));
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    if ((threadIdx.x & 31) == 0) atomicMax(amax, __float_as_uint(m));
+    for (int o = kNvfp4Wave / 2; o > 0; o >>= 1)
+        m = fmaxf(m, __shfl_xor_sync(kNvfp4Mask, m, o, kNvfp4Wave));
+    if ((threadIdx.x % kNvfp4Wave) == 0) atomicMax(amax, __float_as_uint(m));
 }
 __global__ void q8_gs_kernel(const unsigned* __restrict__ amax, float* __restrict__ scale) {
     const float a = __uint_as_float(*amax);
