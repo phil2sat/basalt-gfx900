@@ -1,4 +1,6 @@
 // GFX900 HIP compatibility regression tests for CUDA-style device intrinsics.
+#include "basalt/kernels/dp4a.hpp"
+
 #include <cuda_runtime.h>
 
 #include <array>
@@ -30,6 +32,15 @@ uint32_t byte_perm_reference(uint32_t x, uint32_t y, uint32_t selector) {
 __global__ void byte_perm_kernel(uint32_t* output) {
     const uint32_t selector = blockIdx.x * blockDim.x + threadIdx.x;
     if (selector < kSelectorCount) output[selector] = __byte_perm(kX, kY, selector);
+}
+
+__global__ void native_dp4a_kernel(const uint32_t* a, const uint32_t* b, const int32_t* signed_acc,
+                                    const uint32_t* unsigned_acc, int32_t* signed_output,
+                                    uint32_t* unsigned_output, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    signed_output[i] = basalt_dp4a(static_cast<int>(a[i]), static_cast<int>(b[i]), signed_acc[i]);
+    unsigned_output[i] = basalt_dp4a(a[i], b[i], unsigned_acc[i]);
 }
 
 struct alignas(16) LoadInput {
@@ -234,6 +245,72 @@ bool test_byte_abs_and_unsigned_dp4a() {
     return freed && ok;
 }
 
+bool test_native_gfx900_dp4a() {
+    constexpr int kCount = 257;
+    std::vector<uint32_t> a(kCount), b(kCount), unsigned_acc(kCount), unsigned_output(kCount);
+    std::vector<int32_t> signed_acc(kCount), signed_output(kCount);
+    uint32_t state = 0x9e3779b9u;
+    for (int i = 0; i < kCount; ++i) {
+        state = state * 1664525u + 1013904223u;
+        a[i] = state;
+        state = state * 1664525u + 1013904223u;
+        b[i] = state;
+        signed_acc[i] = i * 31 - 4000;
+        unsigned_acc[i] = static_cast<uint32_t>(i) * 7919u;
+    }
+
+    uint32_t *da = nullptr, *db = nullptr, *dua = nullptr, *duo = nullptr;
+    int32_t *dsa = nullptr, *dso = nullptr;
+    bool ok = check(cudaMalloc(&da, kCount * sizeof(uint32_t)), "native dp4a a") &&
+              check(cudaMalloc(&db, kCount * sizeof(uint32_t)), "native dp4a b") &&
+              check(cudaMalloc(&dua, kCount * sizeof(uint32_t)), "native dp4a unsigned accumulator") &&
+              check(cudaMalloc(&duo, kCount * sizeof(uint32_t)), "native dp4a unsigned output") &&
+              check(cudaMalloc(&dsa, kCount * sizeof(int32_t)), "native dp4a signed accumulator") &&
+              check(cudaMalloc(&dso, kCount * sizeof(int32_t)), "native dp4a signed output");
+    if (ok) {
+        ok = check(cudaMemcpy(da, a.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload a") &&
+             check(cudaMemcpy(db, b.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload b") &&
+             check(cudaMemcpy(dua, unsigned_acc.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload unsigned accumulator") &&
+             check(cudaMemcpy(dsa, signed_acc.data(), kCount * sizeof(int32_t), cudaMemcpyHostToDevice), "native dp4a upload signed accumulator");
+    }
+    if (ok) {
+        native_dp4a_kernel<<<(kCount + 127) / 128, 128>>>(da, db, dsa, dua, dso, duo, kCount);
+        ok = check(cudaGetLastError(), "native dp4a launch") &&
+             check(cudaDeviceSynchronize(), "native dp4a synchronize") &&
+             check(cudaMemcpy(signed_output.data(), dso, kCount * sizeof(int32_t), cudaMemcpyDeviceToHost), "native dp4a download signed") &&
+             check(cudaMemcpy(unsigned_output.data(), duo, kCount * sizeof(uint32_t), cudaMemcpyDeviceToHost), "native dp4a download unsigned");
+    }
+    if (ok) {
+        for (int i = 0; i < kCount; ++i) {
+            int32_t expected_signed = signed_acc[i];
+            uint32_t expected_unsigned = unsigned_acc[i];
+            for (int lane = 0; lane < 4; ++lane) {
+                const int8_t sa = static_cast<int8_t>((a[i] >> (lane * 8)) & 0xffu);
+                const int8_t sb = static_cast<int8_t>((b[i] >> (lane * 8)) & 0xffu);
+                expected_signed += static_cast<int32_t>(sa) * static_cast<int32_t>(sb);
+                const uint32_t ua = (a[i] >> (lane * 8)) & 0xffu;
+                const uint32_t ub = (b[i] >> (lane * 8)) & 0xffu;
+                expected_unsigned += ua * ub;
+            }
+            if (signed_output[i] != expected_signed || unsigned_output[i] != expected_unsigned) {
+                std::fprintf(stderr, "native GFX900 dp4a mismatch at %d: signed %d/%d unsigned %u/%u\\n",
+                             i, expected_signed, signed_output[i], expected_unsigned, unsigned_output[i]);
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    bool freed = true;
+    if (dso) freed = check(cudaFree(dso), "native dp4a free signed output") && freed;
+    if (dsa) freed = check(cudaFree(dsa), "native dp4a free signed accumulator") && freed;
+    if (duo) freed = check(cudaFree(duo), "native dp4a free unsigned output") && freed;
+    if (dua) freed = check(cudaFree(dua), "native dp4a free unsigned accumulator") && freed;
+    if (db) freed = check(cudaFree(db), "native dp4a free b") && freed;
+    if (da) freed = check(cudaFree(da), "native dp4a free a") && freed;
+    return freed && ok;
+}
+
 bool test_volatile_vector_loads() {
     LoadInput input{};
     const uint32_t u4[4] = {0x01234567u, 0x89abcdefu, 0x76543210u, 0xfedcba98u};
@@ -284,7 +361,8 @@ int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
     if (!test_default_stream_async_copy() || !test_byte_perm() ||
-        !test_byte_abs_and_unsigned_dp4a() || !test_volatile_vector_loads()) return 1;
+        !test_byte_abs_and_unsigned_dp4a() || !test_native_gfx900_dp4a() ||
+        !test_volatile_vector_loads()) return 1;
     std::puts("GFX900 HIP compatibility: PASS");
     return 0;
 }
