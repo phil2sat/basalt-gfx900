@@ -3,16 +3,27 @@
 
 #include "basalt/core/loader.hpp"
 #include "basalt/model/adapter.hpp"
+#include "models/mistral5/engine.hpp"
 
 #include <memory>
+#include <vector>
 
 namespace basalt::models::mistral5 {
 
 /// One conversation's state: the DeltaProduct mixers' recurrent state, the sparse attention's caches and its indexer.
 class Mistral5Session final : public model::ModelSession {
 public:
+    Mistral5Session(Engine* engine, SessionState state);
+    ~Mistral5Session() override;
     model::Result decode_window(const model::DecodeRequest& r) override;
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
+    int64_t position() const { return pos_; }
+
+private:
+    Engine* engine_ = nullptr;
+    SessionState state_;
+    int64_t pos_ = 0;
+    std::vector<float> logits_;   ///< host copy of the last row's logits
 };
 
 /// The weights and the sessions the pack's metadata describes.
@@ -26,6 +37,9 @@ public:
 
 private:
     model::ModelDesc desc_;
+    std::unique_ptr<Pack> pack_;
+    std::unique_ptr<TensorReader> reader_;
+    std::unique_ptr<Engine> engine_;
 };
 
 }  // namespace basalt::models::mistral5

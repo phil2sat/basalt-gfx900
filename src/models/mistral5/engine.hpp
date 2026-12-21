@@ -1,0 +1,123 @@
+// src/models/mistral5/engine.hpp - the Mistral 5 Nano forward on the GPU: the pack's non-expert tensors uploaded into
+// one VRAM buffer (they all live in the pack's `gguf` section), the per-conversation state, and one token's pass.
+//
+// The math is the CPU reference's (cpu/reference.cpp, ARCHITECTURE.md); the heavy kernels are the fork's gfx900 ones
+// (native_mmvq for the quantized projections, native_gdn_* for the DeltaProduct, native_gr_rms_norm_weighted for the
+// norms) plus kernels/ops.cu for the glue the fork does not carry.  The experts are NOT here: their blobs are
+// IQ2_XXS/IQ2_XS, which the fork's GPU kernels do not read, so the ten a token routes to are computed on the CPU
+// (cpu::gemm) - the same split llama.cpp runs on this card.
+#pragma once
+
+#include "models/mistral5/cpu/mat.hpp"
+#include "models/mistral5/pack.hpp"
+#include "models/mistral5/tensor.hpp"
+
+#include <array>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace basalt::models::mistral5 {
+
+/// One conversation's device state.
+struct SessionState {
+    float* streams = nullptr;   ///< [n_stream][n_embd]
+    float* conv = nullptr;      ///< per GDP slot: [conv_channels][conv - 1], oldest first
+    float* gdn = nullptr;       ///< per GDP slot: [gdp_head][128][128]
+    float* kcache = nullptr;    ///< per attention slot: [max_ctx][head_dim] f32
+    float* vcache = nullptr;    ///< per attention slot: [max_ctx][head_dim] f32
+    float* idxk = nullptr;      ///< per attention slot: [max_ctx][idx_dim] f32
+    int64_t max_ctx = 0;
+};
+
+class Engine {
+public:
+    ~Engine();
+    bool open(Pack& pack, TensorReader& reader, std::string& err);
+    /// The bytes one conversation's state needs for `max_ctx`.
+    size_t session_bytes(int64_t max_ctx) const;
+    bool session_new(SessionState& s, int64_t max_ctx, std::string& err) const;
+    void session_free(SessionState& s) const;
+    bool session_zero(SessionState& s, std::string& err) const;
+    /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
+    bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
+    bool copy_logits(float* out, int64_t n, std::string& err) const;
+    int64_t n_vocab() const { return g_->n_vocab; }
+
+private:
+    struct TRef {
+        const void* ptr = nullptr;
+        int type = -1;
+        int64_t ne0 = 0, ne1 = 0;
+    };
+
+    bool upload(std::string& err);
+    TRef t(const std::string& name) const;
+    const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
+    bool embed_row(int32_t tok, std::string& err);
+    /// y = W x for one token, through native_mmvq (x's Q8_1 scratch already holds x).
+    void proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const;
+    void proj_from(const std::string& name, const float* x, float* y, int64_t n_in, int64_t n_out, std::string& err);
+    bool gdp_(SessionState& s, int64_t l, int64_t slot, const float* x, float* update, std::string& err);
+    bool sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const float* x, float* update,
+               std::string& err);
+    bool moe_(int64_t l, const float* x, const float* shortcut, float* update, std::string& err);
+    bool dense_mlp_(int64_t l, const float* x, float* update, std::string& err);
+    const std::array<Tensor, 2>* expert_blob(int64_t l, int64_t e, std::string& err);
+
+    const Pack* pack_ = nullptr;
+    const Geometry* g_ = nullptr;
+    TensorReader* reader_ = nullptr;
+    void* stream_ = nullptr;
+    void* gguf_dev_ = nullptr;         ///< the pack's gguf section
+    size_t gguf_bytes_ = 0;
+    std::map<std::string, TRef> refs_;
+    std::map<std::string, size_t> f32_off_;   ///< name -> byte offset in aux_
+    void* aux_ = nullptr;
+    size_t aux_bytes_ = 0;
+    void* scratch_ = nullptr;
+    std::vector<int64_t> gdp_slot_, attn_slot_;   ///< block -> compact state slot (-1: none)
+    int64_t n_gdp_ = 0, n_attn_ = 0;
+    // scratch (f32 unless noted)
+    float* d_emb_ = nullptr;
+    float* d_cur_ = nullptr;
+    float* d_sum_ = nullptr;
+    float* d_shortcut_ = nullptr;
+    float* d_update_ = nullptr;
+    float* d_qkv_ = nullptr;
+    float* d_mixed_ = nullptr;
+    float* d_vpad_ = nullptr;
+    float* d_beta_ = nullptr;
+    float* d_alpha_ = nullptr;
+    float* d_gate_ = nullptr;
+    float* d_zeros_ = nullptr;
+    float* d_gdpout_ = nullptr;
+    float* d_gated_ = nullptr;
+    float* d_qv_ = nullptr;
+    float* d_attn_ = nullptr;
+    float* d_krow_ = nullptr;
+    float* d_vrow_ = nullptr;
+    float* d_kw_ = nullptr;
+    float* d_ki_ = nullptr;
+    float* d_qidx_ = nullptr;
+    float* d_wraw_ = nullptr;
+    float* d_scores_ = nullptr;
+    int32_t* d_ids_ = nullptr;
+    float* d_ffn_ = nullptr;
+    float* d_ffn2_ = nullptr;
+    float* d_latent_ = nullptr;
+    float* d_comb_ = nullptr;
+    float* d_rlogit_ = nullptr;
+    int32_t* d_rids_ = nullptr;
+    float* d_rw_ = nullptr;
+    float* d_hidden_ = nullptr;
+    float* d_logits_ = nullptr;
+    float* d_xq_ = nullptr;            ///< native_mmvq's Q8_1 activation scratch (room for n_ff_dense)
+    // host staging
+    std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
+    std::vector<int32_t> h_ids_, h_sel_;
+    std::vector<uint8_t> h_raw_;
+    std::map<int64_t, std::map<int64_t, std::array<Tensor, 2>>> blobs_;
+};
+
+}  // namespace basalt::models::mistral5
