@@ -4,7 +4,7 @@
 // barrier at all: every line of it touches only one (j, h) column, so one thread owns a column end to end.
 #include "basalt/models/qwen4exp/kernels/gdn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -159,12 +159,12 @@ void gdn_step(float* state, const float* q, const float* k, const float* v, cons
     }
     const dim3 grid((unsigned) ((s.S + JTHREADS - 1) / JTHREADS),
                     (unsigned) ((s.h_v + MAX_H - 1) / MAX_H));
-    gdn_step_kernel<<<grid, JTHREADS, 0, (cudaStream_t) stream>>>(state, q, k, v, gate, beta, o, (int) s.S,
+    gdn_step_kernel<<<grid, JTHREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(state, q, k, v, gate, beta, o, (int) s.S,
                                                                   (int) s.h_k, (int) s.h_v);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "gdn_step: %s", cudaGetErrorString(e));
+        const hipError_t e = hipDeviceSynchronize();
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "gdn_step: %s", hipGetErrorString(e));
             std::exit(1);
         }
     }
@@ -174,12 +174,12 @@ void gdn_conv_step(float* conv_state, const float* x, const float* kW, float* ou
                    int64_t d_conv, void* stream) {
     if (channels <= 0 || d_conv < 1) return;
     const int blocks = (int) ((channels + 255) / 256);
-    gdn_conv_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(conv_state, x, kW, out, (int) channels,
+    gdn_conv_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(conv_state, x, kW, out, (int) channels,
                                                                (int) d_conv);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "gdn_conv_step: %s", cudaGetErrorString(e));
+        const hipError_t e = hipDeviceSynchronize();
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "gdn_conv_step: %s", hipGetErrorString(e));
             std::exit(1);
         }
     }
@@ -191,11 +191,11 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream) 
         basalt::log::error("basalt", "gdn_l2_norm: cols = %lld exceeds the 1024-wide warp reduction", (long long) cols);
         std::exit(1);
     }
-    gdn_l2_kernel<<<(unsigned) rows, 32, 0, (cudaStream_t) stream>>>(x, (int) cols, eps);
+    gdn_l2_kernel<<<(unsigned) rows, 32, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, (int) cols, eps);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "gdn_l2_norm: %s", cudaGetErrorString(e));
+        const hipError_t e = hipDeviceSynchronize();
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "gdn_l2_norm: %s", hipGetErrorString(e));
             std::exit(1);
         }
     }
@@ -204,11 +204,11 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream) 
 void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t h_v, int64_t S,
                   float eps, void* stream) {
     if (h_v <= 0 || S <= 0) return;
-    gdn_out_norm_kernel<<<(unsigned) h_v, 32, 0, (cudaStream_t) stream>>>(o, z, ssm_norm, y, (int) S, eps);
+    gdn_out_norm_kernel<<<(unsigned) h_v, 32, 0, reinterpret_cast<hipStream_t>(stream)>>>(o, z, ssm_norm, y, (int) S, eps);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "gdn_out_norm: %s", cudaGetErrorString(e));
+        const hipError_t e = hipDeviceSynchronize();
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "gdn_out_norm: %s", hipGetErrorString(e));
             std::exit(1);
         }
     }
