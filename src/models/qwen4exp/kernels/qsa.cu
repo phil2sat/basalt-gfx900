@@ -110,7 +110,7 @@ void validate(const QsaShapes& s, const char* who) {
         std::exit(1);
     }
     if (s.idx_n_head > 32) {
-        basalt::log::error("basalt", "qsa: %s: idx_n_head %lld > 32 (one warp per indexer head)", who,
+        basalt::log::error("basalt", "qsa: %s: idx_n_head %lld > 32 (one native Wave64 per indexer head)", who,
                      (long long) s.idx_n_head);
         std::exit(1);
     }
@@ -272,24 +272,33 @@ __global__ void qsa_index_kernel(const float* __restrict__ pooled,
                                  const int32_t* __restrict__ step, float* __restrict__ cell_scores) {
     const long long n_bid = (long long) __ldg(step + kStepNBid);
     const long long n_kv = (long long) __ldg(step + kStepNKv);
+    constexpr int kQsaIndexWave = 64;
+    constexpr unsigned long long kQsaIndexMask = 0xffffffffffffffffull;
     __shared__ double s_dot[32];
     const long long b = blockIdx.x;
     // A BLOCK PAST THE COMPLETED-BLOCK COUNT MUST DO NOTHING.  This is what lets the LAYER launch a CONSTANT
     // grid of the maximum block count instead of this token's `n_bid + 1`: a grid sized from a per-token value
-    // is a per-token LAUNCH CONFIGURATION, and a CUDA graph bakes those in exactly as it bakes in an argument.
+    // is a per-token LAUNCH CONFIGURATION, and a HIP graph bakes those in exactly as it bakes in an argument.
     // Without this guard, a capacity-sized grid would score pooled rows that have not been written yet -
     // reading zeros and producing a plausible score for a block that does not exist.
     if (b > n_bid) return;
-    const int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    if (wid == 0) s_dot[lane] = 0.0;     // thread 0 reads all idx_n_head entries; zero the unused ones
+    const int wave = threadIdx.x / kQsaIndexWave, lane = threadIdx.x % kQsaIndexWave;
+    for (int h = threadIdx.x; h < idx_n_head; h += blockDim.x) s_dot[h] = 0.0;
     __syncthreads();
 
-    double acc = 0.0;
-    for (int d = lane; d < idx_dim; d += 32)
-        acc = __dadd_rn(acc, __dmul_rn((double) pooled[(size_t) b * idx_dim + d],
-                                       (double) q_idx[(size_t) wid * idx_dim + d]));
-    for (int o = 16; o > 0; o >>= 1) acc = __dadd_rn(acc, __shfl_xor_sync(0xffffffffu, acc, o));
-    if (lane == 0) s_dot[wid] = acc;
+    // A 1,024-thread limit gives at most 16 native waves per block. Each wave handles
+    // additional indexer heads serially when idx_n_head exceeds 16, while retaining one
+    // independent Wave64 reduction for every head.
+    const int wave_count = blockDim.x / kQsaIndexWave;
+    for (int h = wave; h < idx_n_head; h += wave_count) {
+        double acc = 0.0;
+        for (int d = lane; d < idx_dim; d += kQsaIndexWave)
+            acc = __dadd_rn(acc, __dmul_rn((double) pooled[(size_t) b * idx_dim + d],
+                                           (double) q_idx[(size_t) h * idx_dim + d]));
+        for (int o = kQsaIndexWave / 2; o > 0; o >>= 1)
+            acc = __dadd_rn(acc, __shfl_xor_sync(kQsaIndexMask, acc, o, kQsaIndexWave));
+        if (lane == 0) s_dot[h] = acc;
+    }
     __syncthreads();
 
     if (threadIdx.x != 0) return;
@@ -632,7 +641,8 @@ void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, 
     if (max_blocks <= 0) fail("qsa_index: max_blocks must be positive");
     // THE GRID IS `max_blocks`, A CONSTANT - not this token's `n_bid + 1`.  The kernel returns for
     // `b > n_bid`, so the surplus blocks cost a launch and nothing else.
-    const int threads = 32 * (int) s.idx_n_head;
+    const int waves = s.idx_n_head < 16 ? (int) s.idx_n_head : 16;
+    const int threads = 64 * waves;
     qsa_index_kernel<<<(unsigned) max_blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         pooled, q_idx, bias, (int) s.idx_n_head, (int) s.idx_dim, s.idx_block, step, cell_scores);
     check_launch("qsa_index");
