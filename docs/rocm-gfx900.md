@@ -56,7 +56,7 @@ Notes:
 - `BASALT_HIP_ARCH=gfx900` currently supports **`BASALT_MODELS=qwen4exp` only** — a configure with any other model id
   stops and says so. (The `gfx1201` / RDNA4 target is the other HIP target, for `inkling2`; see
   [rocm-gfx1201](rocm-gfx1201.md).)
-- The define `BASALT_HIP_GFX900=1` selects the GCN5 / wave64 compatibility paths (see [§4](#4-what-the-gfx900-port-changes)).
+- The `gfx900` target selects native GCN5 Wave64 execution directly; there is no separate Wave32 compatibility mode or `BASALT_HIP_GFX900` compile definition.
 - With `-DBUILD_TESTING=ON` the parity tests build: `gdn_parity`, `gr_parity`, `ple_parity`, `qsa_parity`,
   `hip_gfx900_compat`, `moe_mxfp8_test` (the CUDA-only prompt-attention parity tests are skipped by CMake on HIP).
 
@@ -400,10 +400,12 @@ basalt prefill 959 tokens in 2 chunks, 4101.6 ms (233.8 tok/s); experts streamed
 
 ### 4.1 Backend selection and the wave64 paths
 
-- `BASALT_BACKEND=HIP` + `BASALT_HIP_ARCH=gfx900` defines `__HIP_PLATFORM_AMD__`, `BASALT_HIP`, `BASALT_HIP_GFX900`
-  and adds the compat shim (`include/basalt/hip_shim/`: `cuda_runtime.h`, `cuda_fp16.h`, `cuda_bf16.h`, `cuda_fp8.h`,
+- `BASALT_BACKEND=HIP` + `BASALT_HIP_ARCH=gfx900` defines `__HIP_PLATFORM_AMD__`, `BASALT_HIP`, enables
+  `HIP_ENABLE_WARP_SYNC_BUILTINS`, and adds the compat shim (`include/basalt/hip_shim/`: `cuda_runtime.h`, `cuda_fp16.h`, `cuda_bf16.h`, `cuda_fp8.h`,
   `cuda.h`, `cooperative_groups.h`, `PRMT`-style selects, default-stream copies, volatile loads).
-- `gfx900` is **wave64** (GCN5) with no matrix cores: every kernel added here uses the generic/portable form (no
+- `gfx900` is **Wave64** (GCN5) with no matrix cores: every active HIP reduction and shuffle uses 64 lanes and an
+  explicit Wave64 width; 32-element quantization blocks are storage-format units, not execution waves. Every kernel uses
+  the generic/portable form (no
   WMMA, `__builtin_amdgcn_perm` where RDNA4 has `v_perm_b32`, standard workgroup barriers). The RDNA4-only code paths
   (`hip_wmma`, the `gfx1201` MMQ tiles, the FP4/MXFP8 prefill) are compiled out or stubbed.
 - The MMQ library (`src/prefill/mmq/`) selects the GCN5/wave64 tile configuration on `gfx900`
