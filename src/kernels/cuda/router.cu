@@ -59,7 +59,7 @@ __device__ __forceinline__ float4 load_w4(const uint16_t* __restrict__ p, int i)
 }
 
 // Stage: one gate row against up to kMaxTok token vectors. The row is loaded once into registers, each thread owns
-// fixed columns, and the warp and block sums run in a fixed order for every token.
+// fixed columns, and the wave and block sums run in a fixed order for every token.
 template <typename W>
 __device__ void router_logits_row(const W* __restrict__ gate_row, const float* __restrict__ x, int n_embd,
                                   int n_tokens, float* __restrict__ logits, int n_expert, int row, float* red) {
@@ -115,7 +115,7 @@ router_logits_kernel(const float* __restrict__ x, const W* __restrict__ gate, in
 }
 
 // The same logits, G gate rows a block: a token's float4 is read once for the G rows. Each (row, token) sum runs in exactly
-// router_logits_row's order (thread columns, then the warp tree, then the warps in order), so the bits are the same; for
+// router_logits_row's order (thread columns, then the wave tree, then the waves in order), so the bits are the same; for
 // n_embd = 4 * NV * kLogitThreads.
 template <typename W, int NV, int G>
 __global__ void __launch_bounds__(kLogitThreads)
@@ -261,7 +261,7 @@ __device__ __forceinline__ float score(float x, int gate) { return gate == 0 ? s
 
 // Shared memory of one token's selection.
 struct SelectScratch {
-    float wmax[kMaxExpert / kRouterWave];   // each warp's largest biased score
+    float wmax[kMaxExpert / kRouterWave];   // each wave's largest biased score
     float lb[kMaxExpert];          // the candidates' biased scores and experts, in no particular order
     int le[kMaxExpert];
     float thr;
@@ -270,7 +270,7 @@ struct SelectScratch {
 };
 
 // Stage: one token, one thread per expert. An expert's rank counts the experts ahead of it (higher biased score, or
-// equal and a lower index); ranks below k are the selection, in rank order. The k-th largest warp maximum bounds the
+// equal and a lower index); ranks below k are the selection, in rank order. The k-th largest wave maximum bounds the
 // k-th score from below (k distinct experts reach it), so only experts at or above it can rank below k, and they are
 // ranked among themselves.
 // kPrior (--route-prior): the experts `held` holds gain `prior` on the score the rank is taken from; their weights stay s.
@@ -769,7 +769,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
             launch_pdl(router_select_128_kernel<true>, dim3(n_tokens), dim3(64), 0, st, logits, bias, a.k, a.weight_scale,
                        (int) a.gate, ids, weights, a.held, a.prior);
         else
-            launch_pdl(router_select_128_kernel<false>, dim3(n_tokens), dim3(32), 0, st, logits, bias, a.k,
+            launch_pdl(router_select_128_kernel<false>, dim3(n_tokens), dim3(64), 0, st, logits, bias, a.k,
                        a.weight_scale, (int) a.gate, ids, weights, a.held, 0.0f);
         if (!stream) hipStreamSynchronize(nullptr);
         return;
