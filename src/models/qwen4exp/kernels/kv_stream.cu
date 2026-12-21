@@ -25,6 +25,9 @@ void check(const char* what) {
 }
 
 constexpr int RT = 1024;   // the resolve block
+constexpr int kKvWaveSize = 64;
+constexpr int kKvWaves = RT / kKvWaveSize;
+constexpr unsigned long long kKvWaveMask = 0xffffffffffffffffull;
 
 // The per-block byte runs of the (up to four) pool arrays: block b of array i is bytes [b * len, (b + 1) * len).
 struct Runs {
@@ -67,35 +70,36 @@ Runs runs_of(const QsaAttnPools& slots, const KvHostPools& host, int fmt, const 
 }
 
 // Block-wide exclusive prefix sum of one int per thread (RT threads); `total` is the sum over the block.
-__device__ int block_scan(int v, int* warp_sums, int& total) {
-    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+__device__ int block_scan(int v, int* wave_sums, int& total) {
+    const int lane = threadIdx.x % kKvWaveSize;
+    const int wave = threadIdx.x / kKvWaveSize;
     int x = v;
-    for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_up_sync(0xffffffffu, x, o);
-        if (lane >= o) x += y;
+    for (int offset = 1; offset < kKvWaveSize; offset <<= 1) {
+        const int y = __shfl_up_sync(kKvWaveMask, x, offset, kKvWaveSize);
+        if (lane >= offset) x += y;
     }
-    if (lane == 31) warp_sums[w] = x;
+    if (lane == kKvWaveSize - 1) wave_sums[wave] = x;
     __syncthreads();
-    if (w == 0) {
-        int t = warp_sums[lane];
-        for (int o = 1; o < 32; o <<= 1) {
-            const int y = __shfl_up_sync(0xffffffffu, t, o);
-            if (lane >= o) t += y;
+    if (wave == 0) {
+        int prefix = lane < kKvWaves ? wave_sums[lane] : 0;
+        for (int offset = 1; offset < kKvWaveSize; offset <<= 1) {
+            const int y = __shfl_up_sync(kKvWaveMask, prefix, offset, kKvWaveSize);
+            if (lane >= offset) prefix += y;
         }
-        warp_sums[lane] = t;
+        if (lane < kKvWaves) wave_sums[lane] = prefix;
     }
     __syncthreads();
-    total = warp_sums[31];
-    const int excl = x - v + (w > 0 ? warp_sums[w - 1] : 0);
+    total = wave_sums[kKvWaves - 1];
+    const int exclusive = x - v + (wave > 0 ? wave_sums[wave - 1] : 0);
     __syncthreads();
-    return excl;
+    return exclusive;
 }
 
 // One map's resolve by the whole block (RT threads): resolve_kernel's body, and each block's of resolve_seg_kernel.
 __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
                               int n_q, int cap, int page_size) {
     __shared__ int s_nmiss, s_lookups, s_cut;
-    __shared__ int warp_sums[32];
+    __shared__ int wave_sums[kKvWaves];
     const int epoch = m.ctl[0] + 1;
     if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; }
     __syncthreads();
@@ -128,7 +132,7 @@ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ 
         const bool mine = m.slot_stamp[j] == epoch;
         const bool cand = !mine && (m.slot_block[j] < 0 || m.slot_ref[j] == 0);
         int total = 0;
-        const int rank = block_scan(cand ? 1 : 0, warp_sums, total);
+        const int rank = block_scan(cand ? 1 : 0, wave_sums, total);
         const int want = need - got;
         if (threadIdx.x == 0) s_cut = RT;
         __syncthreads();
