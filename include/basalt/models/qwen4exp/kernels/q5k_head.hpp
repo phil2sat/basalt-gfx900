@@ -1,6 +1,6 @@
 // include/basalt/models/qwen4exp/kernels/q5k_head.hpp - the Q5_K x q8_1 GEMV of a wide head (the output projection, the draft head)
-// for 1..8 columns, bitwise equal to native_mmvq (type 13, the exact layout): one warp per row holds what four warps
-// did, and a block reads the columns' activations once into shared memory for all its rows instead of once per row.
+// for 1..8 columns, bitwise equal to native_mmvq (type 13, the exact layout): one native Wave64 per row keeps the four
+// virtual-wave partial accumulators in MMVQ order, and a block reads the columns' activations once into shared memory.
 #pragma once
 
 #include <cstddef>
@@ -19,14 +19,14 @@ void q5k_head_mask_unmapped(float* y, const int32_t* map, int n, void* stream);
 /// One column (n_in 2560): the logits as above, and in the same launch the first row of the largest logit (through
 /// `map` when non-null; rows with a negative id are skipped) and its softmax probability over the n_out rows.  The probability's sum runs in a different
 /// order than row_top_prob's (last bits differ).  `scratch`: q5k_head_top1_scratch_bytes(), zeroed once before first
-/// use.  False: the shape is not supported.  Each warp prefetches its first rows into L2 before the kernel waits on
+/// use.  False: the shape is not supported.  Each Wave64 prefetches its first rows into L2 before the kernel waits on
 /// its predecessor (a PdlScope applies).
 size_t q5k_head_top1_scratch_bytes();
 bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, const int32_t* map,
                    int* out_id, float* out_prob, void* scratch, void* stream);
 
 /// A 2-bit copy of Q5_K head rows (n_in 2560) that scores a wide head in a fraction of the bytes: 32-weight groups with
-/// a half scale, laid out in tiles of 32 rows (one row per lane) so a warp's loads are coalesced and its lanes need no
+/// a half scale, laid out in tiles of 32 rows (one row per lane) so a Wave64's loads are coalesced and its lanes need no
 /// reduction.  `n_cap` rows of capacity; rows are packed from the Q5_K rows (row r at r * 1760 bytes) in any order.
 size_t q5k_proxy_bytes(int64_t n_cap);
 void q5k_proxy_pack(const void* q5k_rows, int64_t row0, int64_t n, void* proxy, int64_t n_cap, void* stream);
