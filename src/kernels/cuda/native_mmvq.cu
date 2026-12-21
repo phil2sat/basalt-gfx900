@@ -3298,10 +3298,10 @@ __global__ void __launch_bounds__(32 * CG * RW / MT) native_q8p_chain_kernel(Q8P
 // up to 3 columns: a warp a row (4 a block), lane group i (4 lanes, 8 bytes of a block each) the block kb0 + i of each
 // 8, so groups i and i + 4 hold chain i % 4's two blocks of the step, added in order by group i
 template<int NC>
-__global__ void __launch_bounds__(128) native_q8p_chain_gemv_kernel(Q8Planes w, SegArgs a, int n_in, float softcap) {
+__global__ void __launch_bounds__(64) native_q8p_chain_gemv_kernel(Q8Planes w, SegArgs a, int n_in, float softcap) {
     const SegPick p = seg_pick(a, int(blockIdx.x));
-    const int lane = threadIdx.x & 31, gi = lane >> 2, q = lane & 3;
-    const int row = p.bx * 4 + int(threadIdx.x >> 5);
+    const int lane = threadIdx.x & 63, gi = lane >> 2, q = lane & 3;
+    const int row = p.bx;
     const int nb = n_in / 32;
     const bool valid = row < p.n_out;
     const int r = p.row0 + (valid ? row : p.n_out - 1);
@@ -3313,29 +3313,31 @@ __global__ void __launch_bounds__(128) native_q8p_chain_gemv_kernel(Q8Planes w, 
 #pragma unroll
     for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
 #pragma unroll 2
-    for (int kb0 = 0; kb0 < nb; kb0 += 8) {
+    for (int kb0 = 0; kb0 < nb; kb0 += 16) {
         const int kbx = kb0 + gi;
-        const int2 wq = __ldg(wc + 4 * kbx);
-        const float dw = __half2float(__ldg(ws + kbx));
+        if (kbx < nb) {
+            const int2 wq = __ldg(wc + 4 * kbx);
+            const float dw = __half2float(__ldg(ws + kbx));
 #pragma unroll
-        for (int c = 0; c < NC; ++c) {
-            const Q81Block* xb = p.x + (size_t) c * nb + kbx;
-            const int* u = reinterpret_cast<const int*>(xb->qs) + 2 * q;
-            int v = DP4A(wq.x, u[0], DP4A(wq.y, u[1], 0));
-            v += __shfl_xor_sync(0xffffffffu, v, 2);
-            v += __shfl_xor_sync(0xffffffffu, v, 1);
-            const float sc = __fmul_rn(dw, __low2float(xb->ds));
-            const int v_hi = __shfl_down_sync(0xffffffffu, v, 16);
-            const float sc_hi = __shfl_down_sync(0xffffffffu, sc, 16);
-            acc[c] = fmaf(sc_hi, float(v_hi), fmaf(sc, float(v), acc[c]));
+            for (int c = 0; c < NC; ++c) {
+                const Q81Block* xb = p.x + (size_t) c * nb + kbx;
+                const int* u = reinterpret_cast<const int*>(xb->qs) + 2 * q;
+                int v = DP4A(wq.x, u[0], DP4A(wq.y, u[1], 0));
+                v += __shfl_xor_sync(0xffffffffffffffffull, v, 2, 64);
+                v += __shfl_xor_sync(0xffffffffffffffffull, v, 1, 64);
+                const float sc = __fmul_rn(dw, __low2float(xb->ds));
+                const int v_hi = __shfl_down_sync(0xffffffffffffffffull, v, 32);
+                const float sc_hi = __shfl_down_sync(0xffffffffffffffffull, sc, 32);
+                acc[c] = fmaf(sc_hi, float(v_hi), fmaf(sc, float(v), acc[c]));
+            }
         }
     }
 #pragma unroll
-    for (int c = 0; c < NC; ++c) {   // lanes 4 i hold chain i: (c0 + c1) + (c2 + c3)
-        const float a1 = __shfl_down_sync(0xffffffffu, acc[c], 4);
-        const float s01 = __fadd_rn(acc[c], a1);   // at lane 0: c0 + c1, at lane 8: c2 + c3
-        const float s23 = __shfl_down_sync(0xffffffffu, s01, 8);
-        if (valid && lane == 0) p.y[(size_t) c * p.n_out + row] = qc_out(__fadd_rn(s01, s23), softcap);
+    for (int c = 0; c < NC; ++c) {
+        const float s01 = __fadd_rn(acc[c], __shfl_down_sync(0xffffffffffffffffull, acc[c], 4));
+        const float s23 = __fadd_rn(s01, __shfl_down_sync(0xffffffffffffffffull, s01, 8));
+        const float s47 = __fadd_rn(s23, __shfl_down_sync(0xffffffffffffffffull, s23, 16));
+        if (valid && lane == 0) p.y[(size_t) c * p.n_out + row] = qc_out(s47, softcap);
     }
 }
 
@@ -3374,9 +3376,9 @@ void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Bl
     }
     if (ncols <= 3) {
         switch (ncols) {
-        case 1: launch_pdl(native_q8p_chain_gemv_kernel<1>, dim3(unsigned(end)), dim3(128), 0, s, w, a, n_in, softcap); break;
-        case 2: launch_pdl(native_q8p_chain_gemv_kernel<2>, dim3(unsigned(end)), dim3(128), 0, s, w, a, n_in, softcap); break;
-        default: launch_pdl(native_q8p_chain_gemv_kernel<3>, dim3(unsigned(end)), dim3(128), 0, s, w, a, n_in, softcap); break;
+        case 1: launch_pdl(native_q8p_chain_gemv_kernel<1>, dim3(unsigned(end)), dim3(64), 0, s, w, a, n_in, softcap); break;
+        case 2: launch_pdl(native_q8p_chain_gemv_kernel<2>, dim3(unsigned(end)), dim3(64), 0, s, w, a, n_in, softcap); break;
+        default: launch_pdl(native_q8p_chain_gemv_kernel<3>, dim3(unsigned(end)), dim3(64), 0, s, w, a, n_in, softcap); break;
         }
     } else if (ncols <= 8) {
         launch_q8p_chain_as<1, 1, 2, 1>(w, a, end, n_in, ncols, s, softcap);
