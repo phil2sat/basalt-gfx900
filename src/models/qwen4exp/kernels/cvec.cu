@@ -10,6 +10,8 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int THREADS = 256;
+constexpr int kCvecWave = 64;
+constexpr unsigned long long kCvecMask = 0xffffffffffffffffull;
 constexpr int MAXK = 16;   // n_embd up to 4096, held in registers between the dot and the update
 
 Cvec g_cvec;                 // the description; its device pointers are the uploading device's
@@ -70,15 +72,17 @@ __global__ void cvec_kernel(float* __restrict__ R, const float* __restrict__ dir
         }
     }
     if (steer && mode == 0) {
-        __shared__ float part[THREADS / 32];
+        __shared__ float part[THREADS / kCvecWave];
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, o);
-        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = dot;
+        for (int o = kCvecWave / 2; o > 0; o >>= 1)
+            dot += __shfl_xor_sync(kCvecMask, dot, o, kCvecWave);
+        if ((threadIdx.x % kCvecWave) == 0) part[threadIdx.x / kCvecWave] = dot;
         __syncthreads();
-        if (threadIdx.x < 32) {
-            float p = threadIdx.x < THREADS / 32 ? part[threadIdx.x] : 0.0f;
+        if (threadIdx.x < kCvecWave) {
+            float p = threadIdx.x < THREADS / kCvecWave ? part[threadIdx.x] : 0.0f;
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) p += __shfl_xor_sync(0xffffffffu, p, o);
+            for (int o = kCvecWave / 2; o > 0; o >>= 1)
+                p += __shfl_xor_sync(kCvecMask, p, o, kCvecWave);
             if (threadIdx.x == 0) part[0] = p;
         }
         __syncthreads();
