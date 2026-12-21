@@ -14,15 +14,15 @@
 namespace basalt::kernels {
 namespace {
 
-constexpr int JTHREADS = 32;   ///< threads along j, the state's fast axis
+constexpr int JTHREADS = 64;   ///< threads along j, the state's fast axis
 /// Heads staged per block.  **THIS IS A LATENCY-HIDING KNOB, NOT A CAPACITY ONE, AND IT WAS SET WRONG.**
 ///
 /// The kernel is one thread per `(h, j)` COLUMN of the state, so the thread count is fixed at
 /// `S * h_v` = 128 * 48 = **6,144** no matter how the work is packed - and `MAX_H` decides only how many of
 /// those columns share a block:
 ///
-///     MAX_H = 8   grid = (S/32, h_v/8) = (4, 6)  =  24 blocks x 32 threads  ->  1 warp on 24 of 48 SMs
-///     MAX_H = 1   grid = (S/32, h_v/1) = (4, 48) = 192 blocks x 32 threads  ->  4 warps on every SM
+///     MAX_H = 8   grid = (S/32, h_v/8) = (4, 6)  =  24 blocks x 32 threads  ->  1 wave64 on 24 of 48 SMs
+///     MAX_H = 1   grid = (S/32, h_v/1) = (4, 48) = 192 blocks x 32 threads  ->  4 waves on every SM
 ///
 /// Each thread walks `i` in 0..S-1 TWICE per head with a strided global load each step, so it is entirely
 /// latency-bound: a warp that issues one 128-byte transaction and then waits ~600 cycles needs other warps to
@@ -109,7 +109,7 @@ __global__ void gdn_conv_kernel(float* __restrict__ cs, const float* __restrict_
     st[dc - 2] = x[c];
 }
 
-/// `build_gdn_l2_norm`, one warp per row: x / sqrt(sum(x^2) + eps) over the last axis.
+/// `build_gdn_l2_norm`, one wave64 per row: x / sqrt(sum(x^2) + eps) over the last axis.
 ///
 /// The sum is accumulated in DOUBLE, as the Python reference does (`l2_norm(q.astype(np.float64), eps)`), because the
 /// reference deliberately computes this one in float64 and then casts - so matching its precision is part of
@@ -119,8 +119,8 @@ __global__ void gdn_l2_kernel(float* __restrict__ x, int cols, float eps) {
     float* p = x + (size_t) row * cols;
     double acc = 0.0;
     for (int i = threadIdx.x; i < cols; i += blockDim.x) acc += (double) p[i] * (double) p[i];
-    // warp reduction
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+    // Wave64 reduction
+    for (int off = 32; off > 0; off >>= 1 acc += __shfl_down_sync(0xffffffffffffffffull, acc, off, 64);
     __shared__ double ssum;
     if (threadIdx.x == 0) ssum = acc;
     __syncthreads();
@@ -128,7 +128,7 @@ __global__ void gdn_l2_kernel(float* __restrict__ x, int cols, float eps) {
     for (int i = threadIdx.x; i < cols; i += blockDim.x) p[i] *= inv;
 }
 
-/// y = rms_norm(o, eps) * ssm_norm * sigmoid(z), one warp per head, norm over that head's S values.
+/// y = rms_norm(o, eps) * ssm_norm * sigmoid(z), one wave64 per head, norm over that head's S values.
 __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __restrict__ z,
                                     const float* __restrict__ ssm_norm, float* __restrict__ y, int S,
                                     float eps) {
@@ -138,7 +138,7 @@ __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __
     float* py = y + (size_t) h * S;
     double acc = 0.0;
     for (int i = threadIdx.x; i < S; i += blockDim.x) acc += (double) po[i] * (double) po[i];
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+    for (int off = 32; off > 0; off >>= 1 acc += __shfl_down_sync(0xffffffffffffffffull, acc, off, 64);
     __shared__ double ssum;
     if (threadIdx.x == 0) ssum = acc;
     __syncthreads();
@@ -188,10 +188,10 @@ void gdn_conv_step(float* conv_state, const float* x, const float* kW, float* ou
 void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream) {
     if (rows <= 0 || cols <= 0) return;
     if (cols > 1024) {
-        basalt::log::error("basalt", "gdn_l2_norm: cols = %lld exceeds the 1024-wide warp reduction", (long long) cols);
+        basalt::log::error("basalt", "gdn_l2_norm: cols = %lld exceeds the 1024-wide Wave64 reduction", (long long) cols);
         std::exit(1);
     }
-    gdn_l2_kernel<<<(unsigned) rows, 32, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, (int) cols, eps);
+    gdn_l2_kernel<<<(unsigned) rows, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, (int) cols, eps);
     if (stream == nullptr) {
         const hipError_t e = hipDeviceSynchronize();
         if (e != hipSuccess) {
@@ -204,7 +204,7 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream) 
 void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t h_v, int64_t S,
                   float eps, void* stream) {
     if (h_v <= 0 || S <= 0) return;
-    gdn_out_norm_kernel<<<(unsigned) h_v, 32, 0, reinterpret_cast<hipStream_t>(stream)>>>(o, z, ssm_norm, y, (int) S, eps);
+    gdn_out_norm_kernel<<<(unsigned) h_v, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(o, z, ssm_norm, y, (int) S, eps);
     if (stream == nullptr) {
         const hipError_t e = hipDeviceSynchronize();
         if (e != hipSuccess) {
