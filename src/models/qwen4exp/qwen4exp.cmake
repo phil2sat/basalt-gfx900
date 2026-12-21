@@ -4,7 +4,7 @@ endif()
 
 # QFN (Qwen3.8-Flash-Next) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
 
-# The model's CUDA kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, control vectors.
+# The Qwen4Exp HIP kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, and control vectors.
 # Qwen4Exp kernels for the GFX900 HIP target. NVIDIA-only variants are not part of this source list.
 set(_qwen4exp_kernel_sources
   src/models/qwen4exp/kernels/ngram.cpp

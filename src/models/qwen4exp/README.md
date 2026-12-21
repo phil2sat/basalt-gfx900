@@ -21,10 +21,10 @@ Qwen4Exp is the reference model for the GFX900 port. The supported GPU target is
 | `kernels/` | Qwen4Exp-specific device kernels and their small host launch wrappers. |
 | `src/kernels/cuda/` | Legacy directory name for shared GPU kernel sources. In the GFX900 build, selected `.cu` files are compiled as HIP language sources. |
 | `src/kernels/cpu/` | CPU reference implementations and host fallback operations. |
-| `qwen4exp_hip_fallbacks.cpp` | Explicit unsupported/false-return implementations for optional NVIDIA-only Qwen kernels not built on GFX900. |
+| `qwen4exp_hip_fallbacks.cpp` | Explicit unsupported/false-return implementations for optional NVIDIA-only kernels not built on GFX900. |
 | `gdn_hip_fallbacks.cu` | HIP implementation of GDN fallback operations. |
 
-Keep model-independent quantization formats and operations in shared kernel components. Keep Qwen4-specific algorithms and tensor-layout assumptions in this directory. Do not make shared kernels depend on Qwen4Exp types.
+Keep model-independent quantization formats and operations in shared kernel components. Keep Qwen4-specific algorithms and tensor-layout assumptions in this directory. Do not make shared kernels depend on Qwen4Exp types. The decode MoE implementation uses native HIP runtime calls and the generic multi-launch grouped expert path; NVIDIA TMA and cooperative-grid implementations are excluded from this GFX900 target.
 
 ## Wave semantics
 
