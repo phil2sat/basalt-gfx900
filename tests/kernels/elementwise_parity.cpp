@@ -16,7 +16,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -28,9 +28,9 @@
 
 namespace {
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -99,16 +99,16 @@ int main(int argc, char** argv) {
         if (positive) ++bad;
 
         float *d_a = nullptr, *d_dt = nullptr, *d_sa = nullptr, *d_g = nullptr;
-        check(cudaMalloc(&d_a, n * 4), "a");
-        check(cudaMalloc(&d_dt, n * 4), "dt");
-        check(cudaMalloc(&d_sa, n * 4), "sa");
-        check(cudaMalloc(&d_g, n * 4), "g");
-        check(cudaMemcpy(d_a, alpha.data(), n * 4, cudaMemcpyHostToDevice), "ca");
-        check(cudaMemcpy(d_dt, dt.data(), n * 4, cudaMemcpyHostToDevice), "cd");
-        check(cudaMemcpy(d_sa, a.data(), n * 4, cudaMemcpyHostToDevice), "cs");
+        check(hipMalloc(&d_a, n * 4), "a");
+        check(hipMalloc(&d_dt, n * 4), "dt");
+        check(hipMalloc(&d_sa, n * 4), "sa");
+        check(hipMalloc(&d_g, n * 4), "g");
+        check(hipMemcpy(d_a, alpha.data(), n * 4, hipMemcpyHostToDevice), "ca");
+        check(hipMemcpy(d_dt, dt.data(), n * 4, hipMemcpyHostToDevice), "cd");
+        check(hipMemcpy(d_sa, a.data(), n * 4, hipMemcpyHostToDevice), "cs");
         basalt::kernels::gdn_gate(d_a, d_dt, d_sa, d_g, 1, H_V, nullptr);
         std::vector<float> got((size_t) n);
-        check(cudaMemcpy(got.data(), d_g, n * 4, cudaMemcpyDeviceToHost), "cg");
+        check(hipMemcpy(got.data(), d_g, n * 4, hipMemcpyDeviceToHost), "cg");
 
         const double rel = rel_l1(want, got);
         std::printf("  %-44s rel %.3e\n", "gdn_gate vs the reference", rel);
@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
                         over ? "*** NO ***" : "yes", over, n);
             if (over) ++bad;
         }
-        cudaFree(d_a); cudaFree(d_dt); cudaFree(d_sa); cudaFree(d_g);
+        hipFree(d_a); hipFree(d_dt); hipFree(d_sa); hipFree(d_g);
     }
 
     // ---- 2. silu, in double then cast
@@ -167,15 +167,15 @@ int main(int argc, char** argv) {
             want[(size_t) i] = (float) (v / (1.0 + std::exp(-v)));
         }
         float* d_x = nullptr;
-        check(cudaMalloc(&d_x, n * 4), "sx");
-        check(cudaMemcpy(d_x, x.data(), n * 4, cudaMemcpyHostToDevice), "csx");
+        check(hipMalloc(&d_x, n * 4), "sx");
+        check(hipMemcpy(d_x, x.data(), n * 4, hipMemcpyHostToDevice), "csx");
         basalt::kernels::silu_inplace(d_x, n, nullptr);
         std::vector<float> got((size_t) n);
-        check(cudaMemcpy(got.data(), d_x, n * 4, cudaMemcpyDeviceToHost), "csg");
+        check(hipMemcpy(got.data(), d_x, n * 4, hipMemcpyDeviceToHost), "csg");
         const double rel = rel_l1(want, got);
         std::printf("\n  %-44s rel %.3e\n", "silu (double) vs the reference", rel);
         if (!(rel <= 1e-7)) { std::printf("    *** over 1e-7 ***\n"); ++bad; }
-        cudaFree(d_x);
+        hipFree(d_x);
     }
 
     // ---- 3. scale and the f32->f16 bridge
@@ -188,12 +188,12 @@ int main(int argc, char** argv) {
 
         float* d_x = nullptr;
         uint16_t* d_h = nullptr;
-        check(cudaMalloc(&d_x, n * 4), "ex");
-        check(cudaMalloc(&d_h, n * 2), "eh");
-        check(cudaMemcpy(d_x, x.data(), n * 4, cudaMemcpyHostToDevice), "cex");
+        check(hipMalloc(&d_x, n * 4), "ex");
+        check(hipMalloc(&d_h, n * 2), "eh");
+        check(hipMemcpy(d_x, x.data(), n * 4, hipMemcpyHostToDevice), "cex");
         basalt::kernels::scale_inplace(d_x, n, s, nullptr);
         std::vector<float> got((size_t) n);
-        check(cudaMemcpy(got.data(), d_x, n * 4, cudaMemcpyDeviceToHost), "ceg");
+        check(hipMemcpy(got.data(), d_x, n * 4, hipMemcpyDeviceToHost), "ceg");
         int diff = 0;
         for (int i = 0; i < n; ++i) if (got[(size_t) i] != want[(size_t) i]) ++diff;
         std::printf("  %-44s %d of %d differ\n", "scale_inplace is exact", diff, n);
@@ -201,13 +201,13 @@ int main(int argc, char** argv) {
 
         basalt::kernels::f32_to_f16_bulk(d_x, d_h, n, nullptr);
         std::vector<uint16_t> h((size_t) n);
-        check(cudaMemcpy(h.data(), d_h, n * 2, cudaMemcpyDeviceToHost), "ceh");
+        check(hipMemcpy(h.data(), d_h, n * 2, hipMemcpyDeviceToHost), "ceh");
         int hbad = 0;
         for (int i = 0; i < n; ++i)
             if (h[(size_t) i] != basalt::kernels::f16_from_f32(got[(size_t) i])) ++hbad;
         std::printf("  %-44s %d of %d differ\n", "f32_to_f16_bulk uses the shared conversion", hbad, n);
         if (hbad) ++bad;
-        cudaFree(d_x); cudaFree(d_h);
+        hipFree(d_x); hipFree(d_h);
     }
 
     // ---- 4. rms_norm_weighted, and the TWO RIVAL READINGS it exists to be told apart from.
@@ -265,13 +265,13 @@ int main(int argc, char** argv) {
 
         float* d_x = nullptr;
         float* d_w = nullptr;
-        check(cudaMalloc(&d_x, x.size() * 4), "m rmsx");
-        check(cudaMalloc(&d_w, w.size() * 4), "m rmsw");
-        check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "c rmsx");
-        check(cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice), "c rmsw");
+        check(hipMalloc(&d_x, x.size() * 4), "m rmsx");
+        check(hipMalloc(&d_w, w.size() * 4), "m rmsw");
+        check(hipMemcpy(d_x, x.data(), x.size() * 4, hipMemcpyHostToDevice), "c rmsx");
+        check(hipMemcpy(d_w, w.data(), w.size() * 4, hipMemcpyHostToDevice), "c rmsw");
         basalt::kernels::rms_norm_weighted(d_x, d_w, rows, cols, eps, nullptr);
         std::vector<float> got((size_t) (rows * cols));
-        check(cudaMemcpy(got.data(), d_x, got.size() * 4, cudaMemcpyDeviceToHost), "c rmsg");
+        check(hipMemcpy(got.data(), d_x, got.size() * 4, hipMemcpyDeviceToHost), "c rmsg");
 
         const double r_got = rel(want, got);
         double worst = 0;
@@ -296,24 +296,24 @@ int main(int argc, char** argv) {
         // and it is a fixture bug rather than a kernel bug: the oracle reads the ORIGINAL `x`, so the two
         // sides were never looking at the same input.
         const std::vector<float> want_null = ref(false, false);
-        check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "c rmsx2");
+        check(hipMemcpy(d_x, x.data(), x.size() * 4, hipMemcpyHostToDevice), "c rmsx2");
         basalt::kernels::rms_norm_weighted(d_x, nullptr, rows, cols, eps, nullptr);
-        check(cudaMemcpy(got.data(), d_x, got.size() * 4, cudaMemcpyDeviceToHost), "c rmsn");
+        check(hipMemcpy(got.data(), d_x, got.size() * 4, hipMemcpyDeviceToHost), "c rmsn");
         int null_bad = 0;
         for (size_t i = 0; i < got.size(); ++i)
             if (std::fabs((double) got[i] - (double) want_null[i]) > 1e-6) ++null_bad;
         std::printf("  %-44s %d of %zu differ\n", "a null weight is legal", null_bad, got.size());
         if (null_bad) ++bad;
-        cudaFree(d_x);
-        cudaFree(d_w);
+        hipFree(d_x);
+        hipFree(d_w);
     }
 
     // Packed embedding rows: every code width, scale-group size, optional offset,
     // row boundary and partial CUDA block. Compare bits with a scalar CPU decoder.
     // Volatile materializes the multiply so this oracle cannot silently use FMA.
     {
-        cudaStream_t stream;
-        check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "embedding stream");
+        hipStream_t stream;
+        check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "embedding stream");
         std::mt19937 rng(77);
         std::uniform_real_distribution<float> values(-2.0f, 2.0f);
         int mismatches = 0, guards = 0, fma_diff = 0, cases = 0;
@@ -340,14 +340,14 @@ int main(int argc, char** argv) {
                     offsets[0] = 0.0f;
                     uint8_t* dc = nullptr;
                     float *ds = nullptr, *dof = nullptr, *out = nullptr;
-                    check(cudaMalloc(&dc, codes.size()), "embedding codes");
-                    check(cudaMalloc(&ds, scales.size() * sizeof(float)), "embedding scales");
-                    check(cudaMalloc(&dof, offsets.size() * sizeof(float)), "embedding offsets");
-                    check(cudaMalloc(&out, ((size_t) n + 2) * sizeof(float)), "embedding output");
-                    check(cudaMemcpyAsync(dc, codes.data(), codes.size(), cudaMemcpyHostToDevice, stream), "embedding codes upload");
-                    check(cudaMemcpyAsync(ds, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding scales upload");
-                    check(cudaMemcpyAsync(dof, offsets.data(), offsets.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding offsets upload");
-                    check(cudaStreamSynchronize(stream), "embedding upload sync");
+                    check(hipMalloc(&dc, codes.size()), "embedding codes");
+                    check(hipMalloc(&ds, scales.size() * sizeof(float)), "embedding scales");
+                    check(hipMalloc(&dof, offsets.size() * sizeof(float)), "embedding offsets");
+                    check(hipMalloc(&out, ((size_t) n + 2) * sizeof(float)), "embedding output");
+                    check(hipMemcpyAsync(dc, codes.data(), codes.size(), hipMemcpyHostToDevice, stream), "embedding codes upload");
+                    check(hipMemcpyAsync(ds, scales.data(), scales.size() * sizeof(float), hipMemcpyHostToDevice, stream), "embedding scales upload");
+                    check(hipMemcpyAsync(dof, offsets.data(), offsets.size() * sizeof(float), hipMemcpyHostToDevice, stream), "embedding offsets upload");
+                    check(hipStreamSynchronize(stream), "embedding upload sync");
 
                     for (const bool with_offset : {false, true}) {
                         for (int row = 0; row < 3; ++row) {
@@ -361,13 +361,13 @@ int main(int argc, char** argv) {
                                 const float fused = std::fma(code, scales[gi], offset);
                                 if (std::memcmp(&fused, &want[(size_t) i], sizeof(float)) != 0) ++fma_diff;
                             }
-                            check(cudaMemcpyAsync(out, got.data(), got.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "embedding output guards");
+                            check(hipMemcpyAsync(out, got.data(), got.size() * sizeof(float), hipMemcpyHostToDevice, stream), "embedding output guards");
                             basalt::kernels::embedding_gather(dc + (size_t) row * row_bytes,
                                 ds + (size_t) row * row_groups,
                                 with_offset ? dof + (size_t) row * row_groups : nullptr,
                                 n, bits, bias, group, out + 1, stream);
-                            check(cudaMemcpyAsync(got.data(), out, got.size() * sizeof(float), cudaMemcpyDeviceToHost, stream), "embedding result");
-                            check(cudaStreamSynchronize(stream), "embedding sync");
+                            check(hipMemcpyAsync(got.data(), out, got.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "embedding result");
+                            check(hipStreamSynchronize(stream), "embedding sync");
                             for (int i = 0; i < n; ++i) {
                                 if (std::memcmp(&want[(size_t) i], &got[(size_t) i + 1], sizeof(float)) != 0) ++mismatches;
                             }
@@ -377,34 +377,34 @@ int main(int argc, char** argv) {
                             // Capturing the gather proves that it has no hidden synchronization.
                             // A following scale also checks that it uses the caller's stream.
                             if (row == 1) {
-                                cudaGraph_t graph;
-                                cudaGraphExec_t exec;
-                                check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "embedding capture");
+                                hipGraph_t graph;
+                                hipGraphExec_t exec;
+                                check(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal), "embedding capture");
                                 basalt::kernels::embedding_gather(dc + (size_t) row * row_bytes,
                                     ds + (size_t) row * row_groups,
                                     with_offset ? dof + (size_t) row * row_groups : nullptr,
                                     n, bits, bias, group, out + 1, stream);
                                 basalt::kernels::scale_inplace(out + 1, n, 2.0f, stream);
-                                check(cudaStreamEndCapture(stream, &graph), "embedding capture end");
-                                check(cudaGraphInstantiate(&exec, graph, 0), "embedding instantiate");
-                                check(cudaGraphLaunch(exec, stream), "embedding replay");
-                                check(cudaMemcpyAsync(got.data(), out, got.size() * sizeof(float), cudaMemcpyDeviceToHost, stream), "embedding graph result");
-                                check(cudaStreamSynchronize(stream), "embedding graph sync");
+                                check(hipStreamEndCapture(stream, &graph), "embedding capture end");
+                                check(hipGraphInstantiate(&exec, graph, 0), "embedding instantiate");
+                                check(hipGraphLaunch(exec, stream), "embedding replay");
+                                check(hipMemcpyAsync(got.data(), out, got.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "embedding graph result");
+                                check(hipStreamSynchronize(stream), "embedding graph sync");
                                 for (int i = 0; i < n; ++i) {
                                     const float expected = want[(size_t) i] * 2.0f;
                                     if (std::memcmp(&expected, &got[(size_t) i + 1], sizeof(float)) != 0) ++mismatches;
                                 }
                                 if (got.front() != -12345.0f || got.back() != -12345.0f) ++guards;
-                                check(cudaGraphExecDestroy(exec), "embedding exec destroy");
-                                check(cudaGraphDestroy(graph), "embedding graph destroy");
+                                check(hipGraphExecDestroy(exec), "embedding exec destroy");
+                                check(hipGraphDestroy(graph), "embedding graph destroy");
                             }
                         }
                     }
-                    cudaFree(dc); cudaFree(ds); cudaFree(dof); cudaFree(out);
+                    hipFree(dc); hipFree(ds); hipFree(dof); hipFree(out);
                 }
             }
         }
-        check(cudaStreamDestroy(stream), "embedding stream destroy");
+        check(hipStreamDestroy(stream), "embedding stream destroy");
         std::printf("  embedding gather: %d row cases, %d bit mismatches, %d guard failures, %d FMA differences\n",
                     cases, mismatches, guards, fma_diff);
         if (mismatches || guards || fma_diff == 0) ++bad;
@@ -427,12 +427,12 @@ int main(int argc, char** argv) {
         const size_t n = bits.size();
         float* dx = nullptr;
         uint16_t* dy = nullptr;
-        check(cudaMalloc(&dx, n * 4), "bf16 x");
-        check(cudaMalloc(&dy, n * 2), "bf16 y");
-        check(cudaMemcpy(dx, bits.data(), n * 4, cudaMemcpyHostToDevice), "bf16 cx");
+        check(hipMalloc(&dx, n * 4), "bf16 x");
+        check(hipMalloc(&dy, n * 2), "bf16 y");
+        check(hipMemcpy(dx, bits.data(), n * 4, hipMemcpyHostToDevice), "bf16 cx");
         basalt::kernels::f32_to_bf16_bulk(dx, dy, (int64_t) n, nullptr);
         std::vector<uint16_t> got(n);
-        check(cudaMemcpy(got.data(), dy, n * 2, cudaMemcpyDeviceToHost), "bf16 cy");
+        check(hipMemcpy(got.data(), dy, n * 2, hipMemcpyDeviceToHost), "bf16 cy");
         int wrong = 0;
         for (size_t i = 0; i < n; ++i) wrong += got[i] != ggml_bf16(bits[i]);
 
@@ -447,13 +447,13 @@ int main(int argc, char** argv) {
         }
         uint8_t* db = nullptr;
         uint16_t* dq = nullptr;
-        check(cudaMalloc(&db, blk.size()), "q8 blk");
-        check(cudaMalloc(&dq, 64 * 2), "q8 out");
-        check(cudaMemcpy(db, blk.data(), blk.size(), cudaMemcpyHostToDevice), "q8 cblk");
+        check(hipMalloc(&db, blk.size()), "q8 blk");
+        check(hipMalloc(&dq, 64 * 2), "q8 out");
+        check(hipMemcpy(db, blk.data(), blk.size(), hipMemcpyHostToDevice), "q8 cblk");
         basalt::kernels::dequant_bf16(8, db, 0, 2, 32, dq, nullptr);
-        check(cudaDeviceSynchronize(), "dequant_bf16");
+        check(hipDeviceSynchronize(), "dequant_bf16");
         std::vector<uint16_t> q(64);
-        check(cudaMemcpy(q.data(), dq, 64 * 2, cudaMemcpyDeviceToHost), "q8 cout");
+        check(hipMemcpy(q.data(), dq, 64 * 2, hipMemcpyDeviceToHost), "q8 cout");
         int dq_wrong = 0;
         for (int j = 0; j < 32; ++j) {
             if (!((q[(size_t) j] & 0x7FFFu) > 0x7F80u)) ++dq_wrong;           // row 0: NaN scale -> NaN
@@ -465,7 +465,7 @@ int main(int argc, char** argv) {
         std::printf("  f32 -> bf16 (NaN kept): bulk %d of %zu differ from ggml, dequant_bf16 %d of 64 wrong\n",
                     wrong, n, dq_wrong);
         if (wrong || dq_wrong) ++bad;
-        cudaFree(dx); cudaFree(dy); cudaFree(db); cudaFree(dq);
+        hipFree(dx); hipFree(dy); hipFree(db); hipFree(dq);
     }
 
     // ---- the window's inputs out of mapped pinned host memory: three arrays in one launch against three launches, at
@@ -473,31 +473,31 @@ int main(int argc, char** argv) {
     {
         const int MT = 8, NPOS = MT * (24 + 2 + 4);
         int32_t *h0 = nullptr, *h1 = nullptr, *h2 = nullptr, *m0 = nullptr, *m1 = nullptr, *m2 = nullptr;
-        check(cudaHostAlloc((void**) &h0, MT * 4, cudaHostAllocMapped), "h0");
-        check(cudaHostAlloc((void**) &h1, MT * 4 * 4, cudaHostAllocMapped), "h1");
-        check(cudaHostAlloc((void**) &h2, NPOS * 4, cudaHostAllocMapped), "h2");
-        check(cudaHostGetDevicePointer((void**) &m0, h0, 0), "m0");
-        check(cudaHostGetDevicePointer((void**) &m1, h1, 0), "m1");
-        check(cudaHostGetDevicePointer((void**) &m2, h2, 0), "m2");
+        check(hipHostMalloc((void**) &h0, MT * 4, hipHostMallocMapped), "h0");
+        check(hipHostMalloc((void**) &h1, MT * 4 * 4, hipHostMallocMapped), "h1");
+        check(hipHostMalloc((void**) &h2, NPOS * 4, hipHostMallocMapped), "h2");
+        check(hipHostGetDevicePointer((void**) &m0, h0, 0), "m0");
+        check(hipHostGetDevicePointer((void**) &m1, h1, 0), "m1");
+        check(hipHostGetDevicePointer((void**) &m2, h2, 0), "m2");
         std::mt19937 rng(23);
         for (int i = 0; i < MT; ++i) h0[i] = (int32_t) rng();
         for (int i = 0; i < MT * 4; ++i) h1[i] = (int32_t) rng();
         for (int i = 0; i < NPOS; ++i) h2[i] = (int32_t) rng();
         int32_t* d = nullptr;
-        check(cudaMalloc(&d, 2 * (MT + MT * 4 + NPOS) * 4), "d");
+        check(hipMalloc(&d, 2 * (MT + MT * 4 + NPOS) * 4), "d");
         int32_t *a0 = d, *a1 = a0 + MT, *a2 = a1 + MT * 4, *b0 = a2 + NPOS, *b1 = b0 + MT, *b2 = b1 + MT * 4;
-        cudaStream_t st = nullptr;
-        check(cudaStreamCreate(&st), "stream");
+        hipStream_t st = nullptr;
+        check(hipStreamCreate(&st), "stream");
         int wrong = 0;
         for (int t = 0; t <= MT; ++t) {   // t = 0: the token array empty
-            check(cudaMemsetAsync(d, 0x5a, 2 * (MT + MT * 4 + NPOS) * 4, st), "clear");
+            check(hipMemsetAsync(d, 0x5a, 2 * (MT + MT * 4 + NPOS) * 4, st), "clear");
             basalt::kernels::copy_i32_from_mapped(a0, m0, t, st);
             basalt::kernels::copy_i32_from_mapped(a1, m1, (int64_t) t * 4, st);
             basalt::kernels::copy_i32_from_mapped(a2, m2, NPOS, st);
             basalt::kernels::copy_i32x3_from_mapped(b0, m0, t, b1, m1, (int64_t) t * 4, b2, m2, NPOS, st);
-            check(cudaStreamSynchronize(st), "copies");
+            check(hipStreamSynchronize(st), "copies");
             std::vector<int32_t> got((size_t) 2 * (MT + MT * 4 + NPOS));
-            check(cudaMemcpy(got.data(), d, got.size() * 4, cudaMemcpyDeviceToHost), "down");
+            check(hipMemcpy(got.data(), d, got.size() * 4, hipMemcpyDeviceToHost), "down");
             const int32_t* ga = got.data();
             const int32_t* gb = ga + MT + MT * 4 + NPOS;
             for (int i = 0; i < MT + MT * 4 + NPOS; ++i) {
@@ -506,33 +506,33 @@ int main(int argc, char** argv) {
                 if (ga[i] != gb[i] || (live && gb[i] != want)) ++wrong;
             }
         }
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         float ms3 = 0, ms1 = 0;
         const int reps = 200;
-        cudaEventRecord(e0, st);
+        hipEventRecord(e0, st);
         for (int r = 0; r < reps; ++r) {
             basalt::kernels::copy_i32_from_mapped(a0, m0, 3, st);
             basalt::kernels::copy_i32_from_mapped(a1, m1, 12, st);
             basalt::kernels::copy_i32_from_mapped(a2, m2, NPOS, st);
         }
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms3, e0, e1);
-        cudaEventRecord(e0, st);
+        hipEventRecord(e1, st);
+        hipEventSynchronize(e1);
+        hipEventElapsedTime(&ms3, e0, e1);
+        hipEventRecord(e0, st);
         for (int r = 0; r < reps; ++r) basalt::kernels::copy_i32x3_from_mapped(b0, m0, 3, b1, m1, 12, b2, m2, NPOS, st);
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms1, e0, e1);
+        hipEventRecord(e1, st);
+        hipEventSynchronize(e1);
+        hipEventElapsedTime(&ms1, e0, e1);
         std::printf("  %-44s %s (%d wrong); T 3: three launches %.1f us, one %.1f us\n", "window inputs, one mapped copy",
                     wrong ? "*** FAIL ***" : "bitwise", wrong, 1e3 * ms3 / reps, 1e3 * ms1 / reps);
         if (wrong) ++bad;
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
-        cudaStreamDestroy(st);
-        cudaFree(d);
-        cudaFreeHost(h0); cudaFreeHost(h1); cudaFreeHost(h2);
+        hipEventDestroy(e0);
+        hipEventDestroy(e1);
+        hipStreamDestroy(st);
+        hipFree(d);
+        hipHostFree(h0); hipHostFree(h1); hipHostFree(h2);
     }
 
     // The soft-clamped squared ReLU is shared by dense MLPs and routed experts.
@@ -549,17 +549,17 @@ int main(int argc, char** argv) {
             b[(size_t) i] = 7.0f - (float) (i % 251) * 0.0625f;
         }
         float *dx = nullptr, *dy = nullptr, *da = nullptr, *db = nullptr;
-        check(cudaMalloc(&dx, (size_t) n * sizeof(float)), "softcap x");
-        check(cudaMalloc(&dy, ((size_t) n + 2) * sizeof(float)), "softcap y");
-        check(cudaMalloc(&da, (size_t) n * sizeof(float)), "add a");
-        check(cudaMalloc(&db, (size_t) n * sizeof(float)), "add b");
-        check(cudaMemcpy(dx, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "softcap upload");
-        check(cudaMemcpy(da, a.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "add a upload");
-        check(cudaMemcpy(db, b.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "add b upload");
-        check(cudaMemset(dy, 0, ((size_t) n + 2) * sizeof(float)), "softcap clear");
+        check(hipMalloc(&dx, (size_t) n * sizeof(float)), "softcap x");
+        check(hipMalloc(&dy, ((size_t) n + 2) * sizeof(float)), "softcap y");
+        check(hipMalloc(&da, (size_t) n * sizeof(float)), "add a");
+        check(hipMalloc(&db, (size_t) n * sizeof(float)), "add b");
+        check(hipMemcpy(dx, x.data(), (size_t) n * sizeof(float), hipMemcpyHostToDevice), "softcap upload");
+        check(hipMemcpy(da, a.data(), (size_t) n * sizeof(float), hipMemcpyHostToDevice), "add a upload");
+        check(hipMemcpy(db, b.data(), (size_t) n * sizeof(float), hipMemcpyHostToDevice), "add b upload");
+        check(hipMemset(dy, 0, ((size_t) n + 2) * sizeof(float)), "softcap clear");
         basalt::kernels::softcap_relu2(dx, dy + 1, n, cap, nullptr);
         std::vector<float> got((size_t) n + 2);
-        check(cudaMemcpy(got.data(), dy, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "softcap download");
+        check(hipMemcpy(got.data(), dy, got.size() * sizeof(float), hipMemcpyDeviceToHost), "softcap download");
         double rel = 0.0, mag = 0.0;
         for (int64_t i = 0; i < n; ++i) {
             rel += std::fabs((double) got[(size_t) i + 1] - want[(size_t) i]);
@@ -570,9 +570,9 @@ int main(int argc, char** argv) {
             std::printf("  softcap_relu2: rel %.3e, guard values %.1f / %.1f\n", rel, got.front(), got.back());
             ++bad;
         }
-        check(cudaMemcpy(dx, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "softcap in-place upload");
+        check(hipMemcpy(dx, x.data(), (size_t) n * sizeof(float), hipMemcpyHostToDevice), "softcap in-place upload");
         basalt::kernels::softcap_relu2(dx, dx, n, cap, nullptr);
-        check(cudaMemcpy(got.data() + 1, dx, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost), "softcap in-place download");
+        check(hipMemcpy(got.data() + 1, dx, (size_t) n * sizeof(float), hipMemcpyDeviceToHost), "softcap in-place download");
         int inplace_bad = 0;
         for (int64_t i = 0; i < n; ++i)
             inplace_bad += std::fabs((double) got[(size_t) i + 1] - want[(size_t) i]) > 2e-6;
@@ -583,7 +583,7 @@ int main(int argc, char** argv) {
 
         basalt::kernels::add_values(da, db, db, n, nullptr);  // Alias the destination with the second input.
         std::vector<float> sum((size_t) n);
-        check(cudaMemcpy(sum.data(), db, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost), "add download");
+        check(hipMemcpy(sum.data(), db, (size_t) n * sizeof(float), hipMemcpyDeviceToHost), "add download");
         int add_bad = 0;
         for (int64_t i = 0; i < n; ++i) add_bad += sum[(size_t) i] != a[(size_t) i] + b[(size_t) i];
         if (add_bad) {
@@ -592,7 +592,7 @@ int main(int argc, char** argv) {
         }
         std::printf("  shared softcap_relu2 / add_values: rel %.3e, in-place %d, add %d\n",
                     rel, inplace_bad, add_bad);
-        cudaFree(dx); cudaFree(dy); cudaFree(da); cudaFree(db);
+        hipFree(dx); hipFree(dy); hipFree(da); hipFree(db);
     }
 
     std::printf("\nelementwise: %d failures\n", bad);

@@ -6,7 +6,7 @@
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
-#include <hip/hip_runtime.h>
+#include <cuda_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -132,17 +132,17 @@ __global__ void rms_norm_weighted_kernel(float* __restrict__ x, const float* __r
 
 void sync_if_needed(void* stream, const char* what) {
     if (stream != nullptr) return;
-    const hipError_t e = hipDeviceSynchronize();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
+    const cudaError_t e = cudaDeviceSynchronize();
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
 bool check_launch(const char* what) {
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "%s launch: %s", what, hipGetErrorString(e));
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "%s launch: %s", what, cudaGetErrorString(e));
         std::exit(1);
     }
     return true;
@@ -154,7 +154,7 @@ void embedding_gather(const uint8_t* codes, const float* scales, const float* of
                       int64_t n, int code_bits, int code_bias, int group_elems,
                       float* out, void* stream) {
     if (n <= 0) return;
-    embedding_gather_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(
+    embedding_gather_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(
         codes, scales, offsets, n, code_bits, code_bias, group_elems, out);
     check_launch("embedding_gather");
 }
@@ -163,42 +163,42 @@ void gdn_gate(const float* alpha, const float* dt, const float* ssm_a, float* ga
               int64_t h_v, void* stream) {
     if (n_tokens <= 0 || h_v <= 0) return;
     const int64_t n = n_tokens * h_v;
-    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(alpha, dt, ssm_a, gate, n, h_v);
+    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, n, h_v);
     check_launch("gdn_gate");
     sync_if_needed(stream, "gdn_gate");
 }
 
 void scale_inplace(float* x, int64_t n, float s, void* stream) {
     if (n <= 0) return;
-    scale_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(x, n, s);
+    scale_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n, s);
     check_launch("scale_inplace");
     sync_if_needed(stream, "scale_inplace");
 }
 
 void add_inplace(float* dst, const float* src, int64_t n, void* stream) {
     if (n <= 0) return;
-    add_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(dst, src, n);
+    add_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(dst, src, n);
     check_launch("add_inplace");
     sync_if_needed(stream, "add_inplace");
 }
 
 void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    to_f16_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(x, y, n);
+    to_f16_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n);
     check_launch("f32_to_f16_bulk");
     sync_if_needed(stream, "f32_to_f16_bulk");
 }
 
 void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    to_bf16_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(x, y, n);
+    to_bf16_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n);
     check_launch("f32_to_bf16_bulk");
     sync_if_needed(stream, "f32_to_bf16_bulk");
 }
 
 void silu_inplace(float* x, int64_t n, void* stream) {
     if (n <= 0) return;
-    silu_kernel<<<grid_for(n), THREADS, 0, (hipStream_t) stream>>>(x, n);
+    silu_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n);
     check_launch("silu_inplace");
     sync_if_needed(stream, "silu_inplace");
 }
@@ -209,14 +209,14 @@ void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream)
         basalt::log::error("basalt", "softcap_relu2 requires a finite positive cap");
         std::exit(1);
     }
-    softcap_relu2_kernel<<<grid_for_strided(n), THREADS, 0, (hipStream_t) stream>>>(x, y, n, cap);
+    softcap_relu2_kernel<<<grid_for_strided(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n, cap);
     check_launch("softcap_relu2");
     sync_if_needed(stream, "softcap_relu2");
 }
 
 void add_values(const float* a, const float* b, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    add_values_kernel<<<grid_for_strided(n), THREADS, 0, (hipStream_t) stream>>>(a, b, y, n);
+    add_values_kernel<<<grid_for_strided(n), THREADS, 0, (cudaStream_t) stream>>>(a, b, y, n);
     check_launch("add_values");
     sync_if_needed(stream, "add_values");
 }
@@ -229,7 +229,7 @@ __global__ void doorbell_wait_kernel(const volatile uint32_t* flag, const volati
 
 void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream) {
     if (d_flag == nullptr || d_seq == nullptr) return;
-    doorbell_wait_kernel<<<1, 1, 0, (hipStream_t) stream>>>(d_flag, d_seq);
+    doorbell_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq);
     check_launch("doorbell_wait");
 }
 
@@ -239,7 +239,7 @@ __global__ void doorbell_abort_wait_kernel(const uint32_t* flag, const uint32_t*
 
 void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, void* stream) {
     if (d_flag == nullptr || d_seq == nullptr) return;
-    doorbell_abort_wait_kernel<<<1, 1, 0, (hipStream_t) stream>>>(d_flag, d_seq, d_abort);
+    doorbell_abort_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq, d_abort);
     check_launch("doorbell_wait");
 }
 
@@ -249,7 +249,7 @@ __global__ void wait_word_kernel(const volatile uint32_t* word, uint32_t value) 
 }
 
 void wait_word(const uint32_t* word, uint32_t value, void* stream) {
-    wait_word_kernel<<<1, 1, 0, (hipStream_t) stream>>>(word, value);
+    wait_word_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value);
     check_launch("wait_word");
 }
 
@@ -259,7 +259,7 @@ __global__ void wait_flag_ge_kernel(const volatile uint32_t* flag, uint32_t valu
 }
 
 void wait_flag_ge(const uint32_t* flag, uint32_t value, void* stream) {
-    wait_flag_ge_kernel<<<1, 1, 0, (hipStream_t) stream>>>(flag, value);
+    wait_flag_ge_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value);
     check_launch("wait_flag_ge");
 }
 
@@ -270,7 +270,7 @@ __global__ void signal_flag_kernel(volatile uint32_t* flag, uint32_t value) {
 }
 
 void signal_flag(uint32_t* flag, uint32_t value, void* stream) {
-    signal_flag_kernel<<<1, 1, 0, (hipStream_t) stream>>>(flag, value);
+    signal_flag_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value);
     check_launch("signal_flag");
 }
 
@@ -319,7 +319,7 @@ void scatter_rows_f32(const float* src, float* dst, const int32_t* rows, int64_t
         basalt::log::error("basalt", "scatter_rows_f32: width must be a multiple of 4 and both pointers 16-byte aligned");
         std::exit(1);
     }
-    scatter_rows_kernel<<<(unsigned) n, 128, 0, (hipStream_t) stream>>>((const float4*) src, (float4*) dst, rows, width / 4,
+    scatter_rows_kernel<<<(unsigned) n, 128, 0, (cudaStream_t) stream>>>((const float4*) src, (float4*) dst, rows, width / 4,
                                                                          count);
 }
 void copy_rows_from_mapped(float* dst, const float* src, int64_t rows, int64_t width, const int32_t* hit_rows,
@@ -329,7 +329,7 @@ void copy_rows_from_mapped(float* dst, const float* src, int64_t rows, int64_t w
         basalt::log::error("basalt", "copy_rows_from_mapped: width must be a multiple of 4 and both pointers 16-byte aligned");
         std::exit(1);
     }
-    copy_rows_from_mapped_kernel<<<(unsigned) rows, 128, 0, (hipStream_t) stream>>>((float4*) dst, (const volatile float4*) src,
+    copy_rows_from_mapped_kernel<<<(unsigned) rows, 128, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src,
                                                                                   width / 4, hit_rows, count);
 }
 void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {
@@ -340,7 +340,7 @@ void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {
     }
     const int64_t n4 = n / 4;
     const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
-    copy_from_mapped_kernel<<<blocks, 256, 0, (hipStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4);
+    copy_from_mapped_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4);
     check_launch("copy_from_mapped");
 }
 
@@ -399,7 +399,7 @@ __global__ void doorbell_publish_value_kernel(const float* __restrict__ x, const
 void doorbell_publish(const float* x, const int32_t* ids, const float* weights, int64_t n, int64_t k, float* x_out,
                       int32_t* ids_out, float* weights_out, uint32_t* d_seq, void* stream) {
     if (k > 1024) { basalt::log::error("basalt", "doorbell_publish: k too large"); std::exit(1); }
-    doorbell_publish_kernel<<<1, 1024, 0, (hipStream_t) stream>>>(x, ids, weights, (int) n, (int) k, x_out, ids_out,
+    doorbell_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, ids, weights, (int) n, (int) k, x_out, ids_out,
                                                                     weights_out, d_seq);
     check_launch("doorbell_publish");
 }
@@ -407,7 +407,7 @@ void doorbell_publish(const float* x, const int32_t* ids, const float* weights, 
 void doorbell_publish_res(const float* x, const int32_t* ids, const int32_t* d_res, int n_expert, int64_t n, int64_t k,
                           float* x_out, int32_t* ids_out, uint32_t* d_seq, void* stream) {
     if (k > 1024) { basalt::log::error("basalt", "doorbell_publish_res: k too large"); std::exit(1); }
-    doorbell_publish_res_kernel<<<1, 1024, 0, (hipStream_t) stream>>>(x, ids, d_res, n_expert, (int) n, (int) k,
+    doorbell_publish_res_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, ids, d_res, n_expert, (int) n, (int) k,
                                                                         x_out, ids_out, d_seq);
     check_launch("doorbell_publish_res");
 }
@@ -418,7 +418,7 @@ __global__ void copy_i32_from_mapped_kernel(int32_t* __restrict__ dst, const vol
 
 void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
     if (n <= 0) return;
-    copy_i32_from_mapped_kernel<<<1, 128, 0, (hipStream_t) stream>>>(dst, (const volatile int32_t*) src, (int) n);
+    copy_i32_from_mapped_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(dst, (const volatile int32_t*) src, (int) n);
     check_launch("copy_i32_from_mapped");
 }
 
@@ -436,7 +436,7 @@ void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t*
                             int32_t* d2, const int32_t* s2, int64_t n2, void* stream) {
     const int64_t n = n0 + n1 + n2;
     if (n <= 0) return;
-    copy_i32x3_from_mapped_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (hipStream_t) stream>>>(
+    copy_i32x3_from_mapped_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
         d0, (const volatile int32_t*) s0, (int) n0, d1, (const volatile int32_t*) s1, (int) n1, d2,
         (const volatile int32_t*) s2, (int) n2);
     check_launch("copy_i32x3_from_mapped");
@@ -448,7 +448,7 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     // launching a block per row for a 2-row call.
     const unsigned warps_per_block = 4;
     const unsigned grid = (unsigned) ((rows + warps_per_block - 1) / warps_per_block);
-    rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, (hipStream_t) stream>>>(x, w, rows, cols, eps);
+    rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, (cudaStream_t) stream>>>(x, w, rows, cols, eps);
     check_launch("rms_norm_weighted");
     sync_if_needed(stream, "rms_norm_weighted");
 }
