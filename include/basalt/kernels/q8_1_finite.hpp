@@ -9,7 +9,11 @@
 // stays NaN (the comparisons are false for it), so DBG_NAN still sees one.
 #pragma once
 
+#if defined(__HIP_PLATFORM_AMD__)
+#include <hip/hip_fp16.h>
+#else
 #include <cuda_fp16.h>
+#endif
 
 namespace basalt::kernels {
 
