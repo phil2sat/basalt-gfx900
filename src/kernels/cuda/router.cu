@@ -438,7 +438,7 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
                              const float* __restrict__ bias, int n_tokens, int k, float scale,
                              float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights) {
     constexpr int kThreads = 192;
-    constexpr int kWarps = kThreads / 32;
+    constexpr int kWarps = kThreads / kRouterWave;
     constexpr int NV = 3;
     constexpr int kMaxFusedTok = 8;
     __shared__ float red[kMaxFusedTok * kWarps];
@@ -484,13 +484,13 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
     if (!is_last) return;
     __threadfence();
 
-    for (int t = warp; t < n_tokens; t += kWarps) {
+    for (int t = wave; t < n_tokens; t += kWarps) {
         const float* lg = logits + (size_t) t * 128;
-        float s[4], b[4];
-        bool picked[4] = {false, false, false, false};
+        float s[2], b[2];
+        bool picked[2] = {false, false};
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const int e = lane + 32 * j;
+        for (int j = 0; j < 2; ++j) {
+            const int e = lane + 64 * j;
             const float si = 1.f / (1.f + expf(-lg[e]));
             const float bi = si + (bias ? bias[e] : 0.f);
             s[j] = si;
@@ -504,9 +504,9 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
             float lv = -INFINITY, ls = 0.f;
             int li = 0x7FFFFFFF;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
+            for (int j = 0; j < 2; ++j) {
                 if (!picked[j]) {
-                    const int e = lane + 32 * j;
+                    const int e = lane + 64 * j;
                     const float v = b[j];
                     if (v > lv || (v == lv && e < li)) {
                         lv = v;
@@ -516,10 +516,10 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
                 }
             }
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) {
-                const float ov = __shfl_xor_sync(0xffffffffu, lv, o);
-                const int oidx = __shfl_xor_sync(0xffffffffu, li, o);
-                const float os = __shfl_xor_sync(0xffffffffu, ls, o);
+            for (int o = 32; o > 0; o >>= 1) {
+                const float ov = __shfl_xor_sync(kRouterMask, lv, o, kRouterWave);
+                const int oidx = __shfl_xor_sync(kRouterMask, li, o, kRouterWave);
+                const float os = __shfl_xor_sync(kRouterMask, ls, o, kRouterWave);
                 if (ov > lv || (ov == lv && oidx < li)) {
                     lv = ov;
                     li = oidx;
@@ -527,8 +527,8 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
                 }
             }
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                if ((lane + 32 * j) == li) picked[j] = true;
+            for (int j = 0; j < 2; ++j) {
+                if ((lane + 64 * j) == li) picked[j] = true;
             }
             if (lane == pick) {
                 my_id = li;
@@ -536,7 +536,7 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
             }
         }
         float sum = 0.f;
-        for (int pick = 0; pick < k; ++pick) sum += __shfl_sync(0xffffffffu, my_sel, pick);
+        for (int pick = 0; pick < k; ++pick) sum += __shfl_sync(kRouterMask, my_sel, pick, kRouterWave);
         if (lane < k) {
             out_ids[lane] = my_id;
             out_w[lane] = my_sel / (sum + 1e-20f) * scale;
