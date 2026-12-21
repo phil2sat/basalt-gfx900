@@ -3322,18 +3322,18 @@ __global__ void __launch_bounds__(64) native_q8p_chain_gemv_kernel(Q8Planes w, S
                 v += __shfl_xor_sync(0xffffffffffffffffull, v, 2, 64);
                 v += __shfl_xor_sync(0xffffffffffffffffull, v, 1, 64);
                 const float sc = __fmul_rn(dw, __low2float(xb->ds));
-                const int v_hi = __shfl_down_sync(0xffffffffffffffffull, v, 32);
-                const float sc_hi = __shfl_down_sync(0xffffffffffffffffull, sc, 32);
+                const int v_hi = __shfl_down_sync(0xffffffffffffffffull, v, 32, WARP);
+                const float sc_hi = __shfl_down_sync(0xffffffffffffffffull, sc, 32, WARP);
                 acc[c] = fmaf(sc_hi, float(v_hi), fmaf(sc, float(v), acc[c]));
             }
         }
     }
 #pragma unroll
     for (int c = 0; c < NC; ++c) {
-        const float s01 = __fadd_rn(acc[c], __shfl_down_sync(0xffffffffffffffffull, acc[c], 4));
-        const float s23 = __fadd_rn(s01, __shfl_down_sync(0xffffffffffffffffull, s01, 8));
-        const float s47 = __fadd_rn(s23, __shfl_down_sync(0xffffffffffffffffull, s23, 16));
-        const float s815 = __fadd_rn(s47, __shfl_down_sync(0xffffffffffffffffull, s47, 32));
+        const float s01 = __fadd_rn(acc[c], __shfl_down_sync(0xffffffffffffffffull, acc[c], 4, WARP));
+        const float s23 = __fadd_rn(s01, __shfl_down_sync(0xffffffffffffffffull, s01, 8, WARP));
+        const float s47 = __fadd_rn(s23, __shfl_down_sync(0xffffffffffffffffull, s23, 16, WARP));
+        const float s815 = __fadd_rn(s47, __shfl_down_sync(0xffffffffffffffffull, s47, 32, WARP));
         if (valid && lane == 0) p.y[(size_t) c * p.n_out + row] = qc_out(s815, softcap);
     }
 }
