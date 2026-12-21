@@ -168,13 +168,12 @@ __global__ void __launch_bounds__(kBlocks) q80p_unpack_kernel(uint8_t* __restric
 
 // ---- exact rows, native Wave64 arithmetic
 
-// Each Wave64 lane handles five disjoint Q8_0 block groups and four word pairs.
-// The two lane halves cover separate block groups; all 64 lanes contribute to the row reduction.
+// Native MMVQ's HIP Q8_0 layout: each lane accumulates block groups g, g + 64,
+// g + 16, g + 32, and g + 48 in the same four-part order as the reference kernel.
 constexpr int kNch = 10;
 __device__ __forceinline__ int kb_of(int lane, int local_channel) {
-    constexpr int off[kNch] = {0, 32, 64, 8, 40, 72, 16, 48, 24, 56};
-    const int channel = (lane / 32) * (kNch / 2) + local_channel;
-    return (lane % 32) / 4 + off[channel];
+    constexpr int off[kNch / 2] = {0, 64, 16, 32, 48};
+    return lane / 4 + off[local_channel];
 }
 __device__ __forceinline__ void row_load(const uint8_t* __restrict__ row, int lane,
                                           q80p::Quarter (&r)[kNch / 2]) {
@@ -186,10 +185,13 @@ __device__ __forceinline__ void row_load(const uint8_t* __restrict__ row, int la
 template <int NC>
 __device__ __forceinline__ void row_dot(const q80p::Quarter (&r)[kNch / 2], const int4* __restrict__ xe, int lane,
                                         float (&out)[NC]) {
+    constexpr int vt[kNch / 2] = {0, 0, 1, 2, 3};
     const int p = lane % 4;
-    float sum[NC];
+    float partial[4][NC];
 #pragma unroll
-    for (int j = 0; j < NC; ++j) sum[j] = 0.0f;
+    for (int v = 0; v < 4; ++v)
+#pragma unroll
+        for (int j = 0; j < NC; ++j) partial[v][j] = 0.0f;
 #pragma unroll
     for (int c = 0; c < kNch / 2; ++c) {
         int v0, v1;
@@ -200,11 +202,16 @@ __device__ __forceinline__ void row_dot(const q80p::Quarter (&r)[kNch / 2], cons
             const int4 e = xe[((size_t) j * kBlocks + kb) * 4 + p];
             int sumi = DP4A(v0, e.x, 0);
             sumi = DP4A(v1, e.y, sumi);
-            sum[j] += r[c].d * __int_as_float(e.z) * float(sumi);
+            partial[vt[c]][j] += r[c].d * __int_as_float(e.z) * float(sumi);
         }
     }
 #pragma unroll
-    for (int j = 0; j < NC; ++j) out[j] = warp_sum(sum[j]);
+    for (int j = 0; j < NC; ++j) {
+        float sum = partial[0][j];
+#pragma unroll
+        for (int v = 1; v < 4; ++v) sum += partial[v][j];
+        out[j] = warp_sum(sum);
+    }
 }
 
 __device__ __forceinline__ void load_xe(const Q81Block* __restrict__ x, int ncols, int4* __restrict__ xe) {
