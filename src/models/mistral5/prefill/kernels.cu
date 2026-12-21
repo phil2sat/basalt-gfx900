@@ -20,7 +20,7 @@
 #include "basalt/log.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/models/mistral5/shape.hpp"
 
 namespace basalt::prefill {
 using models::qwen4exp::kFlash;

@@ -1,10 +1,10 @@
 #include "run.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "basalt/models/mistral5/decode/layer.hpp"
+#include "basalt/models/mistral5/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/mistral5/prefill/kernels.hpp"
@@ -27,7 +27,7 @@ bool Prefill::Run::Chunk::inputs() {
     // the whole chunk's rows in one gather (the same per-element arithmetic as the per-token path, so the
     // same bits); a chunk with picture rows, or a token outside the table, takes the per-token path
     bool batched = first_stage && m.tok_dev != nullptr;
-    const core::NativeEmbed* nemb = core::native_embed();
+    const m5::NativeEmbed* nemb = m5::native_embed();
     const core::WeightRef* wemb = nemb ? nullptr : m.wt->find("token_embd.weight");
     if (batched && nemb == nullptr &&
         (wemb == nullptr || wemb->codebook_iq4nl || wemb->ne0 != g.n_embd || wemb->group_elems <= 0 ||
@@ -64,7 +64,7 @@ bool Prefill::Run::Chunk::inputs() {
                 err = "prefill: the image embedding upload failed";
                 return false;
             }
-        } else if (!core::embed_row(*m.wt, g, tokens[c0 + t], m.emb + t * N, m.cs, err)) {
+        } else if (!m5::embed_row(*m.wt, g, tokens[c0 + t], m.emb + t * N, m.cs, err)) {
             return false;
         }
     }
@@ -81,7 +81,7 @@ bool Prefill::Run::Chunk::inputs() {
     for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
     cudaMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
                     cudaMemcpyHostToDevice, m.cs);
-    for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
+    for (int64_t l = 0; l < LB; ++l) (m5::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
     return true;
 }
 

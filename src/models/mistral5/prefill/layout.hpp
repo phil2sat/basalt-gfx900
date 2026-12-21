@@ -1,12 +1,12 @@
 #pragma once
 
 #include "common.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "basalt/models/mistral5/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include <vector>
@@ -74,7 +74,7 @@ struct Fp4Ptrs {
 
 const MmqPlan& mmq_plan();
 float* grp_scales(uint8_t* grp_d);
-void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
+void take_stage(Alloc& o, const m5::SessionState& ss, const basalt::kernels::QsaShapes& s,
                 basalt::kernels::KvHostPools& st, bool& ok);
 basalt::kernels::QsaAttnPools pools_of(const basalt::kernels::KvHostPools& h, const int32_t* table);
 uint64_t gdn_qkv_bytes(size_t T);

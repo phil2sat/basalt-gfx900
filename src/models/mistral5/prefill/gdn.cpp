@@ -1,13 +1,13 @@
 #include "run.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/mistral5/prefill/kernels.hpp"
 
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
+bool Prefill::Run::Chunk::gdn(const m5::LayerView& v) {
     // ======================= GDN =======================
     const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
                           *wo = need(v, "ssm_out.weight", err), *wa = need(v, "ssm_alpha.weight", err),

@@ -1,8 +1,8 @@
 #include "experts.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/mistral5/prefill/moe_fused.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -15,7 +15,7 @@
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+bool Prefill::Run::Chunk::moe(int64_t l, const m5::LayerView& v) {
     // ======================= MoE =======================
     const core::WeightRef *wr = need(v, "ffn_gate_inp.weight", err),
                           *wgi = need(v, "ffn_gate_inp_shexp.weight", err),
@@ -28,7 +28,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
     if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
-        const core::LayerView vn(*m.wt, l + 1);
+        const m5::LayerView vn(*m.wt, l + 1);
         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;
         if (wrn != nullptr && bf16_proj(m.gemm, wrn, m.mixed_bf, m.logits, T, vn.name("ffn_gate_inp.weight"), e2)) {

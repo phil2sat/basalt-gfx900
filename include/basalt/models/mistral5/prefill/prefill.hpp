@@ -12,8 +12,8 @@
 
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
-#include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/models/mistral5/decode/layer.hpp"
+#include "basalt/models/mistral5/decode/session.hpp"
 #include "basalt/core/weights.hpp"
 
 #include <cstdint>
@@ -52,7 +52,7 @@ public:
     /// scratch - call it from on_chunk.  false with `err` empty: not applicable here (a hybrid K/V, another
     /// device, too little scratch), the caller runs the drafter's own pass.  Not bit-identical to that pass: the
     /// drafts may differ, never the target's tokens' logits.
-    bool draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0,
+    bool draft_kv(m5::MtpDrafter& mtp, const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0,
                   std::string& err);
     Prefill();
     ~Prefill();
@@ -67,7 +67,7 @@ public:
     /// `host_res`: the static residency table (n_layers x n_expert, slot or -1) or null; `cache` its slots.
     /// `borrow`/`borrow_bytes`: device memory to carve every buffer from (the top slots of the expert cache,
     /// lent for the prompt and refilled after it); null = allocate normally.
-    bool init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
+    bool init(const core::WeightTable& wt, const m5::ModelGeometry& g, m5::SessionState& ss,
               core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
               void* stream, std::string& err, void* borrow = nullptr, uint64_t borrow_bytes = 0);
 
@@ -80,7 +80,7 @@ public:
     void set_head_chunk(int64_t tokens) { head_chunk_ = tokens; }
     /// Points the prompt path at another session's state (a view of `ss` with a batch slot's state fields) for the
     /// next runs; the buffers and the layer range stay.
-    void set_session(core::SessionState& ss);
+    void set_session(m5::SessionState& ss);
 
     /// The share of the streamed experts' bytes DMA-able straight from pinned RAM (1 = all); sizes the prompt path's
     /// lend cap.
@@ -99,13 +99,13 @@ public:
     static double pinned_share();
 
     /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).
-    static uint64_t bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);
+    static uint64_t bytes_needed(const m5::ModelGeometry& g, const m5::SessionState& ss, int64_t chunk);
 
     /// Lays every buffer of a chunk of `chunk` tokens out over a region of exactly `bytes_needed` bytes without
     /// touching device memory (the pointers are never dereferenced) and reports the bytes the layout took; false when
     /// a buffer, or one of the sets that share the scratch region, does not fit.  `with_source`: the layout streams
     /// experts.  For tests of the sizing.
-    static bool layout_fits(const core::ModelGeometry& g, core::SessionState& ss, int64_t chunk, bool with_source,
+    static bool layout_fits(const m5::ModelGeometry& g, m5::SessionState& ss, int64_t chunk, bool with_source,
                             uint64_t* used, uint64_t* capacity);
 
     /// The streamed ring's slot count for a chunk of `chunk` tokens.

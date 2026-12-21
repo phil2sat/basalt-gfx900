@@ -1,7 +1,7 @@
 #include "experts.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/native_head.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 
 namespace basalt::prefill {

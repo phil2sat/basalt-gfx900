@@ -4,15 +4,15 @@
 #include "layout.hpp"
 #include "stream_copy.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
+#include "basalt/models/mistral5/geometry.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
+#include "basalt/models/mistral5/decode/layer.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
 #include <atomic>
@@ -43,8 +43,8 @@ struct Prefill::Run {
     std::string& err;
     Impl& m = *owner.impl_;
     const core::OnDevice on_device{m.device};
-    const core::ModelGeometry& g = *m.g;
-    core::SessionState& ss = *m.ss;
+    const m5::ModelGeometry& g = *m.g;
+    m5::SessionState& ss = *m.ss;
     const Clock::time_point t_start = Clock::now();
     const int64_t LB = owner.stage_lb_, LE = owner.stage_le_;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
@@ -88,10 +88,10 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
-    bool gdn(const core::LayerView& v);
-    bool qsa(const core::LayerView& v);
-    bool moe(int64_t l, const core::LayerView& v);
-    bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
+    bool gdn(const m5::LayerView& v);
+    bool qsa(const m5::LayerView& v);
+    bool moe(int64_t l, const m5::LayerView& v);
+    bool shared_expert(const m5::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd);
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }

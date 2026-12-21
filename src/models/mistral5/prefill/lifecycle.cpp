@@ -2,9 +2,9 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/mistral5/prefill/gemm.hpp"
 #include "basalt/core/host_plan.hpp"
@@ -54,9 +54,9 @@ void Prefill::release() {
     for (void* p : impl_->owned) cudaFree(p);
 }
 
-void Prefill::set_session(core::SessionState& ss) { impl_->ss = &ss; }
+void Prefill::set_session(m5::SessionState& ss) { impl_->ss = &ss; }
 
-bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
+bool Prefill::init(const core::WeightTable& wt, const m5::ModelGeometry& g, m5::SessionState& ss,
                    core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
                    void* stream, std::string& err, void* borrow, uint64_t borrow_bytes) {
     Impl& m = *impl_;

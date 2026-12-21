@@ -2,8 +2,8 @@
 
 #include "basalt/models/mistral5/prefill/prefill.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
-#include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/models/mistral5/geometry.hpp"
+#include "basalt/models/mistral5/shape.hpp"
 #include "basalt/models/mistral5/prefill/gemm.hpp"
 #include <algorithm>
 #include <chrono>
@@ -23,7 +23,7 @@ struct Dims {
           IDXQ(s.idx_q()), SFF(s.ff), LR(s.lr), K(10), NE(512) {}
 };
 inline Dims g_dims{basalt::models::mistral5::kFlash};
-inline void sync_dims(const core::ModelGeometry& g) {
+inline void sync_dims(const m5::ModelGeometry& g) {
     g_dims = Dims(basalt::models::mistral5::active_shape());
     g_dims.FF = g.n_ff;               // the experts' width (a dense model's gated MLP is read from SFF)
     g_dims.SFF = g.ffn_width();
@@ -72,7 +72,7 @@ inline double ms_since(Clock::time_point t) { return std::chrono::duration<doubl
 
 void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, const float* R, const float* rs,
             const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
-const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
+const core::WeightRef* need(const m5::LayerView& v, const char* suffix, std::string& err);
 bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0);
 /// A projection in whichever of the pack's two forms it is held: the GGUF blocks the pack keeps verbatim, or a BF16

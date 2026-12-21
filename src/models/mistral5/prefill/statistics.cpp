@@ -2,10 +2,10 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
+#include "basalt/models/mistral5/decode/layer.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>

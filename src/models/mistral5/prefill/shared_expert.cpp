@@ -1,13 +1,13 @@
 #include "run.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/mistral5/prefill/kernels.hpp"
 
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
+bool Prefill::Run::Chunk::shared_expert(const m5::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                                               const core::WeightRef* wsu, const core::WeightRef* wsd) {
     // the shared expert and its scalar gate
     if (!proj(m.gemm, wsg, m.mixed_h, m.mixed_bf, m.sgate, T, v.name("ffn_gate_shexp.weight"), err)) return false;

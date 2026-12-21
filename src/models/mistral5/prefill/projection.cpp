@@ -1,7 +1,7 @@
 #include "state.hpp"
 #include "layout.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/mistral5/prefill/gemm.hpp"
 #include "basalt/models/mistral5/prefill/kernels.hpp"
 #include "basalt/log.hpp"
@@ -21,7 +21,7 @@ void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, 
     gr_mix_r(R, rs, w_norm, gated, mixed, mixed16, T, stream, mixed_h);
 }
 
-const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err) {
+const core::WeightRef* need(const m5::LayerView& v, const char* suffix, std::string& err) {
     const core::WeightRef* r = v.get(suffix);
     if (!r) err = v.name(suffix) + " is missing";
     return r;

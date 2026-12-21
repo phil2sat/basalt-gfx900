@@ -4,10 +4,10 @@
 #include "staging.hpp"
 #include "peer.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
+#include "basalt/models/mistral5/geometry.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -22,8 +22,8 @@ using namespace detail;
 
 struct Prefill::Impl {
     const core::WeightTable* wt = nullptr;
-    const core::ModelGeometry* g = nullptr;
-    core::SessionState* ss = nullptr;
+    const m5::ModelGeometry* g = nullptr;
+    m5::SessionState* ss = nullptr;
     core::ExpertSource* src = nullptr;
     const core::ExpertCache* cache = nullptr;
     const int32_t* host_res = nullptr;

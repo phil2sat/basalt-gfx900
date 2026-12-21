@@ -1,9 +1,9 @@
 #include "run.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/models/qwen4exp/geometry.hpp"
+#include "basalt/models/mistral5/geometry.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
 #include <utility>
@@ -21,9 +21,9 @@ using namespace detail;
 void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     if (ahead_n <= 0 || L >= LE || m.guess_layer != L) return;
     // a layer whose K/V streams from the host uploads it on the compute stream: no copies ahead of it
-    if (core::is_qsa_layer(g, L)) {
+    if (m5::is_qsa_layer(g, L)) {
         int64_t qi = 0;
-        for (int64_t i = 0; i < L; ++i) qi += core::is_qsa_layer(g, i) ? 1 : 0;
+        for (int64_t i = 0; i < L; ++i) qi += m5::is_qsa_layer(g, i) ? 1 : 0;
         if (ss.qsa_states[(size_t) qi].kv_mode == 1) return;
     }
     if (m.ahead_ev == nullptr && cudaEventCreateWithFlags(&m.ahead_ev, cudaEventDisableTiming) != cudaSuccess) {

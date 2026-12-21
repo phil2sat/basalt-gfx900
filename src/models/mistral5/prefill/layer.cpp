@@ -1,8 +1,8 @@
 #include "run.hpp"
 #include "basalt/models/mistral5/prefill/prefill.hpp"
-#include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/models/mistral5/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/mistral5/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/mistral5/prefill/kernels.hpp"
 #include <algorithm>
@@ -53,7 +53,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
     core::progress_at("reading the prompt (batched): layer", l, p0);   // a stall names layer and chunk
-    const core::LayerView v(*m.wt, l);
+    const m5::LayerView v(*m.wt, l);
     if (l == std::max<int64_t>(LB, 1) && !ple_land()) return false;   // the PLE rows, read from layer 1 on
     if (l == 1 && LB == 0 && ple_on) copy_ahead(1);
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
@@ -80,8 +80,8 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                half == 0 ? nullptr : m.mixed, m.mixed_bf, m.mixed_h, T, m.cs);
         if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err)) return false;
 
-        prof_mark(half == 0 ? (core::is_qsa_layer(g, l) ? "qsa" : "gdn") : "moe", m.cs);
-        if (half == 0 && !core::is_qsa_layer(g, l)) {
+        prof_mark(half == 0 ? (m5::is_qsa_layer(g, l) ? "qsa" : "gdn") : "moe", m.cs);
+        if (half == 0 && !m5::is_qsa_layer(g, l)) {
             if (!gdn(v)) return false;
         } else if (half == 0) {
             if (!qsa(v)) return false;
@@ -97,7 +97,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                           !(half == 1 && basalt::kernels::cvec().covers(l));
         const core::WeightRef* wnn = nullptr;
         if (fuse) {
-            const core::LayerView vn(*m.wt, nl);
+            const m5::LayerView vn(*m.wt, nl);
             wnn = need(vn, half == 0 ? "hc_ffn_norm.weight" : "hc_attn_norm.weight", err);
             if (!wnn) return false;
         }
