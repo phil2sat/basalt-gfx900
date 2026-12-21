@@ -115,7 +115,7 @@ template <int NC, int BPR>
 __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, const XCol* xc, float* __restrict__ y,
                                             int n_out, int bpr_rt, int row, int lane) {
     const int bpr = BPR > 0 ? BPR : bpr_rt;
-    const int half = lane / 32, kqs = lane % 32;
+    const int kqs = 2 * (lane % 16);
     float p[VT][NC];
 #pragma unroll
     for (int v = 0; v < VT; ++v)
@@ -124,9 +124,9 @@ __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, cons
     const Q5KBlock* wr = w + (size_t) row * bpr;
 #pragma unroll
     for (int v = 0; v < VT; ++v) {
-        const int first = half + 2 * v;
+        const int tid = lane + WARP * v;
 #pragma unroll
-        for (int kbx = first; kbx < (BPR > 0 ? BPR : 64); kbx += 8) {
+        for (int kbx = tid / 16; kbx < (BPR > 0 ? BPR : 64); kbx += 16) {
             if (BPR == 0 && kbx >= bpr) break;
             const W5 wv = q5_load(wr + kbx, kqs);
             const int kby = kbx * (QK / Q8K);
@@ -144,8 +144,8 @@ __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, cons
     }
 }
 
-// Rows of 10 blocks (n_in 2560), pipelined one row ahead. A Wave64 lane represents one Q8 lane position;
-// the two lane halves process adjacent Q5_K blocks, and the four accumulators retain MMVQ's block order.
+// Rows of 10 blocks (n_in 2560), pipelined one row ahead. Each lane keeps the four MMVQ partial accumulators;
+// its Q5_K block index is lane / 16 plus the corresponding virtual-wave offset.
 // the running (max, its first row, sum of exp(l - max)) of the logits a wave has produced
 struct Top {
     float m;
@@ -183,34 +183,33 @@ template <int NC, bool TOP = false>
 __device__ __forceinline__ void q5k_rows_10(const Q5KBlock* __restrict__ w, const XCol* xc, float* __restrict__ y,
                                             int n_out, int row0, int stride, int lane, Top* top = nullptr,
                                             const int32_t* __restrict__ map = nullptr) {
-    const int half = lane / 32, kqs = lane % 32;
-    const int kb[VT] = {half, half + 2, half + 4, half + 6};
-    W5 cur[VT][2];
+    const int a = lane / 16, kqs = 2 * (lane % 16);
+    const int kb[VT] = {a, a + 4, a + 8, a + 12};
+    W5 cur[VT];
     if (row0 < n_out) {
 #pragma unroll
-        for (int v = 0; v < VT; ++v) {
-            cur[v][0] = q5_load(w + (size_t) row0 * 10 + kb[v], kqs);
-            if (kb[v] + 8 < 10) cur[v][1] = q5_load(w + (size_t) row0 * 10 + kb[v] + 8, kqs);
-        }
+        for (int v = 0; v < VT; ++v)
+            if (kb[v] < 10) cur[v] = q5_load(w + (size_t) row0 * 10 + kb[v], kqs);
     }
     for (int row = row0; row < n_out; row += stride) {
         const int nrow = row + stride;
-        W5 nxt[VT][2];
+        W5 nxt[VT];
         if (nrow < n_out) {
 #pragma unroll
-            for (int v = 0; v < VT; ++v) {
-                nxt[v][0] = q5_load(w + (size_t) nrow * 10 + kb[v], kqs);
-                if (kb[v] + 8 < 10) nxt[v][1] = q5_load(w + (size_t) nrow * 10 + kb[v] + 8, kqs);
-            }
+            for (int v = 0; v < VT; ++v)
+                if (kb[v] < 10) nxt[v] = q5_load(w + (size_t) nrow * 10 + kb[v], kqs);
         }
         float p[VT][NC];
 #pragma unroll
-        for (int v = 0; v < VT; ++v) {
+        for (int v = 0; v < VT; ++v)
 #pragma unroll
-            for (int j = 0; j < NC; ++j) {
-                p[v][j] = q5_apply(cur[v][0], xc[j], kb[v] * (QK / Q8K), kqs);
-                if (kb[v] + 8 < 10)
-                    p[v][j] += q5_apply(cur[v][1], xc[j], (kb[v] + 8) * (QK / Q8K), kqs);
+            for (int j = 0; j < NC; ++j) p[v][j] = 0.0f;
+#pragma unroll
+        for (int v = 0; v < VT; ++v) {
+            if (kb[v] < 10) {
+#pragma unroll
+                for (int j = 0; j < NC; ++j)
+                    p[v][j] = q5_apply(cur[v], xc[j], kb[v] * (QK / Q8K), kqs);
             }
         }
 #pragma unroll
@@ -227,10 +226,8 @@ __device__ __forceinline__ void q5k_rows_10(const Q5KBlock* __restrict__ w, cons
         }
         if (nrow < n_out) {
 #pragma unroll
-            for (int v = 0; v < VT; ++v) {
-                cur[v][0] = nxt[v][0];
-                if (kb[v] + 8 < 10) cur[v][1] = nxt[v][1];
-            }
+            for (int v = 0; v < VT; ++v)
+                if (kb[v] < 10) cur[v] = nxt[v];
         }
     }
 }
