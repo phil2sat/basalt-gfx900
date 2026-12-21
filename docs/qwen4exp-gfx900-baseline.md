@@ -116,3 +116,16 @@ The GFX900 compatibility path no longer forces CUDA-style Wave32 behavior. The s
 The initial Wave64 conversion covers the BF16 GEMV reductions, Q8 activation quantization, native MMVQ reductions and Q8-plane GEMV, grouped S2 expert kernels, Qwen4Exp native router kernels, and sampler narrow/wide selection and radix reductions. The 32-element Q8 quantization blocks remain unchanged as a file-format requirement; the quantizers isolate the two 32-lane subgroups within each physical Wave64. All other migrated reductions use Wave64 lanes.
 
 A hardware regression test now checks the reported wave size, the 64-lane XOR reduction, and the 64-bit ballot mask. The test has been added but has not yet been run against the WX 9100. Full sampler, MMVQ, router, and Qwen4Exp parity still need target-hardware verification.
+
+### Extended Wave64 conversion
+
+The conversion was extended beyond the initial Qwen4Exp kernels to include:
+
+- Shared sampler, router, dense, BF16 GEMV, MHC, row normalization, and Q80 head-proxy kernels.
+- Shared expert-plan counting, prefix scans, and stable scatter.
+- Qwen4Exp S-GEMV, GDN, QSA scoring and radix top-k, verify GDN, KV streaming, KV-Q8, KV-Q4, CVEC, fused GDN, and HC8 grouped reductions.
+- Native MMVQ Q8-plane GEMV and the remaining Wave64 row-reduction paths.
+
+The remaining 32-lane operations are intentional sub-wave partitions for 32-value Q8/Q4 data blocks, or are confined to CUDA/NVIDIA-only conditional code. They are not a project-wide HIP warp-size override.
+
+**Validation status:** Source edits and static text checks have been performed. A TheRock/GFX900 build, the Wave64 primitive test, Qwen4Exp parity tests, and runtime validation on the WX 9100 have not been executed. The migration is not considered hardware-validated until those checks pass.
