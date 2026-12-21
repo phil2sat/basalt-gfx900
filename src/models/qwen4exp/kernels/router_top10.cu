@@ -76,13 +76,13 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     // so this is bit-identical to the serial scan.
     float mx = -INFINITY;
     for (int e = tid; e < n_expert; e += nt) mx = fmaxf(mx, l[e]);
-    for (int off = 32; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_down_sync(0xffffffffffffffffull, mx, off));
+    for (int off = 32; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_down_sync(0xffffffffffffffffull, mx, off, 64));
     if ((tid & 63) == 0) s_red[tid >> 6] = mx;
     __syncthreads();
     if (tid < 64) {
         const int nw = (nt + 63) >> 6;
         float v = (tid < nw) ? s_red[tid] : -INFINITY;
-        for (int off = 32; off > 0; off >>= 1) v = fmaxf(v, __shfl_down_sync(0xffffffffffffffffull, v, off));
+        for (int off = 32; off > 0; off >>= 1) v = fmaxf(v, __shfl_down_sync(0xffffffffffffffffull, v, off, 64));
         if (tid == 0) s_red[0] = v;
     }
     __syncthreads();
@@ -138,8 +138,8 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
             if (pe > bv) { bv = pe; bi = e; }
         }
         for (int off = 32; off > 0; off >>= 1) {
-            const float ov = __shfl_down_sync(0xffffffffffffffffull, bv, off);
-            const int oi = __shfl_down_sync(0xffffffffffffffffull, bi, off);
+            const float ov = __shfl_down_sync(0xffffffffffffffffull, bv, off, 64);
+            const int oi = __shfl_down_sync(0xffffffffffffffffull, bi, off, 64);
             if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
         }
         if ((tid & 63) == 0) { s_red[tid >> 6] = bv; s_rid[tid >> 6] = bi; }
@@ -149,8 +149,8 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
             float v = (tid < nw) ? s_red[tid] : -INFINITY;
             int ix = (tid < nw) ? s_rid[tid] : n_expert;
             for (int off = 32; off > 0; off >>= 1) {
-                const float ov = __shfl_down_sync(0xffffffffffffffffull, v, off);
-                const int oi = __shfl_down_sync(0xffffffffffffffffull, ix, off);
+                const float ov = __shfl_down_sync(0xffffffffffffffffull, v, off, 64);
+                const int oi = __shfl_down_sync(0xffffffffffffffffull, ix, off, 64);
                 if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
             }
             if (tid == 0 && ix < n_expert) {
