@@ -78,13 +78,17 @@ __global__ void quantize_q8_0_kernel(const float* __restrict__ x, uint8_t* __res
 // number.  The max is exact in any order.
 __global__ void quantize_q8_0_scaled_warp_kernel(const float* __restrict__ x, uint8_t* __restrict__ blocks,
                                                  float* __restrict__ scales, long long n_blocks) {
-    const long long b = ((long long) blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    const int lane = threadIdx.x & 31;
+    const long long global_thread = (long long) blockIdx.x * blockDim.x + threadIdx.x;
+    const long long b = global_thread / QK8_0;
+    const int lane = (int) (global_thread % QK8_0);
+    const int subwave_offset = (int) (global_thread & 32);
+    const unsigned long long active_mask = 0xffffffffull << subwave_offset;
     if (b >= n_blocks) return;
     const float xv = x[b * QK8_0 + lane];
     float amax = fabsf(xv);
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    for (int o = 16; o > 0; o >>= 1)
+        amax = fmaxf(amax, __shfl_xor_sync(active_mask, amax, o, QK8_0));
     const float s = amax > 0.f ? amax / 127.f : 0.f;
     const float inv = s > 0.f ? 1.f / s : 0.f;
     uint8_t* out = blocks + b * 34;
