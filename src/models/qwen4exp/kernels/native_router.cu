@@ -141,11 +141,11 @@ __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32
     return mine;
 }
 template <int REG, int KT, bool NORM>
-__launch_bounds__(256, 1)
+__launch_bounds__(64, 1)
 __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ ids,
                       float* __restrict__ weights) {
     pdl_wait();
-    // Preserve the pinned 32x8 block geometry; only row zero is active here.
+    // One native wave64 routes one token.
     // blockIdx.x = the token (a multi-token launch; 0 for the single one)
     if (threadIdx.y != 0) return;
     route_row<REG, KT, NORM>(logits + (size_t) blockIdx.x * (REG * 64), ids + (size_t) blockIdx.x * KT,
@@ -209,11 +209,11 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
         counts[2] = 0;
     }
 }
-// A few tokens (every entry in one warp's lanes): route_plan's output with a warp a token routing, then warp 0 planning.
+// A few tokens (every entry in one wave's lanes): route_plan's output with a warp a token routing, then wave 0 planning.
 // Fewer entries than a group holds, so each expert has one group; groups follow their experts' first entries and an
 // expert's entries keep their order: the same plan as resident_plan_block's, with one block barrier
 template <int REG, int KT, bool NORM>
-__launch_bounds__(128, 1)
+__launch_bounds__(512, 1)
 __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                                int n_tok, ResidentPlanArgs p) {
     pdl_wait();
@@ -243,7 +243,7 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
     const bool is_first = lane < n && first == lane;
     const unsigned long long firsts = __ballot_sync(0xffffffffffffffffull, is_first);
     int ent = 0;   // the entries of the experts whose first entry comes earlier
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < 64; ++i) {
         const int fi = __shfl_sync(0xffffffffffffffffull, first, i);
         ent += i < n && fi < first ? 1 : 0;
     }
@@ -319,7 +319,7 @@ __global__ void route_prior(const float* logits, ResidentTabs held, float boost,
             for (int i = 1; i < 8; ++i) best = max(best, u[i]);
             best = warp_max(best);
             tenth = best;
-            int hit = 16;
+            int hit = 8;
 #pragma unroll
             for (int i = 7; i >= 0; --i) if (u[i] == best) hit = i;
             const unsigned long long lanes = __ballot_sync(0xffffffffffffffffull, hit < 8);
@@ -357,8 +357,8 @@ __global__ void route_prior(const float* logits, ResidentTabs held, float boost,
     const float inverse_selected_sum = 1.0f / selected_sum;
     if (lane < 10) weights[lane] = selected * inverse_selected_sum;
     if (counts != nullptr) {
-        const unsigned changed = __ballot_sync(0xffffffffffffffffull, lane < 10 && selected < tenth);
-        const unsigned outside = __ballot_sync(0xffffffffffffffffull, lane < 10 && selected_res == 0);
+        const unsigned long long changed = __ballot_sync(0xffffffffffffffffull, lane < 10 && selected < tenth);
+        const unsigned long long outside = __ballot_sync(0xffffffffffffffffull, lane < 10 && selected_res == 0);
         if (lane == 0) {
             atomicAdd(&counts[3], 10ull);
             atomicAdd(&counts[4], (unsigned long long) __popcll(changed));
@@ -416,7 +416,7 @@ void native_router(const float* logits, int32_t* ids, float* weights, int n_expe
         || overlap(logits, lb, ids, kb) || overlap(logits, lb, weights, kb)
         || overlap(ids, kb, weights, kb))
         throw std::invalid_argument("native router requires a stream, aligned spans, and disjoint outputs");
-    fn<<<1, dim3(64, 4), 0, reinterpret_cast<hipStream_t>(stream)>>>(logits, ids, weights);
+    fn<<<1, dim3(64), 0, reinterpret_cast<hipStream_t>(stream)>>>(logits, ids, weights);
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
@@ -426,7 +426,7 @@ void native_router_multi(const float* logits, int32_t* ids, float* weights, int 
     if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * n_expert * 4) || !valid(ids, (size_t) n_tok * k * 4) ||
         !valid(weights, (size_t) n_tok * k * 4))
         throw std::invalid_argument("native router (multi) requires a stream and aligned [n,experts]/[n,k] buffers");
-    launch_pdl(fn, dim3((unsigned) n_tok), dim3(64, 4), 0, reinterpret_cast<hipStream_t>(stream), logits, ids, weights);
+    launch_pdl(fn, dim3((unsigned) n_tok), dim3(64), 0, reinterpret_cast<hipStream_t>(stream), logits, ids, weights);
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
