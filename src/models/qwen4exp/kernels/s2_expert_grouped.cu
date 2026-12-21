@@ -1,6 +1,6 @@
 // src/models/qwen4exp/kernels/s2_expert_grouped.cu - R4's grouped GPU expert.  Read the header first.
 //
-// THE ARITHMETIC IS `src/kernels/cpu/expert.cpp`'s, over the same bytes, one warp per output row.
+// THE ARITHMETIC IS `src/kernels/cpu/expert.cpp`'s, over the same bytes, one wave64 per output row.
 //
 //     sum_j (c_j - 1) * d_w * xhat_j * d_x   ==   d_w * d_x * ( sum_j c_j*xhat_j  -  sum_j xhat_j )
 //
@@ -392,7 +392,7 @@ bool old_kernels() {
     return false;
 }
 
-// The per-hit path always takes the new kernels (two rows a warp); the previous one-warp-per-row kernels stay for
+// The per-hit path always takes the new kernels (two rows a wave64); the previous one-warp-per-row kernels stay for
 // `moe_grouped_select_old` (tests).
 long long pair_min_hits() { return 0; }
 
@@ -413,7 +413,7 @@ bool new_hit(const void* blob_base, long long blob_bytes, const void* x_q8_0, co
     return fast;
 }
 
-// The per-hit path's two projections, previous or new kernels (one warp per row, or per pair of rows).
+// The per-hit path's two projections, previous or new kernels (one wave64 per row, or per pair of rows).
 void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_index, long long blob_bytes,
                    const uint8_t* x_q8_0, const float* x_scales, float* gate_up, long long cap,
                    const int32_t* d_count, const int32_t* dst_index, int tok_div, hipStream_t cs) {
@@ -504,7 +504,7 @@ void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, con
 
 namespace {
 // Plan v0.3 P4 token graph: which of this layer's routed experts are resident, decided ON THE DEVICE from the
-// static residency row, so no host step sits between the ring and the hit kernels.  One warp; k <= 32.
+// static residency row, so no host step sits between the ring and the hit kernels.  One wave64; k <= 32.
 __global__ void hit_select_kernel(const int32_t* __restrict__ ids, const int32_t* __restrict__ res_row, int k,
                                   int n_expert, int32_t* __restrict__ slot, int32_t* __restrict__ dst,
                                   int32_t* __restrict__ count) {
@@ -600,7 +600,7 @@ __device__ __forceinline__ float chunk_dot(uint2 cb, const int* xw, float dw, fl
 }
 
 // Gate/up: a block = GU_ROWS rows of ONE group.  The group's activations (each entry's token row of x_q8_0 and
-// its fp32 scales) are staged once into shared memory as aligned words; each warp then walks its rows, loading
+// its fp32 scales) are staged once into shared memory as aligned words; each wave then walks its rows, loading
 // each lane's code chunks once and dotting them with every entry.
 __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                          const int32_t* __restrict__ grp_start,
@@ -614,7 +614,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
     const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int t = threadIdx.x, lane = t & 63, wave = t >> 6;
     for (int i = t; i < ne * (H / 32); i += blockDim.x) {
         const int k = i / (H / 32), c = i - k * (H / 32);
         const uint8_t* xb = x_q8_0 + (size_t) ent_tok[e0 + k] * (size_t) (H / 32) * 34 + (size_t) c * 34;
@@ -630,7 +630,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * GU_ROWS;
-    for (int rr = warp; rr < GU_ROWS; rr += 4) {
+    for (int rr = wave; rr < GU_ROWS; rr += 4) {
         const int i = row0 + rr;
         const uint8_t* codes = blob + (size_t) i * ROW_GU;
         const uint8_t* scales = blob + O_GU_SCALES + (size_t) i * SC_GU * 2;
@@ -676,7 +676,7 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
     const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int t = threadIdx.x, lane = t & 63, wave = t >> 6;
     for (int i = t; i < ne * (FF / 32); i += blockDim.x) {
         const int k = i / (FF / 32), c = i - k * (FF / 32);
         const uint8_t* xb = h_q8_0 + (size_t) (e0 + k) * (size_t) (FF / 32) * 34 + (size_t) c * 34;
@@ -692,7 +692,7 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * D_ROWS;
-    for (int rr = warp; rr < D_ROWS; rr += 4) {
+    for (int rr = wave; rr < D_ROWS; rr += 4) {
         const int r = row0 + rr;
         const uint8_t* codes = blob + O_D_CODES + (size_t) r * ROW_D;
         const uint8_t* scales = blob + O_D_SCALES + (size_t) r * SC_D * 2;
@@ -722,7 +722,7 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
 //     xs_dh[k * NC + c]     (dx, hx) - one 64-bit read per chunk instead of a float and eight `dp4a`
 //
 // Word-major, the staging writes are consecutive as well (the flat index `i` IS `k * NC + c`), so neither side
-// conflicts and no padding is needed.  Each warp takes its rows TWO at a time (adjacent rows: gate `r` and up `r`,
+// conflicts and no padding is needed.  Each wave takes its rows TWO at a time (adjacent rows: gate `r` and up `r`,
 // or down rows `r, r + 1`), so every shared read serves both; the codes of both are expanded once per row, not
 // once per entry.  Per (row, entry) the lane's chunks, their order, the float expression and the shuffle
 // reduction are the kernels' above, so every output is bitwise theirs.
@@ -750,7 +750,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
     const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int t = threadIdx.x, lane = t & 63, wave = t >> 6;
     for (int i = t; i < ne * NC; i += blockDim.x) {
         const int k = i / NC, c = i - k * NC;
         const int tok = ent_tok[e0 + k];
@@ -761,7 +761,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * GU_ROWS;                 // even: a pair is always (gate r, up r)
-    for (int pp = warp; pp < GU_ROWS / 2; pp += 4) {
+    for (int pp = wave; pp < GU_ROWS / 2; pp += 4) {
         const int i = row0 + 2 * pp;
         const uint8_t* codes = blob + (size_t) i * ROW_GU;
         const uint8_t* scales = blob + O_GU_SCALES + (size_t) i * SC_GU * 2;
@@ -816,7 +816,7 @@ __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
     const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int t = threadIdx.x, lane = t & 63, wave = t >> 6;
     for (int i = t; i < ne * NC; i += blockDim.x) {
         const int k = i / NC, c = i - k * NC;
         const uint8_t* xb = h_q8_0 + (size_t) (e0 + k) * (size_t) NC * 34 + (size_t) c * 34;
@@ -826,7 +826,7 @@ __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * D_ROWS;
-    for (int pp = warp; pp < D_ROWS / 2; pp += 4) {
+    for (int pp = wave; pp < D_ROWS / 2; pp += 4) {
         const int r = row0 + 2 * pp;
         const uint8_t* codes = blob + O_D_CODES + (size_t) r * ROW_D;
         const uint8_t* scales = blob + O_D_SCALES + (size_t) r * SC_D * 2;
