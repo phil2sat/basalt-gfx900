@@ -77,3 +77,18 @@ Prefill-Pfad mit prüfen (Grid-Grenze eines `native_mmvq`-Launches, vermutlich H
 4. `decode/verify/*` + `serve/*` (Fenster, Rewind, Konversations-Cache).
 5. Prefill-Batching — **siehe Priorität 1 oben**, zuerst.
 6. MTP (Block 40), Vision (Pixtral), Profil-Datei, `docs/models/mistral5.md`.
+
+## Stand des Prefill-Ports (590919e34 + cmake-Ziel)
+
+`src/models/mistral5/prefill/` ist qwen4exp's Prefill (Namespaces/Pfade umgeschrieben) und als Ziel
+`model_mistral5_prefill` in `mistral5.cmake` eingetragen (baut noch nicht, absichtlich nicht an `basalt` gelinkt).
+
+Erster Fehlerstapel: der kopierte Code hängt an qwen4exp's Host-Typen, die mitmüssen:
+- `models/mistral5/prefill/common.hpp` erwartet `basalt::models::mistral5::{ModelGeometry, Options, SessionState, ...}`
+  (aus `load/context.hpp`, `decode/session.hpp`, `load/layer_plan.cpp` der qwen4exp-Seite)
+- ebenso `prefill/layout.cpp`, `ple.cpp`, `peer.cpp`, `experts*.cpp` (PLE/Peer/QSA/MLA/HCA sind qwen4-spezifisch)
+
+Nächster Schritt: die qwen4exp-Host-Schicht (`load/context.hpp`, Geometrie, Session-State, KV/QsaState →
+mistral5's SDSA/GDP/MoE) mitkopieren und anpassen, dann baut das Ziel; danach `prefill_chunk` darauf umstellen
+(Chunk 2048) und den mmvq-Abbruch bei ~2k Tokens (eigener KV-Puffer vs. qwen4exp-KV-Pool: Verdacht des Users)
+mit erledigen.
