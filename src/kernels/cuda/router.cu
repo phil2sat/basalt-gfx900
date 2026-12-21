@@ -357,7 +357,7 @@ __global__ void router_select_kernel(const float* __restrict__ logits, const flo
 
 #if defined(__HIP_PLATFORM_AMD__)
 template <bool kPrior>
-__global__ void __launch_bounds__(32)
+__global__ void __launch_bounds__(64)
 router_select_128_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int k, float scale,
                          int gate, int32_t* __restrict__ ids, float* __restrict__ weights, ResidentTabs held,
                          float prior) {
@@ -368,11 +368,11 @@ router_select_128_kernel(const float* __restrict__ logits, const float* __restri
     const int lane = (int) threadIdx.x;
     const float* lg = logits + (size_t) t * 128;
 
-    float s[4], b[4];
-    bool picked[4] = {false, false, false, false};
+    float s[2], b[2];
+    bool picked[2] = {false, false};
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        const int e = lane + 32 * j;
+    for (int j = 0; j < 2; ++j) {
+        const int e = lane + 64 * j;
         const float si = score(lg[e], gate);
         float bi = si + bias[e];
         if (kPrior && held.held(e)) bi += prior;
@@ -389,9 +389,9 @@ router_select_128_kernel(const float* __restrict__ logits, const float* __restri
         float lv = -INFINITY, ls = 0.f;
         int li = 0x7FFFFFFF;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < 2; ++j) {
             if (!picked[j]) {
-                const int e = lane + 32 * j;
+                const int e = lane + 64 * j;
                 const float v = b[j];
                 if (v > lv || (v == lv && e < li)) {
                     lv = v;
@@ -401,10 +401,10 @@ router_select_128_kernel(const float* __restrict__ logits, const float* __restri
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, lv, o);
-            const int oidx = __shfl_xor_sync(0xffffffffu, li, o);
-            const float os = __shfl_xor_sync(0xffffffffu, ls, o);
+        for (int o = 32; o > 0; o >>= 1) {
+            const float ov = __shfl_xor_sync(kRouterMask, lv, o, kRouterWave);
+            const int oidx = __shfl_xor_sync(kRouterMask, li, o, kRouterWave);
+            const float os = __shfl_xor_sync(kRouterMask, ls, o, kRouterWave);
             if (ov > lv || (ov == lv && oidx < li)) {
                 lv = ov;
                 li = oidx;
@@ -412,8 +412,8 @@ router_select_128_kernel(const float* __restrict__ logits, const float* __restri
             }
         }
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            if ((lane + 32 * j) == li) picked[j] = true;
+        for (int j = 0; j < 2; ++j) {
+            if ((lane + 64 * j) == li) picked[j] = true;
         }
         if (lane == r) {
             my_id = li;
@@ -423,7 +423,7 @@ router_select_128_kernel(const float* __restrict__ logits, const float* __restri
 
     float sum = 0.f;
     for (int r = 0; r < k; ++r) {
-        sum += __shfl_sync(0xffffffffu, my_sel, r);
+        sum += __shfl_sync(kRouterMask, my_sel, r, kRouterWave);
     }
     if (lane < k) {
         out_ids[lane] = my_id;
@@ -766,7 +766,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
 #if defined(__HIP_PLATFORM_AMD__)
     if (a.n_expert == 128 && a.k <= 16) {
         if (a.prior > 0.0f && a.held.n > 0)
-            launch_pdl(router_select_128_kernel<true>, dim3(n_tokens), dim3(32), 0, st, logits, bias, a.k, a.weight_scale,
+            launch_pdl(router_select_128_kernel<true>, dim3(n_tokens), dim3(64), 0, st, logits, bias, a.k, a.weight_scale,
                        (int) a.gate, ids, weights, a.held, a.prior);
         else
             launch_pdl(router_select_128_kernel<false>, dim3(n_tokens), dim3(32), 0, st, logits, bias, a.k,
