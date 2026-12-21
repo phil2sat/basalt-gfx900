@@ -30,22 +30,23 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kThreads = 256;
+constexpr int kWaveSize = 64;
 constexpr int kSlots = kHcCoef + 1;    // per partial: 24 dot products and the sum of squares
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int m = 16; m; m >>= 1) v += __shfl_xor_sync(0xffffffffu, v, m);
+    for (int m = kWaveSize / 2; m; m >>= 1) v += __shfl_xor_sync(0xffffffffffffffffull, v, m, kWaveSize);
     return v;
 }
 
 // Block sum in a fixed order; every thread gets the result.
 __device__ __forceinline__ float block_sum(float v, float* red) {
     v = warp_sum(v);
-    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
+    if ((threadIdx.x % kWaveSize) == 0) red[threadIdx.x / kWaveSize] = v;
     __syncthreads();
     float r = 0.f;
 #pragma unroll
-    for (int i = 0; i < kThreads / 32; ++i) r += red[i];
+    for (int i = 0; i < kThreads / kWaveSize; ++i) r += red[i];
     __syncthreads();
     return r;
 }
@@ -73,7 +74,7 @@ __device__ void hc_partial(const float* __restrict__ x, const float* __restrict_
 
 __global__ void hc_partial_kernel(const float* __restrict__ x, const float* __restrict__ fn, int flat,
                                   float* __restrict__ ws) {
-    __shared__ float red[kThreads / 32];
+    __shared__ float red[kThreads / kWaveSize];
     const int split = blockIdx.x, mix = blockIdx.y, t = blockIdx.z;
     hc_partial(x + (size_t) t * flat, fn, flat, split, mix, ws + ((size_t) t * kHcSplits + split) * kSlots, red);
 }
@@ -86,10 +87,10 @@ constexpr int kHcMaxV = 3;   // float4 a thread holds per token: flat / kHcSplit
 constexpr int kHcTokMin = 64;  // tokens from which hc_mixes takes this kernel
 __global__ void __launch_bounds__(kThreads) hc_partial_tok_kernel(const float* __restrict__ x, const float* __restrict__ fn,
                                                                   int flat, float* __restrict__ ws) {
-    __shared__ float red[kSlots][kHcTok][kThreads / 32];
+    __shared__ float red[kSlots][kHcTok][kThreads / kWaveSize];
     const int split = blockIdx.x, t0 = blockIdx.y * kHcTok;
     const int len = flat / kHcSplits, base = split * len, n4 = len / 4;
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kWaveSize, wave = threadIdx.x / kWaveSize;
     float4 xv[kHcTok][kHcMaxV];
     float ss[kHcTok];
 #pragma unroll
@@ -105,7 +106,7 @@ __global__ void __launch_bounds__(kThreads) hc_partial_tok_kernel(const float* _
             }
         }
         const float s = warp_sum(ss[t]);
-        if (lane == 0) red[kHcCoef][t][warp] = s;
+        if (lane == 0) red[kHcCoef][t][wave] = s;
     }
     for (int mix = 0; mix < kHcCoef; ++mix) {
         const float4* wv = reinterpret_cast<const float4*>(fn + (size_t) mix * flat + base);
@@ -127,7 +128,7 @@ __global__ void __launch_bounds__(kThreads) hc_partial_tok_kernel(const float* _
                 }
             }
             dot = warp_sum(dot);
-            if (lane == 0) red[mix][t][warp] = dot;
+            if (lane == 0) red[mix][t][wave] = dot;
         }
     }
     __syncthreads();
@@ -135,7 +136,7 @@ __global__ void __launch_bounds__(kThreads) hc_partial_tok_kernel(const float* _
         const int t = k / kSlots, mix = k % kSlots;
         float r = 0.f;
 #pragma unroll
-        for (int i = 0; i < kThreads / 32; ++i) r += red[mix][t][i];
+        for (int i = 0; i < kThreads / kWaveSize; ++i) r += red[mix][t][i];
         ws[((size_t) (t0 + t) * kHcSplits + split) * kSlots + mix] = r;
     }
 }
@@ -146,8 +147,8 @@ __device__ __forceinline__ float sigmoidf(float v) { return 1.f / (1.f + expf(-v
 __device__ void hc_coef_token(const float* __restrict__ ws, const float* __restrict__ scale,
                               const float* __restrict__ base, int flat, float rms_eps, float hc_eps, int iters,
                               float* __restrict__ coef) {
-    __shared__ float mix_s[32];
-    const int lane = threadIdx.x & 31;
+    __shared__ float mix_s[64];
+    const int lane = threadIdx.x;
     float ss = 0.f;
     for (int s = 0; s < kHcSplits; ++s) ss += ws[(size_t) s * kSlots + kHcCoef];
     const float rs = rsqrtf(ss / (float) flat + rms_eps);
@@ -164,20 +165,20 @@ __device__ void hc_coef_token(const float* __restrict__ ws, const float* __restr
     // comb element e = src*4 + dst
     const int e = lane & 15;
     float v = mix_s[8 + e] * sc2 + base[8 + e];
-    float mx = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 1));
-    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 2));
+    float mx = fmaxf(v, __shfl_xor_sync(0xffffffffffffffffull, v, 1, kWaveSize));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffffffffffffull, mx, 2, kWaveSize));
     v = expf(v - mx);
-    float sm = v + __shfl_xor_sync(0xffffffffu, v, 1);
-    sm += __shfl_xor_sync(0xffffffffu, sm, 2);
+    float sm = v + __shfl_xor_sync(0xffffffffffffffffull, v, 1, kWaveSize);
+    sm += __shfl_xor_sync(0xffffffffffffffffull, sm, 2, kWaveSize);
     v = v / sm + hc_eps;
     for (int it = 0; it < iters; ++it) {
         if (it > 0) {
-            float r = v + __shfl_xor_sync(0xffffffffu, v, 1);
-            r += __shfl_xor_sync(0xffffffffu, r, 2);
+            float r = v + __shfl_xor_sync(0xffffffffffffffffull, v, 1, kWaveSize);
+            r += __shfl_xor_sync(0xffffffffffffffffull, r, 2, kWaveSize);
             v = v / (r + hc_eps);
         }
-        float c = v + __shfl_xor_sync(0xffffffffu, v, 4);
-        c += __shfl_xor_sync(0xffffffffu, c, 8);
+        float c = v + __shfl_xor_sync(0xffffffffffffffffull, v, 4, kWaveSize);
+        c += __shfl_xor_sync(0xffffffffffffffffull, c, 8, kWaveSize);
         v = v / (c + hc_eps);
     }
     if (lane < 16) coef[8 + e] = v;
@@ -267,7 +268,7 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
     } else {
         hc_partial_kernel<<<dim3(kHcSplits, kHcCoef, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
     }
-    hc_coef_kernel<<<n_tokens, 32, 0, st>>>(workspace, hc_scale, hc_base, flat, a.rms_eps, a.hc_eps,
+    hc_coef_kernel<<<n_tokens, kWaveSize, 0, st>>>(workspace, hc_scale, hc_base, flat, a.rms_eps, a.hc_eps,
                                             a.sinkhorn_iters, coef);
     if (!stream) hipStreamSynchronize(nullptr);
 }
