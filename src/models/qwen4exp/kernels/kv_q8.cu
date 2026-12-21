@@ -2,7 +2,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,9 +12,9 @@ namespace basalt::kernels {
 namespace {
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "kv_q8: %s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "kv_q8: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -106,7 +106,7 @@ void kv_append_q8_step(int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_
                        const KvHostPools* host) {
     validate(s, "kv_append_q8");
     const dim3 grid((unsigned) s.n_head_kv, (unsigned) (s.head_dim / KV_Q8_GROUP), 2);
-    kv_append_q8_kernel<<<grid, KV_Q8_GROUP, 0, (cudaStream_t) stream>>>(
+    kv_append_q8_kernel<<<grid, KV_Q8_GROUP, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         k_q, v_q, k_scale, v_scale, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim,
         (int) s.page_size, host ? *host : KvHostPools{});
     check("kv_append_q8 launch");
@@ -119,7 +119,7 @@ void kv_gather_q8_step(const int8_t* k_q, const int8_t* v_q, const uint16_t* k_s
     if (max_ids <= 0) return;
     const long long total = max_ids * s.n_head_kv * (s.head_dim / 4);
     const unsigned blocks = (unsigned) ((total + 255) / 256);
-    kv_gather_q8_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(
+    kv_gather_q8_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         k_q, v_q, k_scale, v_scale, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         k_scratch, v_scratch);
     check("kv_gather_q8 launch");
