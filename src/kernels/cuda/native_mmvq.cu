@@ -3314,7 +3314,7 @@ void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int 
     int dev = 0;
     hipGetDevice(&dev);
     if (!raised[dev].load(std::memory_order_acquire)) {
-        if (hipFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, hipFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != hipSuccess)
+        if (hipFuncSetAttribute(reinterpret_cast<const void*>(native_q8p_chain_kernel<CT, CG, RW, MT>), hipFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != hipSuccess)
             throw std::runtime_error("native MMVQ: shared-memory opt-in failed");
         raised[dev].store(true, std::memory_order_release);
     }
