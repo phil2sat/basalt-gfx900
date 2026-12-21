@@ -1676,7 +1676,7 @@ sampler_wide_drawn_search_kernel(int n_vocab, const SamplerParams p, const doubl
                                  const double* __restrict__ pre, WideRow* __restrict__ st) {
     const int t = blockIdx.y;
     if (t >= p.n_drawn || st[t].accepted || !(st[t].total_res > 0.0)) return;
-    const int c = (int) (blockIdx.x * 32 + threadIdx.x);
+    const int c = (int) (blockIdx.x * kSamplerWave + threadIdx.x);
     WideRow& r = st[t];
     const int n = r.n_keep;
     const int C = (n + kWideChunks - 1) / kWideChunks;
@@ -1763,16 +1763,17 @@ sampler_wide_nosort_stats_kernel(const float* __restrict__ logits, int n_vocab, 
         s[j] = x;
         if (x > lm) lm = x;
     }
-    __shared__ float sm[8];
-    const int lane = threadIdx.x % kSamplerWave, warp = threadIdx.x / kSamplerWave;
+    constexpr int kWaves = kWideKeyThreads / kSamplerWave;
+    __shared__ float sm[kWaves];
+    const int lane = threadIdx.x % kSamplerWave, wave = threadIdx.x / kSamplerWave;
 #pragma unroll
     for (int o = kSamplerWave / 2; o > 0; o >>= 1) lm = fmaxf(lm, __shfl_xor_sync(kFullMask, lm, o));
-    if (lane == 0) sm[warp] = lm;
+    if (lane == 0) sm[wave] = lm;
     __syncthreads();
-    if (warp == 0) {
-        float bm = lane < 8 ? sm[lane] : ninf;
+    if (wave == 0) {
+        float bm = lane < kWaves ? sm[lane] : ninf;
 #pragma unroll
-        for (int o = 4; o > 0; o >>= 1) bm = fmaxf(bm, __shfl_xor_sync(kFullMask, bm, o));
+        for (int o = kSamplerWave / 2; o > 0; o >>= 1) bm = fmaxf(bm, __shfl_xor_sync(kFullMask, bm, o));
         if (lane == 0) sm[0] = bm;
     }
     __syncthreads();
@@ -1785,14 +1786,14 @@ sampler_wide_nosort_stats_kernel(const float* __restrict__ logits, int n_vocab, 
         for (int j = 0; j < kPerT; ++j)
             if (s[j] > ninf) sum += exp((double) (s[j] * inv_t) - smx);
     }
-    __shared__ double sd[8];
+    __shared__ double sd[kWaves];
 #pragma unroll
     for (int o = kSamplerWave / 2; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o);
-    if (lane == 0) sd[warp] = sum;
+    if (lane == 0) sd[wave] = sum;
     __syncthreads();
     if (threadIdx.x == 0) {
         double tot = 0.0;
-        for (int w = 0; w < 8; ++w) tot += sd[w];
+        for (int w = 0; w < kWaves; ++w) tot += sd[w];
         bmax[(size_t) t * kWideChunks + bidx] = (double) bm;
         bsum[(size_t) t * kWideChunks + bidx] = tot;
     }
@@ -1801,6 +1802,7 @@ sampler_wide_nosort_stats_kernel(const float* __restrict__ logits, int n_vocab, 
 __global__ void __launch_bounds__(128)
 sampler_wide_nosort_accept_kernel(int nb, int n_vocab, const SamplerParams p, const double* __restrict__ bmax,
                                   const double* __restrict__ bsum, WideRow* __restrict__ st, int t0, int* __restrict__ out) {
+    constexpr int kWaves = 128 / kSamplerWave;
     const int t = blockIdx.x;
     const float ninf = __int_as_float(0xff800000);
     const double* bm = bmax + (size_t) t * kWideChunks;
@@ -1810,14 +1812,15 @@ sampler_wide_nosort_accept_kernel(int nb, int n_vocab, const SamplerParams p, co
         const float v = (float) bm[b];
         if (v > mx) mx = v;
     }
-    __shared__ float sm[4];
-    const int lane = threadIdx.x % kSamplerWave, warp = threadIdx.x / kSamplerWave;
+    __shared__ float sm[kWaves];
+    const int lane = threadIdx.x % kSamplerWave, wave = threadIdx.x / kSamplerWave;
 #pragma unroll
     for (int o = kSamplerWave / 2; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(kFullMask, mx, o));
-    if (lane == 0) sm[warp] = mx;
+    if (lane == 0) sm[wave] = mx;
     __syncthreads();
     if (threadIdx.x == 0) {
-        float gmx = fmaxf(fmaxf(sm[0], sm[1]), fmaxf(sm[2], sm[3]));
+        float gmx = sm[0];
+        for (int w = 1; w < kWaves; ++w) gmx = fmaxf(gmx, sm[w]);
         sm[0] = gmx;
     }
     __syncthreads();
@@ -1831,13 +1834,14 @@ sampler_wide_nosort_accept_kernel(int nb, int n_vocab, const SamplerParams p, co
             if (v > ninf) tot += bs[b] * exp((double) (v * inv_t) - smx);
         }
     }
-    __shared__ double sd[4];
+    __shared__ double sd[kWaves];
 #pragma unroll
     for (int o = kSamplerWave / 2; o > 0; o >>= 1) tot += __shfl_xor_sync(kFullMask, tot, o);
-    if (lane == 0) sd[warp] = tot;
+    if (lane == 0) sd[wave] = tot;
     __syncthreads();
     if (threadIdx.x != 0) return;
-    const double total2 = sd[0] + sd[1] + sd[2] + sd[3];
+    double total2 = 0.0;
+    for (int w = 0; w < kWaves; ++w) total2 += sd[w];
     st[t].mx = mx;
     st[t].total2 = total2;
     if (!(mx > ninf) || !(total2 > 0.0)) {
@@ -1907,15 +1911,16 @@ sampler_wide_nosort_res_sum_kernel(const float* __restrict__ logits, int n_vocab
             sum += pv;
         }
     }
-    __shared__ double sd[8];
-    const int lane = threadIdx.x % kSamplerWave, warp = threadIdx.x / kSamplerWave;
+    constexpr int kWaves = kWideKeyThreads / kSamplerWave;
+    __shared__ double sd[kWaves];
+    const int lane = threadIdx.x % kSamplerWave, wave = threadIdx.x / kSamplerWave;
 #pragma unroll
     for (int o = kSamplerWave / 2; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o);
-    if (lane == 0) sd[warp] = sum;
+    if (lane == 0) sd[wave] = sum;
     __syncthreads();
     if (threadIdx.x == 0) {
         double tot = 0.0;
-        for (int w = 0; w < 8; ++w) tot += sd[w];
+        for (int w = 0; w < kWaves; ++w) tot += sd[w];
         bres[(size_t) t * nb + bidx] = tot;
     }
 }
@@ -2539,7 +2544,7 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
         sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 2, w.rows);
         // the query rows of this pass (row t0 + t asks for query[t0 + t])
         const int nq = n_query - t0 > 0 ? n_query - t0 : 0;
-        sampler_wide_search_kernel<<<grid, 32, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 2, w.terms, w.pre,
+        sampler_wide_search_kernel<<<grid, kSamplerWave, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 2, w.terms, w.pre,
                                                         query != nullptr && nq > 0 ? query + t0 : nullptr, nq, w.rows);
         sampler_wide_out_kernel<<<1, kSamplerWave, 0, cs>>>(w.keys, w.ids, n_vocab, R, w.terms, w.rows, t0, out,
                                                   qprob != nullptr ? n_query : 0, qprob);
