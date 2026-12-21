@@ -13,11 +13,12 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kThreads = 256;
+constexpr int kWaveSize = 64;
 constexpr int kMaxVec = 8;    // float4 per thread: n <= 4 * kMaxVec * kThreads
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int m = 16; m; m >>= 1) v += __shfl_xor_sync(0xffffffffu, v, m);
+    for (int m = kWaveSize / 2; m; m >>= 1) v += __shfl_xor_sync(0xffffffffffffffffull, v, m, kWaveSize);
     return v;
 }
 
@@ -37,11 +38,11 @@ __device__ __forceinline__ void rms_scale_store(float4 (&v)[kMaxVec], int n, con
         }
     }
     ss = warp_sum(ss);
-    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = ss;
+    if ((threadIdx.x % kWaveSize) == 0) red[threadIdx.x / kWaveSize] = ss;
     __syncthreads();
     float t = 0.f;
 #pragma unroll
-    for (int i = 0; i < kThreads / 32; ++i) t += red[i];
+    for (int i = 0; i < kThreads / kWaveSize; ++i) t += red[i];
     const float scale = rsqrtf(t / (float) n + eps);
 #pragma unroll
     for (int c = 0; c < kMaxVec; ++c) {
@@ -58,7 +59,7 @@ __device__ __forceinline__ void rms_scale_store(float4 (&v)[kMaxVec], int n, con
 __global__ void __launch_bounds__(kThreads)
 rms_norm_rows_kernel(const float* __restrict__ x, const float* __restrict__ w, int n, float eps,
                      float* __restrict__ out) {
-    __shared__ float red[kThreads / 32];
+    __shared__ float red[kThreads / kWaveSize];
     const int n4 = n >> 2;
     const float4* xr = reinterpret_cast<const float4*>(x + (size_t) blockIdx.x * n);
     float4 v[kMaxVec];
@@ -76,7 +77,7 @@ __global__ void __launch_bounds__(kThreads)
 hc_pre_rms_norm_kernel(const float* __restrict__ x, const float* __restrict__ pre, int pre_stride,
                        const float* __restrict__ w, int n, float eps, float* __restrict__ cur,
                        float* __restrict__ out) {
-    __shared__ float red[kThreads / 32];
+    __shared__ float red[kThreads / kWaveSize];
     const int t = blockIdx.x, n4 = n >> 2;
     float p[kHcMult];
 #pragma unroll
