@@ -213,10 +213,8 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     for (int l = 0; l < n_layers_; ++l) {
         const ExpertTierSpec::Layer& el = s_.layers[(size_t) l];
         kernels::cpu::NativeFmt f;
-        const bool ok = el.relu2 > 0.0f
-                            ? kernels::cpu::native_fmt_gateless(el.gu_type, el.d_type, s_.n_embd, s_.n_ff, f, err, el.relu2)
-                            : kernels::cpu::native_fmt(el.gu_type, el.d_type, s_.n_embd, s_.n_ff, f, err, el.clamp);
-        if (!ok) return false;
+        if (!kernels::cpu::native_fmt(el.gu_type, el.d_type, s_.n_embd, s_.n_ff, f, err, el.clamp))
+            return false;
         f.gate_softcap = el.gate_softcap;
         f.up_softcap = el.up_softcap;
         fmt_.push_back(f);

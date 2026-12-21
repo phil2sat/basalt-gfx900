@@ -1,10 +1,10 @@
-# Mistral 5 Nano (nemochonk) — the model as the pack carries it
+# Mistral 5 Nano (mistral5) — the model as the pack carries it
 
 Reference: llama.cpp `src/models/nemochonk.cpp` (graph: `build_trunk`, `build_mqa`, `build_moe`, `build_indexer_mask`,
 `build_gdp`), llama.cpp `llama-model.cpp` / `llama-graph.cpp` `build_moe_ffn` / `llm_build_delta_net_base`
 (`build_recurrent_attn` = delta-net) and basalt upstream `src/models/mistral5/`.
 
-## Geometry (`nemochonk.*` in `meta.gguf_kv`)
+## Geometry (`mistral5.*` in `meta.gguf_kv`)
 
 | key | value |
 |---|---|

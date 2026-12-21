@@ -47,63 +47,11 @@ Eigenbau** und muss durch die qwen4exp-Implementierung ersetzt werden. Das ist d
 6. **Prefill**: Token für Token statt `prefill::Gemm`.
 7. **MTP, Vision, Profil, Doku**: fehlen.
 
-## Priorität 1: Prefill (heute 12 t/s, Token für Token — unter 10% des Möglichen)
-
-Der Prompt geht durch `prefill_chunk` → `token()` pro Token (28 Layer × 2 Host-Syncs + CPU-Experten).
-Batched, mit den vorhandenen Fork-Pfaden:
-
-| Schritt | Vorhandener Baustein |
-|---|---|
-| Projektionen T Zeilen × Gewicht (Q5_K/Q6_K/Q8_0) | `include/basalt/prefill/q8_gemm.hpp` (bzw. `moe_mmq.hpp`) statt `native_mmvq` je Token |
-| RMSNorm/Read der T Zeilen | `kernels/row_norm.hpp` (`rms_norm_rows`), `stream_read`/`stream_write` auf T Zeilen erweitern |
-| DeltaProduct über T Tokens | `include/basalt/kernels/gdn_prompt.hpp` (+ `gdn_commit.cuh` für den Zustand am Chunk-Ende), conv über T (`native_gdn_conv_*` mit T statt 1) |
-| SDSA über T + Kontext | Attention über Block (alle T Zeilen gegen KV[0..pos+T), kausal), KV-Append in einem Lauf; Indexer erst ab top_k |
-| MoE: T Tokens × top-10 | Router je Zeile (T Zeilen in einem Lauf), Experten gruppiert: `iq_mmvq` mit `ncols` (≤8) über die Zeilen eines Experten, oder `native_expert_grouped` um die relu2-Form erweitert (gu2/down-Kerne existieren) |
-| Head nur letzte Zeile | wie jetzt |
-
-Ziel: Chunk-Größe 512–2048 (Config `prefill: 2048`), `prefill_chunk` verarbeitet den ganzen Chunk in wenigen
-Launches, kein Host-Sync pro Layer (Router-IDs bleiben auf dem Gerät für den GPU-Expertenpfad; CPU-Fallback nur
-für die Misses mit einem Sync pro Layer).
-
-Außerdem beim langen Prompt (2115 Tokens) gefunden: Abbruch bei pp≈2027 mit
-`basalt: error: native MMVQ launch: invalid configuration argument` (Engine exit 1) — beim Umbau auf den
-Prefill-Pfad mit prüfen (Grid-Grenze eines `native_mmvq`-Launches, vermutlich Head/Projektion mit n_out 262144).
-
 ## Reihenfolge
 
 1. `load/*` + `decode/native_{dense,head}.cpp` übernehmen (LoadPlan, WeightTable, check_all, Stats-Grundlage).
 2. `decode/expert_dispatch.cpp` + `cache_size.cpp` (Profil, `ExpertPool`, elastic cache).
 3. `decode/session.cpp` + `kv_arena.cpp` (KV-Pool, `--kv`).
 4. `decode/verify/*` + `serve/*` (Fenster, Rewind, Konversations-Cache).
-5. Prefill-Batching — **siehe Priorität 1 oben**, zuerst.
+5. Prefill-Batching (`prefill::Gemm`).
 6. MTP (Block 40), Vision (Pixtral), Profil-Datei, `docs/models/mistral5.md`.
-
-## Stand des Prefill-Ports (590919e34 + cmake-Ziel)
-
-`src/models/mistral5/prefill/` ist qwen4exp's Prefill (Namespaces/Pfade umgeschrieben) und als Ziel
-`model_mistral5_prefill` in `mistral5.cmake` eingetragen (baut noch nicht, absichtlich nicht an `basalt` gelinkt).
-
-Erster Fehlerstapel: der kopierte Code hängt an qwen4exp's Host-Typen, die mitmüssen:
-- `models/mistral5/prefill/common.hpp` erwartet `basalt::models::mistral5::{ModelGeometry, Options, SessionState, ...}`
-  (aus `load/context.hpp`, `decode/session.hpp`, `load/layer_plan.cpp` der qwen4exp-Seite)
-- ebenso `prefill/layout.cpp`, `ple.cpp`, `peer.cpp`, `experts*.cpp` (PLE/Peer/QSA/MLA/HCA sind qwen4-spezifisch)
-
-Nächster Schritt: die qwen4exp-Host-Schicht (`load/context.hpp`, Geometrie, Session-State, KV/QsaState →
-mistral5's SDSA/GDP/MoE) mitkopieren und anpassen, dann baut das Ziel; danach `prefill_chunk` darauf umstellen
-(Chunk 2048) und den mmvq-Abbruch bei ~2k Tokens (eigener KV-Puffer vs. qwen4exp-KV-Pool: Verdacht des Users)
-mit erledigen.
-
-## Prefill-Bau: erledigt / nächster Schritt
-
-Erledigt und gebaut:
-- `include/basalt/models/mistral5/prefill/gemm.hpp` + `src/models/mistral5/prefill/gemm_hip.cu` (qwen4exp's
-  Batched-GEMM: GGUF-Blöcke -> f16-Scratch -> hipBLAS) als Ziel `mistral5_gemm` (an `model_mistral5` gelinkt).
-- `kernels/prefill_ops.cu`: die T-Token-Formen — `stream_read_rows`, `stream_write_rows`, `gdp_conv_rows`
-  (4-Tap-Conv + SiLU + History über T), `gdp_unpack_rows`, `gdp_gate_rows`, `gdp_scan_rows` (r Schritte, Decay
-  Schritt 0, Read Schritt r-1, State-Layout wie `native_gdn_step`), `gdp_out_norm_rows`, `layernorm_rows`,
-  `router_sigmoid_topk_rows`, `sdsa_attend_rows` (kausal, optional Top-k-ids), `indexer_scores_rows`.
-
-Nächster Schritt: `Engine::prefill_tokens(s, tokens, T, pos0)` (T ≤ 512, Chunk 2048 wird intern in 512er
-geschnitten) — Projektionen über `Gemm::native`, dann die `*_rows`-Kernel; MoE: Router/Latent/Shared über `Gemm`,
-Experten gruppiert über `iq_mmvq` mit `ncols` (Gather-/Scatter-Add-Kernel) statt pro Token; danach
-`Mistral5Session::prefill_chunk` darauf umstellen und messen.

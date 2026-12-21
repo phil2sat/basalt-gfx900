@@ -80,15 +80,13 @@ bool make_cache_complement_plan(
     if (!mark_pairs(primary_gpu_pairs, 1, "primary GPU") ||
         !mark_pairs(additional_gpu_pairs, 2, "additional GPU")) return false;
     for (uint64_t blob_bytes : layer_blob_bytes) {
-        if (blob_bytes == 0) {
-            err = "FileExpertSource: cache complement layer has zero-sized expert blobs";
-            return false;
-        }
+        (void) blob_bytes;   // a block without experts (a sparse MoE block table) is allowed: its pairs stay unplaced
     }
 
     offsets.assign(count, kNoCacheComplement);
     for (int64_t layer = 0; layer < n_layers; ++layer) {
         const uint64_t blob_bytes = layer_blob_bytes[(size_t) layer];
+        if (blob_bytes == 0) continue;
         for (int64_t expert = 0; expert < n_expert; ++expert) {
             const size_t index = (size_t) layer * (size_t) n_expert + (size_t) expert;
             if (omitted[index] != 0) continue;
@@ -218,6 +216,12 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
     uint64_t at = 0;
     for (int64_t layer = 0; layer < n_layers; ++layer) {
         const size_t i = (size_t) layer;
+        // a block without experts (a sparse MoE block table: the layout names only the blocks that hold experts)
+        if (layout.bytes[i] == 0) {
+            layer_offsets[i] = at;
+            layer_blob_bytes[i] = 0;
+            continue;
+        }
         const uint64_t bytes = (uint64_t) layout.fmt[i].bytes;
         if (layout.offset[i] != at || bytes == 0 || layout.bytes[i] != bytes ||
             bytes > std::numeric_limits<uint64_t>::max() / (uint64_t) n_expert) {
@@ -1702,10 +1706,18 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     // one layer per registration slice, so no expert straddles two registrations.  The arena is one blob
     // longer than the file: a copy of a whole VRAM slot (the largest blob) may then start at any expert.
     std::vector<uint64_t> bounds, loff, lbytes;
-    for (int64_t l = 0; l < n_layers; ++l) {
-        bounds.push_back(lay.layer_offset(l));
-        loff.push_back(lay.layer_offset(l));
-        lbytes.push_back(lay.blob_bytes(l) * (uint64_t) n_expert);
+    {
+        uint64_t at = 0;
+        for (int64_t l = 0; l < n_layers; ++l) {
+            const uint64_t bytes = lay.blob_bytes(l) * (uint64_t) n_expert;
+            // a block without experts (a sparse MoE block table) has no offset of its own: it sits where the running
+            // offset stands, so the slice bounds stay monotonic
+            const uint64_t off = bytes == 0 ? at : lay.layer_offset(l);
+            bounds.push_back(off);
+            loff.push_back(off);
+            lbytes.push_back(bytes);
+            at += bytes;
+        }
     }
     bounds.push_back(want);
     PinnedArena* a = new PinnedArena(want + (uint64_t) blob, bounds, shared_arena_file,
@@ -1728,11 +1740,13 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     LoadPlan arena_plan;
     const int arena_file = arena_plan.file_fd(fd);
     for (size_t l = 0; l < (size_t) n_layers; ++l) {
+        if (lbytes[l] == 0) continue;   // a block without experts (a sparse MoE block table)
         LoadItem it;
         it.file = arena_file;
         it.off = files_in.experts.offset + loff[l];
         it.bytes = lbytes[l];
         it.host = a->data() + (size_t) loff[l];
+        it.count = 0;   // the arena's fill is its own pass after the start's announced plan (not part of its bar)
         arena_plan.add(it);
     }
     Loader arena_loader(std::max(threads, 1));

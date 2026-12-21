@@ -2086,7 +2086,10 @@ class Service:
                             rate = n / max(1e-6, now - ft) if ft else 0.0
                             print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
                                             dl, hit_rate, pcie_share, ssd_share), flush=True)
-                            if finish == "length" and parser.state == "reasoning":
+                            # only a thinking budget that ran out is worth a hint: with no budget set (None,
+                            # unlimited) hitting max_tokens mid-think is the request's own cap, not a budget
+                            if finish == "length" and parser.state == "reasoning" and \
+                                    (budget_asked is not None or self.reasoning_budget_tokens):
                                 print("[server] warning: max tokens reached while thinking, no answer "
                                       "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
                                       flush=True)

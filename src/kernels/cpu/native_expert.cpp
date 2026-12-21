@@ -37,6 +37,14 @@ void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* ac
         const uint8_t* gr = blob + (size_t) r * f.gu_row;
         const uint8_t* ur = blob + f.up_off + (size_t) r * f.up_row;
         for (int t = 0; t < nt; ++t) {
+            if (f.gateless) {   // one dot (the up rows), then relu(cap * tanh(x / cap))^2
+                float u = 0.f;
+                dot_u(n, &u, 0, ur, 0, act[t], 0, 1);
+                const float c = f.relu_cap * tanhf(u / f.relu_cap);
+                const float r2 = c > 0.f ? c : 0.f;
+                ff[t][r] = r2 * r2;
+                continue;
+            }
             float g = 0.f, u = 0.f;
             dot(n, &g, 0, gr, 0, act[t], 0, 1);
             dot_u(n, &u, 0, ur, 0, act[t], 0, 1);
@@ -181,16 +189,47 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
-bool native_fmt_gateless(int type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
-                         float relu2_cap) {
-    if (!(relu2_cap > 0.0f) || !native_fmt(type, d_type, n_embd, n_ff, f, err) || f.up_type != f.gu_type) {
-        if (err.empty()) err = "native experts: gateless layout needs one type and a positive ReLU2 cap";
+bool native_fmt_gateless(int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu_cap) {
+    const ggml_type_traits_cpu* tu = traits(up_type);
+    const ggml_type_traits_cpu* td = traits(d_type);
+    if (tu == nullptr || tu->vec_dot == nullptr || td == nullptr || td->vec_dot == nullptr) {
+        err = "native experts: no CPU dot product for a gateless expert's types " + std::to_string(up_type) + "/" +
+              std::to_string(d_type);
         return false;
     }
-    f.relu2_cap = relu2_cap;
+    if (tu->vec_dot_type != td->vec_dot_type || n_embd % ggml_blck_size((ggml_type) up_type) ||
+        n_ff % ggml_blck_size((ggml_type) d_type) || n_embd % ggml_blck_size(tu->vec_dot_type) ||
+        n_ff % ggml_blck_size(td->vec_dot_type)) {
+        err = "native experts: a gateless expert's geometry is not whole blocks";
+        return false;
+    }
+    if (up_type == GGML_TYPE_NVFP4 || d_type == GGML_TYPE_NVFP4) {
+        err = "native experts: NVFP4 gateless experts are not supported";
+        return false;
+    }
+    f = NativeFmt{};
+    f.gateless = true;
+    f.relu_cap = relu_cap;
+    f.gu_type = up_type;
+    f.up_type = up_type;
+    f.d_type = d_type;
+    f.gu_act = f.d_act = (int) tu->vec_dot_type;
+    f.n_embd = n_embd;
+    f.n_ff = n_ff;
+    f.up_row = ggml_row_size((ggml_type) up_type, n_embd);
+    f.gu_row = f.up_row;
+    f.d_row = ggml_row_size((ggml_type) d_type, n_ff);
     f.up_off = 0;
-    f.down_off = (size_t) n_ff * f.up_row;
-    f.bytes = f.down_off + (size_t) n_embd * f.d_row + f.tail;
+    f.down_off = f.up_row * (size_t) n_ff;
+    f.bytes = f.down_off + f.d_row * (size_t) n_embd;
+    f.tail = 0;
+    f.act_bytes = ggml_row_size(tu->vec_dot_type, n_embd);
+    f.h_bytes = ggml_row_size(td->vec_dot_type, n_ff);
+    if (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes) {
+        err = "native experts: activation larger than the pool's buffers";
+        return false;
+    }
     return true;
 }
 
@@ -217,27 +256,28 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
-    if (f.relu2_cap > 0.0f) {
-        const int n = (int) f.n_embd;
-        const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot;
-        const float cap = f.relu2_cap;
-        for (int r = r0; r < r1; ++r) {
-            const uint8_t* wr = blob + (size_t) r * f.gu_row;
-            for (int t = 0; t < nt; ++t) {
-                float u = 0.0f;
-                dot(n, &u, 0, wr, 0, act[t], 0, 1);
-                const float v = std::fmax(cap * std::tanh(u / cap), 0.0f);
-                ff[t][r] = v * v;
-            }
-        }
-        return;
-    }
     // The multi-token kernels decode the weights once for all tokens; the single-token ggml dot below serves the
     // formats without one.  A token's rows round the same alone as in a group, so greedy output does not depend on
     // the number of drafts in a window.  A format with only an AVX-2 kernel (IQ4_XS) takes it on AVX-2 CPUs
     // only: an AVX-512 CPU keeps the ggml dot for it.
     static const bool avx512 = cpu_avx512_ok();
     static const bool avx2 = cpu_avx2_ok();
+    if (f.gateless) {
+        // the AVX-2 multi-token IQ rows (the same kernel the gated layers take), then relu2 - the ggml per-row dot
+        // this replaces ran the whole expert at 4.7 GB/s single-core, ALU-bound on the IQ grid lookups
+        if (!avx512 && avx2 && iq256_supported(f.up_type)) {
+            iq256_rows(f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1);
+            for (int t = 0; t < nt; ++t)
+                for (int r = r0; r < r1; ++r) {
+                    const float c = f.relu_cap * tanhf(ff[t][r] / f.relu_cap);
+                    const float r2 = c > 0.f ? c : 0.f;
+                    ff[t][r] = r2 * r2;
+                }
+            return;
+        }
+        gu_rows_ggml(f, blob, act, nt, ff, r0, r1, 1.f, 1.f);
+        return;
+    }
     static const bool cpu512 = avx512;
     // only the NVFP4 rows below take the softcapped SwiGLU: a softcapped layer of another type takes the ggml dot
     const bool soft = f.gate_softcap > 0.f;
@@ -322,15 +362,19 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         kq256_rows(f.d_type, blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
         return;
     }
+    static const bool avx512d = cpu_avx512_ok();
+    if (!avx512d && cpu_avx2_ok() && iq256_supported(f.d_type)) {   // the AVX-2 multi-token IQ rows
+        iq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
     const ggml_vec_dot_t dot = traits(f.d_type)->vec_dot;
     float sd = 1.f;
     if (f.tail) std::memcpy(&sd, blob + f.bytes - f.tail + 8, 4);
-    static const bool avx512 = cpu_avx512_ok();
-    if (avx512 && f.d_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
+    if (avx512d && f.d_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
         nvfp4_512_down_rows(blob + f.down_off, f.d_row, n, sd, hq, nt, out, r0, r1);
         return;
     }
-    if (!avx512 && cpu_avx2_ok() && f.d_type == GGML_TYPE_NVFP4 && nvfp4_256_fits((int) f.n_embd, (int) f.n_ff)) {
+    if (!avx512d && cpu_avx2_ok() && f.d_type == GGML_TYPE_NVFP4 && nvfp4_256_fits((int) f.n_embd, (int) f.n_ff)) {
         nvfp4_256_down_rows(blob + f.down_off, f.d_row, n, sd, hq, nt, out, r0, r1);
         return;
     }
@@ -338,11 +382,11 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         mxfp4_256_down_rows(blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
         return;
     }
-    if (avx512 && f.d_type == GGML_TYPE_IQ1_S && !f.tail && iq1s_512_fits(n)) {
+    if (avx512d && f.d_type == GGML_TYPE_IQ1_S && !f.tail && iq1s_512_fits(n)) {
         iq1s_512_rows(blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
         return;
     }
-    if (avx512 && f.swiglu_limit > 0.f && !f.tail && iq_exact_512_supported(f.d_type) && iq1s_512_fits(n)) {
+    if (avx512d && f.swiglu_limit > 0.f && !f.tail && iq_exact_512_supported(f.d_type) && iq1s_512_fits(n)) {
         iq_exact_512_rows(f.d_type, blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
         return;
     }

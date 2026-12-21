@@ -71,5 +71,18 @@ class Mistral5(Arch):
             "vision": None,
         }
 
+    def pack_kv(self, kv):
+        """The pack's metadata keys are the model's own name, not llama.cpp's: `nemochonk.*` -> `mistral5.*`, and
+        `general.architecture` is `mistral5` (the source GGUF keeps llama.cpp's architecture name)."""
+        out = {}
+        for k, v in kv.items():
+            if k.startswith(P):
+                out[self.name + "." + k[len(P):]] = v
+            elif k == "general.architecture" and v == self.gguf_architecture:
+                out[k] = self.name
+            else:
+                out[k] = v
+        return out
+
 
 register(Mistral5(), "nemochonk", "mistral5")

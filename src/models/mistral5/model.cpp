@@ -1,382 +1,386 @@
-// src/models/mistral5/model.cpp - loads a Mistral 5 pack: the dense weights to the main card, the embedding to mapped host
-// memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
-// many as the rest of it holds and the others in RAM.
+// src/models/mistral5/model.cpp - the Mistral 5 load plan and sessions.
 #include "models/mistral5/model.hpp"
 
-#include "models/mistral5/experts.hpp"
-
-#include "basalt/core/expert_tier.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/loader.hpp"
-#include "basalt/core/mapped_table.hpp"
-#include "basalt/core/start_refusal.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/core/conversation_cache.hpp"
+#include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
-#include "basalt/models/vram_reserve.hpp"
-#include "basalt/platform/file.hpp"
-#include "basalt/program/flag_rules.hpp"
+#include "models/mistral5/pack.hpp"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <cstdio>
+#include <cstdlib>
+#include <cmath>
+#include <cstring>
 
 namespace basalt::models::mistral5 {
 namespace {
 
-constexpr uint64_t kGiB = 1ull << 30;
-constexpr uint64_t kMiB = 1ull << 20;
-constexpr int kTypeF32 = 0;
-constexpr int kTypeBF16 = 30;
-constexpr int kTypeMxfp8 = 46;
-
-uint64_t mx8_bytes(int64_t rows, int64_t K) { return (uint64_t) rows * (uint64_t) (K / 128) * 132; }
+model::Result fail(const std::string& msg) { return {model::Status::Error, msg}; }
 
 }  // namespace
 
-Mistral5Model::Mistral5Model() = default;
-
-Mistral5Model::~Mistral5Model() {
-    experts_.reset();   // its thread first, then the tier it reads
-    tier_.reset();
-    if (tier_rows_) cudaFreeHost(tier_rows_);
-    for (void* p : dev_) cudaFree(p);
-    if (embd_host_) cudaFreeHost(embd_host_);
-    if (fd_ >= 0) platform::close_fd(fd_);
+Mistral5Session::Mistral5Session(Engine* engine, SessionState state) : engine_(engine), state_(state) {
+    const int64_t nv = engine_->n_vocab();
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaMalloc(&d_bias_, (size_t) nv * 4) != cudaSuccess) d_bias_ = nullptr;
+    if (cudaMalloc(&d_mask_, (size_t) nv * 4) != cudaSuccess) d_mask_ = nullptr;
+    if (cudaMalloc(&d_picks_, 4) != cudaSuccess) d_picks_ = nullptr;
+    if (cudaMalloc(&d_hist_, (size_t) 4096 * 4) != cudaSuccess) d_hist_ = nullptr;
+    if (cudaMalloc(&d_lp_out_, (size_t) kernels::kLogprobStride * 4) != cudaSuccess) d_lp_out_ = nullptr;
+    const size_t scratch = kernels::row_logprobs_scratch_floats(1, (int) nv);
+    if (cudaMalloc(&d_lp_scratch_, scratch * 4) != cudaSuccess) d_lp_scratch_ = nullptr;
+    (void) st;
 }
 
-model::PeerHooks* Mistral5Model::peer() const { return tier_.get(); }
-
-bool Mistral5Model::experts_off() const { return experts_ && experts_->off_card(); }
-
-void* Mistral5Model::device_buf(uint64_t bytes) {
-    void* p = nullptr;
-    if (cudaMalloc(&p, bytes) != cudaSuccess) {
-        cudaGetLastError();
-        return nullptr;
-    }
-    dev_.push_back(p);
-    return p;
+Mistral5Session::~Mistral5Session() {
+    if (d_bias_) cudaFree(d_bias_);
+    if (d_mask_) cudaFree(d_mask_);
+    if (d_picks_) cudaFree(d_picks_);
+    if (d_hist_) cudaFree(d_hist_);
+    if (d_lp_out_) cudaFree(d_lp_out_);
+    if (d_lp_scratch_) cudaFree(d_lp_scratch_);
+    if (engine_ && state_.streams) engine_->session_free(state_);
 }
 
-float* Mistral5Model::small(const std::string& name, uint64_t floats, core::LoadPlan& reads, int file, std::string& err) {
-    const TensorRef* t = pack_.find(name);
-    if (!t || t->type != kTypeF32 || t->bytes != floats * 4) {
-        err = name + (t ? " is not F32 of " + std::to_string(floats) + " values" : " is missing");
-        return nullptr;
-    }
-    void* p = device_buf(t->bytes);
-    if (!p) {
-        err = "out of device memory loading " + name;
-        return nullptr;
-    }
-    core::LoadItem it;
-    it.file = file;
-    it.off = t->offset;
-    it.bytes = t->bytes;
-    it.dev = p;
-    it.device = device_;
-    reads.add(it);
-    return static_cast<float*>(p);
-}
-
-bool Mistral5Model::mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m,
-                        std::string& err) {
-    const TensorRef* t = pack_.find(name);
-    if (!t || t->type != kTypeMxfp8 || K % 128 || rows % 16 || t->bytes != mx8_bytes(rows, K)) {
-        err = name + (t ? " is not MXFP8 [" + std::to_string(rows) + "][" + std::to_string(K) + "]" : " is missing");
+bool Mistral5Session::sample_(int32_t& pick, const kernels::SamplerParams& sp_in, std::string& err) {
+    if (!d_picks_) {
+        err = "mistral5: no sampler buffers";
         return false;
     }
-    void* p = device_buf(t->bytes);
-    if (!p) {
-        err = "out of device memory loading " + name;
+    kernels::SamplerParams sp = sp_in;
+    const int64_t nv = engine_->n_vocab();
+    sp.logit_bias = bias_on_ && d_bias_ ? d_bias_ : nullptr;
+    const int* history = nullptr;
+    int history_len = 0;
+    if (!sp.greedy && sp.penalty_last_n > 0 && d_hist_) {
+        const int64_t want = std::min<int64_t>(sp.penalty_last_n, 4096);
+        const int64_t have = (int64_t) seen_.size();
+        const int64_t take = std::min<int64_t>(want, have);
+        std::vector<int32_t> row((size_t) want, -1);
+        for (int64_t j = 0; j < take; ++j) row[(size_t) (want - take + j)] = seen_[(size_t) (have - take + j)];
+        if (cudaMemcpyAsync(d_hist_, row.data(), (size_t) want * 4, cudaMemcpyHostToDevice,
+                            (cudaStream_t) engine_->stream()) != cudaSuccess) {
+            err = "mistral5: history upload";
+            return false;
+        }
+        history = d_hist_;
+        history_len = (int) want;
+    }
+    kernels::sample_tokens(engine_->logits_dev(), 1, (int) nv, history, history_len, sp, d_picks_, engine_->stream());
+    if (cudaMemcpyAsync(&pick, d_picks_, 4, cudaMemcpyDeviceToHost, (cudaStream_t) engine_->stream()) != cudaSuccess) {
+        err = "mistral5: pick readback";
         return false;
     }
-    core::LoadItem it;
-    it.file = file;
-    it.off = t->offset;
-    it.bytes = t->bytes;
-    it.dev = p;
-    it.device = device_;
-    reads.add(it);
-    m = {static_cast<const uint8_t*>(p), rows, K};
-    weight_bytes_ += t->bytes;
+    if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess) {
+        err = "mistral5: sampler sync";
+        return false;
+    }
     return true;
 }
 
-bool Mistral5Model::bf16(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Bf16& m,
-                         std::string& err) {
-    const TensorRef* t = pack_.find(name);
-    if (!t || t->type != kTypeBF16 || t->bytes != (uint64_t) rows * K * 2) {
-        err = name + (t ? " is not BF16 [" + std::to_string(rows) + "][" + std::to_string(K) + "]" : " is missing");
-        return false;
+model::Result Mistral5Session::rewind_for(int64_t pos) {
+    if (pos == pos_) return {model::Status::Ok, {}};
+    if (pos > pos_)
+        return fail("mistral5: a chunk at position " + std::to_string(pos) + " (the state is at " +
+                    std::to_string(pos_) + ")");
+    if (pos != 0)
+        return fail("mistral5: a rewind to position " + std::to_string(pos) + " (the state is at " +
+                    std::to_string(pos_) + "): only a new conversation (0) or a checkpoint is restored");
+    // a new conversation: the state at 0 is the zeroed state (the serve restores an earlier point through
+    // running_restored with a checkpoint's bytes)
+    std::string err;
+    if (!engine_->session_zero(state_, err)) return fail("mistral5: " + err);
+    pos_ = 0;
+    seen_.clear();
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::decode_window(const model::DecodeRequest& r) {
+    if (r.n_tokens <= 0) return {model::Status::Ok, {}};
+    if (model::Result rw = rewind_for(r.pos); !rw.ok()) return rw;
+    std::string err;
+    for (int i = 0; i < r.n_tokens; ++i) {
+        const bool last = i + 1 == r.n_tokens;
+        if (!engine_->token(state_, r.tokens[i], pos_ + i, last, err)) return fail("mistral5: " + err);
     }
-    void* p = device_buf(t->bytes);
-    if (!p) {
-        err = "out of device memory loading " + name;
-        return false;
+    pos_ += r.n_tokens;
+    seen_.insert(seen_.end(), r.tokens, r.tokens + r.n_tokens);
+    const int64_t nv = engine_->n_vocab();
+    if (r.logits) {
+        if (!engine_->copy_logits(r.logits, nv, err)) return fail("mistral5: " + err);
     }
-    core::LoadItem it;
-    it.file = file;
-    it.off = t->offset;
-    it.bytes = t->bytes;
-    it.dev = p;
-    it.device = device_;
-    reads.add(it);
-    m = {static_cast<const uint16_t*>(p), rows, K};
-    weight_bytes_ += t->bytes;
-    return true;
+    if (r.next_token || r.row_tokens) {
+        kernels::SamplerParams sp{};
+        if (r.sampling) sp = *r.sampling;
+        sp.greedy = sp.greedy || !r.sampling || sp.temperature <= 0.f;
+        last_sampling_ = sp;
+        int32_t pick = 0;
+        if (!sample_(pick, sp, err)) return fail(err);
+        if (r.next_token) *r.next_token = pick;
+        if (r.row_tokens) r.row_tokens[r.n_tokens - 1] = pick;
+    }
+    return {model::Status::Ok, {}};
 }
 
-bool Mistral5Model::ports(const std::string& b, const char* port, core::LoadPlan& reads, int file, Ports& p, std::string& err) {
-    const std::string n = b + port;
-    return (p.read = small(n + "_read", kStreams, reads, file, err)) && (p.write = small(n + "_write", kStreams, reads, file, err)) &&
-           (p.retain = small(n + "_retain", kStreams, reads, file, err));
+model::Result Mistral5Session::prefill_chunk(const model::PrefillRequest& r) {
+    if (r.n_tokens <= 0) return {model::Status::Ok, {}};
+    if (model::Result rw = rewind_for(r.pos); !rw.ok()) return rw;
+    std::string err;
+    int done = 0;
+    while (done < r.n_tokens) {
+        const int64_t take = std::min<int64_t>(g_prefill_chunk, r.n_tokens - done);
+        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err))
+            return fail("mistral5: " + err);
+        done += (int) take;
+        if (r.progress) r.progress(done);
+    }
+    pos_ += r.n_tokens;
+    seen_.insert(seen_.end(), r.tokens, r.tokens + r.n_tokens);
+    return {model::Status::Ok, {}};
 }
 
-bool Mistral5Model::sdsa(const std::string& b, core::LoadPlan& reads, int file, SdsaWeights& w, std::string& err) {
-    const Geometry& g = pack_.geo;
-    const int64_t E = g.n_embd, qd = (int64_t) g.n_head * g.head_dim;
-    const int64_t kw_rows = ((int64_t) g.idx_dim + g.idx_heads + 15) / 16 * 16;
-    return mx8(b + "attn_qkv", qd + 2 * g.head_dim, E, reads, file, w.qkv, err) && mx8(b + "attn_out", E, qd, reads, file, w.out, err) &&
-           mx8(b + "idx_q", (int64_t) g.idx_heads * g.idx_dim, E, reads, file, w.idx_q, err) &&
-           bf16(b + "idx_kw", kw_rows, E, reads, file, w.idx_kw, err) &&
-           (w.q_norm = small(b + "idx_q_norm", (uint64_t) E, reads, file, err)) &&
-           (w.q_norm_b = small(b + "idx_q_norm_b", (uint64_t) E, reads, file, err)) &&
-           (w.k_norm = small(b + "idx_k_norm", (uint64_t) g.idx_dim, reads, file, err)) &&
-           (w.k_norm_b = small(b + "idx_k_norm_b", (uint64_t) g.idx_dim, reads, file, err));
+model::Result Mistral5Session::set_logit_bias(const float* bias) {
+    bias_on_ = bias != nullptr;
+    if (!bias_on_) return {model::Status::Ok, {}};
+    if (!d_bias_) return fail("mistral5: no bias buffer");
+    const int64_t nv = engine_->n_vocab();
+    if (cudaMemcpyAsync(d_bias_, bias, (size_t) nv * 4, cudaMemcpyHostToDevice, (cudaStream_t) engine_->stream()) !=
+        cudaSuccess)
+        return fail("mistral5: bias upload");
+    if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess)
+        return fail("mistral5: bias sync");
+    return {model::Status::Ok, {}};
 }
 
-bool Mistral5Model::moe(const std::string& b, int layer, core::LoadPlan& reads, int file, MoeWeights& w, std::string& err) {
-    const Geometry& g = pack_.geo;
-    const int64_t E = g.n_embd, LT = g.n_latent;
-    w.layer = layer;
-    const TensorRef* up = pack_.find(b + "shexp_up");
-    const int64_t sf = up && up->shape.size() == 2 ? (int64_t) up->shape[1] : 0;
-    return (w.norm = small(b + "moe_norm", (uint64_t) E, reads, file, err)) &&
-           (w.bias = small(b + "moe_router_bias", (uint64_t) g.n_expert, reads, file, err)) &&
-           (w.lat_norm = small(b + "moe_lat_norm", (uint64_t) LT, reads, file, err)) &&
-           bf16(b + "moe_router", g.n_expert, E, reads, file, w.router, err) &&
-           bf16(b + "moe_lat_down", LT, E, reads, file, w.lat_down, err) && bf16(b + "moe_lat_up", E, LT, reads, file, w.lat_up, err) &&
-           mx8(b + "shexp_up", sf, E, reads, file, w.sh_up, err) && mx8(b + "shexp_down", E, sf, reads, file, w.sh_down, err);
+model::Result Mistral5Session::resample_row(int row, const float* bias, int32_t& token) {
+    if (row != 0) return fail("mistral5: resample_row out of range");
+    const int64_t nv = engine_->n_vocab();
+    kernels::SamplerParams sp = last_sampling_;
+    sp.greedy = sp.greedy || sp.temperature <= 0.f;
+    if (bias) {
+        if (!d_mask_) return fail("mistral5: no mask buffer");
+        if (cudaMemcpyAsync(d_mask_, bias, (size_t) nv * 4, cudaMemcpyHostToDevice, (cudaStream_t) engine_->stream()) !=
+            cudaSuccess)
+            return fail("mistral5: mask upload");
+        if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess)
+            return fail("mistral5: mask sync");
+    }
+    // with a mask the sampler must use it; without, the session's own bias
+    const bool keep_bias = bias_on_;
+    float* const save_bias = d_bias_;
+    if (bias) {
+        d_bias_ = d_mask_;
+        bias_on_ = true;
+    }
+    std::string err;
+    const bool ok = sample_(token, sp, err);
+    if (bias) {
+        d_bias_ = save_bias;
+        bias_on_ = keep_bias;
+    }
+    return ok ? model::Result{model::Status::Ok, {}} : fail(err);
+}
+
+model::Result Mistral5Session::copy_logits(int row, float* out) {
+    if (row != 0) return fail("mistral5: copy_logits out of range (only the window's last row is scored)");
+    std::string err;
+    if (!engine_->copy_logits(out, engine_->n_vocab(), err)) return fail("mistral5: " + err);
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) {
+    if (row0 != 0 || n != 1 || !d_lp_out_ || !d_lp_scratch_) return fail("mistral5: row_logprobs out of range");
+    const int64_t nv = engine_->n_vocab();
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    // the host picks go through the history buffer (4 KB is enough for any top list)
+    if (cudaMemcpyAsync(d_hist_, picks, (size_t) n * 4, cudaMemcpyHostToDevice, st) != cudaSuccess)
+        return fail("mistral5: logprobs picks");
+    kernels::row_logprobs(engine_->logits_dev(), n, (int) nv, d_hist_, top, d_lp_out_, d_lp_scratch_, st);
+    if (cudaMemcpyAsync(out, d_lp_out_, (size_t) n * kernels::kLogprobStride * 4, cudaMemcpyDeviceToHost, st) !=
+        cudaSuccess)
+        return fail("mistral5: logprobs readback");
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: logprobs sync");
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::set_history(const int32_t* tokens, int64_t n) {
+    if (tokens && n > 0) seen_.assign(tokens, tokens + n);
+    else seen_.clear();
+    return {model::Status::Ok, {}};
+}
+
+Mistral5Session::ExpertCounts Mistral5Session::expert_counts() const {
+    ExpertCounts c;
+    c.hits = engine_->expert_hits();
+    c.lookups = engine_->expert_lookups();
+    c.offloaded = engine_->expert_offloaded();
+    return c;
+}
+
+bool Mistral5Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
+    return engine_->expert_map(total, homes, routed);
+}
+
+std::vector<Mistral5Session::CardExperts> Mistral5Session::experts_by_card() const {
+    CardExperts c;
+    c.device = 0;
+    c.slots = engine_->cache_slots();
+    c.bytes = engine_->cache_bytes();
+    return {c};
+}
+
+std::string Mistral5Session::info_words() const {
+    // the engine's INFO facts: the VRAM slots of the expert cache, the experts held in RAM, the KV form
+    char buf[200];
+    const long long slots = (long long) engine_->cache_slots();
+    std::snprintf(buf, sizeof buf, "expert_slots=%lld expert_slots_primary=%lld ram_experts_mib=%lld kv=f32",
+                  slots, slots, (long long) (engine_->expert_ram_bytes() >> 20));
+    return buf;
+}
+
+size_t Mistral5Session::running_bytes() const { return engine_->fixed_bytes(); }
+
+model::Result Mistral5Session::running_state(int64_t /*pos*/, bool /*save*/, core::RunningState& rs) {
+    rs.stream = engine_->stream();
+    rs.head.clear();
+    rs.regions.clear();
+    rs.regions.push_back({(void*) state_.streams, engine_->fixed_bytes()});
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::running_restored(int64_t pos, const uint8_t* /*head*/) {
+    // the checkpoint's bytes are back in the regions (the streams, the convolution histories, the DeltaProduct states),
+    // its attention cells came from restore_cells: the conversation stands at `pos`
+    pos_ = pos;
+    return {model::Status::Ok, {}};
+}
+
+size_t Mistral5Session::cells_bytes(int64_t positions) const {
+    return (size_t) std::max<int64_t>(positions, 0) * engine_->kv_row_bytes();
+}
+
+model::Result Mistral5Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > state_.max_ctx) return fail("mistral5: positions past context");
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: save_cells sync");
+    kv.clear();
+    if (positions == 0) return {model::Status::Ok, {}};
+    const Geometry& g = engine_->geometry();
+    const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
+    kv.reserve((size_t) engine_->n_attn());
+    const auto down = [](const uint8_t* dev, core::ConversationBuffer& to) {
+        return to.visit(0, to.size(), [&](uint8_t* p, size_t n, size_t at) {
+            return cudaMemcpy(p, dev + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+        });
+    };
+    for (int64_t i = 0; i < engine_->n_attn(); ++i) {
+        core::ConversationKv e;
+        e.format = 0;   // f32 rows
+        e.cells = positions;
+        e.heads = 1;
+        e.head_dim = hd;
+        e.idx_dim = id;
+        e.page_size = 1;
+        e.k.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
+        e.v.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
+        e.pooled.resize_for_overwrite((size_t) positions * (size_t) id * 4);
+        const uint8_t* kc = (const uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
+        const uint8_t* vc = (const uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
+        const uint8_t* ik = (const uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
+        if (!down(kc, e.k) || !down(vc, e.v) || !down(ik, e.pooled)) return fail("mistral5: save_cells copy");
+        kv.push_back(std::move(e));
+    }
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > state_.max_ctx) return fail("mistral5: positions past context");
+    if (positions == 0) return {model::Status::Ok, {}};
+    if ((int64_t) kv.size() != engine_->n_attn()) return fail("mistral5: restore_cells: the cell count differs");
+    const Geometry& g = engine_->geometry();
+    const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
+    const auto up = [](const core::ConversationBuffer& from, uint8_t* dev) {
+        core::ConversationBuffer& f = const_cast<core::ConversationBuffer&>(from);
+        return f.visit(0, f.size(), [&](uint8_t* p, size_t n, size_t at) {
+            return cudaMemcpy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
+        });
+    };
+    for (int64_t i = 0; i < engine_->n_attn(); ++i) {
+        const core::ConversationKv& e = kv[(size_t) i];
+        if (e.cells != positions || e.k.size() != (size_t) positions * (size_t) hd * 4)
+            return fail("mistral5: restore_cells: a cell's shape differs");
+        uint8_t* kc = (uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
+        uint8_t* vc = (uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
+        uint8_t* ik = (uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
+        if (!up(e.k, kc) || !up(e.v, vc) || !up(e.pooled, ik)) return fail("mistral5: restore_cells copy");
+    }
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: restore_cells sync");
+    return {model::Status::Ok, {}};
 }
 
 model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,
-                                  std::vector<std::unique_ptr<model::ModelSession>>&) {
-    if (req.paths.empty()) return {model::Status::Error, "mistral5: no model path"};
+                                  std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     std::string err;
-    const std::string& path = req.paths.front();
-    if (!open_pack(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
-    flags_ = req;
-    cudaGetDevice(&device_);
-#if defined(__HIP_PLATFORM_AMD__)
-    kv_ = KvFmt::Bf16;
-#else
-    kv_ = req.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
-#endif
-    const Geometry& g = pack_.geo;
-    auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "mistral5: " + e}; };
-    if (req.gpus.cards.size() > 1 && req.gpus.mode != program::GpuMode::Peer)
-        return fail("a second card runs in --gpu-mode peer only");
+    if (req.paths.empty()) return fail("mistral5: no model path");
+    pack_ = std::make_unique<Pack>();
+    if (!pack_->open(req.paths[0], err)) return fail(err);
+    const Geometry& g = pack_->g;
+    reader_ = std::make_unique<TensorReader>();
+    if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
+    engine_ = std::make_unique<Engine>();
+    if (!engine_->open(*pack_, *reader_, reads, err)) return fail("mistral5: " + err);
+    basalt::log::info("basalt mistral5", "plan: %zu items, %llu bytes counted", reads.items().size(),
+                      (unsigned long long) reads.counted());
+
+    int n_gdp = 0, n_attn = 0, n_moe = 0, n_dense = 0, n_none = 0;
+    for (const Block& b : pack_->blocks) {
+        (b.mixer == Mixer::Gdp ? n_gdp : n_attn)++;
+        if (b.ffn == Ffn::Moe) ++n_moe;
+        else if (b.ffn == Ffn::Dense) ++n_dense;
+        else ++n_none;
+    }
+    int64_t max_ctx = req.max_context > 0 ? req.max_context : 32768;
+    if (g.context_length > 0 && max_ctx > g.context_length) max_ctx = g.context_length;
+    if (max_ctx > (1 << 20)) max_ctx = 1 << 20;
+    basalt::log::info("basalt mistral5",
+                      "%lld blocks: %d DeltaProduct, %d sparse attention (indexer %lldx%lld top %lld); "
+                      "%d MoE (%lld experts, top %lld, latent %lld, ff %lld, shared %lld), %d dense MLP, %d without; "
+                      "%lld wide, %lld streams, vocabulary %lld, context %lld; session state %.0f MiB at %lld",
+                      (long long) g.n_block, n_gdp, n_attn, (long long) g.idx_head, (long long) g.idx_dim,
+                      (long long) g.idx_topk, n_moe, (long long) g.n_expert, (long long) g.n_expert_used,
+                      (long long) g.latent, (long long) g.n_ff_exp, (long long) g.n_expert_shared, n_dense, n_none,
+                      (long long) g.n_embd, (long long) g.n_stream, (long long) g.n_vocab, (long long) g.context_length,
+                      (double) engine_->session_bytes(max_ctx) / 1048576.0, (long long) max_ctx);
+
     desc_.arch = "mistral5";
-    desc_.n_layers = (int64_t) g.blocks.size();
+    desc_.n_layers = g.n_block;
     desc_.n_embd = g.n_embd;
     desc_.n_vocab = g.n_vocab;
     desc_.n_expert = g.n_expert;
-    desc_.n_expert_used = g.n_used;
+    desc_.n_expert_used = g.n_expert_used;
     desc_.n_ff_exp = g.n_ff_exp;
-    desc_.n_expert_shared = 1;
+    desc_.n_expert_shared = g.n_expert_shared;
     desc_.context_length = g.context_length;
-    for (const ExpertLayer& e : pack_.experts) {
-        desc_.expert_gate_up_type.push_back(e.gu_type);
-        desc_.expert_down_type.push_back(e.d_type);
-    }
-    fd_ = platform::open_fd_utf8(path);
-    if (fd_ < 0) return fail("cannot open " + path);
-    const int file = reads.file_fd(fd_);
-    const int64_t E = g.n_embd, V = g.n_vocab;
 
-    // the token embedding: BF16 rows in mapped host memory, gathered by the card (in VRAM when host pinning fails)
-    {
-        const TensorRef* t = pack_.find("token_embd");
-        if (!t || t->type != kTypeBF16 || t->bytes != (uint64_t) V * E * 2) return fail("token_embd is not BF16 [n_vocab][n_embd]");
-        core::LoadItem it;
-        it.file = file;
-        it.off = t->offset;
-        it.bytes = t->bytes;
-        core::MappedTable embd;
-        if (!core::alloc_mapped_or_vram(t->bytes, it, "basalt mistral5", "the token embedding",
-                                        [&](uint64_t b) { return device_buf(b); }, embd, err))
-            return fail(err);
-        embd_host_ = static_cast<uint16_t*>(embd.host);
-        embd_dev_ = static_cast<uint16_t*>(embd.dev);
-        reads.add(it);
+    const int want = std::max(req.sessions, 1);
+    for (int i = 0; i < want; ++i) {
+        SessionState s;
+        if (!engine_->session_new(s, max_ctx, err)) return fail("mistral5: " + err);
+        sessions.push_back(std::make_unique<Mistral5Session>(engine_.get(), s));
     }
-    if (!mx8("output", V, E, reads, file, head_, err) || !(output_norm_ = small("output_norm", (uint64_t) E, reads, file, err)) ||
-        !(readout_ = small("readout", kStreams, reads, file, err)))
-        return fail(err);
-
-    const GdpShape& gs = g.gdp;
-    int n_gdp = 0, n_sdsa = 0;
-    blocks_.assign(g.blocks.size(), BlockWeights{});
-    for (size_t i = 0; i < g.blocks.size(); ++i) {
-        BlockWeights& w = blocks_[i];
-        w.b = g.blocks[i];
-        const std::string b = "blk." + std::to_string(w.b.layer) + ".";
-        auto S = [&](const std::string& n, uint64_t f) { return small(b + n, f, reads, file, err); };
-        if (w.b.kind == Kind::Mlp) {
-            if (!(w.ffn_norm = S("ffn_norm", (uint64_t) E)) || !ports(b, "ffn", reads, file, w.ffn, err) ||
-                !mx8(b + "ffn_up", g.n_ff, E, reads, file, w.up, err) || !mx8(b + "ffn_down", E, g.n_ff, reads, file, w.down, err))
-                return fail(err);
-            continue;
-        }
-        if (!(w.attn_norm = S("attn_norm", (uint64_t) E)) || !ports(b, "attn", reads, file, w.attn, err)) return fail(err);
-        if (w.b.kind == Kind::Gdp) {
-            w.state = n_gdp++;
-            GdpWeights& d = w.gdp;
-            const int64_t in_rows = gs.conv_cols() + gs.out_cols();
-            if (!mx8(b + "gdp_in", in_rows, E, reads, file, d.in, err) || !mx8(b + "gdp_out", E, gs.out_cols(), reads, file, d.out, err) ||
-                !bf16(b + "gdp_ab", (int64_t) gs.heads * (1 + gs.n), E, reads, file, d.ab, err) ||
-                !(d.conv = S("gdp_conv", (uint64_t) gs.conv_cols() * gs.conv)) || !(d.a_log = S("gdp_a_log", (uint64_t) gs.heads)) ||
-                !(d.dt_bias = S("gdp_dt_bias", (uint64_t) gs.heads)) || !(d.norm = S("gdp_norm", (uint64_t) gs.out_cols())))
-                return fail(err);
-        } else {
-            w.state = n_sdsa++;
-            if (!sdsa(b, reads, file, w.sdsa, err)) return fail(err);
-        }
-        if (w.b.moe >= 0) {
-            if (!(w.ffn_norm = S("ffn_norm", (uint64_t) E)) || !ports(b, "ffn", reads, file, w.ffn, err) ||
-                !(w.moe.read = S("moe_read", kStreams)) || !moe(b, w.b.moe, reads, file, w.moe, err))
-                return fail(err);
-        }
-    }
-    // the MTP block: drafts with --spec 2 or more
-    if (g.mtp_layers > 0 && req.spec >= 2) {
-        MtpWeights& m = mtp_w_;
-        const std::string b = "mtp.";
-        auto S = [&](const std::string& n, uint64_t f) { return small(b + n, f, reads, file, err); };
-        if (!(m.enorm = S("enorm", (uint64_t) E)) || !(m.hnorm = S("hnorm", (uint64_t) E)) || !(m.norm = S("norm", (uint64_t) E)) ||
-            !(m.attn_norm = S("attn_norm", (uint64_t) E)) || !(m.ffn_norm = S("ffn_norm", (uint64_t) E)) ||
-            !mx8(b + "eh_proj", E, 2 * E, reads, file, m.eh, err) || !sdsa(b, reads, file, m.sdsa, err) ||
-            !moe(b, g.n_moe, reads, file, m.moe, err))
-            return fail(err);
-        mtp_ = true;
-        drafts_ = std::min({req.spec - 1, g.mtp_depth, kMaxDrafts});
-    }
-    for (const ExpertLayer& el : pack_.experts)
-        if (el.blob_bytes != (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 + (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17)
-            return fail("experts.layout: a blob is not an MXFP4 [up | down] expert of the geometry");
-
-    // [vision] the encoder's weights in page-locked RAM; an encode borrows its buffers from the card's spare
-    uint64_t vision_room = 0;
-    if (req.vision) {
-        if (!g.vision) return fail("--vision: the pack has no image encoder");
-        if (!vis_.stage(pack_, fd_, err)) return fail("vision: " + err);
-        vision_room = vis_.region_bytes();
-        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB staged in page-locked RAM, a picture takes %.2f GiB of the card "
-                          "while it is read", (double) vis_.weights_bytes() / (double) kGiB, (double) vision_room / (double) kGiB);
-    }
-
-    // the context: what the weights leave, less the card's spare
-    const int64_t want = req.max_context > 0 ? req.max_context : kDefaultContext;
-    if (want < 1024 || (g.context_length > 0 && want > g.context_length))
-        return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
-    size_t free_b = 0, total_b = 0;
-    basalt::core::gpu_mem_info(&free_b, &total_b);
-    const program::VramReserve reserve =
-        program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
-    program::log_vram_reserve("basalt mistral5", reserve);
-    // the reserve is the tier's floor: free beside the tier and the session's bytes for good
-    const uint64_t need = session_bytes(g, want, kv_, mtp_) + vision_room;
-    reserve_mib_ = reserve.mib;
-    if (need + (uint64_t) reserve.mib * kMiB > free_b)
-        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +
-                                                            " MiB, " + std::to_string(free_b >> 20) +
-                                                            " MiB available; lower --max-context (the GFX900 cache uses BF16)")};
-    ctx_ = want;
-    if (!open_tier(req, need, free_b, reads, err)) return fail(err);
-    uint64_t on_card = 0;
-    for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
-    const int layers = (int) pack_.experts.size();
-    basalt::log::info("basalt mistral5", "weights: %.2f GiB on the card, experts (MXFP4) %.2f GiB on the cards (%lld of %d a layer), "
-                      "%.2f GiB in RAM, embedding %.2f GiB in %s; context %lld, %s KV%s",
-                      (double) weight_bytes_ / (double) kGiB, (double) on_card / (double) kGiB,
-                      (long long) (tier_->gpu_slots() / layers), g.n_expert, (double) tier_->ram_bytes() / (double) kGiB,
-                      (double) V * E * 2 / (double) kGiB, embd_host_ ? "RAM" : "VRAM", (long long) ctx_,
-                      kv_ == KvFmt::Bf16 ? "bf16" : (kv_ == KvFmt::Fp8 ? "fp8" : "int8"), mtp_ ? (", MTP drafts " + std::to_string(drafts_)).c_str() : "");
-    return {};
+    return {model::Status::Ok, {}};
 }
 
-// The tier: copies of the experts on the card beside what the context needs (every expert in RAM where it holds them),
-// which a long prompt and SLEEP give back.
-bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint64_t free_b, core::LoadPlan& reads,
-                              std::string& err) {
-    (void) free_b;
-    const Geometry& g = pack_.geo;
-    uint64_t slot = 0;
-    for (const ExpertLayer& el : pack_.experts) slot = std::max(slot, (el.blob_bytes + 255) / 256 * 256);
-    const int layers = (int) pack_.experts.size();
-    stage_slot_ = slot;
-    core::ExpertTierSpec s;
-    s.area = "basalt mistral5";
-    s.name = "mistral5";
-    s.n_layers = layers;
-    s.n_expert = g.n_expert;
-    s.top_k = g.n_used;
-    s.n_embd = g.n_latent;
-    s.n_ff = g.n_ff_exp;
-    for (const ExpertLayer& el : pack_.experts) {
-        core::ExpertTierSpec::Layer lay;
-        lay.gu_type = el.gu_type;
-        lay.d_type = el.d_type;
-        lay.offset = el.offset;
-        lay.blob_bytes = el.blob_bytes;
-        lay.relu2 = g.clamp;
-        s.layers.push_back(lay);
-    }
-    s.path = req.paths.front();
-    s.fd = fd_;
-    s.range = pack_.experts_range;
-    s.gpus = req.gpus;
-    s.diag_tier_ram = req.diag_tier_ram;
-    s.diag_tier_vram = req.diag_tier_vram;
-    s.diag_tier_frozen = req.diag_tier_frozen;
-    s.vram_reserve_mib = reserve_mib_;   // the floor the tier's copies never grow into
-    s.peer_reserve_mib = req.peer_reserve_mib;
-    s.peer_reserves_mib = req.peer_reserves_mib;
-    s.expert_cache = req.expert_cache;
-    s.resident_budget = req.resident_budget;
-    s.pool_workers = req.pool_workers;
-    s.pool_affinity = req.pool_affinity;
-    s.pool_affinity_given = req.pool_affinity_given;
-    s.expert_profile = req.expert_profile;
-    s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
-    if (cudaHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
-                      cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
-        cudaGetLastError();
-        tier_rows_ = nullptr;
-        err = "cannot pin the experts' host rows";
-        return false;
-    }
-    tier_ = std::make_unique<core::ExpertTier>(std::move(s));
-    core::ExpertTier::Reserve res;
-    res.copies = res.homes = res.beside_homes = need;
-    if (!tier_->open(res, tier_rows_, reads, err)) return false;
-    stage_experts_ = g.n_expert;
-    return true;
-}
-
-model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
+model::Result Mistral5Model::attach(const model::LoadRequest& req,
+                                    std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
+    if (sessions.empty()) return fail("mistral5: no session was planned");
     std::string err;
-    if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
-        return {model::Status::Error, "mistral5: " + err};
-    (void) req;
-    auto s = make_session(*this, err);
-    if (!s) return {model::Status::Error, "mistral5: " + err};
-    sessions.push_back(std::move(s));
-    for (auto& x : sessions)
-        if (model::Result r = x->prepare(); !r.ok()) return r;
-    return {};
+    if (!engine_->attach(req.pool_workers, req.pool_affinity_given, req.pool_affinity, req.expert_profile, err,
+                         req.expert_cache))
+        return fail("mistral5: " + err);
+    return {model::Status::Ok, {}};
 }
 
 }  // namespace basalt::models::mistral5

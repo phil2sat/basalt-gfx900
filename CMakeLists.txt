@@ -745,7 +745,6 @@ set(_kernels_hip_sources
   src/kernels/cuda/elementwise.cu
   src/kernels/cuda/bf16_gemv.cu
   src/kernels/cuda/native_mmvq.cu
-  src/kernels/cuda/expert_plan.cu
   src/kernels/cuda/q80_screen.cu
   src/kernels/cuda/native_bf16.cu
   src/kernels/cuda/dequant_bf16.cu
@@ -775,7 +774,6 @@ else()
                           src/kernels/cuda/elementwise.cu
                           src/kernels/cuda/bf16_gemv.cu
                           src/kernels/cuda/native_mmvq.cu
-                          src/kernels/cuda/expert_plan.cu
                           src/kernels/cuda/q80_screen.cu
                           src/kernels/cuda/native_bf16.cu
                           src/kernels/cuda/dequant_bf16.cu

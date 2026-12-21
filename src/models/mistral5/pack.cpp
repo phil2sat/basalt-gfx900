@@ -1,170 +1,120 @@
-// src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
+// src/models/mistral5/pack.cpp - reading the pack's geometry and its block table.
 #include "models/mistral5/pack.hpp"
 
-#include "basalt/model/pack_json.hpp"
-
-#include <sstream>
+#include <map>
 
 namespace basalt::models::mistral5 {
 namespace {
 
-using core::Json;
-using namespace basalt::model::pack_json;
+// The pack's keys carry the model's own name (tools/convert/arch/mistral5.py renames the GGUF's `nemochonk.*`);
+// an unconverted pack is still read behind it.
+const core::Json* kv(const core::Json& gguf_kv, const std::string& key) {
+    const core::Json* v = gguf_kv.get("mistral5." + key);
+    return v ? v : gguf_kv.get("nemochonk." + key);
+}
 
-constexpr int kTypeMxfp4 = 39;
+int64_t kv_int(const core::Json& gguf_kv, const std::string& key, int64_t dflt = 0) {
+    const core::Json* v = kv(gguf_kv, key);
+    return v && v->is_number() ? v->i64() : dflt;
+}
+
+double kv_flt(const core::Json& gguf_kv, const std::string& key, double dflt = 0.0) {
+    const core::Json* v = kv(gguf_kv, key);
+    return v && v->is_number() ? v->num() : dflt;
+}
+
+/// The widest entry of an array-valued key (expert_feed_forward_length / feed_forward_length are per block).
+int64_t kv_arr_max(const core::Json& gguf_kv, const std::string& key) {
+    const core::Json* v = kv(gguf_kv, key);
+    if (!v || !v->is_array()) return v && v->is_number() ? v->i64() : 0;
+    int64_t m = 0;
+    for (const core::Json& x : v->items) m = x.is_number() && x.i64() > m ? x.i64() : m;
+    return m;
+}
 
 }  // namespace
 
-bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err) {
-    blocks.clear();
-    n_moe = 0;
-    for (size_t i = 0; i < pattern.size(); ++i) {
-        const char c = pattern[i];
-        Block b;
-        b.layer = (int) i;
-        if (c == 'M' || c == '*') {
-            b.kind = c == 'M' ? Kind::Gdp : Kind::Sdsa;
-            if (i + 1 < pattern.size() && pattern[i + 1] == 'E') {
-                b.moe = n_moe++;
-                ++i;
-            }
-        } else if (c == '-') {
-            b.kind = Kind::Mlp;
-        } else {
-            err = std::string("layer pattern: sublayer ") + std::to_string(i) + " is '" + c + "' (M, *, - or E after a mixer)";
+bool Pack::open(const std::string& path, std::string& err) {
+    if (!file.open(path, err)) return false;
+    if (!file.load_meta(err)) return false;
+    const core::Json& meta = file.meta();
+    const core::Json* arch = meta.get("arch");
+    if (!arch || arch->s != "mistral5") {
+        err = "not a mistral5 pack (meta.arch is " + (arch ? "'" + arch->s + "'" : std::string("missing")) + ")";
+        return false;
+    }
+    const core::Json* gguf = meta.get("gguf_kv");
+    if (!gguf || !gguf->is_object()) {
+        err = "the pack has no gguf_kv metadata";
+        return false;
+    }
+    Geometry& g = this->g;
+    g.n_block = kv_int(*gguf, "block_count");
+    g.n_embd = kv_int(*gguf, "embedding_length");
+    g.n_head = kv_int(*gguf, "attention.head_count");
+    g.head_dim = kv_int(*gguf, "attention.key_length");
+    g.n_head_kv = 1;
+    g.idx_head = kv_int(*gguf, "attention.indexer.head_count");
+    g.idx_dim = kv_int(*gguf, "attention.indexer.key_length");
+    g.idx_topk = kv_int(*gguf, "attention.indexer.top_k");
+    g.n_expert = kv_int(*gguf, "expert_count");
+    g.n_expert_used = kv_int(*gguf, "expert_used_count");
+    g.n_expert_shared = kv_int(*gguf, "expert_shared_count");
+    g.n_ff_exp = kv_arr_max(*gguf, "expert_feed_forward_length");
+    g.latent = kv_int(*gguf, "moe_latent_size");
+    g.n_ff_dense = kv_arr_max(*gguf, "feed_forward_length");
+    g.n_stream = (int64_t) kv_int(*gguf, "hyper_connection.count");
+    g.gdp_head = kv_int(*gguf, "ssm.group_count");
+    g.gdp_d = kv_int(*gguf, "ssm.state_size");
+    g.gdp_conv = kv_int(*gguf, "ssm.conv_kernel");
+    g.gdp_r = 3;                                    // Householder steps: llama.cpp fixes 3 (ssm_householder_count)
+    g.gdp_v = g.gdp_head > 0 ? kv_int(*gguf, "ssm.inner_size") / g.gdp_head : 0;
+    if (const core::Json* t = gguf->get("tokenizer.ggml.tokens")) g.n_vocab = t->is_array() ? (int64_t) t->count : 0;
+    g.context_length = kv_int(*gguf, "context_length");
+    g.rms_eps = (float) kv_flt(*gguf, "attention.layer_norm_rms_epsilon", 1e-5);
+    g.idx_eps = (float) kv_flt(*gguf, "attention.layer_norm_epsilon", 1e-6);
+    g.expert_scale = (float) kv_flt(*gguf, "expert_weights_scale", 1.0);
+    g.relu_cap = 16.f;
+    if (g.n_block <= 0 || g.n_embd != 3072 || g.n_expert != 512 || g.n_expert_used != 10 || g.latent != 768 ||
+        g.n_stream != 3 || g.gdp_head != 24 || g.gdp_d != 128 || g.gdp_v != 64 || g.gdp_conv != 4 ||
+        g.n_head != 16 || g.head_dim != 256 || g.idx_head != 4 || g.idx_dim != 128 || g.n_ff_exp != 4096) {
+        err = "the pack's nemochonk geometry is not Mistral 5 Nano's (see ARCHITECTURE.md)";
+        return false;
+    }
+    // the block table: which tensors the block carries
+    const core::Json* tensors = meta.get("tensors");
+    if (!tensors || !tensors->is_object()) {
+        err = "the pack has no tensor table (meta.tensors)";
+        return false;
+    }
+    blocks.assign((size_t) g.n_block, Block{});
+    std::vector<bool> has_ssm((size_t) g.n_block, false), has_idx((size_t) g.n_block, false),
+                      has_moe((size_t) g.n_block, false), has_mlp((size_t) g.n_block, false);
+    for (const auto& [name, _] : tensors->members) {
+        if (name.rfind("blk.", 0) != 0) continue;
+        const size_t dot = name.find('.', 5);
+        int64_t blk = 0;
+        try { blk = std::stoll(name.substr(4, dot - 4)); } catch (...) { continue; }
+        if (blk < 0 || blk >= g.n_block) continue;
+        const std::string rest = name.substr(dot + 1);
+        if (rest.rfind("ssm_", 0) == 0) has_ssm[(size_t) blk] = true;
+        else if (rest.rfind("indexer.", 0) == 0) has_idx[(size_t) blk] = true;
+        else if (rest == "ffn_gate_inp.weight") has_moe[(size_t) blk] = true;
+        else if (rest == "ffn_up.weight") has_mlp[(size_t) blk] = true;
+    }
+    for (int64_t l = 0; l < g.n_block; ++l) {
+        Block& b = blocks[(size_t) l];
+        b.mixer = has_idx[(size_t) l] ? Mixer::Attn : Mixer::Gdp;
+        b.ffn = has_moe[(size_t) l] ? Ffn::Moe : has_mlp[(size_t) l] ? Ffn::Dense : Ffn::None;
+        if (b.mixer == Mixer::Attn && b.ffn != Ffn::Moe) {
+            err = "block " + std::to_string(l) + " is a sparse-attention block without experts";
             return false;
         }
-        blocks.push_back(b);
-    }
-    return true;
-}
-
-bool open_pack(const std::string& path, Pack& p, std::string& err) {
-    if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
-    const Json& meta = p.file.meta();
-    const Json* arch = meta.get("arch");
-    if (!arch || !arch->is_string() || arch->s != "mistral5") {
-        err = path + ": not a mistral5 pack";
-        return false;
-    }
-    const Json* kv = meta.get("gguf_kv");
-    const Json* tj = meta.get("tensors");
-    if (!kv || !kv->is_object() || !tj || !tj->is_object()) {
-        err = path + ": meta has no gguf_kv / tensors";
-        return false;
-    }
-    std::string missing;
-    auto k = [&](const std::string& s) {
-        const Json* j = kv->get("nemochonk." + s);
-        if (!j && missing.empty()) missing = "nemochonk." + s;
-        return j;
-    };
-    auto num = [&](const std::string& s) {
-        const Json* j = k(s);
-        return j && j->is_number() ? j->num() : 0.0;
-    };
-    auto opt = [&](const std::string& s, double d) { return num_or(kv->get("nemochonk." + s), d); };
-    Geometry& g = p.geo;
-    if (const Json* j = k("layer_pattern"); j && j->is_string()) g.pattern = j->s;
-    g.n_embd = (int) num("embedding_length");
-    g.n_ff = (int) num("feed_forward_length");
-    g.n_vocab = (int) num("vocab_size");
-    g.context_length = (int64_t) num("context_length");
-    g.rms_eps = (float) num("attention.layer_norm_rms_epsilon");
-    g.n_head = (int) num("attention.head_count");
-    g.head_dim = (int) num("attention.key_length");
-    g.idx_heads = (int) num("attention.indexer.head_count");
-    g.idx_dim = (int) num("attention.indexer.key_length");
-    g.top_k = (int) num("attention.indexer.top_k");
-    g.idx_eps = (float) num("attention.indexer.layer_norm_epsilon");
-    g.gdp.heads = (int) num("gdp.head_count");
-    g.gdp.n = (int) num("gdp.householder_count");
-    g.gdp.conv = (int) num("gdp.conv_kernel");
-    const int gk = (int) num("gdp.key_length"), gv = (int) num("gdp.value_length");
-    const int streams = (int) num("residual.stream_count");
-    g.max_forget = (float) num("residual.max_forget");
-    g.n_expert = (int) num("expert_count");
-    g.n_used = (int) num("expert_used_count");
-    g.n_ff_exp = (int) num("expert_feed_forward_length");
-    g.n_latent = (int) num("expert_latent_length");
-    g.routed_scale = (float) num("expert_weights_scale");
-    g.clamp = (float) opt("activation_clamp", 16.0);
-    g.mtp_layers = (int) opt("nextn_predict_layers", 0);
-    g.mtp_depth = (int) opt("nextn_depth", 0);
-    if (kv->get("nemochonk.vision.block_count")) {
-        g.vision = true;
-        g.v_layers = (int) num("vision.block_count");
-        g.v_width = (int) num("vision.embedding_length");
-        g.v_ff = (int) num("vision.feed_forward_length");
-        g.v_heads = (int) num("vision.head_count");
-        g.v_patch = (int) num("vision.patch_size");
-        g.v_image = (int) num("vision.image_size");
-        g.v_merge = (int) num("vision.spatial_merge_size");
-        g.v_theta = (float) num("vision.rope.freq_base");
-        g.img_token = (int) num("vision.image_token_id");
-        g.img_break = (int) num("vision.image_break_token_id");
-        g.img_end = (int) num("vision.image_end_token_id");
-    }
-    if (!missing.empty()) {
-        err = path + ": meta.gguf_kv lacks " + missing;
-        return false;
-    }
-    int n_moe = 0;
-    if (!parse_pattern(g.pattern, g.blocks, n_moe, err)) return false;
-    g.n_moe = n_moe;
-    if (g.n_embd % 256 || g.n_vocab <= 0 || g.n_ff % 256 || streams != kStreams || gk != kGdpK || gv != kGdpV ||
-        g.gdp.n < 1 || g.gdp.n > kGdpMaxN || g.head_dim != kSdsaHeadDim || g.n_head > kSdsaMaxHeads ||
-        g.idx_dim != kIdxDim || g.idx_heads > kIdxMaxHeads || g.n_expert > 512 || g.n_used > 16 || g.n_latent % 256 ||
-        g.n_ff_exp % 256 || g.top_k <= 0 || g.top_k % 128) {
-        err = path + ": a Mistral 5 geometry this engine does not run";
-        return false;
-    }
-    if (g.vision && (g.v_width % 256 || g.v_heads <= 0 || g.v_width / g.v_heads != 128 || g.v_merge != 2)) {
-        err = path + ": a vision tower this engine does not run";
-        return false;
-    }
-    for (const auto& [name, t] : tj->members) {
-        TensorRef r;
-        r.name = name;
-        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
-        if (const Json* sh = t.get("shape"))
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
-        const core::ModelFile::Section* sec = p.file.find("gguf");
-        if (!sec || !t.get("offset")) {
-            err = path + ": tensor " + name + " has no place in the gguf section";
+        if (b.mixer == Mixer::Gdp && !has_ssm[(size_t) l]) {
+            err = "block " + std::to_string(l) + " has neither DeltaProduct nor indexer tensors";
             return false;
         }
-        r.offset = sec->offset + t.get("offset")->u64();
-        p.tensors.emplace(name, std::move(r));
     }
-
-    p.experts_range = p.file.range("experts");
-    std::vector<uint8_t> text;
-    if (!p.file.read("experts.layout", text, err)) return false;
-    std::istringstream in(std::string(text.begin(), text.end()));
-    std::string line;
-    const int n_layers = g.n_moe + (g.mtp_layers > 0 ? 1 : 0);
-    p.experts.assign((size_t) n_layers, ExpertLayer{});
-    std::vector<bool> seen((size_t) n_layers, false);
-    while (std::getline(in, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        std::istringstream ls(line);
-        long long l, gu, dt;
-        unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= n_layers || seen[(size_t) l] || gu != kTypeMxfp4 ||
-            dt != kTypeMxfp4) {
-            err = "experts.layout: bad line '" + line + "'";
-            return false;
-        }
-        p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};
-        seen[(size_t) l] = true;
-    }
-    for (int l = 0; l < n_layers; ++l)
-        if (!seen[(size_t) l]) {
-            err = "experts.layout lists no experts for layer " + std::to_string(l);
-            return false;
-        }
     return true;
 }
 

@@ -630,7 +630,7 @@ def convert(a) -> None:
                 "format": "basalt", "version": 2, "name": a.name,
                 "converter": {"tool": "tools/convert/convert.py"},
                 "sources": sources,
-                "gguf_kv": kv,
+                "gguf_kv": arch.pack_kv(kv),
                 "tensors": {**{n: {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                    "bytes": nb, "offset": tensor_offsets[n]}
                                for n, _, _, nb, t in tensors}, **own_entries},

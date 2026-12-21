@@ -16,9 +16,9 @@ namespace basalt::kernels::cpu {
 /// Bytes of the largest quantized activation any native layer uses (5120 values as Q8_K: 20 x 292).
 inline constexpr size_t kNativeActBytes = 6144;
 /// The widest expert intermediate a native layer may have (the float buffers between gate/up and down).
-inline constexpr int kNativeMaxFF = 2304;
+inline constexpr int kNativeMaxFF = 4096;
 /// Bytes of the largest quantized down activation (2304 values as Q8_K: 9 x 292, or Q8_0 72 x 34).
-inline constexpr size_t kNativeHBytes = 3072;
+inline constexpr size_t kNativeHBytes = 4672;
 
 /// One layer's native expert geometry.  Gate and up usually share a type; a layer whose up rows have their own type
 /// (Unsloth's UD-IQ1_S mixes IQ2_S gate with IQ2_XXS up on one layer) keeps it in `up_type` / `up_row`.
@@ -35,16 +35,20 @@ struct NativeFmt {
     size_t act_bytes = 0, h_bytes = 0;  ///< quantized activation sizes (n_embd of gu_act, n_ff of d_act)
     float swiglu_limit = 0.f;           ///< > 0: gate capped at it and up clamped to +-it before the product
     float gate_softcap = 0.f, up_softcap = 0.f;   ///< > 0: the softcapped SwiGLU (swiglu.hpp); the caller sets them
-    float relu2_cap = 0.f;                         ///< > 0: gateless MXFP4, capped ReLU squared
+    /// A gateless expert (Mistral 5 Nano's latent MoE): the blob is [up rows | down rows] and the intermediate is
+    /// relu(cap * tanh(x / cap))^2 of the up rows' dot, not a SwiGLU.  `gu_type` is then the up rows' type.
+    bool gateless = false;
+    float relu_cap = 16.f;
 };
 
 /// Fills `f` for a layer (`swiglu_limit`: the model's SwiGLU limit, 0 for none; `up_type`: the up rows' type, -1 for
 /// gu_type's); false (with a reason) when there is no dot product for a type or gate and up need different activations.
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
                 float swiglu_limit = 0.f, int up_type = -1);
-/// Fills a gateless [up rows | down rows] expert layout with capped ReLU-squared activation.
-bool native_fmt_gateless(int type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
-                         float relu2_cap);
+
+/// Fills `f` for a gateless expert (see NativeFmt::gateless): [up rows | down rows], relu2 intermediate.
+bool native_fmt_gateless(int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu_cap = 16.f);
 
 /// x (n_embd floats) -> the gate/up activation (act_bytes).
 void native_quant_act(const NativeFmt& f, const float* x, void* dst);

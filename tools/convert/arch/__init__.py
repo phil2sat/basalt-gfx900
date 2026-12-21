@@ -77,6 +77,11 @@ class Arch:
         """Keys added to `meta`: `tensors` are the `gguf` tensors' entries, `own` the own-section tensors' ones."""
         return {}
 
+    def pack_kv(self, kv: dict) -> dict:
+        """The metadata the pack carries as `meta.gguf_kv`: the source GGUF's, unless an architecture renames its keys
+        (Mistral 5: the llama.cpp `nemochonk.*` keys become the pack's `mistral5.*`)."""
+        return kv
+
     def check(self, kv: dict, own: dict) -> None:
         """Raise ConvertError when the source does not fit this architecture."""
 

@@ -49,8 +49,6 @@ void gather_q8(const void* xq, int64_t src_rows, const int32_t* ids, void* dst, 
 /// `total_rows`: the rows of xq; `max_rows`: the most rows one expert has (the launch grid).
 struct Product {
     const void* w = nullptr;
-    /// Optional device array of per-expert weight addresses. When set, it replaces w + expert * expert_bytes.
-    const void* const* w_ptrs = nullptr;
     int type = -1;
     int64_t w_rows = 0, w_cols = 0;
     size_t expert_bytes = 0;

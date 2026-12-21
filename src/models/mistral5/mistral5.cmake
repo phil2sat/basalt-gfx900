@@ -1,28 +1,27 @@
-# src/models/mistral5/mistral5.cmake - the Mistral 5 model: its kernels, its library and its tests.
-set(_mistral5_kernel_sources
-  src/models/mistral5/kernels/ops.cu
-  src/models/mistral5/kernels/sdsa.cu
-  src/models/mistral5/kernels/vision.cu)
+# src/models/mistral5/mistral5.cmake - the Mistral 5 model: its library and its tests.
+add_library(model_mistral5 STATIC
+  src/models/mistral5/adapter.cpp
+  src/models/mistral5/pretok_mistral5.cpp
+  src/models/mistral5/model.cpp
+  src/models/mistral5/pack.cpp
+  src/models/mistral5/tensor.cpp
+  src/models/mistral5/cpu/mat.cpp
+  src/models/mistral5/cpu/reference.cpp
+  src/models/mistral5/engine.cpp
+  src/models/mistral5/prefill.cpp)
+target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
+target_link_libraries(model_mistral5 PUBLIC model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
+  model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels ${_gpu_runtime_target})
+
+set(_mistral5_kernel_sources src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/prefill_ops.cu)
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
 endif()
 add_library(mistral5_kernels STATIC ${_mistral5_kernel_sources})
-target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(mistral5_kernels PUBLIC ${_gpu_runtime_target})
-add_library(model_mistral5 STATIC
-  src/models/mistral5/adapter.cpp
-  src/models/mistral5/pack.cpp
-  src/models/mistral5/model.cpp
-  src/models/mistral5/prompt.cpp
-  src/models/mistral5/experts.cpp
-  src/models/mistral5/session.cpp
-  src/models/mistral5/session_decode.cpp
-  src/models/mistral5/session_forward.cpp
-  src/models/mistral5/session_mtp.cpp
-  src/models/mistral5/session_prompt.cpp
-  src/models/mistral5/vision.cpp)
-target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
-target_link_libraries(model_mistral5 PUBLIC
-  model tokenizer engine_session mistral5_kernels expert_tier tiers session_core kernels kernels_cpu mmq
-  prefill_mxfp8 core vision_core ${_gpu_blas_target} ${_gpu_runtime_target})
+target_include_directories(mistral5_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
+
+# the reference's own oracle: token ids in, logits out (parity against llama.cpp's logits-all)
+add_executable(mistral5_ref src/models/mistral5/cpu/ref_tool.cpp)
+target_link_libraries(mistral5_ref PRIVATE model_mistral5 ggml_quants)

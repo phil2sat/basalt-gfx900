@@ -1,95 +1,60 @@
-// src/models/mistral5/pack.hpp - the Mistral 5 .basalt pack as the loader sees it: geometry from the meta's gguf_kv, the
-// tensor table and the experts layout (tools/convert/checkpoint_mistral5.py writes it).
+// src/models/mistral5/pack.hpp - what a mistral5 (nemochonk) pack holds: the geometry its `nemochonk.*` metadata
+// states and, per block, which mixer and which FFN its tensors name (ARCHITECTURE.md).
 #pragma once
 
 #include "basalt/core/model_file.hpp"
-#include "basalt/models/mistral5/kernels.hpp"
 
 #include <cstdint>
-#include <map>
 #include <string>
 #include <vector>
 
 namespace basalt::models::mistral5 {
 
-/// A sublayer's mixer, by the pattern's letter: M a DeltaProduct, * a sparse attention, - a dense MLP.
-enum class Kind : int { Gdp, Sdsa, Mlp };
+/// The mixer of a block: the DeltaProduct (a gated delta-net with r Householder steps) or the sparse attention.
+enum class Mixer { Gdp, Attn };
+/// The block's FFN: none, a dense MLP (relu^2) or the latent mixture of experts.
+enum class Ffn { None, Dense, Moe };
 
-/// One block of the forward: a mixer (with its shortcut MoE when the pattern follows it with E) or a dense MLP. `layer` is
-/// the sublayer index the pack names its tensors by (blk.<layer>.*).
 struct Block {
-    int layer = 0;
-    Kind kind = Kind::Gdp;
-    int moe = -1;   ///< the MoE layer's index among the experts' layers (-1: none)
+    Mixer mixer = Mixer::Gdp;
+    Ffn ffn = Ffn::None;
 };
 
+/// The model's geometry: the pack's `nemochonk.*` metadata (llama.cpp's names) and the constants the architecture fixes.
 struct Geometry {
-    std::string pattern;
-    std::vector<Block> blocks;
-    int n_embd = 0, n_ff = 0, n_vocab = 0;
-    int64_t context_length = 0;
+    int64_t n_block = 0;          ///< llama.cpp's blocks: 40
+    int64_t n_embd = 0;           ///< 3072
+    int64_t n_head = 0;           ///< 16 sparse-attention query heads
+    int64_t head_dim = 0;         ///< 256
+    int64_t n_head_kv = 1;        ///< one key/value row a position
+    int64_t idx_head = 0;         ///< 4
+    int64_t idx_dim = 0;          ///< 128
+    int64_t idx_topk = 0;         ///< 2048
+    int64_t n_expert = 0;         ///< 512
+    int64_t n_expert_used = 0;    ///< 10
+    int64_t n_expert_shared = 0;  ///< 1
+    int64_t n_ff_exp = 0;         ///< 4096
+    int64_t latent = 0;           ///< 768
+    int64_t n_ff_dense = 0;       ///< 12288
+    int64_t n_stream = 0;         ///< 3 residual streams
+    int64_t gdp_head = 0;         ///< 24
+    int64_t gdp_d = 0;            ///< 128 (state size)
+    int64_t gdp_v = 0;            ///< 64
+    int64_t gdp_r = 0;            ///< 3 Householder steps
+    int64_t gdp_conv = 0;         ///< 4
+    int64_t n_vocab = 0;          ///< 262144
+    int64_t context_length = 0;   ///< 1048576
     float rms_eps = 1e-5f;
-    // SDSA
-    int n_head = 16, head_dim = 256, idx_heads = 4, idx_dim = 128, top_k = 2048;
     float idx_eps = 1e-6f;
-    // GDP
-    GdpShape gdp;
-    // the wide residual
-    float max_forget = 0.1f;
-    // MoE
-    int n_expert = 0, n_used = 0, n_ff_exp = 0, n_latent = 0, n_moe = 0;
-    float routed_scale = 1.f, clamp = 16.f;
-    // MTP
-    int mtp_layers = 0, mtp_depth = 0;
-    // vision
-    bool vision = false;
-    int v_layers = 0, v_width = 0, v_ff = 0, v_heads = 0, v_patch = 0, v_image = 0, v_merge = 0;
-    float v_theta = 10000.f;
-    int img_token = 10, img_break = 12, img_end = 13;
-
-    int sdsa_layers() const {
-        int n = 0;
-        for (const Block& b : blocks) n += b.kind == Kind::Sdsa;
-        return n;
-    }
-    int gdp_layers() const {
-        int n = 0;
-        for (const Block& b : blocks) n += b.kind == Kind::Gdp;
-        return n;
-    }
-};
-
-struct TensorRef {
-    std::string name;
-    int type = 0;
-    std::vector<uint64_t> shape;     ///< GGUF order, innermost first
-    uint64_t offset = 0;             ///< absolute file offset
-    uint64_t bytes = 0;
-};
-
-struct ExpertLayer {
-    int gu_type = 0, d_type = 0;
-    uint64_t offset = 0, blob_bytes = 0;   ///< offset inside the experts section
+    float expert_scale = 0.f;     ///< 3.16
+    float relu_cap = 16.f;
 };
 
 struct Pack {
     core::ModelFile file;
-    Geometry geo;
-    std::map<std::string, TensorRef> tensors;
-    std::vector<ExpertLayer> experts;      ///< per MoE layer, the MTP block's last when it has one
-    core::FileRange experts_range;
-
-    const TensorRef* find(const std::string& n) const {
-        auto it = tensors.find(n);
-        return it == tensors.end() ? nullptr : &it->second;
-    }
+    Geometry g;
+    std::vector<Block> blocks;     ///< g.n_block entries, in the pack's block order (0 .. n_block-1)
+    bool open(const std::string& path, std::string& err);
 };
-
-/// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
-bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
-
-/// Opens the pack and fills `p`. False with `err` when it is not a Mistral 5 pack, is malformed or has a layout this engine
-/// does not run.
-bool open_pack(const std::string& path, Pack& p, std::string& err);
 
 }  // namespace basalt::models::mistral5
