@@ -38,13 +38,12 @@ __global__ void kv_append_q8_kernel(int8_t* __restrict__ k_q, int8_t* __restrict
     const bool is_v = blockIdx.z == 1;
     const int groups = head_dim / KV_Q8_GROUP;
     const float x = (is_v ? vcur : kcur)[h * head_dim + g * KV_Q8_GROUP + t];
-    // max |x| over the 64 values: two warps, then combine through shared memory in a fixed order
+    // Max |x| across one native wave64; one lane writes the shared scale for the 64-value group.
     float a = fabsf(x);
-    for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
-    __shared__ float warp_max[2];
-    if ((t & 31) == 0) warp_max[t >> 5] = a;
-    __syncthreads();
-    const float amax = fmaxf(warp_max[0], warp_max[1]);
+#pragma unroll
+    for (int o = 32; o > 0; o >>= 1)
+        a = fmaxf(a, __shfl_xor_sync(0xffffffffffffffffull, a, o, 64));
+    const float amax = a;
     const uint16_t sbits = f16_from_f32(amax / 127.0f);
     const float sf = f32_from_f16(sbits);                          // quantize against the STORED scale
     int q = 0;
