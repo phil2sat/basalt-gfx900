@@ -57,6 +57,7 @@ Notes:
   stops and says so. (The `gfx1201` / RDNA4 target is the other HIP target, for `inkling2`; see
   [rocm-gfx1201](rocm-gfx1201.md).)
 - The `gfx900` target selects native GCN5 Wave64 execution directly; there is no separate Wave32 compatibility mode or `BASALT_HIP_GFX900` compile definition.
+- The kernels use HIP's synchronized cross-lane builtins (`__shfl_*_sync`, `__ballot_sync`); CMake enables `HIP_ENABLE_WARP_SYNC_BUILTINS=1` for HIP headers where those builtins are opt-in (introduced in ROCm 6.2).
 - With `-DBUILD_TESTING=ON` the parity tests build: `gdn_parity`, `gr_parity`, `ple_parity`, `qsa_parity`,
   `hip_gfx900_compat`, `moe_mxfp8_test` (the CUDA-only prompt-attention parity tests are skipped by CMake on HIP).
 
