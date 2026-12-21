@@ -11,7 +11,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/draft_cum.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -32,16 +32,16 @@ constexpr int RG = 4;
 constexpr int RPG = S / RG;
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e)); std::exit(1); }
 }
 int wall_clock_rate_khz() {
 #if defined(__HIPCC__)
     int device = 0, rate = 0;
-    cudaError_t e = cudaGetDevice(&device);
-    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
-    if (e != cudaSuccess || rate <= 0) {
-        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
+    hipError_t e = hipGetDevice(&device);
+    if (e == hipSuccess) e = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
+    if (e != hipSuccess || rate <= 0) {
+        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s", hipGetErrorString(e));
         std::exit(1);
     }
     return rate;
@@ -771,29 +771,29 @@ __global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
     if (blob_bytes % 16 != 0) { basalt::log::error("basalt", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
-    fetch_blobs_kernel<<<48 * 8, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
+    fetch_blobs_kernel<<<48 * 8, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
 
 void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream) {
-    rebase_ptrs_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(ptr, n, (unsigned long long) base, (long long) blob_bytes);
+    rebase_ptrs_kernel<<<1, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(ptr, n, (unsigned long long) base, (long long) blob_bytes);
     check("rebase_ptrs");
 }
 
 void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_embd, int hc, int n_tok, void* stream) {
     add_streams_broadcast_kernel<<<dim3((unsigned) ((n_embd * hc + 255) / 256), (unsigned) n_tok), 256, 0,
-                                   (cudaStream_t) stream>>>(h, e, R, n_embd, hc);
+                                   reinterpret_cast<hipStream_t>(stream)>>>(h, e, R, n_embd, hc);
     check("add_streams_broadcast");
 }
 
 void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream) {
     if (n < 1 || n > 1024) { basalt::log::error("basalt", "ident_hits: n out of range"); std::exit(1); }
-    ident_hits_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(ids, n, slot, dst, count);
+    ident_hits_kernel<<<1, 1024, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, n, slot, dst, count);
     check("ident_hits");
 }
 
 void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int64_t n, uint8_t* dst, void* stream) {
-    cudaStream_t s = (cudaStream_t) stream;
+    hipStream_t s = reinterpret_cast<hipStream_t>(stream);
     if (row_bytes % 16 == 0)
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>((const uint4*) src, row_bytes / 16, ids, n, (uint4*) dst);
     else if (row_bytes % 4 == 0)
@@ -804,12 +804,12 @@ void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int6
 }
 
 void map_ids(int32_t* ids, const int32_t* table, int n, void* stream) {
-    map_ids_kernel<<<1, 64, 0, (cudaStream_t) stream>>>(ids, table, n);
+    map_ids_kernel<<<1, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, table, n);
     check("map_ids");
 }
 
 void row_top_prob(const float* logits, int n_rows, int n_vocab, const int32_t* ids, float* probs, void* stream) {
-    row_top_prob_kernel<<<n_rows, 1024, 0, (cudaStream_t) stream>>>(logits, n_vocab, ids, probs);
+    row_top_prob_kernel<<<n_rows, 1024, 0, reinterpret_cast<hipStream_t>(stream)>>>(logits, n_vocab, ids, probs);
     check("row_top_prob");
 }
 
@@ -831,7 +831,7 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
                   const int32_t* row_dev, void* stream) {
     const long long total = (long long) (R_stride + inj_stride + mixed_stride);
     const unsigned blocks = (unsigned) ((total + 255) / 256 < 64 ? (total + 255) / 256 : 64);
-    mtp_take_row_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(R, (long long) R_stride, inj, (long long) inj_stride,
+    mtp_take_row_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(R, (long long) R_stride, inj, (long long) inj_stride,
                                                                    mixed, (long long) mixed_stride, row_dev);
     check("mtp_take_row");
 }
@@ -858,7 +858,7 @@ bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, cons
     if (n < 1 || n > 16) { basalt::log::error("basalt", "mtp_draft_cond: n out of range"); std::exit(1); }
     CondHandles hs{};
     for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_draft_cond_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(hs, n, probs, row, th_bits, hist, j);
+    mtp_draft_cond_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(hs, n, probs, row, th_bits, hist, j);
     check("mtp_draft_cond");
     return true;
 }
@@ -902,7 +902,7 @@ void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f
     a.fsrc = (const volatile float4*) f_src;
     a.n4 = n_f / 4;
     const int fb = n_f > 0 ? (int) std::min<long long>((a.n4 + 255) / 256, 30) : 0;
-    mtp_stage_kernel<<<n_segs + fb, 256, 0, (cudaStream_t) stream>>>(a);
+    mtp_stage_kernel<<<n_segs + fb, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(a);
     check("mtp_stage");
 }
 
@@ -941,7 +941,7 @@ bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, 
     if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
     StepEndCond hs{};
     for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_step_end_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
+    mtp_step_end_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
                                                             hist);
     check("mtp_step_end");
     return true;
@@ -962,12 +962,12 @@ __global__ void window_ids_kernel(int32_t* steps, int window, int32_t* ids, long
 }  // namespace
 
 void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream) {
-    window_ids_kernel<<<dim3(8, (unsigned) n), 256, 0, (cudaStream_t) stream>>>(steps, window, ids, (long long) ids_stride);
+    window_ids_kernel<<<dim3(8, (unsigned) n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(steps, window, ids, (long long) ids_stride);
     check("window_ids");
 }
 
 void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream) {
-    dense_steps_kernel<<<1, 64, 0, (cudaStream_t) stream>>>(cells, n, steps);
+    dense_steps_kernel<<<1, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(cells, n, steps);
     check("dense_steps");
 }
 
@@ -978,7 +978,7 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_multi_kernel, dim3((unsigned) (channels / S), (unsigned) n_tok), dim3(S), 0,
-               (cudaStream_t) stream, history, qkv, conv_w, h, channels, qk_heads, eps, t_begin);
+               reinterpret_cast<hipStream_t>(stream), history, qkv, conv_w, h, channels, qk_heads, eps, t_begin);
     check("gdn_conv_l2_multi");
 }
 
@@ -989,7 +989,7 @@ void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, cons
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_seg_kernel, dim3((unsigned) (channels / S), (unsigned) n_rows), dim3(S), 0,
-               (cudaStream_t) stream, rows, hist_off, qkv, conv_w, h, channels, qk_heads, eps);
+               reinterpret_cast<hipStream_t>(stream), rows, hist_off, qkv, conv_w, h, channels, qk_heads, eps);
     check("gdn_conv_l2_seg");
 }
 
@@ -1000,7 +1000,7 @@ void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int
         basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
-    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(S, RG), 0, (cudaStream_t) stream,
+    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(S, RG), 0, reinterpret_cast<hipStream_t>(stream),
                rows, state_off, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, silu);
     check("gdn_step_norm_seg");
 }
@@ -1009,19 +1009,19 @@ void gdn_commit_layers_seg(const GdnCommitSeg& a, void* stream, int blocks) {
     if (a.n_layers <= 0 || a.n_rows <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     gdn_commit_layers_seg_kernel<<<dim3((unsigned) (blocks > 0 ? blocks : 1), (unsigned) a.n_rows), dim3(32, RG), 0,
-                                   (cudaStream_t) stream>>>(a, conv_blocks);
+                                   reinterpret_cast<hipStream_t>(stream)>>>(a, conv_blocks);
     check("gdn_commit_layers_seg");
 }
 
 void gdn_commit_begin(CommitCtl* ctl, const int32_t* epoch, uint32_t* begun, void* stream) {
-    gdn_commit_begin_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ctl, epoch, begun);
+    gdn_commit_begin_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ctl, epoch, begun);
     check("gdn_commit_begin");
 }
 
 void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_layers_dyn_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
+    gdn_commit_layers_dyn_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
         a, conv_blocks, ctl);
     check("gdn_commit_layers_dyn");
 }
@@ -1031,7 +1031,7 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
     GdnCommitLayers args = a;
     args.wall_clock_rate_khz = wall_clock_rate_khz();
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_finish_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
+    gdn_commit_finish_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
         args, conv_blocks, ctl, wait_abort_device_word());
     check("gdn_commit_finish");
 }
@@ -1041,14 +1041,14 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
                      uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
+    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
         a, conv_blocks, ctl, must_layers, stop, stop_value, pf != nullptr ? *pf : GdnLazyPf{});
     check("gdn_commit_lazy");
 }
 
 bool gdn_commit_lazy_none(CommitCtl* ctl) {
     const uint32_t none = 0x40000000u;
-    return basalt::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
+    return basalt::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, hipMemcpyHostToDevice) == hipSuccess;
 }
 
 
@@ -1061,19 +1061,19 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
     const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
     if (n_embd == 32 * 8 * 10) {   // rows of 2560 take the unrolled kernel (the same bits)
         if (n_tok <= 4)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else if (n_tok <= 6)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else
-            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else if (n_tok <= 4) {
-        launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+        launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else {
-        launch_pdl(gdn_ab_multi_kernel<kVerifyMaxT>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+        launch_pdl(gdn_ab_multi_kernel<kVerifyMaxT>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     }
     check("gdn_ab_multi");
@@ -1088,10 +1088,10 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
         std::exit(1);
     }
     if (n_keep != nullptr && t_out_begin >= n_tok) {
-        gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (cudaStream_t) stream>>>(
+        gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
     } else {
-        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(S, RG), 0, (cudaStream_t) stream,
+        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(S, RG), 0, reinterpret_cast<hipStream_t>(stream),
                    state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, silu);
     }
     check("gdn_step_norm_multi");
@@ -1127,18 +1127,18 @@ __global__ void copy_or_zero_kernel(float4* __restrict__ dst, const volatile flo
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err, uint32_t* tally) {
-    resident_plan_kernel<<<1, kResidentPlanMax, 0, (cudaStream_t) stream>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
+    resident_plan_kernel<<<1, kResidentPlanMax, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
                                                               blob, plan, capx, skip, ring, plan_err, tally);
     check("resident_plan");
 }
 void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream) {
-    wait_flag_ge_or_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value, skip);
+    wait_flag_ge_or_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(flag, value, skip);
     check("wait_flag_ge_or");
 }
 void copy_i32_from_mapped_unless(int32_t* dst, const int32_t* src, long long n, const uint32_t* skip, uint32_t value,
                                  void* stream) {
     if (n <= 0) return;
-    copy_i32_unless_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(dst, (const volatile int32_t*) src, (int) n, skip, value);
+    copy_i32_unless_kernel<<<1, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(dst, (const volatile int32_t*) src, (int) n, skip, value);
     check("copy_i32_from_mapped_unless");
 }
 void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const uint32_t* skip, uint32_t value,
@@ -1146,7 +1146,7 @@ void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const u
     if (n <= 0) return;
     const long long n4 = n / 4;
     const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
-    copy_or_zero_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4, skip,
+    copy_or_zero_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((float4*) dst, (const volatile float4*) src, n4, skip,
                                                                     value);
     check("copy_or_zero_from_mapped");
 }
@@ -1160,7 +1160,7 @@ __global__ void word_copy_list_kernel(WordCopyList l) {
 
 void word_copy_list(const WordCopyList& l, void* stream) {
     if (l.n <= 0) return;
-    word_copy_list_kernel<<<l.n, 128, 0, (cudaStream_t) stream>>>(l);
+    word_copy_list_kernel<<<l.n, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(l);
     check("word_copy_list");
 }
 
@@ -1168,32 +1168,32 @@ void embedding_gather_dev(const uint8_t* codes, const float* scales, const float
                           int n_tok, int64_t n, int code_bits, int code_bias, int group_elems, uint64_t row_codes,
                           uint64_t row_groups, float* out, void* stream) {
     embedding_gather_dev_kernel<<<dim3((unsigned) ((n + 255) / 256), (unsigned) n_tok), 256, 0,
-                                  (cudaStream_t) stream>>>(codes, scales, offsets, tokens, n, code_bits, code_bias,
+                                  reinterpret_cast<hipStream_t>(stream)>>>(codes, scales, offsets, tokens, n, code_bits, code_bias,
                                                            group_elems, row_codes, row_groups, out);
     check("embedding_gather_dev");
 }
 
 void broadcast_streams(const float* x, float* R, int64_t n_embd, int hc, int n_tok, void* stream) {
     broadcast_streams_kernel<<<dim3((unsigned) ((n_embd * hc + 255) / 256), (unsigned) n_tok), 256, 0,
-                               (cudaStream_t) stream>>>(x, R, n_embd, hc);
+                               reinterpret_cast<hipStream_t>(stream)>>>(x, R, n_embd, hc);
     check("broadcast_streams");
 }
 
 void copy_indexed(float* dst, const float* src, int64_t stride, const int32_t* index, int64_t n, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    copy_indexed_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(dst, src, stride, index, n);
+    copy_indexed_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(dst, src, stride, index, n);
     check("copy_indexed");
 }
 
 void ple_hist_gather(float* work, float* const* slots, const SegRow* rows, int64_t n, int n_rows, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, (cudaStream_t) stream>>>(work, slots, rows, n, 0);
+    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(work, slots, rows, n, 0);
     check("ple_hist_gather");
 }
 
 void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows, int64_t n, int n_rows, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, (cudaStream_t) stream>>>((float*) work, slots, rows, n, 1);
+    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((float*) work, slots, rows, n, 1);
     check("ple_hist_scatter");
 }
 
@@ -1203,7 +1203,7 @@ namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i, int
     buf[i] = timer_elapsed_ns(0, ticks, wall_clock_rate_khz);
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
-    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i, wall_clock_rate_khz());
+    gpu_stamp_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(buf, i, wall_clock_rate_khz());
 }
 
 }  // namespace basalt::kernels
