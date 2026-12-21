@@ -11,7 +11,7 @@ There is no supported CUDA/NVIDIA backend and no support target for gfx1201, RDN
 
 ## Runtime model
 
-Production GPU code uses the HIP runtime directly. GFX900-specific instructions and wave behavior live in the GFX900 backend layer. The hardware uses wave64, so code that depends on logical 32-lane behavior must use an explicit, tested helper rather than assuming that a HIP wave has 32 lanes.
+The intended implementation uses the HIP runtime directly. The current code still contains a transitional CUDA-to-HIP compatibility shim; removing it is part of the first foundation milestone. GFX900-specific instructions and wave behavior belong in the GFX900 backend layer. The hardware uses wave64, so code that depends on logical 32-lane behavior must use an explicit, tested helper rather than assuming that a HIP wave has 32 lanes.
 
 ## Validation
 
