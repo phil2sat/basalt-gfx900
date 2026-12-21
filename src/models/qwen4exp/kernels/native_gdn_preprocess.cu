@@ -33,20 +33,23 @@
 namespace basalt::kernels {
 namespace {
 constexpr int S = 128;
+constexpr int kGdnWave = 64;
+constexpr unsigned long long kGdnMask = 0xffffffffffffffffull;
 
-__device__ __forceinline__ float warp_sum(float value) {
+__device__ __forceinline__ float wave_sum(float value) {
 #pragma unroll
-    for (int offset = 16; offset > 0; offset >>= 1)
-        value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
+    for (int offset = kGdnWave / 2; offset > 0; offset >>= 1)
+        value += __shfl_xor_sync(kGdnMask, value, offset, kGdnWave);
     return value;
 }
 __device__ __forceinline__ float norm_sum(float value, float* sums) {
-    const int lane = threadIdx.x % 32;
-    value = warp_sum(value);
-    if (lane == 0) sums[threadIdx.x / 32] = value;
+    const int lane = threadIdx.x % kGdnWave;
+    const int wave = threadIdx.x / kGdnWave;
+    value = wave_sum(value);
+    if (lane == 0) sums[wave] = value;
     __syncthreads();
-    value = lane < 8 ? sums[lane] : 0.0f;
-    return warp_sum(value);
+    value = lane < blockDim.x / kGdnWave ? sums[lane] : 0.0f;
+    return wave_sum(value);
 }
 __device__ __forceinline__ float sigmoid(float value) { return 1.0f / (1.0f + expf(-value)); }
 
@@ -73,7 +76,7 @@ __global__ void l2_norm(float* input, float epsilon, float scale_after) {
     const float value = col < S ? input[col] : 0.0f;
     float partial = 0.0f;
     if (col < S) partial += value * value;
-    __shared__ float sums[32];
+    __shared__ float sums[1024 / kGdnWave];
     partial = norm_sum(partial, sums);
     const float scale = rsqrtf(partial / S + epsilon);
     if (col < S) {
@@ -103,7 +106,7 @@ __global__ void out_norm(const float* __restrict__ input, const float* __restric
     const float value = col < S ? input[offset + col] : 0.0f;
     float partial = 0.0f;
     if (col < S) partial += value * value;
-    __shared__ float sums[32];
+    __shared__ float sums[1024 / kGdnWave];
     partial = norm_sum(partial, sums);
     const float scale = rsqrtf(partial / S + epsilon);
     if (col < S) {
