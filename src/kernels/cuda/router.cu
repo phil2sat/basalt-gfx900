@@ -614,12 +614,12 @@ template <int NE>
 __global__ void __launch_bounds__(128)
 router_select_warp_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int n_tokens, int k,
                           float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights) {
-    constexpr int EP = NE / 32;
+    constexpr int EP = NE / kRouterWave;
     const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
-    const int t = blockIdx.x * 4 + warp;
+    const int t = blockIdx.x * 2 + wave;
     float bias_reg[EP];
 #pragma unroll
-    for (int j = 0; j < EP; ++j) bias_reg[j] = bias[lane + 32 * j];
+    for (int j = 0; j < EP; ++j) bias_reg[j] = bias[lane + kRouterWave * j];
     pdl_wait();
     pdl_launch_dependents();
     if (t >= n_tokens) return;
@@ -627,7 +627,7 @@ router_select_warp_kernel(const float* __restrict__ logits, const float* __restr
     float s[EP], b[EP];
 #pragma unroll
     for (int j = 0; j < EP; ++j) {
-        s[j] = score(tl[lane + 32 * j], gate);
+        s[j] = score(tl[lane + kRouterWave * j], gate);
         b[j] = s[j] + bias_reg[j];
     }
     int sel_id = 0;
@@ -637,7 +637,7 @@ router_select_warp_kernel(const float* __restrict__ logits, const float* __restr
         int bi = lane;
 #pragma unroll
         for (int j = 1; j < EP; ++j) {
-            const int idx = lane + 32 * j;
+            const int idx = lane + kRouterWave * j;
             if (b[j] > bv || (b[j] == bv && idx < bi)) {
                 bv = b[j];
                 bi = idx;
@@ -645,10 +645,10 @@ router_select_warp_kernel(const float* __restrict__ logits, const float* __restr
             }
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
-            const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
-            const float os = __shfl_xor_sync(0xffffffffu, bs, o);
+        for (int o = kRouterWave / 2; o > 0; o >>= 1) {
+            const float ov = __shfl_xor_sync(kRouterMask, bv, o, kRouterWave);
+            const int oi = __shfl_xor_sync(kRouterMask, bi, o, kRouterWave);
+            const float os = __shfl_xor_sync(kRouterMask, bs, o, kRouterWave);
             if (ov > bv || (ov == bv && oi < bi)) {
                 bv = ov;
                 bi = oi;
@@ -661,10 +661,10 @@ router_select_warp_kernel(const float* __restrict__ logits, const float* __restr
         }
 #pragma unroll
         for (int j = 0; j < EP; ++j)
-            if (bi == lane + 32 * j) b[j] = -INFINITY;
+            if (bi == lane + kRouterWave * j) b[j] = -INFINITY;
     }
     float sum = 0.f;
-    for (int r = 0; r < k; ++r) sum += __shfl_sync(0xffffffffu, sel_s, r);
+    for (int r = 0; r < k; ++r) sum += __shfl_sync(kRouterMask, sel_s, r, kRouterWave);
     if (lane < k) {
         ids[(size_t) t * k + lane] = sel_id;
         weights[(size_t) t * k + lane] = sel_s / (sum + 1e-20f) * scale;
@@ -776,10 +776,10 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     }
 #endif
     if (a.prior > 0.0f && a.held.n > 0)
-        launch_pdl(router_select_kernel<true>, dim3(n_tokens), dim3(a.n_expert), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
+        launch_pdl(router_select_kernel<true>, dim3(n_tokens), dim3(((a.n_expert + 63) / 64) * 64), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
                    (int) a.gate, ids, weights, a.held, a.prior);
     else if (a.n_expert == 128)
-        launch_pdl(router_select_warp_kernel<128>, dim3((n_tokens + 3) / 4), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
+        launch_pdl(router_select_warp_kernel<128>, dim3((n_tokens + 1) / 2), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
                    (int) a.gate, ids, weights);
     else if (a.n_expert == 256)
         launch_pdl(router_select_warp_kernel<256>, dim3((n_tokens + 3) / 4), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
