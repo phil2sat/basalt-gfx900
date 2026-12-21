@@ -65,13 +65,12 @@ __global__ void q80_proxy_pack_kernel(const uint8_t* __restrict__ q8, int64_t ro
 
 // ---- one row by one native Wave64
 
-// A native Wave64 maps eight block groups by four word pairs across two disjoint sets of five blocks.
-// This covers all 80 Q8_0 blocks without splitting the physical wave into separate execution groups.
+// Native MMVQ's HIP Q8_0 layout: each lane accumulates block groups g, g + 64,
+// g + 16, g + 32, and g + 48 in the same four-part order as the reference kernel.
 constexpr int kNch = 10;
 __device__ __forceinline__ int q80_kb(int lane, int local_channel) {
-    constexpr int off[kNch] = {0, 32, 64, 8, 40, 72, 16, 48, 24, 56};
-    const int channel = (lane / 32) * (kNch / 2) + local_channel;
-    return (lane % 32) / 4 + off[channel];
+    constexpr int off[kNch / 2] = {0, 64, 16, 32, 48};
+    return lane / 4 + off[local_channel];
 }
 __device__ __forceinline__ void q80_row_load(const uint8_t* __restrict__ w, int lane,
                                               q80p::Quarter (&r)[kNch / 2]) {
@@ -82,8 +81,9 @@ __device__ __forceinline__ void q80_row_load(const uint8_t* __restrict__ w, int 
 // xe: per q8_1 block b and word pair p (0..3), {q[2p], q[2p + 1], the block's scale as float}
 __device__ __forceinline__ float q80_row_dot(const q80p::Quarter (&r)[kNch / 2],
                                                const int4* __restrict__ xe, int lane) {
+    constexpr int vt[kNch / 2] = {0, 0, 1, 2, 3};
     const int p = lane % 4;
-    float sum = 0.0f;
+    float partial[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 #pragma unroll
     for (int c = 0; c < kNch / 2; ++c) {
         const int kb = q80_kb(lane, c);
@@ -92,8 +92,11 @@ __device__ __forceinline__ float q80_row_dot(const q80p::Quarter (&r)[kNch / 2],
         q80p::codes(r[c].nib, r[c].top, r[c].low, p, v0, v1);
         int sumi = DP4A(v0, e.x, 0);
         sumi = DP4A(v1, e.y, sumi);
-        sum += r[c].d * __int_as_float(e.z) * float(sumi);
+        partial[vt[c]] += r[c].d * __int_as_float(e.z) * float(sumi);
     }
+    float sum = partial[0];
+#pragma unroll
+    for (int v = 1; v < 4; ++v) sum += partial[v];
     return warp_sum(sum);
 }
 
