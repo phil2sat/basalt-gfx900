@@ -819,15 +819,10 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 #define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
 #define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
-#if defined(__HIP_PLATFORM_AMD__)
+// This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kIqWave = 64;
 using iq_mask_t = unsigned long long;
 constexpr iq_mask_t kIqMask = 0xffffffffffffffffull;
-#else
-constexpr int kIqWave = 32;
-using iq_mask_t = unsigned int;
-constexpr iq_mask_t kIqMask = 0xffffffffu;
-#endif
 constexpr int kIqRowsPerBlock = 128 / kIqWave;
 constexpr int kIqDownRows = 256 / kIqWave;
 
