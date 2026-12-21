@@ -1,9 +1,9 @@
 // src/kernels/cuda/nvfp4_planes.cu - see include/basalt/kernels/nvfp4_planes.hpp.
 #include "basalt/kernels/nvfp4_planes.hpp"
 
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdlib>
 
@@ -100,8 +100,8 @@ __global__ void q8_to_planes_kernel(const uint8_t* __restrict__ blocks, int64_t 
         v[j] = q8_value(blocks, r * K + g * 16 + j);
         m = fmaxf(m, fabsf(v[j]));
     }
-    const __nv_fp8_storage_t sb = __nv_cvt_float_to_fp8(m / (6.0f * gs), __NV_SATFINITE, __NV_E4M3);
-    const float sd = __half2float(__half(__nv_cvt_fp8_to_halfraw(sb, __NV_E4M3)));
+    const __hip_fp8_storage_t sb = __hip_cvt_float_to_fp8(m / (6.0f * gs), __HIP_SATFINITE, __HIP_E4M3);
+    const float sd = __half2float(__half(__hip_cvt_fp8_to_halfraw(sb, __HIP_E4M3)));
     const float inv = sd > 0.0f ? 1.0f / (sd * gs) : 0.0f;
     // E2M1 to nearest, ties to the even code, saturating (this file builds for sm_120, without the FP4 converts)
     auto e2m1 = [](float x) -> uint32_t {
@@ -126,11 +126,11 @@ void to_blocks(const void* planes, int64_t rows, int64_t K, void* blocks, void* 
         std::exit(1);
     }
     const int64_t n = rows * (K / 64);
-    to_blocks_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>((const uint8_t*) planes, rows, K,
+    to_blocks_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((const uint8_t*) planes, rows, K,
                                                                                       (uint8_t*) blocks);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "nvfp4 planes: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "nvfp4 planes: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -141,11 +141,11 @@ void from_blocks(const void* blocks, int64_t rows, int64_t K, void* planes, void
         std::exit(1);
     }
     const int64_t n = rows * (K / 64);
-    from_blocks_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rows, K,
+    from_blocks_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((const uint8_t*) blocks, rows, K,
                                                                                         (uint8_t*) planes);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "nvfp4 planes: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "nvfp4 planes: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -156,9 +156,9 @@ void from_q8(const void* q8_blocks, int64_t rows, int64_t K, void* planes, float
         std::exit(1);
     }
     const int64_t valid_rows = (src_rows > 0 && src_rows < rows) ? src_rows : rows;
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = reinterpret_cast<hipStream_t>(stream);
     unsigned* amax = reinterpret_cast<unsigned*>(scale);   // the scale's word holds the maximum first
-    cudaMemsetAsync(amax, 0, sizeof(unsigned), s);
+    hipMemsetAsync(amax, 0, sizeof(unsigned), s);
     q8_amax_kernel<<<1024, 256, 0, s>>>((const uint8_t*) q8_blocks, valid_rows * K, amax);
     q8_gs_kernel<<<1, 1, 0, s>>>(amax, scale);
     const int64_t n = rows * (K / 16);
