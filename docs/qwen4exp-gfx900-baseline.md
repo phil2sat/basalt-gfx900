@@ -98,3 +98,12 @@ CUDA device-attribute and function-attribute calls remain in the NVIDIA-only pre
 The public IQ-kernel API still accepts opaque `void* stream` parameters. This is intentionally unchanged in this step to avoid an uncoordinated API break across model and runtime call sites. Internally, launch sites convert the opaque handle to `hipStream_t`.
 
 This is a source migration only. The availability and exact definitions of `hip/hip_fp8.h` in the pinned TheRock SDK, compilation, and numerical parity remain to be verified on the target build environment.
+
+## User-reported GFX900 FP8 smoke test
+
+A runtime smoke test was reported on an AMD Radeon Pro WX 9100 using HIP 7.17.26422:
+
+- FP8 E4M3 decoded to `[2.0, 4.0, 6.0, 8.0]`.
+- FP8 E5M2 decoded to `[2.0, 4.0, 6.0, 8.0]`.
+
+This confirms the reported conversion path for these four test values on the target GPU. It does not establish exhaustive FP8 conversion correctness, edge-case behavior (including subnormals, infinities, and NaNs), kernel parity, or a successful full Qwen4Exp build. Those checks remain required.
