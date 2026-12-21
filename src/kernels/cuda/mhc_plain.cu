@@ -10,21 +10,22 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kThreads = 256;
+constexpr int kWaveSize = 64;
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int m = 16; m; m >>= 1) v += __shfl_xor_sync(0xffffffffu, v, m);
+    for (int m = kWaveSize / 2; m; m >>= 1) v += __shfl_xor_sync(0xffffffffffffffffull, v, m, kWaveSize);
     return v;
 }
 
 // Block sum in a fixed order; every thread gets the result.
 __device__ __forceinline__ float block_sum(float v, float* red) {
     v = warp_sum(v);
-    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
+    if ((threadIdx.x % kWaveSize) == 0) red[threadIdx.x / kWaveSize] = v;
     __syncthreads();
     float r = 0.f;
 #pragma unroll
-    for (int i = 0; i < kThreads / 32; ++i) r += red[i];
+    for (int i = 0; i < kThreads / kWaveSize; ++i) r += red[i];
     __syncthreads();
     return r;
 }
@@ -33,7 +34,7 @@ __device__ __forceinline__ float block_sum(float v, float* red) {
 // A token's partials are kHcSplits rows of n_mix dot products and the sum of squares.
 __global__ void plain_partial_kernel(const float* __restrict__ x, const float* __restrict__ fn, int flat, int n_mix,
                                      float* __restrict__ ws) {
-    __shared__ float red[kThreads / 32];
+    __shared__ float red[kThreads / kWaveSize];
     const int split = blockIdx.x, mix = blockIdx.y, t = blockIdx.z;
     const int len = flat / kHcSplits, base = split * len;
     const float4* xv = reinterpret_cast<const float4*>(x + (size_t) t * flat + base);
@@ -59,7 +60,7 @@ __device__ __forceinline__ float sigmoidf(float v) { return 1.f / (1.f + expf(-v
 __global__ void plain_coef_kernel(const float* __restrict__ ws, const float* __restrict__ scale,
                                   const float* __restrict__ base, int flat, int n_mix, float rms_eps, float hc_eps,
                                   float magnitude, float* __restrict__ coef, int coef_stride) {
-    const int t = blockIdx.x, lane = threadIdx.x & 31;
+    const int t = blockIdx.x, lane = threadIdx.x;
     const float* w = ws + (size_t) t * kHcSplits * (n_mix + 1);
     float ss = 0.f;
     for (int s = 0; s < kHcSplits; ++s) ss += w[(size_t) s * (n_mix + 1) + n_mix];
@@ -87,7 +88,7 @@ void hc_mixes_plain(const float* x, const float* hc_fn, const float* hc_scale, c
     if (flat % (kHcSplits * 4) || (n_mix != 8 && n_mix != 4)) throw std::invalid_argument("hc_mixes_plain: geometry");
     hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     plain_partial_kernel<<<dim3(kHcSplits, n_mix, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, n_mix, workspace);
-    plain_coef_kernel<<<n_tokens, 32, 0, st>>>(workspace, hc_scale, hc_base, flat, n_mix, a.rms_eps, a.hc_eps,
+    plain_coef_kernel<<<n_tokens, kWaveSize, 0, st>>>(workspace, hc_scale, hc_base, flat, n_mix, a.rms_eps, a.hc_eps,
                                                a.magnitude, coef, hc_plain_coef_stride(n_mix));
     if (!stream) hipStreamSynchronize(nullptr);
 }
