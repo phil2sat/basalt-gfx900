@@ -609,7 +609,7 @@ router_logits_2304_kernel(const float* __restrict__ x, const float* __restrict__
     }
 }
 
-// Warp-register Top-k router selection for NE in {128, 256} (4 warps = 4 tokens per block, zero barriers, bitwise identical).
+// Wave-register Top-k router selection for NE in {128, 256} (two waves = two tokens per block).
 template <int NE>
 __global__ void __launch_bounds__(128)
 router_select_warp_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int n_tokens, int k,
