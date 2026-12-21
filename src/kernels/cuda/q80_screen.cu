@@ -7,8 +7,8 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -164,9 +164,9 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
 }
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -188,8 +188,8 @@ size_t q80_screen_scratch_bytes(int64_t n_rows) { return px::scratch_bytes(n_row
 
 void q80_screen_pack(const void* head_q8_0, int n_in, int64_t n_rows, void* screen, void* stream) {
     check_width(n_in, "q80_screen_pack");
-    const cudaStream_t s = (cudaStream_t) stream;
-    cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
+    const hipStream_t s = reinterpret_cast<hipStream_t>(stream);
+    hipMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
     const int64_t total = n_rows * (n_in / 32);
     q80_screen_pack_kernel<3072><<<(unsigned) ((total + 127) / 128), 128, 0, s>>>(
         (const Q80B*) head_q8_0, n_rows, (uint4*) screen, px::scales(screen, n_rows, n_in));
@@ -199,7 +199,7 @@ void q80_screen_pack(const void* head_q8_0, int n_in, int64_t n_rows, void* scre
 void q80_screen_top1(const void* screen, const void* head_q8_0, const void* x_q8_1, int n_in, int64_t n_rows,
                      void* scratch, int32_t* out_id, void* stream, float* out_logit) {
     check_width(n_in, "q80_screen_top1");
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = reinterpret_cast<hipStream_t>(stream);
     const int tiles = (int) px::tiles(n_rows);
     float2* cand = (float2*) scratch;
     float2* part = cand + (size_t) tiles * px::kPer;
