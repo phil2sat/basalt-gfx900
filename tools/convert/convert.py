@@ -226,10 +226,14 @@ def load_vision_helper():
     return pack_vision.vision_sections
 
 
-def export_tokenizer(first_gguf: Path, out_dir: Path) -> list[Path]:
-    """The tokenizer files (tools/tokenizer.py) of the model's first shard, written under `out_dir`/tokenizer."""
+def export_tokenizer(first_gguf: Path, out_dir: Path, md: dict | None = None) -> list[Path]:
+    """The tokenizer files (tools/tokenizer.py) of the model's first shard, written under `out_dir`/tokenizer.  `md`:
+    metadata to read instead of the shard's own (the source's with a chat template its architecture supplied)."""
     import tokenizer
-    tokenizer.extract(first_gguf, out_dir)
+    if md is None:
+        tokenizer.extract(first_gguf, out_dir)
+    else:
+        tokenizer.extract_metadata(md, out_dir)
     return sorted(p for p in (out_dir / "tokenizer").iterdir() if p.is_file())
 
 
@@ -435,6 +439,13 @@ def convert(a) -> None:
                               ple_path=getattr(a, "ple", None))
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
+        # a source GGUF without `tokenizer.chat_template` (llama.cpp's models ship none for some architectures): the
+        # architecture supplies the model's own template, written into the pack's tokenizer/ and meta.gguf_kv
+        arch_template = None
+        if not kv.get("tokenizer.chat_template"):
+            arch_template = arch.chat_template(kv)
+            if arch_template:
+                kv["tokenizer.chat_template"] = arch_template
         if getattr(a, "ple", None):
             tensor = model.where.get("per_layer_token_embd.weight")
             if tensor is None:
@@ -456,6 +467,7 @@ def convert(a) -> None:
         for k, v in arch.sampling_kv.items():
             kv.setdefault(k, v)
         hf_meta = arch.hf_meta(hf_dir) if hf_dir else {}
+        roles = tuple(getattr(arch, "expert_roles", S.ROLES))
         mtp_ids = arch.mtp_layers(kv)
         in_mtp = lambda n: (m := re.match(r"blk\.(\d+)\.", n)) is not None and int(m.group(1)) in mtp_ids
         mtp_gguf = None
@@ -464,15 +476,15 @@ def convert(a) -> None:
             # the drafter's layers come from the GGUF itself: its own dense pool and experts, the main sections without them
             tensors = [x for x in tensors if not in_mtp(x[0])]
             dense = S.Dense(model, a.compat_bf16, arch, only=lambda n: not in_mtp(n))
-            experts = S.Experts(model, [l for l in range(min(mtp_ids)) if f"blk.{l}.ffn_gate_exps.weight" in model.where])
+            experts = S.Experts(model, [l for l in range(min(mtp_ids)) if f"blk.{l}.ffn_gate_exps.weight" in model.where], roles)
             build = getattr(arch, "mtp_from_gguf", None)
             mtp_native = build(model, kv, mtp_ids) if build is not None else None
             if mtp_native is None:
-                mtp_gguf = (S.Dense(model, a.compat_bf16, arch, only=in_mtp), S.Experts(model, mtp_ids))
+                mtp_gguf = (S.Dense(model, a.compat_bf16, arch, only=in_mtp), S.Experts(model, mtp_ids, roles))
         else:
             dense = S.Dense(model, a.compat_bf16, arch)
             # a dense model (no routed experts, qwen4exp's n_expert 0) has no experts section
-            experts = S.Experts(model) if any(n.endswith("_exps.weight") for n in model.where) else None
+            experts = S.Experts(model, None, roles) if any(n.endswith("_exps.weight") for n in model.where) else None
         mtp = S.Mtp(a.mtp_source, a.mtp_dense) if a.mtp_source else None
         n_vocab = len(kv.get("tokenizer.ggml.tokens") or []) or None
         draft_vocab = S.draft_vocab_bytes(a.draft_vocab, n_vocab) if a.draft_vocab else None
@@ -505,7 +517,9 @@ def convert(a) -> None:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             print("planning sections:" if dry else "writing sections:", flush=True)
-            for p in export_tokenizer(model.paths[0], Path(tmp)):
+            tok_files = (export_tokenizer(model.paths[0], Path(tmp), kv) if arch_template
+                         else export_tokenizer(model.paths[0], Path(tmp)))
+            for p in tok_files:
                 job.file(f"tokenizer/{p.name}", p)
             job.chunks("dense", dense.chunks())
             job.bytes("dense.index", dense.index_text())

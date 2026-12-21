@@ -24,6 +24,9 @@ class Arch:
     not_in_dense: frozenset = frozenset()
     # tensor name -> section that holds it alone (2 MiB aligned); such tensors are left out of `gguf`
     own_sections: dict[str, str] = {}
+    # the roles of a routed expert's blob, in blob order: [gate | up | down] for a SwiGLU expert, [up | down] for a
+    # model without a gate (a squared ReLU expert, blk.N.ffn_{up,down}_exps.weight)
+    expert_roles = ("gate", "up", "down")
 
     def own_section_bytes(self, name, tensor):
         """Bytes of a tensor that gets a section of its own (default: the GGUF block geometry)."""
@@ -60,6 +63,10 @@ class Arch:
         """Meta keys read from the Hugging Face directory (--hf-dir): the license text and the config."""
         return {}
 
+    def chat_template(self, kv: dict):
+        """The model's chat template when the source GGUF carries none (`tokenizer.chat_template`), else None."""
+        return None
+
     def license(self, kv: dict) -> dict:
         raise NotImplementedError
 
@@ -84,5 +91,5 @@ def register(arch: Arch, *names: str) -> None:
 
 def for_architecture(name) -> Arch:
     """The rules for `general.architecture`; an architecture without its own entry is converted as Flash-Next."""
-    from . import qwen4exp, deepseek41, hy4flash  # noqa: F401  (register themselves)
+    from . import qwen4exp, deepseek41, hy4flash, mistral5  # noqa: F401  (register themselves)
     return REGISTRY.get(name) or REGISTRY["qwen4exp"]

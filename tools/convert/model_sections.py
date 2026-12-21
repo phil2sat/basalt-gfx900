@@ -35,7 +35,14 @@ class ConvertError(Exception):
 FLOAT = {"BF16", "F32", "F16"}
 ROLES = ("gate", "up", "down")
 ALIGN = 64                      # between the tensors of `dense`
-EXPERT_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.(weight|scale|input_scale)$")
+
+
+def expert_re(roles=ROLES):
+    return re.compile(r"^blk\.\d+\.ffn_(%s)_exps\.(weight|scale|input_scale)$" % "|".join(roles))
+
+
+EXPERT_RE = expert_re()
+_EXPERT_RES: dict = {}
 KIND = {"BF16": "4", "F16": "5", "F32": "2"}
 QWEN = for_architecture("qwen4exp")
 
@@ -163,8 +170,23 @@ class SourceModel:
         return p, g.data_start + t.offset, self.size_of(name, t)
 
 
-def is_expert(name: str) -> bool:
-    return bool(EXPERT_RE.match(name))
+def _dims(t) -> list[int]:
+    """A tensor's shape without the trailing 1s llama.cpp's GGUF writer pads every shape with (ne0..ne3)."""
+    d = [int(x) for x in t.shape]
+    while len(d) > 1 and d[-1] == 1:
+        d.pop()
+    return d
+
+
+def is_expert(name: str, roles=None) -> bool:
+    """A routed expert's tensor of `roles` (default: the SwiGLU roles gate, up, down)."""
+    if roles is None:
+        return bool(EXPERT_RE.match(name))
+    roles = tuple(roles)
+    rx = _EXPERT_RES.get(roles)
+    if rx is None:
+        rx = _EXPERT_RES[roles] = expert_re(roles)
+    return bool(rx.match(name))
 
 
 # ------------------------------------------------------------------ dense
@@ -271,7 +293,7 @@ class Dense:
         self.pool_bytes = 0
         problems = []
         for name, (g, t, p) in model.where.items():
-            if is_expert(name) or name in arch.not_in_dense or (only is not None and not only(name)):
+            if is_expert(name, getattr(arch, "expert_roles", ROLES)) or name in arch.not_in_dense or (only is not None and not only(name)):
                 continue
             form = arch.form_of(name)
             # quantized tensors are served from the source unless the pool needs them dequantized (--compat-bf16)
@@ -326,15 +348,19 @@ class Dense:
 class Experts:
     """The `experts` section and its `experts.layout`; each role is resolved by name in the shard that holds it."""
 
-    def __init__(self, model: SourceModel, layers=None):
+    def __init__(self, model: SourceModel, layers=None, roles=None):
         """`layers`: the layer ids that hold routed experts (default 0 .. the last layer with expert tensors); the
-            layout lists exactly these, by layer id."""
+            layout lists exactly these, by layer id.  `roles`: the roles of a blob, in order (default gate, up, down;
+            a model without a gate has ("up", "down"): the layout's `gu_type` column is then the up rows' type and
+            `d_type` the down rows', the blob `[up | down]`)."""
+        roles = tuple(roles) if roles is not None else ROLES
+        self.roles = roles
         T = {n: w[1] for n, w in model.where.items()}
-        exps = [n for n in T if n.startswith("blk.") and n.endswith("_exps.weight")]
+        exps = [n for n in T if n.startswith("blk.") and n.endswith("_exps.weight") and is_expert(n, roles)]
         if not exps:
-            raise ConvertError("the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)")
+            raise ConvertError("the model has no expert tensors (blk.N.ffn_{%s}_exps.weight)" % ",".join(roles))
         self.model = model
-        self.layers = list(layers) if layers is not None else list(range(1 + max(int(n.split(".")[1]) for n in exps)))
+        self.layers = list(layers) if layers is not None else sorted({int(n.split(".")[1]) for n in exps})
         if not self.layers:
             raise ConvertError("no layer holds routed experts")
         self.n_layers = len(self.layers)
@@ -342,18 +368,22 @@ class Experts:
         self.n_expert = int(T["blk.%d.ffn_gate_inp.weight" % self.layers[0]].shape[1])
         if any(int(T["blk.%d.ffn_gate_inp.weight" % l].shape[1]) != self.n_expert for l in self.layers):
             raise ConvertError("the routers disagree on the expert count; a per-layer pruned model cannot be converted")
+        # the layout's `gu_type` / `up_type` / `d_type` columns: the first role, the up rows' role (the second when there
+        # is a gate in front of it, else the first) and the last role
+        up_i = 1 if len(roles) >= 3 else 0
+        dn_i = len(roles) - 1
         self.layout = []
         offset = 0
         for l in self.layers:
-            names = ["blk.%d.ffn_%s_exps.weight" % (l, r) for r in ROLES]
+            names = ["blk.%d.ffn_%s_exps.weight" % (l, r) for r in roles]
             if any(n not in T for n in names):
                 raise ConvertError("layer %d: missing %s" % (l, ", ".join(n for n in names if n not in T)))
             ts = [T[n] for n in names]
-            if any(t.expected_bytes() is None or len(t.shape) != 3 or int(t.shape[2]) != self.n_expert for t in ts):
+            if any(t.expected_bytes() is None or len(_dims(t)) != 3 or _dims(t)[2] != self.n_expert for t in ts):
                 raise ConvertError("layer %d: an expert tensor is not [*, *, %d] of whole blocks" % (l, self.n_expert))
             per = [t.expected_bytes() // self.n_expert for t in ts]
             blob = sum(per)
-            self.layout.append((l, ts[0].type_id, ts[2].type_id, offset, blob, names, ts[1].type_id))
+            self.layout.append((l, ts[0].type_id, ts[dn_i].type_id, offset, blob, names, ts[up_i].type_id))
             offset += blob * self.n_expert
         self.total = offset
 
@@ -728,7 +758,7 @@ class MtpFromGguf:
                 raise ConvertError("%s is missing: the draft layer needs it" % n)
         ts = [self.model.where[n][1] for n in names]
         for n, t in zip(names, ts):
-            if len(t.shape) != 3 or int(t.shape[2]) != self.n_expert or t.expected_bytes() is None:
+            if len(_dims(t)) != 3 or _dims(t)[2] != self.n_expert or t.expected_bytes() is None:
                 raise ConvertError("%s is not [*, *, %d] of whole blocks" % (n, self.n_expert))
         per = [t.expected_bytes() // self.n_expert for t in ts]
         return names, ts, per
