@@ -1263,12 +1263,12 @@ sampler_sort_kernel(const float* __restrict__ logits, int n_vocab, const int* __
 // gets the one-block kernel, which needs no memory of its own.  The legacy stream cannot be captured.
 bool stream_capturing(void* stream) {
     if (stream == nullptr) return false;
-    sampler_capture_status_t st = sampler_capture_status_tNone;
+    sampler_capture_status_t st = sampler_capture_none;
     if (sampler_stream_is_capturing((sampler_stream_t) stream, &st) != sampler_success) {
         (void) sampler_get_last_error();
         return true;
     }
-    return st != sampler_capture_status_tNone;
+    return st != sampler_capture_none;
 }
 
 // The split's block lists, one buffer per (device, stream): launches on one stream run in order, so a stream reuses
