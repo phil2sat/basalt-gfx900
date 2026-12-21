@@ -33,16 +33,16 @@ __global__ void __launch_bounds__(kPlanThreads) moe_plan_kernel(const int32_t* _
     unsigned long long* gblob = smb + n_expert;                    // [n_expert]: group g's blob
     int32_t* count = reinterpret_cast<int32_t*>(smb + 2 * n_expert);   // [n_expert]
     int32_t* first = count + n_expert;                             // [n_expert]: the expert's first entry
-    int32_t* wcnt = first + n_expert;                              // [kPlanThreads / 32][n_expert]: plan_entries' counts
-    int32_t* sid = wcnt + kPlanThreads / 32 * n_expert;            // [n]: the pairs' experts
-    __shared__ int wsum[kPlanThreads / 32][2];                     // each warp's entries and groups
+    int32_t* wcnt = first + n_expert;                              // [kPlanThreads / kPlanWaveSize][n_expert]: plan_entries' counts
+    int32_t* sid = wcnt + kPlanThreads / kPlanWaveSize * n_expert;            // [n]: the pairs' experts
+    __shared__ int wsum[kPlanThreads / kPlanWaveSize][2];                     // each wave's entries and groups
     __shared__ int groups;
-    const int e = threadIdx.x, w = e >> 5, lane = e & 31;
+    const int e = threadIdx.x, w = e / kPlanWaveSize, lane = e % kPlanWaveSize;
     if (e < n_expert) {
         blob[e] = blobs[e];
         count[e] = 0;
     }
-    for (int j = e; j < kPlanThreads / 32 * n_expert; j += kPlanThreads) wcnt[j] = 0;
+    for (int j = e; j < kPlanThreads / kPlanWaveSize * n_expert; j += kPlanThreads) wcnt[j] = 0;
     pdl_wait();
     pdl_launch_dependents();
     __syncthreads();
@@ -55,14 +55,14 @@ __global__ void __launch_bounds__(kPlanThreads) moe_plan_kernel(const int32_t* _
     const int c = e < n_expert ? count[e] : 0;
     int s = c, used = c > 0;
 #pragma unroll
-    for (int o = 1; o < 32; o <<= 1) {
-        const int t = __shfl_up_sync(0xffffffffu, s, o), u = __shfl_up_sync(0xffffffffu, used, o);
+    for (int o = 1; o < kPlanWaveSize; o <<= 1) {
+        const int t = __shfl_up_sync(kPlanWaveMask, s, o, kPlanWaveSize), u = __shfl_up_sync(kPlanWaveMask, used, o, kPlanWaveSize);
         if (lane >= o) {
             s += t;
             used += u;
         }
     }
-    if (lane == 31) {
+    if (lane == kPlanWaveSize - 1) {
         wsum[w][0] = s;
         wsum[w][1] = used;
     }
@@ -145,21 +145,20 @@ __global__ void __launch_bounds__(kMaxExpert) sort_scan_kernel(int32_t* __restri
     if (e == 0) bounds[n_expert] = all;
 }
 
-// One warp a counting block: its pairs in order, 32 at a time; a pair's place is its expert's next entry plus the lanes
-// before it with the same expert, so the entries of an expert keep the pairs' order.
-__global__ void __launch_bounds__(32) sort_scatter_kernel(const int32_t* __restrict__ ids, int pairs, int k, int n_expert,
-                                                          const int32_t* __restrict__ counts, int32_t* __restrict__ tok,
-                                                          int32_t* __restrict__ dst, int32_t* __restrict__ exp) {
+// One native wave64 per counting block: pairs stay in input order within each expert's output segment.
+__global__ void __launch_bounds__(kPlanWaveSize) sort_scatter_kernel(const int32_t* __restrict__ ids, int pairs, int k, int n_expert,
+                                                                     const int32_t* __restrict__ counts, int32_t* __restrict__ tok,
+                                                                     int32_t* __restrict__ dst, int32_t* __restrict__ exp) {
     __shared__ int32_t next[kMaxExpert];
     const int lane = threadIdx.x;
-    for (int e = lane; e < n_expert; e += 32) next[e] = counts[(size_t) blockIdx.x * n_expert + e];
+    for (int e = lane; e < n_expert; e += kPlanWaveSize) next[e] = counts[(size_t) blockIdx.x * n_expert + e];
     __syncwarp();
     const int lo = blockIdx.x * kSortPairs, hi = min(pairs, lo + kSortPairs);
-    for (int i0 = lo; i0 < hi; i0 += 32) {
+    for (int i0 = lo; i0 < hi; i0 += kPlanWaveSize) {
         const int i = i0 + lane;
         const int e = i < hi ? ids[i] : -1;
-        const unsigned same = __match_any_sync(0xffffffffu, e);
-        const int rank = __popc(same & ((1u << lane) - 1u));
+        const unsigned long long same = __match_any_sync(kPlanWaveMask, e);
+        const int rank = __popcll(same & ((1ull << lane) - 1ull));
         if (e >= 0) {
             const int at = next[e] + rank;
             tok[at] = i / k;
@@ -167,7 +166,7 @@ __global__ void __launch_bounds__(32) sort_scatter_kernel(const int32_t* __restr
             exp[at] = e;
         }
         __syncwarp();
-        if (e >= 0 && rank == 0) next[e] += __popc(same);
+        if (e >= 0 && rank == 0) next[e] += __popcll(same);
         __syncwarp();
     }
 }
@@ -182,7 +181,7 @@ void moe_plan(const int32_t* ids, int rows, int k, int n_expert, const unsigned 
     if (n > kPlanMaxPairs) throw std::runtime_error("moe_plan: more pairs than kPlanMaxPairs");
     if (n_expert > 512) throw std::runtime_error("moe_plan: more than 512 experts");
     const auto smem = [&](int nt) {
-        return (size_t) n_expert * (2 * sizeof(unsigned long long) + (2 + nt / 32) * sizeof(int32_t)) + (size_t) n * sizeof(int32_t);
+        return (size_t) n_expert * (2 * sizeof(unsigned long long) + (2 + nt / kPlanWaveSize) * sizeof(int32_t)) + (size_t) n * sizeof(int32_t);
     };
     if (n_expert <= 256)
         launch_pdl(moe_plan_kernel<256>, dim3(1), dim3(256), smem(256), reinterpret_cast<hipStream_t>(stream), ids, n, n_expert, blobs, ptr,
@@ -213,7 +212,7 @@ void moe_sort(const int32_t* ids, int rows, int k, int n_expert, void* scratch, 
     check("moe_sort/count");
     sort_scan_kernel<<<1, kMaxExpert, 0, s>>>(counts, nb, n_expert, pairs, bounds);
     check("moe_sort/scan");
-    sort_scatter_kernel<<<nb, 32, 0, s>>>(ids, pairs, k, n_expert, counts, tok, dst, exp);
+    sort_scatter_kernel<<<nb, kPlanWaveSize, 0, s>>>(ids, pairs, k, n_expert, counts, tok, dst, exp);
     check("moe_sort/scatter");
 }
 
