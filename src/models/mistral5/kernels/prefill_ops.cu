@@ -299,7 +299,33 @@ __global__ void k_indexer_scores_rows(const float* q_idx, const float* w, const 
     if (tid == 0) scores[t * n_kv + j] = total;
 }
 
+__global__ void k_gather_rows(float* dst, const float* src, const int32_t* ids, int64_t m, int64_t width) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t r = blockIdx.y;
+    if (r >= m || i >= width) return;
+    dst[r * width + i] = src[(int64_t) ids[r] * width + i];
+}
+
+__global__ void k_scatter_add_rows(float* dst, const float* src, const int32_t* ids, const float* weights, int64_t m,
+                                   int64_t width) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t r = blockIdx.y;
+    if (r >= m || i >= width) return;
+    atomicAdd(&dst[(int64_t) ids[r] * width + i], weights[r] * src[r * width + i]);
+}
+
 }  // namespace
+
+void gather_rows(float* dst, const float* src, const int32_t* ids, int64_t m, int64_t width, void* stream) {
+    dim3 grid((unsigned) ((width + 255) / 256), (unsigned) m);
+    k_gather_rows<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(dst, src, ids, m, width);
+}
+
+void scatter_add_rows(float* dst, const float* src, const int32_t* ids, const float* weights, int64_t m,
+                      int64_t width, void* stream) {
+    dim3 grid((unsigned) ((width + 255) / 256), (unsigned) m);
+    k_scatter_add_rows<<<grid, 256, 0, static_cast<cudaStream_t>(stream)>>>(dst, src, ids, weights, m, width);
+}
 
 void stream_read_rows(float* out, const float* streams, const float* w, int64_t T, int64_t n_embd, int n_stream,
                       void* stream) {

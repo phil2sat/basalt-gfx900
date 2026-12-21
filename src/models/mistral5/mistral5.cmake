@@ -7,13 +7,14 @@ add_library(model_mistral5 STATIC
   src/models/mistral5/tensor.cpp
   src/models/mistral5/cpu/mat.cpp
   src/models/mistral5/cpu/reference.cpp
-  src/models/mistral5/engine.cpp)
+  src/models/mistral5/engine.cpp
+  src/models/mistral5/prefill.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
 target_link_libraries(model_mistral5 PUBLIC model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
   model_qwen4exp_kernels mistral5_kernels mistral5_gemm ${_gpu_runtime_target})
 
-set(_mistral5_kernel_sources src/models/mistral5/kernels/ops.cu)
+set(_mistral5_kernel_sources src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/prefill_ops.cu)
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
 endif()

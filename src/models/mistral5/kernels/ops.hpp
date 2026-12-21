@@ -57,6 +57,12 @@ void sdsa_attend(const float* q, const float* kc, const float* vc, int64_t n_kv,
 void indexer_scores(const float* q_idx, const float* w, const float* k_idx, int64_t n_kv, int n_head, int dim,
                     float wscale, float* scores, void* stream);
 
+/// dst[r] = src[ids[r]]  (rows of `width` floats), the grouped experts' activation gather.
+void gather_rows(float* dst, const float* src, const int32_t* ids, int64_t m, int64_t width, void* stream);
+/// dst[ids[r]] += weights[r] * src[r]  (atomic per element: a row may be routed to several experts).
+void scatter_add_rows(float* dst, const float* src, const int32_t* ids, const float* weights, int64_t m,
+                      int64_t width, void* stream);
+
 }  // namespace basalt::models::mistral5
 
 namespace basalt::models::mistral5 {
@@ -114,5 +120,11 @@ void sdsa_attend_rows(const float* q, const float* kc, const float* vc, int64_t 
 /// scores[t][j] = sum_h w[t][h] * wscale * relu(dot(q_idx[t][h], k_idx[j]))  (j in 0..n_kv-1)
 void indexer_scores_rows(const float* q_idx, const float* w, const float* k_idx, int64_t T, int64_t n_kv,
                          int n_head, int dim, float wscale, float* scores, void* stream);
+
+/// dst[r] = src[ids[r]]  (rows of `width` floats), the grouped experts' activation gather.
+void gather_rows(float* dst, const float* src, const int32_t* ids, int64_t m, int64_t width, void* stream);
+/// dst[ids[r]] += weights[r] * src[r]  (atomic per element: a row may be routed to several experts).
+void scatter_add_rows(float* dst, const float* src, const int32_t* ids, const float* weights, int64_t m,
+                      int64_t width, void* stream);
 
 }  // namespace basalt::models::mistral5
