@@ -254,7 +254,10 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
             for (int j = 0; j < NC; ++j)
                 if (lane == j) y[(size_t) j * n_out + row] = v[j];
 #pragma unroll
-            for (int c = 0; c < kNch / 2; ++c) cur[c] = nxt[c];
+            if (row + stride < n_out) {
+#pragma unroll
+                for (int c = 0; c < kNch / 2; ++c) cur[c] = nxt[c];
+            }
         }
         return;
     }
@@ -288,7 +291,10 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
         for (int j = 0; j < NC; ++j)
             if (lane == j && ((e >> (16 + j)) & 1u)) y[(size_t) j * n_out + r] = v[j];
 #pragma unroll
-        for (int c = 0; c < kNch / 2; ++c) cur[c] = nxt[c];
+        if (i + WPB < n) {
+#pragma unroll
+            for (int c = 0; c < kNch / 2; ++c) cur[c] = nxt[c];
+        }
     }
 }
 
