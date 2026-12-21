@@ -129,3 +129,18 @@ The conversion was extended beyond the initial Qwen4Exp kernels to include:
 The remaining 32-lane operations are intentional sub-wave partitions for 32-value Q8/Q4 data blocks, or are confined to CUDA/NVIDIA-only conditional code. They are not a project-wide HIP warp-size override.
 
 **Validation status:** Source edits and static text checks have been performed. A TheRock/GFX900 build, the Wave64 primitive test, Qwen4Exp parity tests, and runtime validation on the WX 9100 have not been executed. The migration is not considered hardware-validated until those checks pass.
+
+## Wave64 deep audit update (2026-12-21)
+
+The native GFX900 Wave64 pass now also covers the active Qwen4Exp attention and head kernels and the shared log-probability path:
+
+- `src/models/qwen4exp/kernels/qsa.cu`: the indexer uses up to 16 native Wave64 groups per block, and attention max/sum reductions use 64-lane shuffles with a 64-entry shared reduction area.
+- `src/models/qwen4exp/kernels/q5k_head.cu`: row and multi-column reductions use Wave64 geometry and retain the four-part accumulation order used by the HIP MMVQ reference.
+- `src/models/qwen4exp/kernels/q80_proxy.cu` and `q80_vhead.cu`: Q8_0 row ownership and partial accumulation follow the native HIP MMVQ block order; the value-head screen, histogram reduction, and peer merge use Wave64.
+- `src/kernels/cuda/logprobs.cu`: the 256-thread block reductions now use four Wave64 groups rather than eight Warp32 groups.
+- Sampler, router top-10, grouped S2, native router, and native MMVQ shuffles now specify the Wave64 width explicitly.
+- Dense BF16 reduction scratch is sized for native Wave64 groups. Q8 prefetch promotion is guarded on the final iteration so an unused, uninitialized next-row buffer is not copied.
+
+The active Qwen4Exp HIP source list and shared HIP kernel source list were rescanned for Warp32 lane indexing, 32-bit shuffle masks, and implicit shuffle widths. Remaining matches are either CUDA-only sections excluded by the HIP preprocessor configuration, GFX12-only WMMA code not targeted by GFX900, or 32-value quantization-format addressing. The latter remains a data-layout constraint, not a Wave32 execution mode. The CUDA-only Q6K tensor-core verify source is excluded from the Qwen4Exp HIP source list.
+
+Existing Q5K, Q8_0 proxy/value-head, QSA, and Wave64 primitive regression tests remain the validation targets. No TheRock/GFX900 compilation, GPU test, or runtime parity check has been executed in this environment. These source-level changes are not hardware-validated.
