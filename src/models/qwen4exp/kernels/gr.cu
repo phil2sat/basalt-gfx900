@@ -16,7 +16,7 @@
 #include "basalt/models/qwen4exp/kernels/native_gr_norm.hpp"
 #include "basalt/models/qwen4exp/kernels/native_gr_postops.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -81,7 +81,7 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
         fa.R = R; fa.apply = false; fa.w_norm = w_norm; fa.w_down = w_down; fa.w_up = w_up; fa.w_inject = w_inject;
         fa.eps = eps; fa.lo = ws.lo; fa.rs = ws.gated; fa.inject_out = inject; fa.mixed = mixed;
         if (hc8_gr_read_multi(&fa, 1, s.n_embd, s.hc, stream)) {
-            if (stream == nullptr && cudaDeviceSynchronize() != cudaSuccess) {
+            if (stream == nullptr && hipDeviceSynchronize() != hipSuccess) {
                 basalt::log::error("basalt", "gr_read: the 8-bit read failed");
                 std::exit(1);
             }
@@ -103,15 +103,15 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
     // a claim, not a convenience.
     if (w_inject != nullptr) bf16_gemv_fp32_mmvf(ws.xn, w_inject, inject, hc_dim, hc, stream);
 
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "gr_read launch: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "gr_read launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) {
-        const cudaError_t se = cudaDeviceSynchronize();
-        if (se != cudaSuccess) {
-            basalt::log::error("basalt", "gr_read: %s", cudaGetErrorString(se));
+        const hipError_t se = hipDeviceSynchronize();
+        if (se != hipSuccess) {
+            basalt::log::error("basalt", "gr_read: %s", hipGetErrorString(se));
             std::exit(1);
         }
     }
@@ -122,9 +122,9 @@ void gr_write(const float* R, const float* block_out, const float* inject, const
     if (s.n_embd <= 0 || s.hc <= 0) return;
     native_gr_post(R, block_out, inject, R_out, (int) s.n_embd, (int) s.hc, stream);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "gr_write: %s", cudaGetErrorString(e));
+        const hipError_t e = hipDeviceSynchronize();
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "gr_write: %s", hipGetErrorString(e));
             std::exit(1);
         }
     }
