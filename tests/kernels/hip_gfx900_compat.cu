@@ -48,6 +48,8 @@ struct Wave64Output {
     int lane_id;
     int reduction;
     unsigned long long ballot;
+    int subwave_reduction;
+    unsigned long long subwave_ballot;
 };
 
 __global__ void wave64_semantics_kernel(Wave64Output* output) {
@@ -57,7 +59,17 @@ __global__ void wave64_semantics_kernel(Wave64Output* output) {
     for (int offset = warpSize / 2; offset > 0; offset >>= 1)
         sum += __shfl_xor_sync(full_mask, sum, offset, warpSize);
     const unsigned long long ballot = __ballot_sync(full_mask, lane == 0 || lane == 63);
-    output[threadIdx.x] = Wave64Output{warpSize, lane, sum, ballot};
+
+    // Keep each 32-value Q8_1 format block isolated inside the physical Wave64.
+    const unsigned long long subwave_mask = 0xffffffffull << (lane & 32);
+    int subwave_sum = lane;
+    for (int offset = 16; offset > 0; offset >>= 1)
+        subwave_sum += __shfl_xor_sync(subwave_mask, subwave_sum, offset, 32);
+    const int subwave_lane = lane & 31;
+    const unsigned long long subwave_ballot =
+        __ballot_sync(subwave_mask, subwave_lane == 0 || subwave_lane == 31);
+
+    output[threadIdx.x] = Wave64Output{warpSize, lane, sum, ballot, subwave_sum, subwave_ballot};
 }
 
 bool test_native_wave64_semantics() {
@@ -78,13 +90,22 @@ bool test_native_wave64_semantics() {
     if (ok) {
         constexpr unsigned long long kExpectedBallot = 0x8000000000000001ull;
         constexpr int kExpectedReduction = (63 * 64) / 2;
+        constexpr int kExpectedSubwaveReduction[2] = {496, 1520};
+        constexpr unsigned long long kExpectedSubwaveBallot[2] = {
+            0x0000000080000001ull,
+            0x8000000100000000ull
+        };
         for (int lane = 0; lane < kThreads; ++lane) {
             const Wave64Output& value = actual[static_cast<size_t>(lane)];
+            const int subwave = lane >> 5;
             if (value.wave_size != 64 || value.lane_id != lane ||
-                value.reduction != kExpectedReduction || value.ballot != kExpectedBallot) {
+                value.reduction != kExpectedReduction || value.ballot != kExpectedBallot ||
+                value.subwave_reduction != kExpectedSubwaveReduction[subwave] ||
+                value.subwave_ballot != kExpectedSubwaveBallot[subwave]) {
                 std::fprintf(stderr,
-                             "native wave64 mismatch at lane %d: wave=%d lane=%d sum=%d ballot=%016llx\\n",
-                             lane, value.wave_size, value.lane_id, value.reduction, value.ballot);
+                             "native wave64 mismatch at lane %d: wave=%d lane=%d sum=%d ballot=%016llx subwave_sum=%d subwave_ballot=%016llx\\n",
+                             lane, value.wave_size, value.lane_id, value.reduction, value.ballot,
+                             value.subwave_reduction, value.subwave_ballot);
                 ok = false;
                 break;
             }
