@@ -1134,7 +1134,7 @@ void fp8_rows_dot_f32w(const uint8_t* x_fp8, const float* x_scale, const float* 
                                             (unsigned) ((N + FD_N - 1) / FD_N)),
                                        128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x_fp8, x_scale, w, y, T, N, K);
     } else {
-        fp8_rows_dot_f32w_fallback_kernel<<<dim3((unsigned) T, (unsigned) ((N + 3) / 4)), 128, 0,
+        fp8_rows_dot_f32w_fallback_kernel<<<dim3((unsigned) T, (unsigned) ((N + 1) / 2)), 128, 0,
                                             reinterpret_cast<hipStream_t>(stream)>>>(x_fp8, x_scale, w, y, T, N, K);
     }
     check("fp8_rows_dot_f32w");
