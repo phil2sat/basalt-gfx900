@@ -42,7 +42,7 @@ __device__ __forceinline__ float kv4_e2m1_value14(uint32_t c) {
 __device__ __forceinline__ float kv4_amax16(float v) {
     float a = fabsf(v);
 #pragma unroll
-    for (int o = 8; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o, 16));
+    for (int o = 8; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffffffffffull, a, o, 16));
     return a;
 }
 
