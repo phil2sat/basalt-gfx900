@@ -163,9 +163,11 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/models.cmake)
 if(BASALT_BACKEND STREQUAL "HIP")
   if(BASALT_HIP_ARCH STREQUAL "gfx900")
-    if(NOT BASALT_MODELS STREQUAL "qwen4exp")
-      message(FATAL_ERROR "BASALT_HIP_ARCH=gfx900 currently supports only BASALT_MODELS=qwen4exp (got '${BASALT_MODELS}')")
-    endif()
+    foreach(_model IN LISTS BASALT_MODELS)
+      if(NOT _model STREQUAL "qwen4exp" AND NOT _model STREQUAL "mistral5")
+        message(FATAL_ERROR "BASALT_HIP_ARCH=gfx900 currently supports only qwen4exp and mistral5 (got '${_model}')")
+      endif()
+    endforeach()
   elseif(NOT BASALT_MODELS STREQUAL "inkling2")
     message(FATAL_ERROR "Non-gfx900 HIP builds currently support only BASALT_MODELS=inkling2 (got '${BASALT_MODELS}')")
   endif()
@@ -743,6 +745,7 @@ set(_kernels_hip_sources
   src/kernels/cuda/elementwise.cu
   src/kernels/cuda/bf16_gemv.cu
   src/kernels/cuda/native_mmvq.cu
+  src/kernels/cuda/expert_plan.cu
   src/kernels/cuda/q80_screen.cu
   src/kernels/cuda/native_bf16.cu
   src/kernels/cuda/dequant_bf16.cu
@@ -772,6 +775,7 @@ else()
                           src/kernels/cuda/elementwise.cu
                           src/kernels/cuda/bf16_gemv.cu
                           src/kernels/cuda/native_mmvq.cu
+                          src/kernels/cuda/expert_plan.cu
                           src/kernels/cuda/q80_screen.cu
                           src/kernels/cuda/native_bf16.cu
                           src/kernels/cuda/dequant_bf16.cu
@@ -846,6 +850,9 @@ if(BASALT_BACKEND STREQUAL "CUDA" OR (BASALT_BACKEND STREQUAL "HIP" AND BASALT_H
 endif()
 if(BASALT_MODEL_QWEN4EXP)
 include(src/models/qwen4exp/qwen4exp.cmake)
+endif()
+if(BASALT_MODEL_MISTRAL5)
+include(src/models/mistral5/mistral5.cmake)
 endif()
 if(BUILD_TESTING)
   if(BASALT_MODEL_QWEN4EXP)
