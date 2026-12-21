@@ -13,6 +13,8 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int THREADS = 256;
+constexpr int kGemvWave = 64;
+constexpr unsigned long long kGemvMask = 0xffffffffffffffffull;
 
 /// One thread per output row, walking it contiguously.  Kept as the naive reference the split version is
 /// checked against, and used directly for the shapes where the output width is already large.
@@ -27,20 +29,20 @@ __global__ void bf16_gemv_naive_kernel(const uint16_t* __restrict__ x, const uin
     y[o] = acc;
 }
 
-/// One WARP per output row, lanes striding the reduction axis.  For a fixed `i` consecutive lanes touch
-/// consecutive addresses in this layout, so the load is coalesced - the property that took `gr_read` from
-/// 262 ms/token to 8.9.
-__global__ void bf16_gemv_warp_kernel(const uint16_t* __restrict__ x, const uint16_t* __restrict__ w,
+/// One native wave64 per output row, with lanes striding the reduction axis.
+__global__ void bf16_gemv_wave_kernel(const uint16_t* __restrict__ x, const uint16_t* __restrict__ w,
                                       float* __restrict__ y, long long n_in, long long n_out) {
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long o = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int waves_per_block = (int) (blockDim.x / kGemvWave);
+    const int wave = (int) (threadIdx.x / kGemvWave);
+    const int lane = (int) (threadIdx.x % kGemvWave);
+    const long long o = (long long) blockIdx.x * waves_per_block + wave;
     if (o >= n_out) return;
-    const int lane = threadIdx.x & 31;
     const uint16_t* row = w + o * n_in;
     float acc = 0.0f;
-    for (long long i = lane; i < n_in; i += 32)
+    for (long long i = lane; i < n_in; i += kGemvWave)
         acc += f32_from_bf16(x[i]) * f32_from_bf16(row[i]);
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+    for (int off = kGemvWave / 2; off > 0; off >>= 1)
+        acc += __shfl_down_sync(kGemvMask, acc, off, kGemvWave);
     if (lane == 0) y[o] = acc;
 }
 
@@ -87,20 +89,20 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
     // **THE NAIVE KERNEL IS UNCOALESCED, SO IT IS NOT THE DEFAULT.**
     //
     // `bf16_gemv_naive_kernel` gives one THREAD per output row and walks the row contiguously, so at a fixed
-    // `i` the 32 threads of a warp read `w[(o+k)*n_in + i]` - addresses `n_in * 2` bytes apart.  Every load in
+    // `i` the 64 lanes of a wave64 read `w[(o+k)*n_in + i]` - addresses `n_in * 2` bytes apart.  Every load in
     // the kernel's inner loop costs 32 transactions instead of 1, far below the memory floor.
     //
-    // `bf16_gemv_warp_kernel` is checked against it by `bf16_gemv_parity` and is coalesced -
-    // consecutive lanes touch consecutive addresses - which is the property `gr_read`'s comment records.  The threshold below is where warp-per-row has enough rows to
-    // fill the machine: 8 warps per block, so 64 rows is 8 blocks and 128 is 16, against 48 SMs.
+    // `bf16_gemv_wave_kernel` is checked against it by `bf16_gemv_parity` and is coalesced -
+    // consecutive lanes touch consecutive addresses - which is the property `gr_read`'s comment records.  The threshold below is where wave64-per-row has enough rows to
+    // fill the machine: 4 native waves per block, so 64 rows is 8 blocks and 128 is 16, against 48 SMs.
     if (n_out >= 64) {
-        const int warps = THREADS / 32;
-        const unsigned grid = (unsigned) ((n_out + warps - 1) / warps);
-        bf16_gemv_warp_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
+        const int waves = THREADS / kGemvWave;
+        const unsigned grid = (unsigned) ((n_out + waves - 1) / waves);
+        bf16_gemv_wave_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
         finish(stream, "bf16_gemv(warp)");
         return;
     }
-    // Below the threshold the warp kernel would leave most of the machine idle, and the naive one is at least
+    // Below the threshold the wave64 kernel would leave most of the machine idle, and the naive one is at least
     // not wasting warps.  It is still uncoalesced, so this is the branch to revisit if a small-output caller
     // ever shows up hot in the profile.
     const unsigned grid = (unsigned) ((n_out + THREADS - 1) / THREADS);
@@ -111,19 +113,19 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
 void bf16_gemv_split(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int64_t n_out,
                      int threads_per_row, void* stream) {
     if (n_in <= 0 || n_out <= 0) return;
-    // WARP-PER-ROW when the caller asks for 32, because that path needs no shared memory and no barrier - and
+    // WAVE64-PER-ROW when the caller asks for 32 (legacy alias) or 64, because that path needs no shared memory and no barrier - and
     // with 48 output rows it is the configuration that fills the machine.  A `tpr` that is not 32 and not a
     // power of two is refused rather than quietly rounded, because the tree reduction below needs one.
-    if (threads_per_row == 32) {
-        const int warps = THREADS / 32;
-        const unsigned grid = (unsigned) ((n_out + warps - 1) / warps);
-        bf16_gemv_warp_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
+    if (threads_per_row == 32 || threads_per_row == kGemvWave) {
+        const int waves = THREADS / kGemvWave;
+        const unsigned grid = (unsigned) ((n_out + waves - 1) / waves);
+        bf16_gemv_wave_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
         finish(stream, "bf16_gemv_split(warp)");
         return;
     }
     if (threads_per_row <= 0 || (threads_per_row & (threads_per_row - 1)) != 0) {
-        basalt::log::error("basalt", "bf16_gemv_split: threads_per_row %d must be a power of two (32 selects the "
-                             "warp-per-row path)", threads_per_row);
+        basalt::log::error("basalt", "bf16_gemv_split: threads_per_row %d must be a power of two (32 (legacy alias) or 64 selects the "
+                             "Wave64-per-row path)", threads_per_row);
         std::exit(1);
     }
     const unsigned grid = (unsigned) n_out;
