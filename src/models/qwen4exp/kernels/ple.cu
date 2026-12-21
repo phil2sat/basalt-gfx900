@@ -20,7 +20,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <algorithm>
 
 #include <cmath>
@@ -49,9 +49,9 @@ __global__ void history_advance_kernel(float* __restrict__ history, const float*
     column[NG_HIST - 1] = normalized[channel];
 }
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "ple_block: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "ple_block: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -64,13 +64,13 @@ void ple_history_advance(float* hist, const float* normalized, void* stream) {
     if (overlap(hist, (size_t) NG_HIST * ple_hc_dim() * sizeof(float),
                 normalized, (size_t) ple_hc_dim() * sizeof(float)))
         throw std::invalid_argument("ple_history_advance: history and normalized input overlap");
-    history_advance_kernel<<<(ple_hc_dim() + THREADS - 1) / THREADS, THREADS, 0, (cudaStream_t) stream>>>(hist, normalized, ple_hc_dim());
-    ck(cudaGetLastError(), "history advance launch");
+    history_advance_kernel<<<(ple_hc_dim() + THREADS - 1) / THREADS, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(hist, normalized, ple_hc_dim());
+    ck(hipGetLastError(), "history advance launch");
 }
 
 bool ple_block_available() {
     int n = 0;
-    return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
+    return hipGetDeviceCount(&n) == hipSuccess && n > 0;
 }
 
 uint64_t ple_block_scratch_bytes() {
@@ -92,7 +92,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     if (emb == nullptr || hidden == nullptr || hist_rows == nullptr || out.result == nullptr) return;
     const int n_embd = ple_n_embd(), hc = NG_HC, hc_dim = ple_hc_dim();
     const size_t float_bytes = (size_t) (5 * hc_dim + n_embd + hc) * sizeof(float);
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
 
     // FIVE SEPARATE hc_dim BUFFERS, deliberately.  `key` and `normalized` are both needed at the end for the
     // oracle comparison, so aliasing one onto the other would silently return the WRONG `key`.  Two buffers of the same size look like an obvious saving and the only thing it saves is
@@ -166,18 +166,18 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     // ---- the intermediates the oracle comparison needs.  `key` is the NORMALISED key, because the source's
     //      `cb(key, ...)` capture is after `gnorm`; `value` is the projection before the gate.  Each stage the
     //      oracle records is reproduced here so a mismatch can be attributed instead of guessed at.
-    if (out.key) ck(cudaMemcpyAsync(out.key, normalized_key, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "key");
+    if (out.key) ck(hipMemcpyAsync(out.key, normalized_key, hc_dim * sizeof(float), hipMemcpyDeviceToDevice, st), "key");
     if (out.value)
-        ck(cudaMemcpyAsync(out.value, d_value, n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st), "value");
-    if (out.gate) ck(cudaMemcpyAsync(out.gate, d_gate, hc * sizeof(float), cudaMemcpyDeviceToDevice, st), "gate");
+        ck(hipMemcpyAsync(out.value, d_value, n_embd * sizeof(float), hipMemcpyDeviceToDevice, st), "value");
+    if (out.gate) ck(hipMemcpyAsync(out.gate, d_gate, hc * sizeof(float), hipMemcpyDeviceToDevice, st), "gate");
     if (out.gated)
-        ck(cudaMemcpyAsync(out.gated, d_gated, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "gated");
+        ck(hipMemcpyAsync(out.gated, d_gated, hc_dim * sizeof(float), hipMemcpyDeviceToDevice, st), "gated");
     if (out.normalized)
-        ck(cudaMemcpyAsync(out.normalized, d_norm, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "norm");
+        ck(hipMemcpyAsync(out.normalized, d_norm, hc_dim * sizeof(float), hipMemcpyDeviceToDevice, st), "norm");
     if (out.conv)
-        ck(cudaMemcpyAsync(out.conv, d_conv, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "conv");
+        ck(hipMemcpyAsync(out.conv, d_conv, hc_dim * sizeof(float), hipMemcpyDeviceToDevice, st), "conv");
 
-    ck(cudaGetLastError(), "launch");
+    ck(hipGetLastError(), "launch");
     // **NO `cudaStreamSynchronize` HERE.**  It was there to make the function self-contained for the parity
     // test, and inside a capture it is an error - a caller that wants the result immediately synchronises
     // itself, and the engine's caller does not want that at all.
