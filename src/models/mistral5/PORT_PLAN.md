@@ -107,3 +107,41 @@ Nächster Schritt: `Engine::prefill_tokens(s, tokens, T, pos0)` (T ≤ 512, Chun
 geschnitten) — Projektionen über `Gemm::native`, dann die `*_rows`-Kernel; MoE: Router/Latent/Shared über `Gemm`,
 Experten gruppiert über `iq_mmvq` mit `ncols` (Gather-/Scatter-Add-Kernel) statt pro Token; danach
 `Mistral5Session::prefill_chunk` darauf umstellen und messen.
+
+## Entscheidung (Nutzer, nach dem bespoke Prefill)
+
+Der selbstgebaute batched Prefill (`prefill.cpp`, `kernels/prefill_ops.cu`) ist **gelöscht** (Commit "drop the
+bespoke batched prefill"). Der Prompt-Pfad ist wieder `token()`; der kopierte qwen4exp-Prefill
+(`src/models/mistral5/prefill/*`, Ziel `model_mistral5_prefill`) wird der **einzige** Prompt-Pfad.
+
+### Was dafür fehlt (Reihenfolge zum Kompilieren)
+
+1. `include/basalt/models/mistral5/shape.hpp` — `Shape` mit mistral5-Maßen: embd 3072, heads 16 (head_dim 256),
+   gdn_v 12 (`value() = 128*12 = 1536 = 24*64`), idx_dim 128 (`idx_q() = 512`), ff 4096, lr 0, `conv() = 16896`,
+   **HC = 3 Streams** (qwen4exp: 4 — `common.hpp`'s `constexpr int64_t HC = 4` muss modellabhängig werden).
+   Ein `Shape`, kein `kShapes`-Array; `shape_is_flash()` entfällt bzw. wird `true`.
+2. Die Host-Schnittstellen, die `prefill.hpp` verlangt, als **mistral5-Kopie** (eigener Namespace, weil
+   `qwen4exp;mistral5` zusammen in `basalt` linken und `basalt::core::ModelGeometry`/`SessionState` schon von
+   qwen4exp belegt sind):
+   - `decode/layout.hpp` (`ModelGeometry` mistral5: 40 Layer, 32 GDP / 8 SDSA, 28 MoE / 4 dense / 8 ohne FFN,
+     n_expert 512, top 10, latent 768, ff 4096, `idx_top_k` 2048, `hc` 3, kein PLE, kein `norm_topk`-Flag ->
+     Sigmoid-Router, `expert_scale` 3.16, relu_cap 16, rms 1e-5, idx_eps 1e-6),
+   - `decode/session.hpp` (`SessionState`: 3-Stream-Residual `R` (4 Layer-Slices? nein: `hc*n_embd` = 3*3072),
+     8 SDSA-KV/Indexer-Tiers, 32 GDP-Zustände (conv 3 Taps + GDN-Matrix), MoE-Scratch, Expert-Handoff),
+   - `decode/layer.hpp` (`LayerView` + die Layer-Einstiegspunkte, die `prefill/layer.cpp` ruft),
+   - `decode/native_head.hpp` (Kopf: `hc_head_read` + `output_norm` + `output.weight`).
+3. `prefill/*` anpassen: `qsa.cpp` -> SDSA (NoPE + LayerNorm-Indexer top-2048), `gdn.cpp` -> DeltaProduct
+   (h 24, d 128, v 64, r 3, conv 4 Taps, decay Schritt 0, Read Schritt r-1, 1/sqrt(128)), `ple.cpp` entfällt,
+   `peer.cpp` entfällt (kein Peer), `routing.cpp`/`moe_fused*` -> latenter MoE (latent_down/up, relu2-Clamp,
+   `weights_norm`, shared expert auf dem FFN-Read), `shared_expert.cpp` bleibt, `layer.cpp` -> 3-Stream-Residual.
+   Die T-Token-Kernel (conv/scan/unpack/gate/out_norm, Stream-Read/Write, Router-Rows, SDSA-Rows, Indexer-Rows)
+   kommen nach `prefill/kernels.cu` (die Mathematik ist in `cpu/reference.cpp` und `kernels/ops.cu` verifiziert).
+4. `model.cpp`: `prefill_chunk` -> `basalt::prefill::Prefill::run(tokens, n, pos0)` in Chunks von `chunk` aus der
+   Config (`prefill: 2048`); der Head läuft danach nur über die letzte Zeile.
+
+### Bekannte Fehler, die beim Port mit geprüft werden müssen
+
+- `native MMVQ launch: invalid configuration argument` bei pp > 2048 war **behoben** (Ursache: `k_layernorm`
+  wurde mit `blockDim = cols` gestartet, und der Indexer-Q-Norm hat `cols = n_embd = 3072`; jetzt `min(cols,256)`).
+- Der bespoke Prefill lieferte bei T > 2 falsche Logits (T=1 und T=2 stimmten, 2215-Token-Prompt `<unk>`), Ursache
+  nicht mehr gesucht, da gelöscht.
