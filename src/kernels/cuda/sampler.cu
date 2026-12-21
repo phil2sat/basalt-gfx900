@@ -1505,45 +1505,48 @@ sampler_wide_terms_kernel(const unsigned* __restrict__ keys, int n_vocab, int k,
 /// the total into the row's state.
 __global__ void __launch_bounds__(kWideChunks)
 sampler_wide_scan_kernel(const double* __restrict__ part, double* __restrict__ pre, int pass, WideRow* __restrict__ st) {
-    __shared__ double warp_incl[32];
-    const int t = blockIdx.x, c = (int) threadIdx.x, lane = c & 31, w = c >> 5;
-    const double v = part[(size_t) t * kWideChunks + c];
-    double incl = v;
+    constexpr int kWaves = kWideChunks / kSamplerWave;
+    __shared__ double wave_incl[kWaves];
+    const int t = blockIdx.x;
+    const int c = (int) threadIdx.x;
+    const int lane = c % kSamplerWave;
+    const int wave = c / kSamplerWave;
+    double incl = part[(size_t) t * kWideChunks + c];
 #pragma unroll
-    for (int off = 1; off < 32; off <<= 1) {
+    for (int off = 1; off < kSamplerWave; off <<= 1) {
         const double o = __shfl_up_sync(kFullMask, incl, off);
         if (lane >= off) incl = incl + o;
     }
     const double lane_excl = __shfl_up_sync(kFullMask, incl, 1);
-    if (lane == 31) warp_incl[w] = incl;
+    if (lane == kSamplerWave - 1) wave_incl[wave] = incl;
     __syncthreads();
-    if (w == 0) {
-        double x = warp_incl[lane];
+    if (wave == 0) {
+        double x = lane < kWaves ? wave_incl[lane] : 0.0;
 #pragma unroll
-        for (int off = 1; off < 32; off <<= 1) {
+        for (int off = 1; off < kWaves; off <<= 1) {
             const double o = __shfl_up_sync(kFullMask, x, off);
             if (lane >= off) x = x + o;
         }
-        warp_incl[lane] = x;
+        if (lane < kWaves) wave_incl[lane] = x;
     }
     __syncthreads();
-    const double warp_excl = w > 0 ? warp_incl[w - 1] : 0.0;
-    pre[(size_t) t * kWideChunks + c] = warp_excl + (lane > 0 ? lane_excl : 0.0);
+    const double wave_excl = wave > 0 ? wave_incl[wave - 1] : 0.0;
+    pre[(size_t) t * kWideChunks + c] = wave_excl + (lane > 0 ? lane_excl : 0.0);
     if (c == 0) {
-        if (pass == 1) st[t].total1 = warp_incl[31];
-        else if (pass == 2) st[t].total2 = warp_incl[31];
-        else st[t].total_res = warp_incl[31];
+        if (pass == 1) st[t].total1 = wave_incl[kWaves - 1];
+        else if (pass == 2) st[t].total2 = wave_incl[kWaves - 1];
+        else st[t].total_res = wave_incl[kWaves - 1];
     }
 }
 
 /// One pass's search: grid (32, rows) x 32 threads over the same chunks as its terms.  Pass 1: the first entry whose
 /// cumulative value reaches top_p S, and (min_p) the first entry under the threshold; pass 2: the first entry whose
 /// cumulative value exceeds u S, and the query's place in the kept prefix.
-__global__ void __launch_bounds__(32)
+__global__ void __launch_bounds__(kSamplerWave)
 sampler_wide_search_kernel(const unsigned* __restrict__ keys, const int* __restrict__ ids, int n_vocab, int k,
                            const SamplerParams p, int pass, const double* __restrict__ e, const double* __restrict__ pre,
                            const int* __restrict__ query, int nq, WideRow* __restrict__ st) {
-    const int t = blockIdx.y, c = (int) (blockIdx.x * 32 + threadIdx.x);
+    const int t = blockIdx.y, c = (int) (blockIdx.x * kSamplerWave + threadIdx.x);
     const unsigned* kr = keys + (size_t) t * n_vocab;
     const double* er = e + (size_t) t * n_vocab;
     WideRow& r = st[t];
@@ -1597,11 +1600,11 @@ __global__ void sampler_wide_out_kernel(const unsigned* __restrict__ keys, const
 }
 
 // ---- Wide-path drawn drafts (sorted general path): accept min(1, p(d)/q(d)), else sample residual max(p - q, 0).
-__global__ void __launch_bounds__(32)
+__global__ void __launch_bounds__(kSamplerWave)
 sampler_wide_drawn_find_kernel(const int* __restrict__ ids, int n_vocab, const SamplerParams p, WideRow* __restrict__ st) {
     const int t = blockIdx.y;
     if (t >= p.n_drawn) return;
-    const int c = (int) (blockIdx.x * 32 + threadIdx.x);
+    const int c = (int) (blockIdx.x * kSamplerWave + threadIdx.x);
     WideRow& r = st[t];
     const int n = r.n_keep;
     const int C = (n + kWideChunks - 1) / kWideChunks;
@@ -1668,7 +1671,7 @@ sampler_wide_drawn_res_kernel(const int* __restrict__ ids, int n_vocab, const Sa
     part[(size_t) t * kWideChunks + c] = s;
 }
 
-__global__ void __launch_bounds__(32)
+__global__ void __launch_bounds__(kSamplerWave)
 sampler_wide_drawn_search_kernel(int n_vocab, const SamplerParams p, const double* __restrict__ e,
                                  const double* __restrict__ pre, WideRow* __restrict__ st) {
     const int t = blockIdx.y;
@@ -2524,13 +2527,13 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
                 std::exit(1);
             }
 #endif
-        const dim3 grid(kWideChunks / 32, (unsigned) R), tgrid(kWideChunks / kWideTermChunks, (unsigned) R);
+        const dim3 grid(kWideChunks / kSamplerWave, (unsigned) R), tgrid(kWideChunks / kWideTermChunks, (unsigned) R);
         if (p.top_p < 1.0f) {
             sampler_wide_terms_kernel<<<tgrid, kWideTermThreads, 0, cs>>>(w.keys, n_vocab, k, pr, 1, w.terms, w.part, w.rows);
             sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 1, w.rows);
         }
         if (p.top_p < 1.0f || p.min_p > 0.0f)
-            sampler_wide_search_kernel<<<grid, 32, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 1, w.terms, w.pre, nullptr, 0,
+            sampler_wide_search_kernel<<<grid, kSamplerWave, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 1, w.terms, w.pre, nullptr, 0,
                                                             w.rows);
         sampler_wide_terms_kernel<<<tgrid, kWideTermThreads, 0, cs>>>(w.keys, n_vocab, k, pr, 2, w.terms, w.part, w.rows);
         sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 2, w.rows);
@@ -2538,15 +2541,15 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
         const int nq = n_query - t0 > 0 ? n_query - t0 : 0;
         sampler_wide_search_kernel<<<grid, 32, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 2, w.terms, w.pre,
                                                         query != nullptr && nq > 0 ? query + t0 : nullptr, nq, w.rows);
-        sampler_wide_out_kernel<<<1, 32, 0, cs>>>(w.keys, w.ids, n_vocab, R, w.terms, w.rows, t0, out,
+        sampler_wide_out_kernel<<<1, kSamplerWave, 0, cs>>>(w.keys, w.ids, n_vocab, R, w.terms, w.rows, t0, out,
                                                   qprob != nullptr ? n_query : 0, qprob);
         if (pr.n_drawn > 0) {
-            sampler_wide_drawn_find_kernel<<<grid, 32, 0, cs>>>(w.ids, n_vocab, pr, w.rows);
-            sampler_wide_drawn_accept_kernel<<<1, 32, 0, cs>>>(w.keys, n_vocab, R, pr, w.terms, w.rows, t0, out);
+            sampler_wide_drawn_find_kernel<<<grid, kSamplerWave, 0, cs>>>(w.ids, n_vocab, pr, w.rows);
+            sampler_wide_drawn_accept_kernel<<<1, kSamplerWave, 0, cs>>>(w.keys, n_vocab, R, pr, w.terms, w.rows, t0, out);
             sampler_wide_drawn_res_kernel<<<tgrid, kWideTermThreads, 0, cs>>>(w.ids, n_vocab, pr, w.terms, w.part, w.rows);
             sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 3, w.rows);
-            sampler_wide_drawn_search_kernel<<<grid, 32, 0, cs>>>(n_vocab, pr, w.terms, w.pre, w.rows);
-            sampler_wide_drawn_out_kernel<<<1, 32, 0, cs>>>(w.ids, n_vocab, R, pr.n_drawn, w.terms, w.rows, t0, out);
+            sampler_wide_drawn_search_kernel<<<grid, kSamplerWave, 0, cs>>>(n_vocab, pr, w.terms, w.pre, w.rows);
+            sampler_wide_drawn_out_kernel<<<1, kSamplerWave, 0, cs>>>(w.ids, n_vocab, R, pr.n_drawn, w.terms, w.rows, t0, out);
         }
     }
     if (sampler_event_record_with_flags(w.done, cs, stream_capturing(stream) ? sampler_event_record_external : 0) != sampler_success) {
