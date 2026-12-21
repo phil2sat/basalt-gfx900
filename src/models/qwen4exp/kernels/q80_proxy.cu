@@ -134,7 +134,10 @@ __global__ void __launch_bounds__(512) q80_proxy_final_kernel(const uint8_t* __r
         const float y = q80_row_dot(cur, xe, lane);
         if (lane == 0) f.ex[c] = y;
 #pragma unroll
-        for (int k = 0; k < kNch / 2; ++k) cur[k] = nxt[k];
+        if (c + 8 < n) {
+#pragma unroll
+            for (int k = 0; k < kNch / 2; ++k) cur[k] = nxt[k];
+        }
     }
     __syncthreads();
     if (wave != 0) return;
