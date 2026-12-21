@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #if defined(__HIP_PLATFORM_AMD__)
+#include <hip/hip_runtime.h>
+#else
 #include <cuda_runtime.h>
 #endif
 
