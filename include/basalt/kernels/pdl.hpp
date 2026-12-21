@@ -51,7 +51,11 @@ private:
 }  // namespace basalt::kernels
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIP_PLATFORM_AMD__)
+#include <hip/hip_runtime.h>
+#else
 #include <cuda_runtime.h>
+#endif
 
 #if !defined(__HIP_PLATFORM_AMD__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12030
 #define PDL_LAUNCH 1
@@ -61,6 +65,12 @@ private:
 #endif
 
 namespace basalt::kernels {
+
+#if defined(__HIP_PLATFORM_AMD__)
+using pdl_stream_t = hipStream_t;
+#else
+using pdl_stream_t = cudaStream_t;
+#endif
 
 __device__ __forceinline__ void pdl_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -126,7 +136,7 @@ inline bool pdl_launch_wanted() {
 /// `kernel<<<grid, block, smem, stream>>>(args...)`, or the same launch with programmatic stream serialization
 /// inside a PdlScope (see above).  The kernel must call pdl_wait() first.
 template <typename... KArgs, typename... Args>
-inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t smem, cudaStream_t stream,
+inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t smem, pdl_stream_t stream,
                        Args... args) {
 #if defined(PDL_LAUNCH)
     PdlState& ps = pdl_state();
