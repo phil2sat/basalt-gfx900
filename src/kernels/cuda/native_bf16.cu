@@ -36,8 +36,8 @@ namespace {
 // SOFTWARE.
 __device__ __forceinline__ float mmvf_warp_sum(float value) {
 #pragma unroll
-    for (int offset = 16; offset > 0; offset >>= 1)
-        value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
+    for (int offset = 32; offset > 0; offset >>= 1)
+        value += __shfl_xor_sync(0xffffffffffffffffull, value, offset, 64);
     return value;
 }
 
@@ -49,11 +49,7 @@ __global__ void bf16_f32_mmvf_kernel(const float* __restrict__ x, const uint16_t
     const uint16_t* row = w + (size_t) blockIdx.x * n_in;
     const uint32_t* weights2 = reinterpret_cast<const uint32_t*>(row);
     const float2* inputs2 = reinterpret_cast<const float2*>(x);
-    __shared__ float partials[32];
-    if constexpr (BLOCK_SIZE > 32) {
-        if (t < 32) partials[t] = 0.0f;
-        __syncthreads();
-    }
+    __shared__ float partials[BLOCK_SIZE / 64];
     float acc = 0.0f;
     for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
         const uint32_t weight = weights2[pair];
@@ -63,11 +59,11 @@ __global__ void bf16_f32_mmvf_kernel(const float* __restrict__ x, const uint16_t
         acc = __fmaf_rn(f32_from_bf16((uint16_t) (weight >> 16)), input.y, acc);
     }
     acc = mmvf_warp_sum(acc);
-    if constexpr (BLOCK_SIZE > 32) {
-        // All lanes have the same reduced value; one store avoids a same-value shared-memory race.
-        if ((t & 31) == 0) partials[t / 32] = acc;
+    if constexpr (BLOCK_SIZE > 64) {
+        // Each native wave64 contributes one value; the first wave reduces those partials.
+        if ((t & 63) == 0) partials[t / 64] = acc;
         __syncthreads();
-        if (t < 32) acc = mmvf_warp_sum(partials[t]);
+        if (t < 64) acc = mmvf_warp_sum(t < BLOCK_SIZE / 64 ? partials[t] : 0.0f);
     }
     if (t == 0) y[blockIdx.x] = acc;
 }
@@ -82,13 +78,7 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* __restrict__ x, int64_t 
     const int t = threadIdx.x;
     const uint16_t* row = w + (size_t) blockIdx.x * n_in;
     const uint32_t* weights2 = reinterpret_cast<const uint32_t*>(row);
-    __shared__ float partials[NT][32];
-    if constexpr (BLOCK_SIZE > 32) {
-        if (t < 32)
-#pragma unroll
-            for (int k = 0; k < NT; ++k) partials[k][t] = 0.0f;
-        __syncthreads();
-    }
+    __shared__ float partials[NT][BLOCK_SIZE / 64];
     float acc[NT];
 #pragma unroll
     for (int k = 0; k < NT; ++k) acc[k] = 0.0f;
@@ -106,14 +96,15 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* __restrict__ x, int64_t 
     }
 #pragma unroll
     for (int k = 0; k < NT; ++k) acc[k] = mmvf_warp_sum(acc[k]);
-    if constexpr (BLOCK_SIZE > 32) {
-        if ((t & 31) == 0)
+    if constexpr (BLOCK_SIZE > 64) {
+        if ((t & 63) == 0)
 #pragma unroll
-            for (int k = 0; k < NT; ++k) partials[k][t / 32] = acc[k];
+            for (int k = 0; k < NT; ++k) partials[k][t / 64] = acc[k];
         __syncthreads();
-        if (t < 32)
+        if (t < 64)
 #pragma unroll
-            for (int k = 0; k < NT; ++k) acc[k] = mmvf_warp_sum(partials[k][t]);
+            for (int k = 0; k < NT; ++k)
+                acc[k] = mmvf_warp_sum(t < BLOCK_SIZE / 64 ? partials[k][t] : 0.0f);
     }
     if (t == 0)
 #pragma unroll
@@ -122,9 +113,9 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* __restrict__ x, int64_t 
 }
 
 int mmvf_block_size(int64_t n_in) {
-    int best = 32;
-    int64_t best_iterations = (n_in + 63) / 64;
-    for (int candidate = 64; candidate <= 256; candidate += 32) {
+    int best = 64;
+    int64_t best_iterations = (n_in + 127) / 128;
+    for (int candidate = 128; candidate <= 256; candidate += 64) {
         const int64_t iterations = (n_in + 2 * candidate - 1) / (2 * candidate);
         if (iterations < best_iterations) {
             best_iterations = iterations;
@@ -150,8 +141,7 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
                     (int) n_in, n_tok); \
     break
     switch (mmvf_block_size(n_in)) {
-        MMVF_M(32); MMVF_M(64); MMVF_M(96); MMVF_M(128);
-        MMVF_M(160); MMVF_M(192); MMVF_M(224); MMVF_M(256);
+        MMVF_M(64); MMVF_M(128); MMVF_M(192); MMVF_M(256);
     }
 #undef MMVF_M
     const hipError_t result = hipGetLastError();
@@ -173,13 +163,9 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
 #define MMVF_CASE(N) case N: \
     launch_pdl(bf16_f32_mmvf_kernel<N>, dim3((unsigned) n_out), dim3(N), 0, st, x, w, y, (int) n_in); break
     switch (mmvf_block_size(n_in)) {
-        MMVF_CASE(32);
         MMVF_CASE(64);
-        MMVF_CASE(96);
         MMVF_CASE(128);
-        MMVF_CASE(160);
         MMVF_CASE(192);
-        MMVF_CASE(224);
         MMVF_CASE(256);
     }
 #undef MMVF_CASE
