@@ -29,13 +29,9 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int HD = 256;   // attention head width
-#if defined(__HIP_PLATFORM_AMD__)
+// This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kDenseWave = 64;
 constexpr unsigned long long kDenseMask = 0xffffffffffffffffull;
-#else
-constexpr int kDenseWave = 32;
-constexpr unsigned int kDenseMask = 0xffffffffu;
-#endif
 
 inline __hip_bfloat162 make_bfloat162_rn(float lo, float hi) {
     return __hip_bfloat162{__float2bfloat16(lo), __float2bfloat16(hi)};
