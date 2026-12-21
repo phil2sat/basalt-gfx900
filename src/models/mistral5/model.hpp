@@ -29,6 +29,10 @@ public:
     size_t cells_bytes(int64_t positions) const override;
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    ExpertCounts expert_counts() const override;
+    std::vector<CardExperts> experts_by_card() const override;
+    int64_t kv_bytes() const override { return engine_->kv_cache_bytes(); }
+    std::string info_words() const override;
     int64_t position() const { return pos_; }
 
 private:

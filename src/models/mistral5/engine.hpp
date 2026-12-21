@@ -44,6 +44,16 @@ public:
     /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
+    /// The profiled placement of the hottest experts into the VRAM slots at start (`--expert-profile`).
+    bool load_profile(const std::string& path, std::string& err);
+    /// The expert tier's counters and sizes (the server's stats and dashboard).
+    int64_t expert_hits() const { return hits_; }
+    int64_t expert_lookups() const { return lookups_; }
+    int64_t expert_offloaded() const { return misses_; }
+    int64_t cache_slots() const { return cache_.slots(); }
+    uint64_t cache_bytes() const { return (uint64_t) cache_.bytes(); }
+    int64_t kv_cache_bytes() const;
+    std::string info_words() const { return info_; }
     int64_t n_vocab() const { return g_->n_vocab; }
     const Geometry& geometry() const { return *g_; }
     /// The state's fixed part (streams, conv histories, DeltaProduct states) and the position-indexed caches.
@@ -136,6 +146,8 @@ private:
     float* d_logits_ = nullptr;
     float* d_xq_ = nullptr;            ///< native_mmvq's Q8_1 activation scratch (room for n_ff_dense)
     float* d_xq2_ = nullptr;           ///< a second Q8_1 scratch (the experts' hidden row, beside the latent's)
+    int64_t hits_ = 0, misses_ = 0, lookups_ = 0;
+    std::string info_;
     // host staging
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
     std::vector<int32_t> h_ids_, h_sel_;

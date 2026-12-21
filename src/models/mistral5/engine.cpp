@@ -341,6 +341,38 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     return experts_open(err);
 }
 
+int64_t Engine::kv_cache_bytes() const {
+    const Geometry& g = *g_;
+    return (int64_t) n_attn_ * (int64_t) 32768 * (int64_t) (2 * g.head_dim + g.idx_dim) * 4;   // per 32k cells
+}
+
+bool Engine::load_profile(const std::string& path, std::string& err) {
+    if (path.empty() || !cache_.valid()) return true;
+    std::vector<std::pair<int32_t, int32_t>> ranked;
+    int64_t slots = 0;
+    core::FileRange r(path, 0, 0);
+    if (!core::read_expert_profile(r, g_->n_block, g_->n_expert, ranked, slots, err)) return false;
+    int64_t filled = 0;
+    for (const auto& [l, e] : ranked) {
+        if (filled >= cache_.slots()) break;
+        if (expl_[(size_t) l].bytes == 0) continue;
+        if (cache_.slot_of(l, e) >= 0) continue;
+        const int32_t slot = cache_.admit(l, e);
+        if (slot < 0) break;
+        const uint8_t* blob = blob_of(l, e);
+        if (!blob) continue;
+        std::string ferr;
+        if (!cache_.fill_slot_blocking(slot, blob, ferr)) {
+            err = ferr;
+            return false;
+        }
+        ++filled;
+    }
+    basalt::log::info("basalt mistral5", "experts: %lld of %lld VRAM slots placed from %s (%zu pairs ranked)",
+                      (long long) filled, (long long) cache_.slots(), path.c_str(), ranked.size());
+    return true;
+}
+
 size_t Engine::fixed_bytes() const {
     const Geometry& g = *g_;
     const int64_t C = g.gdp_head * (g.gdp_d + g.gdp_r * (g.gdp_d + g.gdp_v));
@@ -569,6 +601,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     for (int64_t j = 0; j < g.n_expert_used; ++j) {
         const int64_t e = h_ids_[(size_t) j];
         const float wj = h_w_[(size_t) j];
+        ++lookups_;
         int32_t slot = cache_.valid() ? cache_.slot_of(l, e) : -1;
         if (slot < 0) {
             const uint8_t* blob = blob_of(l, e);
@@ -582,10 +615,12 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
                 if (ns >= 0 && cache_.fill_slot_blocking(ns, blob, ferr)) slot = ns;
             }
             if (slot < 0) {
+                ++misses_;
                 misses.push_back({blob, wj});
                 continue;
             }
         }
+        ++hits_;
         hits.push_back({slot, wj});
     }
     const ExpLayout& xl = expl_[(size_t) l];

@@ -192,6 +192,29 @@ model::Result Mistral5Session::set_history(const int32_t* tokens, int64_t n) {
     return {model::Status::Ok, {}};
 }
 
+Mistral5Session::ExpertCounts Mistral5Session::expert_counts() const {
+    ExpertCounts c;
+    c.hits = engine_->expert_hits();
+    c.lookups = engine_->expert_lookups();
+    c.offloaded = engine_->expert_offloaded();
+    return c;
+}
+
+std::vector<Mistral5Session::CardExperts> Mistral5Session::experts_by_card() const {
+    CardExperts c;
+    c.device = 0;
+    c.slots = engine_->cache_slots();
+    c.bytes = engine_->cache_bytes();
+    return {c};
+}
+
+std::string Mistral5Session::info_words() const {
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "experts %lld slots %.1f GiB", (long long) engine_->cache_slots(),
+                  (double) engine_->cache_bytes() / 1073741824.0);
+    return buf;
+}
+
 size_t Mistral5Session::running_bytes() const { return engine_->fixed_bytes(); }
 
 model::Result Mistral5Session::running_state(int64_t /*pos*/, bool /*save*/, core::RunningState& rs) {
@@ -282,6 +305,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
     engine_ = std::make_unique<Engine>();
     if (!engine_->open(*pack_, *reader_, err)) return fail("mistral5: " + err);
+    if (!req.expert_profile.empty() && !engine_->load_profile(req.expert_profile, err))
+        return fail("mistral5: " + err);
 
     int n_gdp = 0, n_attn = 0, n_moe = 0, n_dense = 0, n_none = 0;
     for (const Block& b : pack_->blocks) {
