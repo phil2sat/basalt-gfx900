@@ -223,9 +223,9 @@ __device__ __forceinline__ void load_xe(const Q81Block* __restrict__ x, int ncol
     }
 }
 
-// The exact pass.  Every row and column (k null or 0): one resident wave walks the rows, a warp per row, the next row
+// The exact pass.  Every row and column (k null or 0): one resident block of Wave64s walks the rows, one wave per row, the next row
 // loaded while this one is computed.  Otherwise a slice of rows per block: the (row, column) pairs whose upper bound in
-// y reaches the column's threshold, a warp per listed row.
+// y reaches the column's threshold, one Wave64 per listed row.
 template <int NC>
 __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __restrict__ w,
                                                                const Q81Block* __restrict__ x, float* __restrict__ y,
