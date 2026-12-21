@@ -22,7 +22,7 @@
 // SOFTWARE.
 #include "basalt/kernels/mhc.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <stdexcept>
 
@@ -256,7 +256,7 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
               const HcArgs& a, float* workspace, float* coef, void* stream) {
     const int flat = kHcMult * a.n_embd;
     if (flat % (kHcSplits * 4) || a.sinkhorn_iters < 1) throw std::invalid_argument("hc_mixes: geometry");
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     if (n_tokens >= kHcTokMin && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
         const int full = n_tokens / kHcTok, rem = n_tokens - full * kHcTok;   // whole blocks, then the tail in the old kernel
         hc_partial_tok_kernel<<<dim3(kHcSplits, full), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
@@ -269,22 +269,22 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
     }
     hc_coef_kernel<<<n_tokens, 32, 0, st>>>(workspace, hc_scale, hc_base, flat, a.rms_eps, a.hc_eps,
                                             a.sinkhorn_iters, coef);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 void hc_pre(const float* x, const float* pre, int pre_stride, int n_tokens, int n_embd, float* out, void* stream) {
     const int n4 = n_embd / 4;
-    hc_pre_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, (cudaStream_t) stream>>>(x, pre, pre_stride, n_embd,
+    hc_pre_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, pre, pre_stride, n_embd,
                                                                                          out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 void hc_post(const float* f, const float* x, const float* coef, int coef_stride, int n_tokens, int n_embd,
              float* out, void* stream) {
     const int n4 = n_embd / 4;
-    hc_post_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, (cudaStream_t) stream>>>(f, x, coef, coef_stride,
+    hc_post_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(f, x, coef, coef_stride,
                                                                                          n_embd, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 }  // namespace basalt::kernels
