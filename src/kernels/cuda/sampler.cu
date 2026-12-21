@@ -30,15 +30,88 @@
 
 #if !defined(__HIP_PLATFORM_AMD__)
 #include <cub/device/device_radix_sort.cuh>
-#endif
 #include <cuda_runtime.h>
+#else
+#include <hip/hip_runtime.h>
+#endif
+
 #if defined(__HIP_PLATFORM_AMD__)
-#ifndef cudaEventRecordExternal
-#define cudaEventRecordExternal hipEventRecordExternal
-#endif
-#ifndef cudaEventWaitExternal
-#define cudaEventWaitExternal hipEventWaitExternal
-#endif
+using sampler_error_t = hipError_t;
+using sampler_stream_t = hipStream_t;
+using sampler_event_t = hipEvent_t;
+using sampler_capture_status_t = hipStreamCaptureStatus;
+inline constexpr sampler_error_t sampler_success = hipSuccess;
+inline constexpr sampler_capture_status_t sampler_capture_none = hipStreamCaptureStatusNone;
+inline constexpr unsigned sampler_event_disable_timing = hipEventDisableTiming;
+inline constexpr unsigned sampler_event_record_external = hipEventRecordExternal;
+inline constexpr unsigned sampler_event_wait_external = hipEventWaitExternal;
+
+template <typename T>
+inline sampler_error_t sampler_malloc(T** pointer, size_t bytes) {
+    return hipMalloc(reinterpret_cast<void**>(pointer), bytes);
+}
+inline sampler_error_t sampler_free(void* pointer) { return hipFree(pointer); }
+inline sampler_error_t sampler_memset_async(void* pointer, int value, size_t bytes, sampler_stream_t stream) {
+    return hipMemsetAsync(pointer, value, bytes, stream);
+}
+inline sampler_error_t sampler_get_device(int* device) { return hipGetDevice(device); }
+inline sampler_error_t sampler_get_last_error() { return hipGetLastError(); }
+inline const char* sampler_error_string(sampler_error_t error) { return hipGetErrorString(error); }
+inline sampler_error_t sampler_stream_is_capturing(sampler_stream_t stream, sampler_capture_status_t* status) {
+    return hipStreamIsCapturing(stream, status);
+}
+inline sampler_error_t sampler_event_create_with_flags(sampler_event_t* event, unsigned flags) {
+    return hipEventCreateWithFlags(event, flags);
+}
+inline sampler_error_t sampler_stream_wait_event(sampler_stream_t stream, sampler_event_t event, unsigned flags) {
+    return hipStreamWaitEvent(stream, event, flags);
+}
+inline sampler_error_t sampler_event_record_with_flags(sampler_event_t event, sampler_stream_t stream, unsigned flags) {
+    return hipEventRecordWithFlags(event, stream, flags);
+}
+inline sampler_error_t sampler_device_synchronize() { return hipDeviceSynchronize(); }
+inline sampler_error_t sampler_func_set_attribute(const void* function, hipFuncAttribute attribute, int value) {
+    return hipFuncSetAttribute(function, attribute, value);
+}
+inline constexpr hipFuncAttribute sampler_func_attribute_max_dynamic_shared_memory_size =
+    hipFuncAttributeMaxDynamicSharedMemorySize;
+#else
+using sampler_error_t = cudaError_t;
+using sampler_stream_t = cudaStream_t;
+using sampler_event_t = cudaEvent_t;
+using sampler_capture_status_t = cudaStreamCaptureStatus;
+inline constexpr sampler_error_t sampler_success = cudaSuccess;
+inline constexpr sampler_capture_status_t sampler_capture_none = cudaStreamCaptureStatusNone;
+inline constexpr unsigned sampler_event_disable_timing = cudaEventDisableTiming;
+inline constexpr unsigned sampler_event_record_external = cudaEventRecordExternal;
+inline constexpr unsigned sampler_event_wait_external = cudaEventWaitExternal;
+template <typename T>
+inline sampler_error_t sampler_malloc(T** pointer, size_t bytes) { return cudaMalloc(pointer, bytes); }
+inline sampler_error_t sampler_free(void* pointer) { return cudaFree(pointer); }
+inline sampler_error_t sampler_memset_async(void* pointer, int value, size_t bytes, sampler_stream_t stream) {
+    return cudaMemsetAsync(pointer, value, bytes, stream);
+}
+inline sampler_error_t sampler_get_device(int* device) { return cudaGetDevice(device); }
+inline sampler_error_t sampler_get_last_error() { return cudaGetLastError(); }
+inline const char* sampler_error_string(sampler_error_t error) { return cudaGetErrorString(error); }
+inline sampler_error_t sampler_stream_is_capturing(sampler_stream_t stream, sampler_capture_status_t* status) {
+    return cudaStreamIsCapturing(stream, status);
+}
+inline sampler_error_t sampler_event_create_with_flags(sampler_event_t* event, unsigned flags) {
+    return cudaEventCreateWithFlags(event, flags);
+}
+inline sampler_error_t sampler_stream_wait_event(sampler_stream_t stream, sampler_event_t event, unsigned flags) {
+    return cudaStreamWaitEvent(stream, event, flags);
+}
+inline sampler_error_t sampler_event_record_with_flags(sampler_event_t event, sampler_stream_t stream, unsigned flags) {
+    return cudaEventRecordWithFlags(event, stream, flags);
+}
+inline sampler_error_t sampler_device_synchronize() { return cudaDeviceSynchronize(); }
+inline sampler_error_t sampler_func_set_attribute(const void* function, cudaFuncAttribute attribute, int value) {
+    return cudaFuncSetAttribute(function, attribute, value);
+}
+inline constexpr cudaFuncAttribute sampler_func_attribute_max_dynamic_shared_memory_size =
+    cudaFuncAttributeMaxDynamicSharedMemorySize;
 #endif
 
 #include <climits>
@@ -1186,16 +1259,16 @@ sampler_sort_kernel(const float* __restrict__ logits, int n_vocab, const int* __
 #endif
 }
 
-// A stream being captured into a graph must not reach `split_scratch` (cudaMalloc): it
+// A stream being captured into a graph must not reach `split_scratch` (sampler_malloc): it
 // gets the one-block kernel, which needs no memory of its own.  The legacy stream cannot be captured.
 bool stream_capturing(void* stream) {
     if (stream == nullptr) return false;
-    cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
-    if (cudaStreamIsCapturing((cudaStream_t) stream, &st) != cudaSuccess) {
-        (void) cudaGetLastError();
+    sampler_capture_status_t st = sampler_capture_status_tNone;
+    if (sampler_stream_is_capturing((sampler_stream_t) stream, &st) != sampler_success) {
+        (void) sampler_get_last_error();
         return true;
     }
-    return st != cudaStreamCaptureStatusNone;
+    return st != sampler_capture_status_tNone;
 }
 
 // The split's block lists, one buffer per (device, stream): launches on one stream run in order, so a stream reuses
@@ -1205,22 +1278,22 @@ bool stream_capturing(void* stream) {
 // and freeing it would need a sync that proves nothing about that thread.  Doubling keeps a slot's retired buffers
 // smaller than its live one, so a slot holds about 4 MB at most (0.5 MB for the engine's <= 16 rows).  nullptr
 // when the memory cannot be had, and the caller falls back to the one-block kernel; a failed grow is remembered, so
-// later calls of that size do not retry cudaMalloc each time.
+// later calls of that size do not retry sampler_malloc each time.
 int2* split_scratch(void* stream, size_t entries, unsigned** done) {
     struct Slot {
         int device;
         void* stream;
         int2* ptr;
         size_t entries;
-        size_t failed;                       // the smallest size cudaMalloc refused (0: none)
+        size_t failed;                       // the smallest size sampler_malloc refused (0: none)
         unsigned* done;                      // the one-launch split's per-row block counters, zero between launches
     };
     static std::mutex mu;
     static std::vector<Slot> slots;
     static std::vector<int2*> retired;
     int device = 0;
-    if (cudaGetDevice(&device) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (sampler_get_device(&device) != sampler_success) {
+        (void) sampler_get_last_error();
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(mu);
@@ -1234,10 +1307,10 @@ int2* split_scratch(void* stream, size_t entries, unsigned** done) {
     if (slot->done == nullptr) {
         unsigned* d = nullptr;
         // zeroed in the stream's own order: a non-blocking stream does not wait for the legacy stream
-        if (cudaMalloc(&d, kSplitMaxRows * sizeof(unsigned)) != cudaSuccess ||
-            cudaMemsetAsync(d, 0, kSplitMaxRows * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
-            (void) cudaGetLastError();
-            if (d != nullptr) cudaFree(d);
+        if (sampler_malloc(&d, kSplitMaxRows * sizeof(unsigned)) != sampler_success ||
+            sampler_memset_async(d, 0, kSplitMaxRows * sizeof(unsigned), (sampler_stream_t) stream) != sampler_success) {
+            (void) sampler_get_last_error();
+            if (d != nullptr) sampler_free(d);
             return nullptr;
         }
         slot->done = d;
@@ -1249,11 +1322,11 @@ int2* split_scratch(void* stream, size_t entries, unsigned** done) {
     size_t want = 2 * slot->entries < kCap ? 2 * slot->entries : kCap;
     if (want < entries) want = entries;
     int2* ptr = nullptr;
-    if (cudaMalloc(&ptr, want * sizeof(int2)) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (sampler_malloc(&ptr, want * sizeof(int2)) != sampler_success) {
+        (void) sampler_get_last_error();
         want = entries;
-        if (cudaMalloc(&ptr, want * sizeof(int2)) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (sampler_malloc(&ptr, want * sizeof(int2)) != sampler_success) {
+            (void) sampler_get_last_error();
             slot->failed = entries;
             return nullptr;
         }
@@ -2194,8 +2267,8 @@ hip_radix_scatter_batched_kernel(const unsigned* __restrict__ keys_in, const int
     }
 }
 
-cudaError_t hip_radix_sort_pairs_batched(void* temp, size_t& temp_bytes, const unsigned* keys_in, unsigned* keys_out,
-                                         const int* vals_in, int* vals_out, int n, int n_rows, cudaStream_t s) {
+hipError_t hip_radix_sort_pairs_batched(void* temp, size_t& temp_bytes, const unsigned* keys_in, unsigned* keys_out,
+                                         const int* vals_in, int* vals_out, int n, int n_rows, hipStream_t s) {
     const int blocks_per_row = n > 0 ? (n + kHipRadixBlockSpan - 1) / kHipRadixBlockSpan : 1;
     const int rows = n_rows > 0 ? n_rows : 1;
     const size_t total_elems = (size_t) rows * (n > 0 ? n : 0);
@@ -2204,9 +2277,9 @@ cudaError_t hip_radix_sort_pairs_batched(void* temp, size_t& temp_bytes, const u
     const size_t h_bytes = ((size_t) rows * blocks_per_row * kHipRadixBins * sizeof(unsigned) + 255) & ~size_t(255);
     if (temp == nullptr) {
         temp_bytes = k_bytes + v_bytes + h_bytes;
-        return cudaSuccess;
+        return hipSuccess;
     }
-    if (n <= 0 || n_rows <= 0) return cudaSuccess;
+    if (n <= 0 || n_rows <= 0) return hipSuccess;
     char* p = static_cast<char*>(temp);
     auto* tmp_k = reinterpret_cast<unsigned*>(p);
     auto* tmp_v = reinterpret_cast<int*>(p + k_bytes);
@@ -2223,7 +2296,7 @@ cudaError_t hip_radix_sort_pairs_batched(void* temp, size_t& temp_bytes, const u
         hip_radix_scatter_batched_kernel<<<grid, kHipRadixThreads, 0, s>>>(
             src_k, src_v, dst_k, dst_v, hist, n, blocks_per_row, shift);
     }
-    return cudaGetLastError();
+    return hipGetLastError();
 }
 #endif
 
@@ -2246,11 +2319,11 @@ struct WideBuffers {
     char* temp;             // kWideRows sorts' storage, `temp_stride` bytes apart
     size_t temp_bytes, temp_stride;
 #if !defined(__HIP_PLATFORM_AMD__)
-    cudaStream_t side[kWideRows - 1];   // rows 1.. sort there, row 0 on the caller's stream
-    cudaEvent_t fork;
-    cudaEvent_t join[kWideRows - 1];
+    sampler_stream_t side[kWideRows - 1];   // rows 1.. sort there, row 0 on the caller's stream
+    sampler_event_t fork;
+    sampler_event_t join[kWideRows - 1];
 #endif
-    cudaEvent_t done;       // recorded on the caller's stream after the pass
+    sampler_event_t done;       // recorded on the caller's stream after the pass
 };
 
 // A set's bytes for `n_vocab` entries; `temp`: one sort's storage (256-byte rounded). 0 when the sort cannot size itself.
@@ -2258,8 +2331,8 @@ size_t wide_set_bytes(int n_vocab, size_t& temp) {
     temp = 0;
 #if defined(__HIP_PLATFORM_AMD__)
     if (hip_radix_sort_pairs_batched(nullptr, temp, (const unsigned*) nullptr, (unsigned*) nullptr, (const int*) nullptr,
-                                     (int*) nullptr, n_vocab, kWideRows, nullptr) != cudaSuccess) {
-        (void) cudaGetLastError();
+                                     (int*) nullptr, n_vocab, kWideRows, nullptr) != sampler_success) {
+        (void) sampler_get_last_error();
         return 0;
     }
     temp = (temp + 255) / 256 * 256;
@@ -2269,8 +2342,8 @@ size_t wide_set_bytes(int n_vocab, size_t& temp) {
     return 4 * row + 2 * chunks + state + temp;
 #else
     if (cub::DeviceRadixSort::SortPairs(nullptr, temp, (const unsigned*) nullptr, (unsigned*) nullptr, (const int*) nullptr,
-                                        (int*) nullptr, n_vocab, 0, 32) != cudaSuccess) {
-        (void) cudaGetLastError();
+                                        (int*) nullptr, n_vocab, 0, 32) != sampler_success) {
+        (void) sampler_get_last_error();
         return 0;
     }
     temp = (temp + 255) / 256 * 256;
@@ -2288,19 +2361,19 @@ bool wide_buffers(void* stream, int n_vocab, WideBuffers& out) {
         void* base;
         size_t temp_bytes;
 #if !defined(__HIP_PLATFORM_AMD__)
-        cudaStream_t side[kWideRows - 1];
-        cudaEvent_t fork;
-        cudaEvent_t join[kWideRows - 1];
+        sampler_stream_t side[kWideRows - 1];
+        sampler_event_t fork;
+        sampler_event_t join[kWideRows - 1];
 #endif
-        cudaEvent_t done;
+        sampler_event_t done;
         void* last;          // the stream of the last pass (nullptr: none yet)
     };
     static std::mutex mu;
     static std::vector<Slot> slots;
     static std::vector<void*> retired;
     int device = 0;
-    if (cudaGetDevice(&device) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (sampler_get_device(&device) != sampler_success) {
+        (void) sampler_get_last_error();
         return false;
     }
     std::lock_guard<std::mutex> lock(mu);
@@ -2311,19 +2384,19 @@ bool wide_buffers(void* stream, int n_vocab, WideBuffers& out) {
         if (stream_capturing(stream)) return false;
 #if defined(__HIP_PLATFORM_AMD__)
         Slot ns{device, 0, nullptr, 0, nullptr, nullptr};
-        if (cudaEventCreateWithFlags(&ns.done, cudaEventDisableTiming) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (sampler_event_create_with_flags(&ns.done, sampler_event_disable_timing) != sampler_success) {
+            (void) sampler_get_last_error();
             return false;
         }
 #else
         Slot ns{device, 0, nullptr, 0, {}, nullptr, {}, nullptr, nullptr};
-        bool ok = cudaEventCreateWithFlags(&ns.fork, cudaEventDisableTiming) == cudaSuccess &&
-                  cudaEventCreateWithFlags(&ns.done, cudaEventDisableTiming) == cudaSuccess;
+        bool ok = sampler_event_create_with_flags(&ns.fork, sampler_event_disable_timing) == sampler_success &&
+                  sampler_event_create_with_flags(&ns.done, sampler_event_disable_timing) == sampler_success;
         for (int i = 0; ok && i < kWideRows - 1; ++i)
-            ok = cudaStreamCreateWithFlags(&ns.side[i], cudaStreamNonBlocking) == cudaSuccess &&
-                 cudaEventCreateWithFlags(&ns.join[i], cudaEventDisableTiming) == cudaSuccess;
+            ok = cudaStreamCreateWithFlags(&ns.side[i], cudaStreamNonBlocking) == sampler_success &&
+                 sampler_event_create_with_flags(&ns.join[i], sampler_event_disable_timing) == sampler_success;
         if (!ok) {
-            (void) cudaGetLastError();
+            (void) sampler_get_last_error();
             return false;
         }
 #endif
@@ -2336,8 +2409,8 @@ bool wide_buffers(void* stream, int n_vocab, WideBuffers& out) {
         size_t temp = 0;
         const size_t bytes = wide_set_bytes(n_vocab, temp);
         void* base = nullptr;
-        if (bytes == 0 || stream_capturing(stream) || cudaMalloc(&base, bytes) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (bytes == 0 || stream_capturing(stream) || sampler_malloc(&base, bytes) != sampler_success) {
+            (void) sampler_get_last_error();
             return false;
         }
         if (slot->base != nullptr) retired.push_back(slot->base);
@@ -2369,8 +2442,8 @@ bool wide_buffers(void* stream, int n_vocab, WideBuffers& out) {
     // after the last pass, which ran on another stream (in a capture: as an external event's wait node)
     const bool capturing = stream_capturing(stream);
     if (slot->last != nullptr && slot->last != stream &&
-        cudaStreamWaitEvent((cudaStream_t) stream, slot->done, capturing ? cudaEventWaitExternal : 0) != cudaSuccess) {
-        (void) cudaGetLastError();
+        sampler_stream_wait_event((sampler_stream_t) stream, slot->done, capturing ? sampler_event_wait_external : 0) != sampler_success) {
+        (void) sampler_get_last_error();
         return false;
     }
     slot->last = stream;
@@ -2384,7 +2457,7 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
         basalt::log::error("basalt", "sample_tokens: no memory for a %d-entry list (top_k %d)", k, p.top_k);
         std::exit(1);
     }
-    const cudaStream_t cs = (cudaStream_t) stream;
+    const sampler_stream_t cs = (sampler_stream_t) stream;
     const int nb = (n_vocab + kWideBlockSpan - 1) / kWideBlockSpan;
     const bool hist = history != nullptr && history_len > 0 && p.penalty_last_n > 0;
     const bool nosort_drawn = p.n_drawn > 0 && k == n_vocab && p.top_p >= 1.0f && p.min_p <= 0.0f && qprob == nullptr && nb <= kWideChunks;
@@ -2421,34 +2494,34 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
             pr, k, w.keys_in, w.ids_in, w.rows);
 #if defined(__HIP_PLATFORM_AMD__)
         size_t temp = w.temp_bytes;
-        const cudaError_t se = hip_radix_sort_pairs_batched(
+        const sampler_error_t se = hip_radix_sort_pairs_batched(
             w.temp, temp, w.keys_in, w.keys, w.ids_in, w.ids, n_vocab, R, cs);
-        if (se != cudaSuccess) {
-            basalt::log::error("basalt", "sample_tokens sort: %s", cudaGetErrorString(se));
+        if (se != sampler_success) {
+            basalt::log::error("basalt", "sample_tokens sort: %s", sampler_error_string(se));
             std::exit(1);
         }
 #else
         // each row's sort on a stream of its own, joined before the terms
-        if (R > 1 && cudaEventRecord(w.fork, cs) != cudaSuccess) {
+        if (R > 1 && cudaEventRecord(w.fork, cs) != sampler_success) {
             basalt::log::error("basalt", "sample_tokens sort: cannot fork the rows' sorts");
             std::exit(1);
         }
         for (int t = 0; t < R; ++t) {
             size_t temp = w.temp_bytes;
             const size_t o = (size_t) t * n_vocab;
-            const cudaStream_t ss = t == 0 ? cs : w.side[t - 1];
-            cudaError_t se = t == 0 ? cudaSuccess : cudaStreamWaitEvent(ss, w.fork, 0);
-            if (se == cudaSuccess)
+            const sampler_stream_t ss = t == 0 ? cs : w.side[t - 1];
+            sampler_error_t se = t == 0 ? sampler_success : sampler_stream_wait_event(ss, w.fork, 0);
+            if (se == sampler_success)
                 se = cub::DeviceRadixSort::SortPairs(w.temp + (size_t) t * w.temp_stride, temp, w.keys_in + o, w.keys + o,
                                                      w.ids_in + o, w.ids + o, n_vocab, 0, 32, ss);
-            if (se == cudaSuccess && t > 0) se = cudaEventRecord(w.join[t - 1], ss);
-            if (se != cudaSuccess) {
-                basalt::log::error("basalt", "sample_tokens sort: %s", cudaGetErrorString(se));
+            if (se == sampler_success && t > 0) se = cudaEventRecord(w.join[t - 1], ss);
+            if (se != sampler_success) {
+                basalt::log::error("basalt", "sample_tokens sort: %s", sampler_error_string(se));
                 std::exit(1);
             }
         }
         for (int t = 1; t < R; ++t)
-            if (cudaStreamWaitEvent(cs, w.join[t - 1], 0) != cudaSuccess) {
+            if (sampler_stream_wait_event(cs, w.join[t - 1], 0) != sampler_success) {
                 basalt::log::error("basalt", "sample_tokens sort: cannot join the rows' sorts");
                 std::exit(1);
             }
@@ -2478,7 +2551,7 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
             sampler_wide_drawn_out_kernel<<<1, 32, 0, cs>>>(w.ids, n_vocab, R, pr.n_drawn, w.terms, w.rows, t0, out);
         }
     }
-    if (cudaEventRecordWithFlags(w.done, cs, stream_capturing(stream) ? cudaEventRecordExternal : 0) != cudaSuccess) {
+    if (sampler_event_record_with_flags(w.done, cs, stream_capturing(stream) ? sampler_event_record_external : 0) != sampler_success) {
         basalt::log::error("basalt", "sample_tokens: cannot mark the wide pass done");
         std::exit(1);
     }
@@ -2509,7 +2582,7 @@ bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* 
     // for it (an older build's PTX holds a trap: the PTX version says which), and room for one cluster of kAmCtas CTAs.
     static int ok[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    if (sampler_get_device(&dev) != sampler_success || dev < 0 || dev >= 64) { sampler_get_last_error(); return false; }
     cudaLaunchConfig_t cfg{};
     cudaLaunchAttribute at[1];
     at[0].id = cudaLaunchAttributeClusterDimension;
@@ -2519,27 +2592,27 @@ bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* 
     cfg.gridDim = dim3(kAmCtas, 1, 1);
     cfg.blockDim = dim3(kAmThreads, 1, 1);
     cfg.dynamicSmemBytes = 0;
-    cfg.stream = (cudaStream_t) stream;
+    cfg.stream = (sampler_stream_t) stream;
     cfg.attrs = at;
     cfg.numAttrs = 1;
     if (ok[dev] == 0) {
         int major = 0, clusters = 0;
         cudaFuncAttributes fa{};
-        const bool runs = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+        const bool runs = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == sampler_success &&
                           major >= 9 &&
-                          cudaFuncGetAttributes(&fa, sampler_greedy_cluster_kernel) == cudaSuccess &&
+                          cudaFuncGetAttributes(&fa, sampler_greedy_cluster_kernel) == sampler_success &&
                           fa.ptxVersion >= 90 && fa.binaryVersion >= 90 &&
                           cudaOccupancyMaxActiveClusters(&clusters, sampler_greedy_cluster_kernel, &cfg) ==
-                              cudaSuccess &&
+                              sampler_success &&
                           clusters >= 1;
-        cudaGetLastError();
+        sampler_get_last_error();
         ok[dev] = runs ? 1 : 2;
     }
     if (ok[dev] != 1) return false;
     cfg.gridDim = dim3(kAmCtas, (unsigned) n_tokens, 1);
-    const cudaError_t e = cudaLaunchKernelEx(&cfg, sampler_greedy_cluster_kernel, logits, n_vocab, out);
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "sample_tokens cluster launch: %s", cudaGetErrorString(e));
+    const sampler_error_t e = cudaLaunchKernelEx(&cfg, sampler_greedy_cluster_kernel, logits, n_vocab, out);
+    if (e != sampler_success) {
+        basalt::log::error("basalt", "sample_tokens cluster launch: %s", sampler_error_string(e));
         std::exit(1);
     }
     return true;
@@ -2561,7 +2634,7 @@ bool sample_greedy_top_prob(const float* logits, int n_tokens, int n_vocab, cons
     // per device, as in sample_greedy_cluster: 1 runs here, 2 does not
     static int ok[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    if (sampler_get_device(&dev) != sampler_success || dev < 0 || dev >= 64) { sampler_get_last_error(); return false; }
     cudaLaunchConfig_t cfg{};
     cudaLaunchAttribute at[1];
     at[0].id = cudaLaunchAttributeClusterDimension;
@@ -2571,28 +2644,28 @@ bool sample_greedy_top_prob(const float* logits, int n_tokens, int n_vocab, cons
     cfg.gridDim = dim3(kAmCtas, 1, 1);
     cfg.blockDim = dim3(kAmThreads, 1, 1);
     cfg.dynamicSmemBytes = 0;
-    cfg.stream = (cudaStream_t) stream;
+    cfg.stream = (sampler_stream_t) stream;
     cfg.attrs = at;
     cfg.numAttrs = 1;
     if (ok[dev] == 0) {
         int major = 0, clusters = 0;
         cudaFuncAttributes fa{};
-        const bool runs = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+        const bool runs = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == sampler_success &&
                           major >= 9 &&
-                          cudaFuncGetAttributes(&fa, sampler_greedy_top_prob_cluster_kernel) == cudaSuccess &&
+                          cudaFuncGetAttributes(&fa, sampler_greedy_top_prob_cluster_kernel) == sampler_success &&
                           fa.ptxVersion >= 90 && fa.binaryVersion >= 90 &&
                           cudaOccupancyMaxActiveClusters(&clusters, sampler_greedy_top_prob_cluster_kernel, &cfg) ==
-                              cudaSuccess &&
+                              sampler_success &&
                           clusters >= 1;
-        cudaGetLastError();
+        sampler_get_last_error();
         ok[dev] = runs ? 1 : 2;
     }
     if (ok[dev] != 1) return false;
     cfg.gridDim = dim3(kAmCtas, (unsigned) n_tokens, 1);
-    const cudaError_t e = cudaLaunchKernelEx(&cfg, sampler_greedy_top_prob_cluster_kernel, logits, n_vocab, map, out,
+    const sampler_error_t e = cudaLaunchKernelEx(&cfg, sampler_greedy_top_prob_cluster_kernel, logits, n_vocab, map, out,
                                              probs);
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "sample_greedy_top_prob launch: %s", cudaGetErrorString(e));
+    if (e != sampler_success) {
+        basalt::log::error("basalt", "sample_greedy_top_prob launch: %s", sampler_error_string(e));
         std::exit(1);
     }
     return true;
@@ -2617,16 +2690,16 @@ void ensure_dynamic_smem(const void* func, int slot, unsigned shmem) {
     static std::mutex mu;
     static unsigned raised[2][64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
+    if (sampler_get_device(&dev) != sampler_success || dev < 0 || dev >= 64) {
+        (void) sampler_get_last_error();
         return;
     }
     std::lock_guard<std::mutex> lock(mu);
     if (shmem <= raised[slot][dev]) return;
-    if (cudaFuncSetAttribute(func, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) shmem) == cudaSuccess)
+    if (sampler_func_set_attribute(func, sampler_func_attribute_max_dynamic_shared_memory_size, (int) shmem) == sampler_success)
         raised[slot][dev] = shmem;
     else
-        (void) cudaGetLastError();
+        (void) sampler_get_last_error();
 }
 
 void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_vocab, const int* history, int history_len,
@@ -2641,7 +2714,7 @@ void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_voca
     const unsigned shmem = (history != nullptr && history_len > 0 && p.penalty_last_n > 0)
                                ? (unsigned) ((n_vocab + 31) / 32) * sizeof(unsigned)   // the penalty bitmap
                                : 0;
-    const cudaStream_t cs = (cudaStream_t) stream;
+    const sampler_stream_t cs = (sampler_stream_t) stream;
     if (p.greedy || p.temperature <= 0.0f) {
         // Without penalties (shmem == 0: no window) with cluster support, a cluster of CTAs per token - the same token; see
         // `sampler_greedy_cluster_kernel`.
@@ -2684,12 +2757,12 @@ void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_voca
                                                                           query, n_query, qprob);
         }
     }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "sample_tokens launch: %s", cudaGetErrorString(e));
+    const sampler_error_t e = sampler_get_last_error();
+    if (e != sampler_success) {
+        basalt::log::error("basalt", "sample_tokens launch: %s", sampler_error_string(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) sampler_device_synchronize();
 }
 
 }  // namespace
