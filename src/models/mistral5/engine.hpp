@@ -9,7 +9,8 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
-#include "basalt/platform/mapped_file.hpp"
+#include "basalt/core/expert_source.hpp"
+#include "basalt/kernels/cpu/pool.hpp"
 #include "models/mistral5/cpu/mat.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/tensor.hpp"
@@ -36,6 +37,10 @@ class Engine {
 public:
     ~Engine();
     bool open(Pack& pack, TensorReader& reader, std::string& err);
+    /// The experts the qwen4exp way: the process-wide layout (expert_layout_load_text), the RAM arena source
+    /// (core::ArenaExpertSource; the mapped source when the machine cannot hold the section), the VRAM slot cache
+    /// (core::ExpertCache) and the CPU worker pool (kernels::cpu::ExpertPool).
+    bool open_experts(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, std::string& err);
     /// The bytes one conversation's state needs for `max_ctx`.
     size_t session_bytes(int64_t max_ctx) const;
     bool session_new(SessionState& s, int64_t max_ctx, std::string& err) const;
@@ -73,15 +78,7 @@ private:
         int64_t ne0 = 0, ne1 = 0;
     };
 
-    /// The experts: the layout, the RAM source (resident arena, or the mmap section), and the VRAM slot cache.
-    struct ExpLayout {
-        int up_type = -1, d_type = -1;
-        size_t up_row = 0, d_row = 0, up_off = 0, down_off = 0, bytes = 0;
-        uint64_t off = 0;   ///< the layer's first blob's offset inside the experts section
-    };
-    /// The bytes of one expert's blob (the mmap'd experts section; the page cache is the RAM tier).
     const uint8_t* blob_of(int64_t l, int64_t e) const;
-    bool experts_open(std::string& err);
     bool upload(std::string& err);
     TRef t(const std::string& name) const;
     const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
@@ -152,10 +149,14 @@ private:
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
     std::vector<int32_t> h_ids_, h_sel_;
     std::vector<uint8_t> h_raw_;
-    std::vector<uint8_t> ram_experts_;    ///< the whole experts section in system RAM (the default, like qwen4exp)
-    platform::MappedFile map_;            ///< the section mapped, when RAM cannot hold it
+    core::ArenaExpertSource arena_src_;   ///< the experts section in system RAM (qwen4exp's default)
+    core::FileExpertSource file_src_;     ///< the mapped fallback
+    core::ExpertSource* esrc_ = nullptr;
     core::ExpertCache cache_;             ///< the VRAM expert slots (the hits run on the GPU)
-    std::vector<ExpLayout> expl_;         ///< per block
+    std::unique_ptr<kernels::cpu::ExpertPool> pool_;   ///< the CPU workers for the misses
+    std::vector<uint8_t> act_q_;          ///< host: the quantized latent (fmt.act_bytes)
+    std::vector<std::vector<float>> job_out_;
+    std::vector<kernels::cpu::ExpertJobMulti> jobs_;
 };
 
 }  // namespace basalt::models::mistral5

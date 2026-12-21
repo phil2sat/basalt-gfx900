@@ -305,6 +305,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
     engine_ = std::make_unique<Engine>();
     if (!engine_->open(*pack_, *reader_, err)) return fail("mistral5: " + err);
+    if (!engine_->open_experts(req.pool_workers, req.pool_affinity_given, req.pool_affinity, err))
+        return fail("mistral5: " + err);
     if (!req.expert_profile.empty() && !engine_->load_profile(req.expert_profile, err))
         return fail("mistral5: " + err);
 

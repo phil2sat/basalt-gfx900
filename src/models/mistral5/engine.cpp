@@ -5,8 +5,9 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/log.hpp"
 // The fork's gfx900 kernels (built into libmodel_qwen4exp_kernels): the DeltaProduct's recurrence and its
@@ -62,19 +63,11 @@ const float* Engine::f(const std::string& name) const {
 }
 
 const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
-    const ExpLayout& x = expl_[(size_t) l];
-    if (x.bytes == 0) return nullptr;
-    const uint64_t at = x.off + (uint64_t) e * x.bytes;
-    if (!ram_experts_.empty()) {
-        if (at + x.bytes > ram_experts_.size()) return nullptr;
-        return ram_experts_.data() + at;
-    }
-    if (!map_) return nullptr;
-    if (at + x.bytes > map_.size()) return nullptr;
-    return map_.data() + at;
+    return esrc_ ? esrc_->blob(l, e) : nullptr;
 }
 
-bool Engine::experts_open(std::string& err) {
+bool Engine::open_experts(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
+                          std::string& err) {
     const Geometry& g = *g_;
     core::ModelSources srcs;
     core::model_sources(pack_->file, srcs);
@@ -82,86 +75,26 @@ bool Engine::experts_open(std::string& err) {
         err = "the pack has no experts section";
         return false;
     }
-    // the blob is [up rows | down rows] (no gate): the offsets come from the two row sizes
-    expl_.assign((size_t) g.n_block, ExpLayout{});
-    size_t max_blob = 0;
-    for (int64_t l = 0; l < g.n_block; ++l) {
-        if (pack_->blocks[(size_t) l].ffn != Ffn::Moe) continue;
-        const ExpertLayer* e = reader_->expert_layer(l);
-        if (!e) {
-            err = "no experts.layout row for block " + std::to_string(l);
-            return false;
-        }
-        ExpLayout x;
-        x.up_type = e->gu_type;
-        x.d_type = e->d_type;
-        x.up_row = cpu::row_bytes_of(x.up_type, g.latent);
-        x.d_row = cpu::row_bytes_of(x.d_type, g.n_ff_exp);
-        x.up_off = 0;
-        x.down_off = x.up_row * (size_t) g.n_ff_exp;
-        x.bytes = x.down_off + x.d_row * (size_t) g.latent;
-        x.off = e->offset;
-        if (x.up_row == 0 || x.d_row == 0 || x.bytes != e->blob_bytes || x.off + x.bytes * (uint64_t) g.n_expert > srcs.experts.bytes) {
-            err = "block " + std::to_string(l) + ": blob size " + std::to_string(x.bytes) + " != layout's " +
-                  std::to_string(e->blob_bytes);
-            return false;
-        }
-        expl_[(size_t) l] = x;
-        max_blob = std::max(max_blob, x.bytes);
-    }
-    // the experts in system RAM (qwen4exp's default): the arena holds the whole section; the mmap is the
-    // fallback when the machine cannot hold it
-    const uint64_t need = srcs.experts.bytes + (4ull << 30);
-    const uint64_t avail = basalt::platform::available_memory();
-    if (avail == 0 || avail >= need) {
-        const auto t0 = std::chrono::steady_clock::now();
-        ram_experts_.resize((size_t) srcs.experts.bytes);
-        const uint64_t chunk = 256ull << 20;
-        std::vector<std::thread> th;
-        const int nth = 4;
-        std::atomic<uint64_t> next{0};
-        std::string rerr;
-        std::mutex rmu;
-        for (int i = 0; i < nth; ++i) {
-            th.emplace_back([&] {
-                std::string e2;
-                for (;;) {
-                    const uint64_t off = next.fetch_add(chunk);
-                    if (off >= srcs.experts.bytes) break;
-                    const uint64_t n = std::min<uint64_t>(chunk, srcs.experts.bytes - off);
-                    core::FileRange r(srcs.experts.path, srcs.experts.offset + off, n);
-                    if (!core::read_range_at(r, 0, ram_experts_.data() + off, n, e2)) {
-                        std::lock_guard<std::mutex> lk(rmu);
-                        if (rerr.empty()) rerr = e2;
-                        break;
-                    }
-                }
-            });
-        }
-        for (auto& t : th) t.join();
-        if (!rerr.empty()) {
-            ram_experts_.clear();
-            err = "the experts section cannot be read into RAM: " + rerr;
-            return false;
-        }
-        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        basalt::log::info("basalt mistral5", "experts: %.1f GiB in RAM (%.1f s, %.2f GiB/s)",
-                          (double) srcs.experts.bytes / 1073741824.0, secs,
-                          (double) srcs.experts.bytes / 1073741824.0 / (secs > 0 ? secs : 1.0));
+    // the layout text is the engine's own reader (the gateless [up|down] form and the sparse block table are in it)
+    std::vector<uint8_t> text;
+    if (!core::read_range(srcs.experts_layout, text, err)) return false;
+    const std::string layout_text(text.begin(), text.end());
+    if (!kernels::cpu::expert_layout_load_text(layout_text, g.n_block, g.n_expert, err, g.latent, g.n_ff_exp, 0.f))
+        return false;
+    const kernels::cpu::ExpertLayout& lay = kernels::cpu::expert_layout();
+
+    // the RAM arena (qwen4exp's default); the mapped section when the machine cannot hold it
+    core::ExpertFiles ef = core::ExpertFiles::from(srcs);
+    std::string aerr;
+    if (arena_src_.open(ef, g.n_block, g.n_expert, 6, aerr)) {
+        esrc_ = &arena_src_;
+        basalt::log::info("basalt mistral5", "experts: %.1f GiB in RAM (%s)",
+                          (double) srcs.experts.bytes / 1073741824.0, arena_src_.note().c_str());
     } else {
-        basalt::log::info("basalt mistral5",
-                          "experts: %.1f GiB, only %.1f GiB RAM available: the section is mapped (page cache)",
-                          (double) srcs.experts.bytes / 1073741824.0, (double) avail / 1073741824.0);
-        std::string merr;
-        platform::MapOptions mo;
-        mo.offset = srcs.experts.offset;
-        mo.bytes = srcs.experts.bytes;
-        auto mapped = platform::MappedFile::open_ro(srcs.experts.path, &merr, mo);
-        if (!mapped) {
-            err = "the experts section cannot be mapped: " + merr;
-            return false;
-        }
-        map_ = std::move(*mapped);
+        basalt::log::warn("basalt mistral5", "experts: the RAM arena did not fit (%s); the section is mapped",
+                          aerr.c_str());
+        if (!file_src_.open(srcs.experts, g.n_block, g.n_expert, err)) return false;
+        esrc_ = &file_src_;
     }
 
     // the VRAM slot cache from what the card has left after the weights
@@ -169,17 +102,21 @@ bool Engine::experts_open(std::string& err) {
     (void) cudaGetLastError();
     if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return false;
     const size_t reserve = (size_t) 2048 << 20;
-    int64_t slots = free_b > reserve ? (int64_t) ((free_b - reserve) / max_blob) : 0;
+    const int64_t max_blob = (int64_t) lay.max_blob;
+    int64_t slots = free_b > reserve ? (int64_t) ((free_b - reserve) / (size_t) max_blob) : 0;
     if (slots > 0) {
         std::string xerr;
-        if (!cache_.open(slots, g.n_block, g.n_expert, (int64_t) max_blob, xerr)) {
+        if (!cache_.open(slots, g.n_block, g.n_expert, max_blob, xerr)) {
             basalt::log::warn("basalt mistral5", "experts: no VRAM cache (%s)", xerr.c_str());
             slots = 0;
         }
     }
-    basalt::log::info("basalt mistral5", "experts: %lld VRAM slots of %.2f MiB (%.1f GiB), %lld experts over %d MoE blocks",
+    // the CPU worker pool for the misses
+    pool_ = std::make_unique<kernels::cpu::ExpertPool>(
+        kernels::cpu::start_pool_workers(pool_workers, affinity_given, affinity));
+    basalt::log::info("basalt mistral5", "experts: %lld VRAM slots of %.2f MiB (%.1f GiB), %d CPU pool workers",
                       (long long) cache_.slots(), (double) max_blob / 1048576.0,
-                      (double) cache_.bytes() / 1073741824.0, (long long) (g.n_block * g.n_expert), n_moe_blocks());
+                      (double) cache_.bytes() / 1073741824.0, pool_->workers());
     return true;
 }
 
@@ -338,7 +275,7 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     h_scores_.assign(1 << 20, 0.f);
     h_sel_.assign((size_t) g.idx_topk, 0);
     d_yexp_ = (float*) take((size_t) g.latent * 4);
-    return experts_open(err);
+    return true;
 }
 
 int64_t Engine::kv_cache_bytes() const {
@@ -355,7 +292,7 @@ bool Engine::load_profile(const std::string& path, std::string& err) {
     int64_t filled = 0;
     for (const auto& [l, e] : ranked) {
         if (filled >= cache_.slots()) break;
-        if (expl_[(size_t) l].bytes == 0) continue;
+        if (kernels::cpu::expert_layout().bytes[(size_t) l] == 0) continue;
         if (cache_.slot_of(l, e) >= 0) continue;
         const int32_t slot = cache_.admit(l, e);
         if (slot < 0) break;
@@ -623,51 +560,35 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         ++hits_;
         hits.push_back({slot, wj});
     }
-    const ExpLayout& xl = expl_[(size_t) l];
+    const kernels::cpu::NativeFmt& fmt = kernels::cpu::expert_layout().fmt[(size_t) l];
     if (!hits.empty()) {
         kernels::quantize_q8_1_rows(d_latent_, 1, L, d_xq_, stream_);
         for (const Hit& hh : hits) {
             const uint8_t* dev = cache_.device_slot(hh.slot);
-            kernels::iq_mmvq(xl.up_type, dev + xl.up_off, d_xq_, d_ffn_, (int) L, (int) F, 1, S);
+            kernels::iq_mmvq(fmt.up_type, dev + fmt.up_off, d_xq_, d_ffn_, (int) L, (int) F, 1, S);
             relu2(d_ffn_, d_ffn2_, F, g.relu_cap, S);
             kernels::quantize_q8_1_rows(d_ffn2_, 1, F, d_xq2_, stream_);
-            kernels::iq_mmvq(xl.d_type, dev + xl.down_off, d_xq2_, d_yexp_, (int) F, (int) L, 1, S);
+            kernels::iq_mmvq(fmt.d_type, dev + fmt.down_off, d_xq2_, d_yexp_, (int) F, (int) L, 1, S);
             add_scaled(d_comb_, d_yexp_, hh.w, L, S);
         }
     }
     if (!misses.empty()) {
-        std::vector<std::vector<float>> outs(misses.size(), std::vector<float>((size_t) L, 0.f));
-        std::vector<std::thread> th;
-        th.reserve(misses.size());
+        // the CPU workers of kernels::cpu::ExpertPool (qwen4exp's pool): one job a miss, the layer's activation
+        // quantized once, the pool runs the up rows + relu2 + down rows
+        if (act_q_.size() < fmt.act_bytes) act_q_.assign(fmt.act_bytes, 0);
+        kernels::cpu::native_quant_act(fmt, h_latent_.data(), act_q_.data());
+        job_out_.assign(misses.size(), std::vector<float>((size_t) L, 0.f));
+        jobs_.assign(misses.size(), kernels::cpu::ExpertJobMulti{});
         for (size_t m = 0; m < misses.size(); ++m) {
-            th.emplace_back([&, m] {
-                const Miss& ms = misses[m];
-                cpu::Mat up, down;
-                up.data = ms.blob + xl.up_off;
-                up.type = xl.up_type;
-                up.ne0 = L;
-                up.ne1 = F;
-                up.row_bytes = xl.up_row;
-                down.data = ms.blob + xl.down_off;
-                down.type = xl.d_type;
-                down.ne0 = F;
-                down.ne1 = L;
-                down.row_bytes = xl.d_row;
-                std::vector<float> hb((size_t) F, 0.f);
-                std::string e2;
-                if (!cpu::gemm(up, h_latent_.data(), 1, hb.data(), e2)) return;
-                for (int64_t i = 0; i < F; ++i) {
-                    const float y = 16.f * std::tanh(hb[(size_t) i] / 16.f);
-                    const float z = y > 0.f ? y : 0.f;
-                    hb[(size_t) i] = z * z;
-                }
-                cpu::gemm(down, hb.data(), 1, outs[m].data(), e2);
-            });
+            jobs_[m].blob = misses[m].blob;
+            jobs_[m].nt = 1;
+            jobs_[m].nact[0] = act_q_.data();
+            jobs_[m].out[0] = job_out_[m].data();
         }
-        for (auto& t : th) t.join();
+        pool_->run_split_multi_native(fmt, jobs_.data(), (int) misses.size());
         std::fill(h_comb_.begin(), h_comb_.end(), 0.f);
         for (size_t m = 0; m < misses.size(); ++m)
-            for (int64_t i = 0; i < L; ++i) h_comb_[(size_t) i] += misses[m].w * outs[m][(size_t) i];
+            for (int64_t i = 0; i < L; ++i) h_comb_[(size_t) i] += misses[m].w * job_out_[m][(size_t) i];
         if (ck(cudaMemcpyAsync(d_yexp_, h_comb_.data(), (size_t) L * 4, cudaMemcpyHostToDevice, S), "moe h2d", err))
             return false;
         kernels::add_inplace(d_comb_, d_yexp_, L, S);

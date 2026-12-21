@@ -37,6 +37,14 @@ void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* ac
         const uint8_t* gr = blob + (size_t) r * f.gu_row;
         const uint8_t* ur = blob + f.up_off + (size_t) r * f.up_row;
         for (int t = 0; t < nt; ++t) {
+            if (f.gateless) {   // one dot (the up rows), then relu(cap * tanh(x / cap))^2
+                float u = 0.f;
+                dot_u(n, &u, 0, ur, 0, act[t], 0, 1);
+                const float c = f.relu_cap * tanhf(u / f.relu_cap);
+                const float r2 = c > 0.f ? c : 0.f;
+                ff[t][r] = r2 * r2;
+                continue;
+            }
             float g = 0.f, u = 0.f;
             dot(n, &g, 0, gr, 0, act[t], 0, 1);
             dot_u(n, &u, 0, ur, 0, act[t], 0, 1);
@@ -181,6 +189,50 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
+bool native_fmt_gateless(int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu_cap) {
+    const ggml_type_traits_cpu* tu = traits(up_type);
+    const ggml_type_traits_cpu* td = traits(d_type);
+    if (tu == nullptr || tu->vec_dot == nullptr || td == nullptr || td->vec_dot == nullptr) {
+        err = "native experts: no CPU dot product for a gateless expert's types " + std::to_string(up_type) + "/" +
+              std::to_string(d_type);
+        return false;
+    }
+    if (tu->vec_dot_type != td->vec_dot_type || n_embd % ggml_blck_size((ggml_type) up_type) ||
+        n_ff % ggml_blck_size((ggml_type) d_type) || n_embd % ggml_blck_size(tu->vec_dot_type) ||
+        n_ff % ggml_blck_size(td->vec_dot_type)) {
+        err = "native experts: a gateless expert's geometry is not whole blocks";
+        return false;
+    }
+    if (up_type == GGML_TYPE_NVFP4 || d_type == GGML_TYPE_NVFP4) {
+        err = "native experts: NVFP4 gateless experts are not supported";
+        return false;
+    }
+    f = NativeFmt{};
+    f.gateless = true;
+    f.relu_cap = relu_cap;
+    f.gu_type = up_type;
+    f.up_type = up_type;
+    f.d_type = d_type;
+    f.gu_act = f.d_act = (int) tu->vec_dot_type;
+    f.n_embd = n_embd;
+    f.n_ff = n_ff;
+    f.up_row = ggml_row_size((ggml_type) up_type, n_embd);
+    f.gu_row = f.up_row;
+    f.d_row = ggml_row_size((ggml_type) d_type, n_ff);
+    f.up_off = 0;
+    f.down_off = f.up_row * (size_t) n_ff;
+    f.bytes = f.down_off + f.d_row * (size_t) n_embd;
+    f.tail = 0;
+    f.act_bytes = ggml_row_size(tu->vec_dot_type, n_embd);
+    f.h_bytes = ggml_row_size(td->vec_dot_type, n_ff);
+    if (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes) {
+        err = "native experts: activation larger than the pool's buffers";
+        return false;
+    }
+    return true;
+}
+
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
     if constexpr (platform::kArm64) {   // every activation format through the NEON build's quantizer
         traits(f.gu_act)->from_float(x, dst, f.n_embd);
@@ -208,6 +260,10 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     // formats without one.  A token's rows round the same alone as in a group, so greedy output does not depend on
     // the number of drafts in a window.  A format with only an AVX-2 kernel (IQ4_XS) takes it on AVX-2 CPUs
     // only: an AVX-512 CPU keeps the ggml dot for it.
+    if (f.gateless) {   // the up rows and relu2: ggml's dot (gu_rows_ggml), no multi-token row kernel
+        gu_rows_ggml(f, blob, act, nt, ff, r0, r1, 1.f, 1.f);
+        return;
+    }
     static const bool avx512 = cpu_avx512_ok();
     static const bool avx2 = cpu_avx2_ok();
     static const bool cpu512 = avx512;
