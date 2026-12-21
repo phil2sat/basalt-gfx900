@@ -23,7 +23,7 @@
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "resident_plan.cuh"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
@@ -416,9 +416,9 @@ void native_router(const float* logits, int32_t* ids, float* weights, int n_expe
         || overlap(logits, lb, ids, kb) || overlap(logits, lb, weights, kb)
         || overlap(ids, kb, weights, kb))
         throw std::invalid_argument("native router requires a stream, aligned spans, and disjoint outputs");
-    fn<<<1, dim3(32, 8), 0, static_cast<cudaStream_t>(stream)>>>(logits, ids, weights);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    fn<<<1, dim3(32, 8), 0, reinterpret_cast<hipStream_t>(stream)>>>(logits, ids, weights);
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_router_multi(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, void* stream, bool norm) {
     const RouteFn fn = route_fn(n_expert, k, norm);
@@ -426,9 +426,9 @@ void native_router_multi(const float* logits, int32_t* ids, float* weights, int 
     if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * n_expert * 4) || !valid(ids, (size_t) n_tok * k * 4) ||
         !valid(weights, (size_t) n_tok * k * 4))
         throw std::invalid_argument("native router (multi) requires a stream and aligned [n,experts]/[n,k] buffers");
-    launch_pdl(fn, dim3((unsigned) n_tok), dim3(32, 8), 0, static_cast<cudaStream_t>(stream), logits, ids, weights);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    launch_pdl(fn, dim3((unsigned) n_tok), dim3(32, 8), 0, reinterpret_cast<hipStream_t>(stream), logits, ids, weights);
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_router_plan(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, bool norm,
                         const ResidentPlanArgs& plan, void* stream) {
@@ -439,27 +439,27 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
         plan.res == nullptr)
         throw std::invalid_argument("native router (plan) requires a stream, aligned buffers, a plan and at most 1024 entries");
     if (n_tok == 1) {   // one warp, no block barrier: the same plan
-        launch_pdl(route_plan1_fn(n_expert, k, norm), dim3(1), dim3(32), 0, static_cast<cudaStream_t>(stream), logits, ids,
+        launch_pdl(route_plan1_fn(n_expert, k, norm), dim3(1), dim3(32), 0, reinterpret_cast<hipStream_t>(stream), logits, ids,
                    weights, plan);
     } else if (n_tok * k <= 32) {   // every entry in one warp: one block barrier, the same plan
         launch_pdl(route_plan_few_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
-                   static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
+                   reinterpret_cast<hipStream_t>(stream), logits, ids, weights, n_tok, plan);
     } else {
-        launch_pdl(fn, dim3(1), dim3(32, kResidentPlanMax / 32), 0, static_cast<cudaStream_t>(stream), logits, ids, weights,
+        launch_pdl(fn, dim3(1), dim3(32, kResidentPlanMax / 32), 0, reinterpret_cast<hipStream_t>(stream), logits, ids, weights,
                    n_tok, plan);
     }
     static_assert(kRoutePlanMax == kResidentPlanMax, "the router's plan is resident_plan's block");
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void route_prior_top10(const float* logits, const ResidentTabs& held, float lambda, int32_t* ids, float* weights, int n_tok,
                        unsigned long long* counts, void* stream) {
     if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * 512 * 4) || !valid(ids, (size_t) n_tok * 10 * 4) ||
         !valid(weights, (size_t) n_tok * 10 * 4))
         throw std::invalid_argument("route prior requires a stream and aligned [n,512]/[n,10] buffers");
-    launch_pdl(route_prior, dim3((unsigned) n_tok), dim3(32), 0, static_cast<cudaStream_t>(stream), logits, held,
+    launch_pdl(route_prior, dim3((unsigned) n_tok), dim3(32), 0, reinterpret_cast<hipStream_t>(stream), logits, held,
                std::exp(lambda), ids, weights, counts);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 }
