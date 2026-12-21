@@ -354,7 +354,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
         if (next_state) commit_pre_load(a, per_layer, n, in, nxt);
         if (cur_state) {
             commit_pre_run(a, per_layer, n, i, cur);
-        } else {
+        } else if (threadIdx.x < 32) {
             const int l = i / per_layer, j = i - l * per_layer;
             gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                               a.qkv + (size_t) l * a.h_stride, a.C, n,
@@ -439,7 +439,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
 // commits every item it claims.
 constexpr int kLazyPfBlocks = 32;          // the blocks that read ahead into L2
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
-__global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
+__global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
                                                                   uint32_t stop_value, GdnLazyPf pf) {
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = per_layer * a.n_layers;
