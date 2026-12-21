@@ -19,7 +19,7 @@
 //    small grid, but it is also exactly the shape the source uses (one flash tile per query head) and it keeps
 //    the softmax's three passes over the scores in shared memory instead of in global.  The score loop has one
 //    thread per CELL walking the 256 dims sequentially, which reads 16-byte-vectorisable half2 runs; the value
-//    loop has one thread per DIM walking the cells, whose warp-wide reads are contiguous within a cell.  Both
+//    loop has one thread per DIM walking the cells, whose wave-wide reads are contiguous within a cell.  Both
 //    are coalesced for the layout the gather produces.
 //
 // 3. NO `__float2half`.  `f16_from_f32` from f16_bits.hpp, because `__float2half` has been seen producing wrong bits
@@ -454,13 +454,15 @@ __global__ void kv_gather_kernel(const uint16_t* __restrict__ k_pool, const uint
 
 // ================= 6. qsa_attend =================
 
-__device__ __forceinline__ float warp_max(float v) {
-    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
+__device__ __forceinline__ float wave_max(float v) {
+    for (int o = 32; o > 0; o >>= 1)
+        v = fmaxf(v, __shfl_xor_sync(0xffffffffffffffffull, v, o, 64));
     return v;
 }
 
-__device__ __forceinline__ float warp_sum(float v) {
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+__device__ __forceinline__ float wave_sum(float v) {
+    for (int o = 32; o > 0; o >>= 1)
+        v += __shfl_xor_sync(0xffffffffffffffffull, v, o, 64);
     return v;
 }
 
@@ -470,9 +472,9 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
                                  int n_head, int n_head_kv, int head_dim,
                                  float* __restrict__ attn, float* __restrict__ weights) {
     const long long n_ids = (long long) __ldg(step + kStepWidth);
-    extern __shared__ float s_w[];       // CAPACITY floats (scores, then weights) + 32 for the reductions
-    float* red = s_w;                    // red[0..31] live past the scores/weights: see the launch
-    float* w = s_w + 32;
+    extern __shared__ float s_w[];       // CAPACITY floats (scores, then weights) + 64 for the Wave64 reductions
+    float* red = s_w;                    // red[0..63] live past the scores/weights: see the launch
+    float* w = s_w + 64;
     const int h = blockIdx.x;
     const int d = threadIdx.x;
     // AN EMPTY SELECTION IS HANDLED HERE, not by a host early return.  A host check of `n_ids == 0` followed by
@@ -486,7 +488,7 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
     }
     const int kv = h / (n_head / n_head_kv);       // ops.cpp L8729: iv2 = iq2 / rv2, NOT h % n_head_kv
     const float scale = 1.0f / sqrtf((float) head_dim);
-    const int lane = d & 31, wid = d >> 5, nwarp = (int) ((blockDim.x + 31) >> 5);
+    const int lane = d & 63, wave = d >> 6, nwave = (int) ((blockDim.x + 63) >> 6);
 
     for (long long j = d; j < n_ids; j += blockDim.x) {
         const uint16_t* krow = k_scratch + (j * n_head_kv + kv) * head_dim;
@@ -498,12 +500,12 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
 
     float mx = -FLT_MAX;    // not -inf, whose double -> float conversion nvcc warns about
     for (long long j = d; j < n_ids; j += blockDim.x) mx = fmaxf(mx, w[j]);
-    mx = warp_max(mx);
-    if (lane == 0) red[wid] = mx;
+    mx = wave_max(mx);
+    if (lane == 0) red[wave] = mx;
     __syncthreads();
-    if (wid == 0) {
-        mx = (lane < nwarp) ? red[lane] : -FLT_MAX;
-        mx = warp_max(mx);
+    if (wave == 0) {
+        mx = (lane < nwave) ? red[lane] : -FLT_MAX;
+        mx = wave_max(mx);
         if (lane == 0) red[0] = mx;
     }
     __syncthreads();
@@ -516,12 +518,12 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
         w[j] = e;
         sum += e;
     }
-    sum = warp_sum(sum);
-    if (lane == 0) red[wid] = sum;
+    sum = wave_sum(sum);
+    if (lane == 0) red[wave] = sum;
     __syncthreads();
-    if (wid == 0) {
-        sum = (lane < nwarp) ? red[lane] : 0.0f;
-        sum = warp_sum(sum);
+    if (wave == 0) {
+        sum = (lane < nwave) ? red[lane] : 0.0f;
+        sum = wave_sum(sum);
         if (lane == 0) red[0] = 1.0f / sum;
     }
     __syncthreads();
@@ -694,7 +696,7 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     // this token's `n_ids` bakes the sequence length in: a captured layer would allocate room for token 1 and
     // then index past it at token 500.  The kernel reads the real count from `step`, so a larger allocation is
     // exactly what it wants.  The opt-in therefore happens once, for the capacity.
-    const size_t smem = (size_t) (max_ids + 32) * sizeof(float);
+    const size_t smem = (size_t) (max_ids + 64) * sizeof(float);
     // per DEVICE: the opt-in is a device setting (a layer split runs this on two cards)
     static size_t s_configured_dev[64] = {};
     int cur_dev = 0;
