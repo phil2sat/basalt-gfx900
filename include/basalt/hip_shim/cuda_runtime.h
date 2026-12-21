@@ -5,6 +5,11 @@
 #define __HIP_PLATFORM_AMD__ 1
 #endif
 
+// Enable HIP 6.2+ synchronized cross-lane builtins with explicit 64-bit masks.
+#ifndef HIP_ENABLE_WARP_SYNC_BUILTINS
+#define HIP_ENABLE_WARP_SYNC_BUILTINS 1
+#endif
+
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 
