@@ -827,6 +827,7 @@ constexpr int kIqRowsPerBlock = 128 / kIqWave;
 constexpr int kIqDownRows = 256 / kIqWave;
 
 __device__ __forceinline__ iq_mask_t iq_subwave_mask(int width) {
+    if (width == kIqWave) return kIqMask;
     const int lane = threadIdx.x % kIqWave;
     return ((iq_mask_t(1) << width) - 1) << (lane & ~(width - 1));
 }
