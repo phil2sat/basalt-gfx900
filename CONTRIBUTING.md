@@ -13,7 +13,7 @@ This branch is a focused WIP for AMD GFX900 (Vega 10) with ROCm/HIP and the loca
 ## Architecture
 
 - **Qwen4Exp is the working baseline.** It is the reference implementation for behavior on GFX900. Preserve its math, quantization, tensor layouts, state layout, launch geometry, memory behavior, and output.
-- **The target runtime is native HIP.** The current CUDA-to-HIP compatibility layer is transitional and must be removed. The final implementation uses HIP runtime types and functions directly, such as hipMalloc, hipFree, hipMemcpyAsync, hipStream_t, hipEvent_t, and hipError_t. CUDA-named runtime calls and compatibility type aliases must not remain in active production code.
+- **Runtime is native HIP.** Use HIP runtime types and functions directly, such as hipMalloc, hipFree, hipMemcpyAsync, hipStream_t, hipEvent_t, and hipError_t. CUDA-named runtime calls and compatibility type aliases must not remain in active production code.
 - **GFX900-specific device behavior has an explicit home.** Put GCN5/GFX900 intrinsics and wave helpers in a small backend module. GFX900 is wave64; any emulation of logical 32-lane groups must be explicit and covered by tests.
 - **Shared code is model-agnostic.** It must not include or name a model implementation.
 - **Model code owns model mathematics.** GDN, QSA, PLE, and Qwen4-specific state stay with Qwen4Exp. A different model's DeltaProduct or SDSA math stays with that model.

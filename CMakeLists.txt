@@ -1,8 +1,15 @@
-# basalt: a local inference engine for one NVIDIA GPU (and experimental AMD ROCm/HIP gfx1201 support).
+# basalt: a private AMD GFX900 inference engine using ROCm/HIP.
 cmake_minimum_required(VERSION 3.24)
-set(BASALT_BACKEND "HIP" CACHE STRING "GPU backend: CUDA or HIP")
-set_property(CACHE BASALT_BACKEND PROPERTY STRINGS CUDA HIP)
-set(BASALT_HIP_ARCH "gfx900" CACHE STRING "AMD HIP architecture when BASALT_BACKEND=HIP (gfx900 or gfx1201)")
+set(BASALT_BACKEND "HIP" CACHE STRING "GPU backend (GFX900 builds require HIP)")
+set_property(CACHE BASALT_BACKEND PROPERTY STRINGS HIP)
+set(BASALT_HIP_ARCH "gfx900" CACHE STRING "Only supported GPU architecture: gfx900")
+set_property(CACHE BASALT_HIP_ARCH PROPERTY STRINGS gfx900)
+if(NOT BASALT_BACKEND STREQUAL "HIP")
+  message(FATAL_ERROR "This WIP branch supports only the native HIP backend on AMD GFX900")
+endif()
+if(NOT BASALT_HIP_ARCH STREQUAL "gfx900")
+  message(FATAL_ERROR "This WIP branch supports only BASALT_HIP_ARCH=gfx900 (got '${BASALT_HIP_ARCH}')")
+endif()
 # Private gfx900 build: the TheRock SDK, the compiler and the model list are fixed here, so a plain
 # `cmake -S . -B build-gfx900` configures the whole thing. Every one of them can still be overridden with -D.
 set(BASALT_ROCM_PATH "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel" CACHE PATH
