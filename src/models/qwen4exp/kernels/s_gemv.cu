@@ -16,6 +16,9 @@
 namespace basalt::kernels {
 namespace {
 
+constexpr int kSgemvWave = 64;
+constexpr unsigned long long kSgemvMask = 0xffffffffffffffffull;
+
 // `kvalues_iq4nl`: the non-linear codebook, verbatim from ggml-common.h / ggml-quants.c.
 //
 // **`__constant__` IS THE WRONG PLACE FOR IT.**  "Every thread reads it and it is the same 16 values for the
@@ -142,16 +145,16 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
                                         float* __restrict__ y, long long n_in, long long n_out, int bias,
                                         int codebook, int group_shift, int has_offset) {
     constexpr int PER_BYTE = 8 / CODE_BITS;
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long o = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
-    const int lane = threadIdx.x & 31;
+    const int waves_per_block = (int) (blockDim.x / kSgemvWave);
+    const long long o = (long long) blockIdx.x * waves_per_block + (threadIdx.x / kSgemvWave);
+    const int lane = threadIdx.x % kSgemvWave;
 
     // THE CODEBOOK, IN SHARED MEMORY.  16 bytes, loaded once per block by the first 16 threads, instead of a
     // divergent constant read per element - about twice this whole kernel (see the note on `kIq4Nl`).
     //
     // THE LOAD AND THE BARRIER COME BEFORE THE EARLY RETURN, as in `s_gemv_q8k_kernel`.  The return must not
     // sit above them: whenever `n_out % 8 != 0` the last block's surplus warps would leave before a barrier the
-    // others still wait at - undefined behaviour.  `o` is per-WARP, so the return below keeps whole warps together and the shuffle reduction's
+    // others still wait at - undefined behaviour.  `o` is per-wave, so the return below keeps whole waves together and the shuffle reduction's
     // full mask stays valid.
     __shared__ signed char s_iq4nl[16];
     if (threadIdx.x < 16) s_iq4nl[threadIdx.x] = kIq4Nl[threadIdx.x];
@@ -210,7 +213,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
     // 2-byte code word per iteration.  Widening QE to 8 or 16 changes the LOADS THEMSELVES - two or four
     // independent 16-bit words per lane - which an unroll cannot do because the extraction code is written for
     // exactly four codes.  That is the experiment that would settle it, and it is not this one.
-    for (; i + QE <= n_in; i += 32 * QE) {
+    for (; i + QE <= n_in; i += kSgemvWave * QE) {
         const long long g = i >> group_shift;          // the whole octet is in one group: group_elems % 8 == 0
         const float d = s[g];
         const float b = off ? off[g] : 0.0f;
@@ -278,7 +281,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
         acc15 += w15 * (xd * (float) xq[15]);
     }
     // the last, partial quad - at most one per lane
-    for (; i < n_in; i += 32 * QE) {
+    for (; i < n_in; i += kSgemvWave * QE) {
         for (int k = 0; k < QE && i + k < n_in; ++k) {
             const long long e = i + k;
             const long long g = e >> group_shift;
@@ -288,7 +291,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
     }
     float acc = (((acc0 + acc1) + (acc2 + acc3)) + ((acc4 + acc5) + (acc6 + acc7))) +
                 (((acc8 + acc9) + (acc10 + acc11)) + ((acc12 + acc13) + (acc14 + acc15)));
-    for (int step = 16; step > 0; step >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, step);
+    for (int step = kSgemvWave / 2; step > 0; step >>= 1)\n        acc += __shfl_down_sync(kSgemvMask, acc, step, kSgemvWave);
     if (lane == 0) y[o] = acc;
 }
 
@@ -609,8 +612,8 @@ void s_gemv_q8k_split(const uint8_t* x_q8k, const uint8_t* codes, const float* s
         std::exit(1);
     }
     const int threads = 256;
-    const int warps = threads / 32;
-    const unsigned blocks = (unsigned) ((n_out + warps - 1) / warps);
+    const int waves = threads / kSgemvWave;
+    const unsigned blocks = (unsigned) ((n_out + waves - 1) / waves);
     const int cb = (int) form.codebook;
     const int ho = form.has_offset ? 1 : 0;
     switch (form.code_bits) {
@@ -656,8 +659,8 @@ void s_gemv_q8_0_split(const uint8_t* x_q8_0, const uint8_t* codes, const float*
     while ((1 << group_shift) < form.group_elems) ++group_shift;
 
     const int threads = 256;
-    const int warps = threads / 32;
-    const unsigned blocks = (unsigned) ((n_out + warps - 1) / warps);
+    const int waves = threads / kSgemvWave;
+    const unsigned blocks = (unsigned) ((n_out + waves - 1) / waves);
     const int cb = (int) form.codebook;
     const int ho = form.has_offset ? 1 : 0;
     switch (form.code_bits) {
