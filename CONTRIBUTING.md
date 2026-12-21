@@ -1,71 +1,55 @@
 # Contributing to Basalt
 
-Basalt is a local inference engine for NVIDIA Blackwell GPUs. Every rule below exists to keep its models fast and correct on that one target.
+This branch is a focused WIP for AMD GFX900 (Vega 10) with ROCm/HIP and the local TheRock SDK. It is not a multi-platform or release branch.
 
 ## Scope
 
-- **CUDA on Blackwell (sm_120) only.** No ROCm/HIP, no AMD, no Intel/SYCL/oneAPI, no Apple/Metal, no CPU-only main path (a CPU fallback is fine where the GPU path is the default, like the experts held in RAM or `--vision cpu`), and no older NVIDIA architectures (Hopper sm_90 and earlier). No compatibility layers or `#if` branches for them. Pull requests adding another backend or architecture will be closed.
-- **Linux and Windows x64 are both supported.** CI compiles and CPU-tests Windows on every pull request. Windows-only issues get a `windows` label.
-- **Engine code is platform-neutral.** No OS or compiler names and no raw OS calls outside the platform layer; a missing seam is added there with a Linux and a Windows body. See [platforms](docs/platforms.md).
-- **Engine log lines carry their level.** A line to stderr goes through `include/basalt/log.hpp` (`basalt::log::info`, `warn` or `error`), which writes `basalt <area>: [warning: |error: ]<text>`; the server and the terminal read the level from that marker and never from the words. A warning is a fallback or a lost function, an error is a failure or a refusal, everything else is info. `tools/check_stderr_logging.sh` fails when engine code names stderr anywhere else. Lines are terse facts (what was decided, its value, at most the flag to change it), and the text of lines the server parses does not change.
-- **No run scripts are shipped.** Running, serving, benchmarking and converting go through Basalt's own executables, never a shell, `.bat` or PowerShell wrapper. Repository checks under `tools/` may be scripts.
-- **One fast path.** No per-user tuning flags or alternative kernels selected at run time. A change that wins replaces the old path; a change that doesn't win isn't merged. A/B and diagnostic flags are off by default and are not documented as settings. User-facing settings are limited to model, context, multi-GPU and serving options.
-- **No shims and no dead code.** A removed or renamed flag, option, field or code path is simply gone: no alias, no fallback, no "was retired" message. The normal unknown-flag error covers it. Code nothing uses is deleted in its own commit.
-- **Defaults are measured.** A default, or an automatic pick that replaces one, changes only after a measured run on hardware where it is picked.
-- **No environment-variable knobs.** Everything the engine reads is a command-line flag or a config entry; diagnostics (profiling, timing, logs) are flags too, off by default.
-- **Decode comes first.** A prefill gain never costs decode speed; every prefill change shows a decode number too.
+- **GFX900 only.** No CUDA backend, NVIDIA/Blackwell code paths, RDNA/gfx1201 paths, or other GPU targets.
+- **HIP only.** Production GPU code uses HIP runtime types and functions directly. Do not add CUDA aliases, wrapper headers, compatibility macros, or a CUDA-to-HIP shim.
+- The existing absolute TheRock SDK path in CMake is intentional for this private WIP. Do not turn it into a portable SDK-discovery layer unless that is explicitly requested.
+- Keep CPU reference implementations and CPU expert execution where they are required for validation or runtime fallback.
+- Do not spend time on release packaging, public distribution, Windows support, or cross-platform build configuration.
 
-## Code structure
+## Architecture
 
-- **Shared code is model-agnostic.** It sees a model only through the adapter, a model's own code stays in `src/models/<model>`, and a change for one model leaves the others' output and speed as they were. See [adding a model](docs/adding-a-model.md).
-- **Logic exists once.** What two models need lives in shared code and takes each model's numbers as parameters. Follow the existing pattern before adding a new one.
-- **One serving loop** runs every request of every model; a model plugs into it and never forks it. See [persistent serving](src/program/serve/README.md).
-- **The engine does the work, the server serves.** Tokenizing and per-request work run in C++. `serve/` parses, routes and streams, names no model, and never repairs model output; constrained decoding (grammar) handles structure.
-- **Build structure: no slow TU.** A clean Release build must finish in under 10 minutes on 32 threads, and nvcc compiles a translation unit on one core, so the build takes as long as its slowest `.cu`. Keep every `.cu` to about a minute or two alone: a kernel that is instantiated in several variants (like `dm_peer_kernel`) gets one `.cu` per variant, behind a getter that returns its address (no relocatable device code), and shared device code goes in a header with no kernel in it. A `.cu` does not include another `.cu` (`tools/check_cu_includes.sh` fails on a new one; `tools/cu_includes.allow` lists the few that must inline). Time a new or changed `.cu` alone (`nvcc --time`) and report it with the change.
+- **Qwen4Exp is the working baseline.** It is the reference implementation for behavior on GFX900. Preserve its math, quantization, tensor layouts, state layout, launch geometry, memory behavior, and output.
+- **Runtime is native HIP.** Use HIP runtime types and functions directly, such as hipMalloc, hipFree, hipMemcpyAsync, hipStream_t, hipEvent_t, and hipError_t. CUDA-named runtime calls and compatibility type aliases must not remain in active production code.
+- **GFX900-specific device behavior has an explicit home.** Put GCN5/GFX900 intrinsics and wave helpers in a small backend module. GFX900 is wave64; any emulation of logical 32-lane groups must be explicit and covered by tests.
+- **Shared code is model-agnostic.** It must not include or name a model implementation.
+- **Model code owns model mathematics.** GDN, QSA, PLE, and Qwen4-specific state stay with Qwen4Exp. A different model's DeltaProduct or SDSA math stays with that model.
+- **Shared quantization lives once.** Format definitions, block layouts, scalar conversion references, device conversion kernels, and generic quantized operations belong in shared quantization/kernel components. Model code consumes those APIs rather than copying implementations.
+- **Share operations, not abstractions for their own sake.** Two implementations should be unified only when their input/output contract and numerical behavior are genuinely the same.
+- **Keep files focused.** Split host orchestration, device kernels, format definitions, and tests by responsibility. Avoid giant source files and generic headers that hide dependencies.
+- **No dead paths or compatibility layers.** Once all callers have moved to native HIP, delete the obsolete CUDA shims, aliases, and unreachable code in the same logical migration sequence.
 
-## What every change must include
+## Required validation
 
-1. **A parity test** for every new or changed kernel: random inputs plus the real model geometry, compared against (a) the current Basalt kernel it replaces and (b) the plain CPU reference for that operation (dequantize, then accumulate in double precision). Report the max absolute and relative error against both. A kernel meant to be bitwise-neutral must match the frozen output hashes of the current kernels. The output for a token must not depend on the batch/window width or the token's position in it; the test must check that.
-2. **A profile.** Give a microbench line for the kernel: µs per call and achieved GB/s (or TFLOP/s) against the bytes or FLOPs it must move. Give an end-to-end number from `basalt-bench`: ms per decode window and passes/s, not only tok/s, which drafting luck moves.
-3. **A quality check:**
-   - Bitwise-identical output: show the greedy-identity check against the previous build. Pin the expert tiers, since changes in GPU module size move the auto-sized tiers and change rounding.
-   - Changed numerics (new reduction order, precision, quantization): run the perplexity/KLD gate against the BF16 reference ([docs/precision/quality.md](docs/precision/quality.md#the-bf16-reference)) through the decode path. Report PPL, mean KLD and top-1 agreement next to the previous build's. Large changes need the full 100-chunk run, not just the 20-chunk quick gate. The `docs/precision/` page that covers the change is updated in the same change, with fresh numbers where it quotes them.
-   - The bar: a default path is lossless only when mean KLD and top-1 are the same or better than the previous build's (within the gate's noise). A change that costs quality is opt-in (a flag, as `--kv fp8` is) and its precision page states the measured cost.
-4. **Benchmark hygiene:**
-   - Every performance number states the GPU power limit it was measured at.
-   - A/B comparisons alternate the two builds in the same session (ABBA), with the expert tiers pinned to the same placement in both. Numbers taken in different sessions drift and aren't comparable.
-   - Numbers are cold first runs of the real engine, at a placement real users get. A gain that only exists with experts spilled to the SSD is not a headline.
-   - A claim that something can't get faster comes with a per-step breakdown against the measured hardware limit.
-   - Keep warm-up and fixture order as `basalt-bench` defines them.
+1. Before refactoring Qwen4Exp, configure and build the current GFX900 target and run the existing relevant parity tests. Record the tested commit and results outside source comments.
+2. For every changed kernel, compare random inputs and real Qwen4 geometry against the previous kernel and an independent CPU reference. Report maximum absolute and relative error. Preserve bitwise identity where the previous path was bitwise-stable.
+3. For quantization changes, test block bytes and decoded values against the existing scalar reference, including rounding boundaries, zero blocks, tails, and special values.
+4. For runtime and intrinsic changes, run dedicated GFX900 tests for allocation, copies, streams, events, graphs, wave operations, packed-byte operations, and mapped host memory as applicable.
+5. Run model-level Qwen4 regression after shared changes. Do not infer model correctness from isolated kernel tests.
+6. Run CPU tests for host-side changes. State exactly which tests were run and on what target.
 
-## Code style
+The repository's current hosted CI is not a GFX900 hardware test. A passing CI run must not be reported as proof of GFX900 correctness.
 
-- Kernels are `__device__` stage functions that take their block/warp index as an argument, with thin `__global__` wrappers, so they can be fused into persistent kernels. Never use `cp.async.bulk.shared::cluster`; use `cp.async.bulk.tensor.*.shared::cta` for TMA.
-- Comments are brief and stateless: what the code does and why. No hardware names, measured numbers, dates or history in comments. Those belong in the commit message or the PR.
-- Keep adapted third-party code's license headers intact (ggml/llama.cpp is MIT).
+## Build and test
 
-## Commits and pull requests
+The default CMake configuration is intended for the local TheRock SDK and the Qwen4Exp target. A normal local validation cycle is:
 
-- Small, logical commits with the message style `area: what it does`. Each commit must build. A small change across areas is one commit.
-- No personal names or serving configurations in commit messages, comments or docs.
-- Ported or adapted work keeps its original authors as `Co-Authored-By` lines.
-- Never amend or force-push shared branches; add new commits.
-- No notes, scratch files or generated reports in the repo.
-- Docs: no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication. Web UI text uses proper casing ("Basalt") and no em dashes.
-- A PR description lists: what changed, the parity results, the microbench and `basalt-bench` before/after (with the power limit), and the quality-check result.
+```sh
+cmake -S . -B build-gfx900 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBASALT_BACKEND=HIP -DBASALT_HIP_ARCH=gfx900 -DBASALT_MODELS=qwen4exp
+cmake --build build-gfx900 -j
+ctest --test-dir build-gfx900 -L cpu --output-on-failure
+```
 
-## Other ways to help
+Run the GFX900 GPU parity tests by their registered CTest names on the target machine. Do not run or report them as passed on a machine without a GFX900 GPU and the configured TheRock runtime.
 
-- Cannot contribute code? Add a benchmark run from your hardware to the community table (details in [community runs](docs/community.md)):
-  1. Run `basalt-bench --community --model PACK --submitter YourName`. It writes the row to its own file under `docs/community/runs/` ([building](docs/building.md)).
-  2. Review the file. After a hand edit, format and check it with `python3 tools/check_benchmarks.py --fix docs/community`.
-  3. Commit the new or changed file.
-  4. Open a pull request; the `community` workflow runs the same check.
-  5. Once merged, the row appears on the [runs page](https://basalt.jgulfo.com/community/).
-- Any Blackwell (sm_120) machine with spare hours helps; bigger setups help most: 96 GB+ VRAM (single large cards or multi-GPU), quad- or octa-channel DDR5.
-- A few hours of remote access to a machine speeds up development.
-- Or sponsor the project through GitHub Sponsors (the repository's Sponsor button): it pays for tokens for agentic development and for time on different hardware to test on.
+## Code and commits
 
-## License
-
-Basalt is MIT licensed and is based on Strata (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors). By contributing you agree your contribution is licensed under the same terms. See `LICENSE` and `THIRD_PARTY_LICENSES`.
+- Keep APIs explicit and narrow. Avoid hidden global behavior, forced compatibility includes, broad macros, or model-specific state in shared code.
+- Keep comments short and explain invariants or non-obvious behavior, not development history.
+- Preserve third-party license notices when adapting code.
+- Make small, logical commits with messages in the form area: what it does.
+- Never amend or force-push. Do not update another branch or publish changes without explicit approval.
+- Do not add scratch notes, generated reports, or one-off tools to the repository.
