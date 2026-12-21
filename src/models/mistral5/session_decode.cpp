@@ -52,12 +52,12 @@ model::Result Session::set_logit_bias(const float* bias) {
     return {};
 }
 
-model::Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result Session::resample_row(int row, const float* bias, int32_t& token) {
     std::string e;
     if (row < 0 || row >= head_rows_) return {model::Status::Error, "mistral5: the row is not in the last window"};
     int32_t t = 0;
     const core::HeadRows h{logits_, stream_, d_hist_, history_len_};
-    if (!draws_.redraw(h, row, sampling_, allow_mask, bias, false, pick_ + 24, &t, e)) return {model::Status::Error, "mistral5: " + e};
+    if (!draws_.redraw(h, row, sampling_, nullptr, bias, false, pick_ + 24, &t, e)) return {model::Status::Error, "mistral5: " + e};
     token = t;
     return {};
 }
@@ -86,7 +86,7 @@ model::Result Session::set_history(const int32_t* tokens, int64_t n) {
 
 std::string Session::info_words() const {
     core::ExpertTier* t = m_.tier();
-    return core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    return core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Bf16 ? "kv=bf16" : (m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8"));
 }
 
 Session::ExpertCounts Session::expert_counts() const {

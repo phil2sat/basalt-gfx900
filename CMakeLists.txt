@@ -758,9 +758,8 @@ set(_kernels_hip_sources
   src/kernels/cuda/route_tail_skip.cu
   src/kernels/cuda/row_norm.cu)
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # GFX900 has no tensor cores; keep the generic attention path out and compile the software MXFP8 MMVQ.
+  # Qwen4Exp uses its own QSA kernels; the legacy GQA path depends on RDNA4-only WMMA helpers.
   list(REMOVE_ITEM _kernels_hip_sources src/kernels/cuda/gqa_attn.cu)
-  list(APPEND _kernels_hip_sources src/kernels/cuda/native_mxfp8_mmvq_hip.cu)
 endif()
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
@@ -840,7 +839,7 @@ add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_cache.cpp sr
 target_include_directories(tiers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tiers PUBLIC core kernels kernels_cpu ${_gpu_runtime_target})
 # the routed-expert tier: slots, per-layer LRU, RAM tier with CPU compute, file reads, second cards
-if(BASALT_BACKEND STREQUAL "CUDA")
+if(BASALT_BACKEND STREQUAL "CUDA" OR (BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900"))
   add_library(expert_tier STATIC src/core/expert_tier.cpp)
   target_include_directories(expert_tier PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
   target_link_libraries(expert_tier PUBLIC model tiers peer_share mmq core kernels kernels_cpu platform ${_gpu_runtime_target})

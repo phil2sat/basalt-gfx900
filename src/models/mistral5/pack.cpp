@@ -55,15 +55,15 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     }
     std::string missing;
     auto k = [&](const std::string& s) {
-        const Json* j = kv->get("mistral5." + s);
-        if (!j && missing.empty()) missing = "mistral5." + s;
+        const Json* j = kv->get("nemochonk." + s);
+        if (!j && missing.empty()) missing = "nemochonk." + s;
         return j;
     };
     auto num = [&](const std::string& s) {
         const Json* j = k(s);
         return j && j->is_number() ? j->num() : 0.0;
     };
-    auto opt = [&](const std::string& s, double d) { return num_or(kv->get("mistral5." + s), d); };
+    auto opt = [&](const std::string& s, double d) { return num_or(kv->get("nemochonk." + s), d); };
     Geometry& g = p.geo;
     if (const Json* j = k("layer_pattern"); j && j->is_string()) g.pattern = j->s;
     g.n_embd = (int) num("embedding_length");
@@ -88,10 +88,10 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.n_ff_exp = (int) num("expert_feed_forward_length");
     g.n_latent = (int) num("expert_latent_length");
     g.routed_scale = (float) num("expert_weights_scale");
-    g.clamp = (float) num("activation_clamp");
+    g.clamp = (float) opt("activation_clamp", 16.0);
     g.mtp_layers = (int) opt("nextn_predict_layers", 0);
     g.mtp_depth = (int) opt("nextn_depth", 0);
-    if (kv->get("mistral5.vision.block_count")) {
+    if (kv->get("nemochonk.vision.block_count")) {
         g.vision = true;
         g.v_layers = (int) num("vision.block_count");
         g.v_width = (int) num("vision.embedding_length");
