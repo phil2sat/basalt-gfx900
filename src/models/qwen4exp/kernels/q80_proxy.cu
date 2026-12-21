@@ -110,7 +110,7 @@ __device__ __forceinline__ void load_xe(const Q81Block* __restrict__ x, int4* __
     }
 }
 
-// One block: the rows near the best approximate score are scored exactly (a warp per row, two rows in flight), the
+// One block: the rows near the best approximate score are scored exactly (a Wave64 per row), the
 // exact best is the pick.  `by_map`: w is the whole head and row r is w's row map[r].
 __global__ void __launch_bounds__(512) q80_proxy_final_kernel(const uint8_t* __restrict__ w,
                                                               const Q81Block* __restrict__ x, int n_tiles,
