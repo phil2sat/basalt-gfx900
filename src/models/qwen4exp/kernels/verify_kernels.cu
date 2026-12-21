@@ -30,6 +30,8 @@ namespace {
 constexpr int S = 128;          // GDN state size
 constexpr int RG = 4;
 constexpr int RPG = S / RG;
+constexpr int kVerifyWave = 64;
+constexpr unsigned long long kVerifyMask = 0xffffffffffffffffull;
 
 void check(const char* what) {
     const hipError_t e = hipGetLastError();
@@ -55,7 +57,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __res
                                                               const float* __restrict__ w, float* __restrict__ h,
                                                               int C, int qk_heads, float eps, int t_begin) {
     pdl_wait();
-    __shared__ float part[S / 32];
+    __shared__ float part[S / kVerifyWave];
     const int t = t_begin + blockIdx.y;
     const int c = blockIdx.x * S + threadIdx.x;
     // the window of token t: [hist0, hist1, hist2, x_0, ..., x_t], its last four entries
@@ -70,10 +72,10 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __res
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
-        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
+        for (int o = kVerifyWave / 2; o > 0; o >>= 1) sq += __shfl_xor_sync(kVerifyMask, sq, o, kVerifyWave);
+        if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = sq;
         __syncthreads();
-        const float ss = part[0] + part[1] + part[2] + part[3];
+        const float ss = part[0] + part[1];
         y *= rsqrtf(ss + eps);
     }
     h[(size_t) t * C + c] = y;
@@ -84,7 +86,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_seg_kernel(const SegRow* __rest
                                                             const float* __restrict__ qkv, const float* __restrict__ w,
                                                             float* __restrict__ h, int C, int qk_heads, float eps) {
     pdl_wait();
-    __shared__ float part[S / 32];
+    __shared__ float part[S / kVerifyWave];
     const int t = blockIdx.y;
     const SegRow r = rows[t];
     const float* hist = r.gdn + hist_off;
@@ -100,10 +102,10 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_seg_kernel(const SegRow* __rest
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
-        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
+        for (int o = kVerifyWave / 2; o > 0; o >>= 1) sq += __shfl_xor_sync(kVerifyMask, sq, o, kVerifyWave);
+        if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = sq;
         __syncthreads();
-        const float ss = part[0] + part[1] + part[2] + part[3];
+        const float ss = part[0] + part[1];
         y *= rsqrtf(ss + eps);
     }
     h[(size_t) t * C + c] = y;
@@ -118,7 +120,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
                                                           const float* __restrict__ ssm_a, float* __restrict__ gate,
                                                           float* __restrict__ beta, int n, int h_v, int T) {
     pdl_wait();
-    const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const int row = blockIdx.x, lane = threadIdx.x;
     if (row >= 2 * h_v) return;
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
@@ -126,7 +128,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     float acc[MAX_T];
 #pragma unroll
     for (int t = 0; t < MAX_T; ++t) acc[t] = 0.0f;
-    for (int j = lane; j < n / 8; j += 32) {
+    for (int j = lane; j < n / 8; j += kVerifyWave) {
         const uint4 wv = __ldg(w4 + j);
 #pragma unroll
         for (int t = 0; t < MAX_T; ++t) {
@@ -146,7 +148,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+        for (int o = kVerifyWave / 2; o > 0; o >>= 1) a += __shfl_xor_sync(kVerifyMask, a, o, kVerifyWave);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -166,14 +168,14 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
                                                                    const float* __restrict__ dt,
                                                                    const float* __restrict__ ssm_a, float* __restrict__ gate,
                                                                    float* __restrict__ beta, int n, int h_v, int T) {
-    const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const int row = blockIdx.x, lane = threadIdx.x;
     const bool valid = row < 2 * h_v;
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
     const uint4* w4 = reinterpret_cast<const uint4*>((is_beta ? wb : wa) + (size_t) (valid ? r : 0) * n);
     uint4 wv[NJ];
 #pragma unroll
-    for (int q = 0; q < NJ; ++q) wv[q] = __ldg(w4 + lane + 32 * q);
+    for (int q = 0; q < NJ; ++q) wv[q] = __ldg(w4 + lane + kVerifyWave * q);
     pdl_wait();   // the weights above are constant; x is the previous kernel's
     if (!valid) return;
     float acc[MAX_T];
@@ -181,7 +183,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
     for (int t = 0; t < MAX_T; ++t) acc[t] = 0.0f;
 #pragma unroll
     for (int q = 0; q < NJ; ++q) {
-        const int j = lane + 32 * q;
+        const int j = lane + kVerifyWave * q;
 #pragma unroll
         for (int t = 0; t < MAX_T; ++t) {
             if (t < T) {
@@ -201,7 +203,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+        for (int o = kVerifyWave / 2; o > 0; o >>= 1) a += __shfl_xor_sync(kVerifyMask, a, o, kVerifyWave);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -471,11 +473,11 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
         bool off = false;
-        for (int i = threadIdx.x; i < pf.n_ids; i += 32) {
+        for (int i = threadIdx.x; i < pf.n_ids; i += kVerifyWave) {
             const int id = __ldcg(pf.ids + i);
             off |= id >= 0 && id < pf.n_expert && __ldcg(pf.ptab + id) == 0ull;
         }
-        off = __any_sync(0xffffffffu, off);
+        off = __any_sync(kVerifyMask, off);
         if (threadIdx.x == 0) s_i = off ? 1 : 0;
     }
     __syncthreads();
@@ -538,10 +540,10 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
                                                    bool write, int t_out_begin, bool silu = false) {
     __shared__ float sk[S], sq[S];
     __shared__ float red[RG][S];
-    __shared__ float wsum[S * RG / 32];
+    __shared__ float wsum[S / kVerifyWave];
     const int head = blockIdx.x;
-    const int col = threadIdx.x;
-    const int rg = threadIdx.y;
+    const int col = threadIdx.x + (threadIdx.y & 1) * kVerifyWave;
+    const int rg = threadIdx.y / 2;
     const int tid = rg * S + col;
     const int qh = head % h_k;
     const int qk = S * h_k;             // q at [0, qk), k at [qk, 2qk), v at [2qk, ...)
@@ -587,11 +589,15 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
             oc = (red[0][col] + red[1][col] + red[2][col] + red[3][col]) * rsqrtf((float) S);
             sq_part = oc * oc;
         }
-        for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += __shfl_xor_sync(0xffffffffu, sq_part, o2);
-        if ((tid & 31) == 0) wsum[tid >> 5] = sq_part;
+        if (rg == 0) {
+#pragma unroll
+            for (int o2 = kVerifyWave / 2; o2 > 0; o2 >>= 1)
+                sq_part += __shfl_xor_sync(kVerifyMask, sq_part, o2, kVerifyWave);
+            if (threadIdx.x == 0) wsum[threadIdx.y] = sq_part;
+        }
         __syncthreads();
         if (rg == 0) {
-            const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
+            const float ss = wsum[0] + wsum[1];
             const float scale = rsqrtf(ss / (float) S + eps);
             const float zz = z[(size_t) t * value_dim + head * S + col];
             // the output gate: sigmoid(z), or silu(z) = z * sigmoid(z) for a pack whose ssm.output_gate_activation is
@@ -740,18 +746,18 @@ __global__ void map_ids_kernel(int32_t* ids, const int32_t* __restrict__ table, 
 
 __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_vocab, const int32_t* __restrict__ ids,
                                     float* __restrict__ probs) {
-    __shared__ float part[32];
+    __shared__ float part[1024 / kVerifyWave];
     const int t = blockIdx.x;
     const float* l = logits + (size_t) t * n_vocab;
     const float m = l[ids[t]];
     float s = 0.0f;
     for (int i = threadIdx.x; i < n_vocab; i += blockDim.x) s += __expf(l[i] - m);
-    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = s;
+    for (int o = kVerifyWave / 2; o > 0; o >>= 1) s += __shfl_xor_sync(kVerifyMask, s, o, kVerifyWave);
+    if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = s;
     __syncthreads();
     if (threadIdx.x == 0) {
         float tot = 0.0f;
-        for (int w = 0; w < (int) (blockDim.x >> 5); ++w) tot += part[w];
+        for (int w = 0; w < (int) (blockDim.x / kVerifyWave); ++w) tot += part[w];
         probs[t] = 1.0f / tot;
     }
 }
@@ -1000,7 +1006,7 @@ void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int
         basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
-    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(S, RG), 0, reinterpret_cast<hipStream_t>(stream),
+    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(kVerifyWave, RG * 2), 0, reinterpret_cast<hipStream_t>(stream),
                rows, state_off, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, silu);
     check("gdn_step_norm_seg");
 }
@@ -1041,7 +1047,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
                      uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(kVerifyWave, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
         a, conv_blocks, ctl, must_layers, stop, stop_value, pf != nullptr ? *pf : GdnLazyPf{});
     check("gdn_commit_lazy");
 }
@@ -1091,7 +1097,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
         gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
     } else {
-        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(S, RG), 0, reinterpret_cast<hipStream_t>(stream),
+        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(kVerifyWave, RG * 2), 0, reinterpret_cast<hipStream_t>(stream),
                    state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, silu);
     }
     check("gdn_step_norm_multi");
