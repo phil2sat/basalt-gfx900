@@ -40,10 +40,12 @@ constexpr int kMaxVec = 8;          // float4 per thread: n_embd <= 4 * kMaxVec 
 constexpr int kMaxExpert = 512;
 constexpr int kRowsMinTok = 64;     // tokens from which a launch takes several gate rows a block
 constexpr int kWideTok = 32;        // tokens from which a 2304-wide launch takes 8 gate rows a block (a batch window)
+constexpr int kRouterWave = 64;
+constexpr unsigned long long kRouterMask = 0xffffffffffffffffull;
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int m = 16; m; m >>= 1) v += __shfl_xor_sync(0xffffffffu, v, m);
+    for (int m = kRouterWave / 2; m; m >>= 1) v += __shfl_xor_sync(kRouterMask, v, m, kRouterWave);
     return v;
 }
 
@@ -71,7 +73,7 @@ __device__ void router_logits_row(const W* __restrict__ gate_row, const float* _
     // the gate row is constant: it is read while the kernel before finishes (inside a PdlScope)
     pdl_wait();
     pdl_launch_dependents();
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
 #pragma unroll
     for (int t = 0; t < kMaxTok; ++t) {
         if (t >= n_tokens) break;
@@ -89,13 +91,13 @@ __device__ void router_logits_row(const W* __restrict__ gate_row, const float* _
             }
         }
         acc = warp_sum(acc);
-        if (lane == 0) red[t * (kLogitThreads / 32) + warp] = acc;
+        if (lane == 0) red[t * (kLogitThreads / kRouterWave) + wave] = acc;
     }
     __syncthreads();
     if (threadIdx.x < n_tokens) {
         float s = 0.f;
 #pragma unroll
-        for (int i = 0; i < kLogitThreads / 32; ++i) s += red[threadIdx.x * (kLogitThreads / 32) + i];
+        for (int i = 0; i < kLogitThreads / kRouterWave; ++i) s += red[threadIdx.x * (kLogitThreads / kRouterWave) + i];
         logits[(size_t) threadIdx.x * n_expert + row] = s;
     }
 }
@@ -104,7 +106,7 @@ template <typename W>
 __global__ void __launch_bounds__(kLogitThreads)
 router_logits_kernel(const float* __restrict__ x, const W* __restrict__ gate, int n_embd, int n_expert,
                      int n_tokens, float* __restrict__ logits) {
-    __shared__ float red[kMaxTok * (kLogitThreads / 32)];
+    __shared__ float red[kMaxTok * (kLogitThreads / kRouterWave)];
     const int row = blockIdx.x;
     // blockIdx.y: a group of kMaxTok tokens of the launch
     const int t0 = blockIdx.y * kMaxTok;
@@ -119,9 +121,9 @@ template <typename W, int NV, int G>
 __global__ void __launch_bounds__(kLogitThreads)
 router_logits_rows_kernel(const float* __restrict__ x, const W* __restrict__ gate, int n_embd, int n_expert, int n_tokens,
                           float* __restrict__ logits) {
-    __shared__ float red[G][kMaxTok * (kLogitThreads / 32)];
+    __shared__ float red[G][kMaxTok * (kLogitThreads / kRouterWave)];
     const int r0 = blockIdx.x * G, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
     float4 w[G][NV];
 #pragma unroll
     for (int g = 0; g < G; ++g)
@@ -146,7 +148,7 @@ router_logits_rows_kernel(const float* __restrict__ x, const W* __restrict__ gat
 #pragma unroll
         for (int g = 0; g < G; ++g) {
             const float sum = warp_sum(acc[g]);
-            if (lane == 0) red[g][t * (kLogitThreads / 32) + warp] = sum;
+            if (lane == 0) red[g][t * (kLogitThreads / kRouterWave) + wave] = sum;
         }
     }
     __syncthreads();
@@ -154,7 +156,7 @@ router_logits_rows_kernel(const float* __restrict__ x, const W* __restrict__ gat
     if (g < G && t < nt) {
         float s = 0.f;
 #pragma unroll
-        for (int i = 0; i < kLogitThreads / 32; ++i) s += red[g][t * (kLogitThreads / 32) + i];
+        for (int i = 0; i < kLogitThreads / kRouterWave; ++i) s += red[g][t * (kLogitThreads / kRouterWave) + i];
         logits[(size_t) (t0 + t) * n_expert + r0 + g] = s;
     }
 }
@@ -169,7 +171,7 @@ router_logits_2304_rows1_kernel(const float* __restrict__ x, const W* __restrict
     constexpr int NV = 3;
     __shared__ float red[kMaxTok * kWarps];
     const int r = blockIdx.x, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
     float4 w[NV];
 #pragma unroll
     for (int c = 0; c < NV; ++c)
@@ -188,7 +190,7 @@ router_logits_2304_rows1_kernel(const float* __restrict__ x, const W* __restrict
             acc = fmaf(w[c].w, v.w, acc);
         }
         const float sum = warp_sum(acc);
-        if (lane == 0) red[t * kWarps + warp] = sum;
+        if (lane == 0) red[t * kWarps + wave] = sum;
     }
     __syncthreads();
     if (threadIdx.x < nt) {
@@ -208,7 +210,7 @@ router_logits_2304_rows_kernel(const float* __restrict__ x, const W* __restrict_
     constexpr int NV = 3;
     __shared__ float red[G][kMaxTok * kWarps];
     const int r0 = blockIdx.x * G, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
     float4 w[G][NV];
 #pragma unroll
     for (int g = 0; g < G; ++g)
@@ -236,7 +238,7 @@ router_logits_2304_rows_kernel(const float* __restrict__ x, const W* __restrict_
 #pragma unroll
         for (int g = 0; g < G; ++g) {
             const float sum = warp_sum(acc[g]);
-            if (lane == 0) red[g][t * kWarps + warp] = sum;
+            if (lane == 0) red[g][t * kWarps + wave] = sum;
         }
     }
     __syncthreads();
@@ -259,7 +261,7 @@ __device__ __forceinline__ float score(float x, int gate) { return gate == 0 ? s
 
 // Shared memory of one token's selection.
 struct SelectScratch {
-    float wmax[kMaxExpert / 32];   // each warp's largest biased score
+    float wmax[kMaxExpert / kRouterWave];   // each warp's largest biased score
     float lb[kMaxExpert];          // the candidates' biased scores and experts, in no particular order
     int le[kMaxExpert];
     float thr;
@@ -276,18 +278,20 @@ template <bool kPrior>
 __device__ void router_select_token(const float* __restrict__ logits, const float* __restrict__ bias, int n_expert,
                                     int k, float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights,
                                     SelectScratch& sh, const ResidentTabs& held, float prior) {
-    const int e = threadIdx.x, lane = e & 31, warp = e >> 5, nw = n_expert >> 5;
-    float s = score(logits[e], gate);
-    float b = s + bias[e];
-    if (kPrior && held.held(e)) b += prior;
+    const int e = threadIdx.x, lane = e % kRouterWave, wave = e / kRouterWave;
+    const int nw = (n_expert + kRouterWave - 1) / kRouterWave;
+    const bool valid = e < n_expert;
+    float s = valid ? score(logits[e], gate) : 0.0f;
+    float b = valid ? s + bias[e] : -INFINITY;
+    if (valid && kPrior && held.held(e)) b += prior;
     if (isnan(b)) { b = -INFINITY; s = 0.f; }
     float m = b;
 #pragma unroll
-    for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    if (lane == 0) sh.wmax[warp] = m;
+    for (int o = kRouterWave / 2; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(kRouterMask, m, o, kRouterWave));
+    if (lane == 0) sh.wmax[wave] = m;
     if (e == 0) sh.n = 0;
     __syncthreads();
-    if (warp == 0) {
+    if (wave == 0) {
         if (nw < k) {
             if (lane == 0) sh.thr = -INFINITY;
         } else if (lane < nw) {
@@ -298,10 +302,9 @@ __device__ void router_select_token(const float* __restrict__ logits, const floa
         }
     }
     __syncthreads();
-    const bool cand = nw < k || b >= sh.thr;
+    const bool cand = valid && (nw < k || b >= sh.thr);
     if (nw < k) {
-        sh.lb[e] = b;
-        sh.le[e] = e;
+        if (valid) { sh.lb[e] = b; sh.le[e] = e; }
         if (e == 0) sh.n = n_expert;
     } else if (cand) {
         const int i = atomicAdd(&sh.n, 1);
@@ -442,7 +445,7 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
     __shared__ bool is_last;
 
     const int r = (int) blockIdx.x;
-    const int lane = (int) threadIdx.x & 31, warp = (int) threadIdx.x >> 5;
+    const int lane = (int) threadIdx.x % kRouterWave, wave = (int) threadIdx.x / kRouterWave;
     float4 w[NV];
 #pragma unroll
     for (int c = 0; c < NV; ++c)
@@ -460,7 +463,7 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
             acc = fmaf(w[c].w, v.w, acc);
         }
         const float sum = warp_sum(acc);
-        if (lane == 0) red[t * kWarps + warp] = sum;
+        if (lane == 0) red[t * kWarps + wave] = sum;
     }
     __syncthreads();
     if ((int) threadIdx.x < n_tokens) {
@@ -550,9 +553,9 @@ __global__ void __launch_bounds__(kLogitThreads)
 router_logits_2304_kernel(const float* __restrict__ x, const float* __restrict__ gate, int n_expert, int n_tokens,
                           float* __restrict__ logits) {
     constexpr int n_embd = 2304, n4 = n_embd >> 2;
-    __shared__ float red[G][kMaxTok * (kLogitThreads / 32)];
+    __shared__ float red[G][kMaxTok * (kLogitThreads / kRouterWave)];
     const int r0 = blockIdx.x * G, t0 = blockIdx.y * kMaxTok, nt = min(kMaxTok, n_tokens - t0);
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int tid = threadIdx.x, lane = tid % kRouterWave, wave = tid / kRouterWave;
     float4 w[G][3];
 #pragma unroll
     for (int g = 0; g < G; ++g) {
@@ -592,7 +595,7 @@ router_logits_2304_kernel(const float* __restrict__ x, const float* __restrict__
 #pragma unroll
         for (int g = 0; g < G; ++g) {
             const float sum = warp_sum(acc[g]);
-            if (lane == 0) red[g][t * (kLogitThreads / 32) + warp] = sum;
+            if (lane == 0) red[g][t * (kLogitThreads / kRouterWave) + wave] = sum;
         }
     }
     __syncthreads();
@@ -601,7 +604,7 @@ router_logits_2304_kernel(const float* __restrict__ x, const float* __restrict__
     if (g < G && t < nt) {
         float s = 0.f;
 #pragma unroll
-        for (int i = 0; i < kLogitThreads / 32; ++i) s += red[g][t * (kLogitThreads / 32) + i];
+        for (int i = 0; i < kLogitThreads / kRouterWave; ++i) s += red[g][t * (kLogitThreads / kRouterWave) + i];
         logits[(size_t) (t0 + t) * n_expert + r0 + g] = s;
     }
 }
@@ -612,7 +615,7 @@ __global__ void __launch_bounds__(128)
 router_select_warp_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int n_tokens, int k,
                           float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights) {
     constexpr int EP = NE / 32;
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % kRouterWave, wave = threadIdx.x / kRouterWave;
     const int t = blockIdx.x * 4 + warp;
     float bias_reg[EP];
 #pragma unroll
