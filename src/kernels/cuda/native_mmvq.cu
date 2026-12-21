@@ -31,8 +31,8 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdint>
@@ -305,10 +305,10 @@ __device__ __forceinline__ float q2_q8_dot(const Q20Block* __restrict__ w,
         const int q = qs[j];
         const int u = q8[j * 2];
         const int v = q8[j * 2 + 1];
-        const int qe = __byte_perm(0x020100ff, 0x020100ff, q >> 0);
-        const int qo = __byte_perm(0x020100ff, 0x020100ff, q >> 2);
-        const int qx = __byte_perm(qe, qo, 0x5140);
-        const int qy = __byte_perm(qe, qo, 0x7362);
+        const int qe = packed_byte_permute(0x020100ff, 0x020100ff, q >> 0);
+        const int qo = packed_byte_permute(0x020100ff, 0x020100ff, q >> 2);
+        const int qx = packed_byte_permute(qe, qo, 0x5140);
+        const int qy = packed_byte_permute(qe, qo, 0x7362);
         sumi = DP4A(u, qx, sumi);
         sumi = DP4A(v, qy, sumi);
     }
@@ -499,11 +499,11 @@ __device__ __forceinline__ int2 iq4_table_lookup(int q4) {
 #pragma unroll
     for (uint32_t i = 0; i < 2; ++i) {
         const uint32_t shift = 16 * i;
-        const uint32_t low = __byte_perm(table32[0], table32[1], q4 >> shift);
-        const uint32_t high = __byte_perm(table32[2], table32[3], q4 >> shift);
-        tmp[i] = __byte_perm(low, high, low_high_selection_indices >> shift);
+        const uint32_t low = packed_byte_permute(table32[0], table32[1], q4 >> shift);
+        const uint32_t high = packed_byte_permute(table32[2], table32[3], q4 >> shift);
+        tmp[i] = packed_byte_permute(low, high, low_high_selection_indices >> shift);
     }
-    return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
+    return make_int2(packed_byte_permute(tmp[0], tmp[1], 0x6420), packed_byte_permute(tmp[0], tmp[1], 0x7531));
 #endif
 }
 
@@ -1282,10 +1282,10 @@ struct Q20Traits {
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int q = qs[j];
-            const int qe = __byte_perm(0x020100ff, 0x020100ff, q >> 0);
-            const int qo = __byte_perm(0x020100ff, 0x020100ff, q >> 2);
-            r.qx[j] = __byte_perm(qe, qo, 0x5140);
-            r.qy[j] = __byte_perm(qe, qo, 0x7362);
+            const int qe = packed_byte_permute(0x020100ff, 0x020100ff, q >> 0);
+            const int qo = packed_byte_permute(0x020100ff, 0x020100ff, q >> 2);
+            r.qx[j] = packed_byte_permute(qe, qo, 0x5140);
+            r.qy[j] = packed_byte_permute(qe, qo, 0x7362);
         }
         return r;
     }
@@ -1571,12 +1571,12 @@ __global__ void native_q6_k_staged_kernel(const Q6KBlock* __restrict__ w, const 
 int device_sms() {
     static int known[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) {
+        (void) hipGetLastError();
         return 0;
     }
-    if (known[dev] == 0 && cudaDeviceGetAttribute(&known[dev], cudaDevAttrMultiProcessorCount, dev) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (known[dev] == 0 && hipDeviceGetAttribute(&known[dev], hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess) {
+        (void) hipGetLastError();
         known[dev] = -1;
     }
     return known[dev] > 0 ? known[dev] : 0;
@@ -1586,7 +1586,7 @@ int device_sms() {
 // the staging is shared by enough rows, and the blocks still end often enough for the kernels of the head's other
 // branches (a cluster launch needs several free slots at once) to start beside it.
 template<int NCOLS>
-bool launch_q6_k_staged(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, cudaStream_t s) {
+bool launch_q6_k_staged(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
     const int sms = device_sms();
     if (n_in / 256 >= kStagedMaxBlocks || sms == 0 || n_out < kStagedRowsPerSm * sms) return false;
     constexpr int kRowsPerBlock = kStagedWarps * kStagedRowsPerWarp;
@@ -1605,10 +1605,10 @@ bool launch_q6_k_staged(const void* weights, const void* x_q8_1, float* y, int n
     }
 }
 
-bool launch_q80_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, cudaStream_t s);
+bool launch_q80_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, hipStream_t s);
 
 template<typename F, int NCOLS>
-void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, cudaStream_t s) {
+void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
     const auto* w = static_cast<const typename F::Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     if (!g_multi_exact) {
@@ -1651,7 +1651,7 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
 template<typename F>
 void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                   void* stream) {
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     switch (ncols) {
         case 2: launch_multi_n<F, 2>(weights, x_q8_1, y, n_in, n_out, s); break;
         case 3: launch_multi_n<F, 3>(weights, x_q8_1, y, n_in, n_out, s); break;
@@ -1725,9 +1725,9 @@ __device__ __forceinline__ int2 mv_iq4_lookup(uint32_t q4, uint32_t t0, uint32_t
     return make_int2(static_cast<int>(vx), static_cast<int>(vy));
 #else
     const uint32_t sel = 0x32103210 | ((q4 & 0x88888888) >> 1);
-    const uint32_t r0 = __byte_perm(__byte_perm(t0, t1, q4), __byte_perm(t2, t3, q4), sel);
-    const uint32_t r1 = __byte_perm(__byte_perm(t0, t1, q4 >> 16), __byte_perm(t2, t3, q4 >> 16), sel >> 16);
-    return make_int2(__byte_perm(r0, r1, 0x6420), __byte_perm(r0, r1, 0x7531));
+    const uint32_t r0 = packed_byte_permute(packed_byte_permute(t0, t1, q4), packed_byte_permute(t2, t3, q4), sel);
+    const uint32_t r1 = packed_byte_permute(packed_byte_permute(t0, t1, q4 >> 16), packed_byte_permute(t2, t3, q4 >> 16), sel >> 16);
+    return make_int2(packed_byte_permute(r0, r1, 0x6420), packed_byte_permute(r0, r1, 0x7531));
 #endif
 }
 // The next block in chain order: kbx + 16 in the same chain, else the next chain's first.
@@ -1926,18 +1926,18 @@ int mmvq_mma_sms() {
 #else
     static int known[64] = {};   // 0 unknown, -1 no, else the SM count
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) {
+        (void) hipGetLastError();
         return 0;
     }
     if (known[dev] == 0) {
         int major = 0, sms = 0;
-        cudaFuncAttributes f1{}, f2{};
-        const bool q = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
-                       cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
-                       cudaFuncGetAttributes(&f1, native_iq4_xs_mma_kernel<1>) == cudaSuccess &&
-                       cudaFuncGetAttributes(&f2, native_iq4_xs_mma_kernel<2>) == cudaSuccess;
-        if (!q) (void) cudaGetLastError();
+        hipFuncAttributes f1{}, f2{};
+        const bool q = hipDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == hipSuccess &&
+                       hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev) == hipSuccess &&
+                       hipFuncGetAttributes(&f1, native_iq4_xs_mma_kernel<1>) == hipSuccess &&
+                       hipFuncGetAttributes(&f2, native_iq4_xs_mma_kernel<2>) == hipSuccess;
+        if (!q) (void) hipGetLastError();
         known[dev] = q && major >= 8 && f1.ptxVersion >= 80 && f2.ptxVersion >= 80 && sms > 0
                          ? sms : -1;
     }
@@ -1946,7 +1946,7 @@ int mmvq_mma_sms() {
 }
 // 32 rows per block while that still gives every SM a block, else 16
 void launch_iq4_xs_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, int sms,
-                       cudaStream_t s) {
+                       hipStream_t s) {
     const auto* w = static_cast<const IQ4XSBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     if ((n_out + 31) / 32 >= sms)
@@ -2404,7 +2404,7 @@ __global__ void __launch_bounds__(256) native_q80_mma_seg_kernel(const Q80Block*
 }
 #endif
 
-bool launch_q80_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+bool launch_q80_mma(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, hipStream_t s) {
     // a head-sized product (many blocks of 16 rows) from 4 columns, others from 7 (narrow dense products lose at 4-6
     // columns, where 16-row blocks at two a SM hide less latency)
 #if defined(__HIP_PLATFORM_AMD__)
@@ -2470,12 +2470,12 @@ void validate_pointer(const void* p) {
     }
 }
 void validate_stream(void* stream) {
-    if (!stream) throw std::invalid_argument("native MMVQ requires an explicit non-null CUDA stream");
+    if (!stream) throw std::invalid_argument("native MMVQ requires an explicit non-null HIP stream");
 }
 void launch_check() {
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) {
-        throw std::runtime_error(std::string("native MMVQ launch: ") + cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) {
+        throw std::runtime_error(std::string("native MMVQ launch: ") + hipGetErrorString(error));
     }
 }
 
@@ -2496,7 +2496,7 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Weight*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
 #if defined(__HIP_PLATFORM_AMD__)
     if constexpr (std::is_same_v<Weight, Q80Block>) {
@@ -2559,7 +2559,7 @@ void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols, voi
     // ncols * n_in elements: every 32-element block stays inside one column.
     const int n_total = n_in * ncols;
     const unsigned blocks = unsigned((std::size_t(n_total) + QUANT_THREADS - 1) / QUANT_THREADS);
-    launch_pdl(native_quantize_q8_1_kernel, dim3(blocks), dim3(QUANT_THREADS), 0, static_cast<cudaStream_t>(stream), x,
+    launch_pdl(native_quantize_q8_1_kernel, dim3(blocks), dim3(QUANT_THREADS), 0, reinterpret_cast<hipStream_t>(stream), x,
                static_cast<Q81Block*>(x_q8_1), n_total);
     launch_check();
 }
@@ -2573,7 +2573,7 @@ void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_
     validate_stream(stream);
     const int n_total = n_in * ncols;
     const unsigned blocks = unsigned((std::size_t(n_total) + QUANT_THREADS - 1) / QUANT_THREADS);
-    launch_pdl(native_swiglu_quantize_q8_1_kernel, dim3(blocks), dim3(QUANT_THREADS), 0, static_cast<cudaStream_t>(stream),
+    launch_pdl(native_swiglu_quantize_q8_1_kernel, dim3(blocks), dim3(QUANT_THREADS), 0, reinterpret_cast<hipStream_t>(stream),
                gate, up, static_cast<Q81Block*>(x_q8_1), n_total);
     launch_check();
 }
@@ -2593,7 +2593,7 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q5KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / QK < VDR * WARPS * WARP / QI) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2633,7 +2633,7 @@ void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q20Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 64 < WARPS * WARP / 2) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2672,7 +2672,7 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q3KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2694,7 +2694,7 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (ncols > 1) {
         if (g_multi_exact && g_mmvq_mma && ncols >= g_mmvq_mma_min_t + (n_in > n_out ? 1 : 0)) {
             if (const int sms = mmvq_mma_sms()) {
-                launch_iq4_xs_mma(weights, x_q8_1, y, n_in, n_out, ncols, sms, static_cast<cudaStream_t>(stream));
+                launch_iq4_xs_mma(weights, x_q8_1, y, n_in, n_out, ncols, sms, reinterpret_cast<hipStream_t>(stream));
                 launch_check();
                 return;
             }
@@ -2705,7 +2705,7 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const IQ4XSBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 256 < 4 * WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2731,7 +2731,7 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q4KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2757,7 +2757,7 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q6KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2779,7 +2779,7 @@ void native_q6_k_mmvq_rows(const void* weights, const int32_t* rows, const void*
     validate_stream(stream);
     const auto* w = static_cast<const Q6KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2819,7 +2819,7 @@ void native_q8_0_mmvq_softcap_scatter(const void* weights, const void* x_q8_1, f
     validate_stream(stream);
     const auto* w = static_cast<const Q80Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
 #if defined(__HIP_PLATFORM_AMD__)
     if (ncols == 1) {
@@ -2902,7 +2902,7 @@ void native_q8_0_mmvq_segments(const void* weights, const Q80Segments& seg, int 
     validate_pointer(weights);
     validate_stream(stream);
     const auto* w = static_cast<const Q80Block*>(weights);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const std::size_t row_bytes = std::size_t(n_in / 32) * sizeof(Q80Block);
     const auto separate = [&] {
         for (int i = 0; i < seg.n; ++i)
@@ -3074,7 +3074,7 @@ __global__ void native_q8p_w1_seg_kernel(Q8Planes w, SegArgs a, int n_in) {
     q8p_w1_body<NCOLS, NPRE>(q8p_offset(w, p.row0, n_in), p.x, p.y, n_in, p.n_out, p.bx);
 }
 
-void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s, float softcap = 0.0f) {
+void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, int ncols, hipStream_t s, float softcap = 0.0f) {
     if (ncols > 8) {
         for (int c0 = 0; c0 < ncols; c0 += 8)
             launch_q8p(w, x + std::size_t(c0) * (n_in / 32), y + std::size_t(c0) * n_out, n_in, n_out, std::min(8, ncols - c0), s, softcap);
@@ -3309,12 +3309,12 @@ __global__ void __launch_bounds__(128) native_q8p_chain_gemv_kernel(Q8Planes w, 
 }
 
 template<int CT, int CG, int RW, int MT>
-void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int ncols, cudaStream_t s, float softcap) {
+void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int ncols, hipStream_t s, float softcap) {
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (!raised[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != cudaSuccess)
+        if (hipFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, hipFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != hipSuccess)
             throw std::runtime_error("native MMVQ: shared-memory opt-in failed");
         raised[dev].store(true, std::memory_order_release);
     }
@@ -3326,7 +3326,7 @@ void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int 
 // The segments' (up to 3) rows for ncols columns, in the order above: 4 rows a block up to 3 columns, 32 x 8 up to 8,
 // 32 x 16 up to 16, else 128 x 64 (the columns' activations read once for twice the rows, a warp 32 rows x 16 columns)
 void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Block* const* x, float* const* y, int n_seg, int n_in,
-                      int ncols, cudaStream_t s, float softcap) {
+                      int ncols, hipStream_t s, float softcap) {
     if (n_in % 256 != 0) throw std::invalid_argument("native MMVQ: Q8_0 planes need K a multiple of 256");
     const int rows = ncols <= 3 ? 4 : ncols <= 16 ? 32 : 128;
     SegArgs a{};
@@ -3368,11 +3368,11 @@ void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int
     const auto* scales = reinterpret_cast<const half*>(codes + std::size_t(n_out) * n_in);
 #if defined(__HIP_PLATFORM_AMD__)
     launch_q8p({codes, scales}, static_cast<const Q81Block*>(x_q8_1), y, n_in, n_out, ncols,
-               static_cast<cudaStream_t>(stream), softcap);
+               reinterpret_cast<hipStream_t>(stream), softcap);
 #else
     const int row0 = 0;
     const Q81Block* xs = static_cast<const Q81Block*>(x_q8_1);
-    launch_q8p_chain({codes, scales}, &row0, &n_out, &xs, &y, 1, n_in, ncols, static_cast<cudaStream_t>(stream), softcap);
+    launch_q8p_chain({codes, scales}, &row0, &n_out, &xs, &y, 1, n_in, ncols, reinterpret_cast<hipStream_t>(stream), softcap);
 #endif
     launch_check();
 }
@@ -3387,7 +3387,7 @@ void native_q8_planes_mmvq_segments(const void* planes, int total_rows, const Q8
     const auto* scales = reinterpret_cast<const half*>(codes + std::size_t(total_rows) * n_in);
     const Q8Planes w{codes, scales};
 #if defined(__HIP_PLATFORM_AMD__)
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     constexpr int BPI = 2 * WARPS * WARP / 8;
     for (int i = 0; i < seg.n; ++i) {
         validate_pointer(seg.x[i]);
@@ -3431,7 +3431,7 @@ void native_q8_planes_mmvq_segments(const void* planes, int total_rows, const Q8
         if (seg.n_out[i] <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
         xs[i] = static_cast<const Q81Block*>(seg.x[i]);
     }
-    launch_q8p_chain(w, seg.row0, seg.n_out, xs, seg.y, seg.n, n_in, ncols, static_cast<cudaStream_t>(stream), 0.0f);
+    launch_q8p_chain(w, seg.row0, seg.n_out, xs, seg.y, seg.n, n_in, ncols, reinterpret_cast<hipStream_t>(stream), 0.0f);
 #endif
     launch_check();
 }
@@ -3445,7 +3445,7 @@ void native_q8_0_mmvq_stream(const void* weights, const void* x_q8_1, float* y, 
     validate_stream(stream);
     const auto* w = static_cast<const Q80Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = static_cast<cudaStream_t>(stream);
+    const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
 #if defined(__HIP_PLATFORM_AMD__)
     launch_pdl(native_small_q80_kernel<true, true>, dim3(unsigned((std::size_t(n_out) + WARPS - 1) / WARPS)), threads,
