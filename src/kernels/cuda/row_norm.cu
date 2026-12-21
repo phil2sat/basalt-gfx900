@@ -5,7 +5,7 @@
 
 #include "basalt/kernels/mhc.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <stdexcept>
 
@@ -110,15 +110,15 @@ void check_geometry(int n) {
 
 void rms_norm_rows(const float* x, const float* w, int n_tokens, int n, float eps, float* out, void* stream) {
     check_geometry(n);
-    rms_norm_rows_kernel<<<n_tokens, kThreads, 0, (cudaStream_t) stream>>>(x, w, n, eps, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    rms_norm_rows_kernel<<<n_tokens, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, n, eps, out);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 void hc_pre_rms_norm(const float* x, const float* pre, int pre_stride, const float* w, int n_tokens, int n, float eps,
                      float* cur, float* out, void* stream) {
     check_geometry(n);
-    hc_pre_rms_norm_kernel<<<n_tokens, kThreads, 0, (cudaStream_t) stream>>>(x, pre, pre_stride, w, n, eps, cur, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    hc_pre_rms_norm_kernel<<<n_tokens, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, pre, pre_stride, w, n, eps, cur, out);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 }  // namespace basalt::kernels
