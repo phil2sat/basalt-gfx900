@@ -123,6 +123,15 @@ inline constexpr cudaFuncAttribute sampler_func_attribute_max_dynamic_shared_mem
 #include <vector>
 #include "basalt/log.hpp"
 
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int kSamplerWave = 64;
+constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
+#else
+constexpr int kSamplerWave = 32;
+constexpr unsigned int kFullMask = 0xffffffffu;
+#endif
+constexpr int kSamplerBlockWaves = 1024 / kSamplerWave;
+
 namespace basalt::kernels {
 namespace {
 
@@ -401,14 +410,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
 // nothing yields the SENTINEL (-inf, n_vocab), stored as id 0.
 
 constexpr int kSelMax = kSamplerNarrowMax;   // the widest list the top_k kernels keep; a longer one takes the wide path
-#if defined(__HIP_PLATFORM_AMD__)
-constexpr int kSamplerWave = 64;
-constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
-#else
-constexpr int kSamplerWave = 32;
-constexpr unsigned int kFullMask = kFullMask;
-#endif
-constexpr int kSamplerBlockWaves = 1024 / kSamplerWave;
+
 
 // the list length: top_k as given, 0 (off) the whole vocabulary, never more than the vocabulary
 __host__ __device__ __forceinline__ int sampled_k(int top_k, int n_vocab) {
@@ -596,8 +598,8 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
     __shared__ int sel_ids[kSelMax];
     __shared__ float sel_logit[kSelMax];
     __shared__ double ex[kSelMax];
-    __shared__ float sv[32];
-    __shared__ int si[32];
+    __shared__ float sv[kSamplerBlockWaves];
+    __shared__ int si[kSamplerBlockWaves];
     const int warp = (int) (threadIdx.x / kSamplerWave), lane = (int) (threadIdx.x % kSamplerWave);
     float prev_v = __int_as_float(0x7f800000);   // +inf and id -1: round 0 takes every logit
     int prev_i = -1;
@@ -949,7 +951,7 @@ __device__ __forceinline__ Cand warp_merge_wave(const Cand& a, const Cand& b) {
     const Cand rb = {__shfl_sync(kFullMask, b.v, kSamplerWave - 1 - lane), __shfl_sync(kFullMask, b.id, kSamplerWave - 1 - lane)};
     Cand c = cand_first(rb, a) ? rb : a;
 #pragma unroll
-    for (int stride = kSamplerWave / 2; stride > 0; stride >>= 1 c = cand_exchange(c, stride, (lane & stride) == 0);
+    for (int stride = kSamplerWave / 2; stride > 0; stride >>= 1) c = cand_exchange(c, stride, (lane & stride) == 0);
     return c;
 }
 
@@ -1182,7 +1184,7 @@ sampler_sort_kernel(const float* __restrict__ logits, int n_vocab, const int* __
         __syncthreads();
     }
 
-    const int lo = blo + warp * 32 * kSortPer;
+    const int lo = blo + warp * kSamplerWave * kSortPer;
     Cand c[kSortPer];
 #pragma unroll
     for (int j = 0; j < kSortPer; ++j) {
