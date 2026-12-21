@@ -7,12 +7,14 @@
 // tests/kernels/narrow_bf16_parity.cu compares the two ways on every input.
 #pragma once
 
-#include <cuda_runtime.h>
 #if defined(__HIP_PLATFORM_AMD__)
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
+#include <hip/hip_runtime.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
 #include <cstdint>
+#else
+#include <cuda_runtime.h>
 #endif
 
 #if defined(__CUDACC_VER_MAJOR__) && \
@@ -70,7 +72,7 @@ __device__ __forceinline__ unsigned f16x2_bf16x2(unsigned f) {
 /// two E4M3 bytes (the low 16 bits of x, the low byte the lower half) as bf16x2 through f16x2
 __device__ __forceinline__ unsigned e4m3x2_bf16x2_via_f16(unsigned x) {
 #if defined(__HIP_PLATFORM_AMD__)
-    const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(static_cast<__nv_fp8x2_storage_t>(x & 0xffffu), __NV_E4M3);
+    const __half2_raw h = __hip_cvt_fp8x2_to_halfraw2(static_cast<__hip_fp8x2_storage_t>(x & 0xffffu), __HIP_E4M3);
     return f16x2_bf16x2(__builtin_bit_cast(unsigned, h));
 #else
     unsigned f;
