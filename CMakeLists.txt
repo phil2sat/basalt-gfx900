@@ -111,7 +111,7 @@ if(BASALT_BACKEND STREQUAL "HIP")
   add_library(basalt_hip_runtime INTERFACE)
   target_include_directories(basalt_hip_runtime BEFORE INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/hip_shim ${BASALT_ROCM_PATH}/include)
-  target_compile_definitions(basalt_hip_runtime INTERFACE BASALT_HIP=1 __HIP_PLATFORM_AMD__=1)
+  target_compile_definitions(basalt_hip_runtime INTERFACE BASALT_HIP=1 __HIP_PLATFORM_AMD__=1 HIP_ENABLE_WARP_SYNC_BUILTINS=1)
   target_link_libraries(basalt_hip_runtime INTERFACE hip::host)
   target_link_options(basalt_hip_runtime INTERFACE "-Wl,-rpath,${BASALT_ROCM_PATH}/lib")
   include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/hip_shim)
