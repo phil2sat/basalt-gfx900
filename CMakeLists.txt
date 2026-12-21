@@ -758,8 +758,9 @@ set(_kernels_hip_sources
   src/kernels/cuda/route_tail_skip.cu
   src/kernels/cuda/row_norm.cu)
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # Qwen4Exp uses its own QSA kernels; the legacy GQA path depends on RDNA4-only WMMA helpers.
+  # GFX900 has no tensor cores; keep the generic attention path out and compile the software MXFP8 MMVQ.
   list(REMOVE_ITEM _kernels_hip_sources src/kernels/cuda/gqa_attn.cu)
+  list(APPEND _kernels_hip_sources src/kernels/cuda/native_mxfp8_mmvq_hip.cu)
 endif()
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)

@@ -130,6 +130,11 @@ void native_iq4_nl_mmvq(const void* weights, const void* x_q8_1, float* y,
 // capability query returns false.
 bool native_mmvq_supported(int ggml_type) noexcept;
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out);
+/// GFX900 HIP fallback for MXFP8 (GGML type 46): block_mxfp8 rows against Q8_1 activation rows.
+/// n_in must be a positive multiple of 128; n_out and ncols must be positive.
+void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y,
+                        int n_in, int n_out, int ncols, void* stream);
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream);
 
