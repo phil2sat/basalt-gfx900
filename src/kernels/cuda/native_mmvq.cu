@@ -50,13 +50,9 @@ constexpr int Q8K = 32;
 constexpr int QI = 32;
 constexpr int VDR = 2;
 constexpr int WARPS = 4;
-#if defined(__HIP_PLATFORM_AMD__)
+// This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int WARP = 64;
 constexpr unsigned long long WARP_MASK = 0xffffffffffffffffull;
-#else
-constexpr int WARP = 32;
-constexpr unsigned int WARP_MASK = 0xffffffffu;
-#endif
 constexpr int QUANT_THREADS = 256;
 
 struct Q5KBlock {
