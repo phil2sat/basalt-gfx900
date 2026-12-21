@@ -67,7 +67,7 @@ __device__ __forceinline__ float row_dot_s2_q8(const uint8_t* __restrict__ codes
                                                const uint8_t* __restrict__ x_q8_0, int n_chunks, int lane,
                                                const float* __restrict__ x_scales = nullptr) {
     float acc = 0.0f;
-    for (int c = lane; c < n_chunks; c += 32) {
+    for (int c = lane; c < n_chunks; c += 64) {
         const uint8_t* cb = codes + (size_t) c * 8;             // 8 code bytes = 32 elements
         const uint8_t* xb = x_q8_0 + (size_t) c * 34;           // one block_q8_0
         const float dx = x_scales ? x_scales[c] : f16_at(xb);
@@ -105,7 +105,8 @@ __device__ __forceinline__ float row_dot_s2_q8(const uint8_t* __restrict__ codes
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_down_sync(0xFFFFFFFFu, v, off);
+    for (int off = 32; off > 0; off >>= 1)
+        v += __shfl_down_sync(0xffffffffffffffffull, v, off);
     return v;
 }
 
@@ -124,15 +125,15 @@ __global__ void gu_kernel(const uint8_t* __restrict__ blob_base, const int32_t* 
                           const float* __restrict__ x_scales, float* __restrict__ gate_up, int n_hits,
                           const int32_t* __restrict__ d_count = nullptr,
                           const int32_t* __restrict__ dst_index = nullptr, int tok_div = 0) {
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long slot = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int warps_per_block = (int) (blockDim.x >> 6);
+    const long long slot = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 6);
     const long long rows_per_hit = 2LL * FF;
     const long long total = (long long) n_hits * rows_per_hit;
     if (slot >= total) return;
     const int h = (int) (slot / rows_per_hit);
     if (d_count != nullptr && h >= *d_count) return;     // token graph: capacity layout, device count
     const int i = (int) (slot % rows_per_hit);
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x & 63;
 
     const uint8_t* blob = blob_base + (size_t) slot_index[h] * (size_t) blob_bytes;
     if (tok_div > 0) {   // verify window: each hit reads its own token's activation
@@ -180,14 +181,14 @@ __global__ void down_kernel(const uint8_t* __restrict__ blob_base, const int32_t
                             const int32_t* __restrict__ dst_index, long long blob_bytes,
                             const uint8_t* __restrict__ h_q8_0, const float* __restrict__ h_scales,
                             float* __restrict__ out, int n_hits, const int32_t* __restrict__ d_count = nullptr) {
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long row = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int warps_per_block = (int) (blockDim.x >> 6);
+    const long long row = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 6);
     const long long total = (long long) n_hits * H;
     if (row >= total) return;
     const int h = (int) (row / H);
     if (d_count != nullptr && h >= *d_count) return;
     const int r = (int) (row % H);
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x & 63;
 
     const uint8_t* blob = blob_base + (size_t) slot_index[h] * (size_t) blob_bytes;
     const uint8_t* xb = h_q8_0 + (size_t) h * (size_t) (FF / 32) * 34;
@@ -287,14 +288,14 @@ __global__ void gu_pair_kernel(const uint8_t* __restrict__ blob_base, const int3
                                const float* __restrict__ x_scales, float* __restrict__ gate_up, int n_hits,
                                const int32_t* __restrict__ d_count, const int32_t* __restrict__ dst_index,
                                int tok_div) {
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int warps_per_block = (int) (blockDim.x >> 6);
+    const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 6);
     const long long total = (long long) n_hits * FF;
     if (pair >= total) return;
     const int h = (int) (pair / FF);
     if (d_count != nullptr && h >= *d_count) return;
     const int r = (int) (pair % FF);
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x & 63;
 
     const uint8_t* blob = blob_base + (size_t) slot_index[h] * (size_t) blob_bytes;
     if (tok_div > 0) {
@@ -305,7 +306,7 @@ __global__ void gu_pair_kernel(const uint8_t* __restrict__ blob_base, const int3
     const uint8_t* codes = blob + (size_t) (2 * r) * ROW_GU;               // gate row; the up row follows it
     const uint8_t* scales = blob + O_GU_SCALES + (size_t) (2 * r) * SC_GU * 2;
     float acc_g = 0.0f, acc_u = 0.0f;
-    for (int c = lane; c < H / 32; c += 32) {
+    for (int c = lane; c < H / 32; c += 64) {
         const uint8_t* xb = x_q8_0 + (size_t) c * 34;
         const float dx = x_scales ? x_scales[c] : f16_ld(xb);
         int X[8], m[8];
@@ -329,14 +330,14 @@ __global__ void down_pair_kernel(const uint8_t* __restrict__ blob_base, const in
                                  const int32_t* __restrict__ dst_index, long long blob_bytes,
                                  const uint8_t* __restrict__ h_q8_0, const float* __restrict__ h_scales,
                                  float* __restrict__ out, int n_hits, const int32_t* __restrict__ d_count) {
-    const int warps_per_block = (int) (blockDim.x >> 5);
-    const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int warps_per_block = (int) (blockDim.x >> 6);
+    const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 6);
     const long long total = (long long) n_hits * (H / 2);
     if (pair >= total) return;
     const int h = (int) (pair / (H / 2));
     if (d_count != nullptr && h >= *d_count) return;
     const int r = 2 * (int) (pair % (H / 2));
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x & 63;
 
     const uint8_t* blob = blob_base + (size_t) slot_index[h] * (size_t) blob_bytes;
     const uint8_t* xrow = h_q8_0 + (size_t) h * (size_t) (FF / 32) * 34;
@@ -344,7 +345,7 @@ __global__ void down_pair_kernel(const uint8_t* __restrict__ blob_base, const in
     const uint8_t* codes = blob + O_D_CODES + (size_t) r * ROW_D;
     const uint8_t* scales = blob + O_D_SCALES + (size_t) r * SC_D * 2;
     float acc0 = 0.0f, acc1 = 0.0f;
-    for (int c = lane; c < FF / 32; c += 32) {
+    for (int c = lane; c < FF / 32; c += 64) {
         const uint8_t* xb = xrow + (size_t) c * 34;
         const float dx = xs ? xs[c] : f16_ld(xb);
         int X[8], m[8];
@@ -416,7 +417,7 @@ bool new_hit(const void* blob_base, long long blob_bytes, const void* x_q8_0, co
 void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_index, long long blob_bytes,
                    const uint8_t* x_q8_0, const float* x_scales, float* gate_up, long long cap,
                    const int32_t* d_count, const int32_t* dst_index, int tok_div, hipStream_t cs) {
-    const int warps = THREADS / 32;
+    const int warps = THREADS / 64;
     if (fast) {
         const long long pairs = cap * (long long) FF;
         gu_pair_kernel<<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
@@ -431,7 +432,7 @@ void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_inde
 void launch_hit_down(bool fast, const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                      long long blob_bytes, const uint8_t* h_q8_0, const float* h_scales, float* out, long long cap,
                      const int32_t* d_count, hipStream_t cs) {
-    const int warps = THREADS / 32;
+    const int warps = THREADS / 64;
     if (fast) {
         const long long pairs = cap * (long long) (H / 2);
         down_pair_kernel<<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
@@ -513,9 +514,9 @@ __global__ void hit_select_kernel(const int32_t* __restrict__ ids, const int32_t
         const int e = ids[lane];
         if (e >= 0 && e < n_expert) s = res_row[e];
     }
-    const unsigned hit = __ballot_sync(0xffffffffu, s >= 0);
+    const unsigned long long hit = __ballot_sync(0xffffffffffffffffull, s >= 0);
     if (s >= 0) {
-        const int at = __popc(hit & ((1u << lane) - 1u));
+        const int at = __popcll(hit & ((1ull << lane) - 1ull));
         slot[at] = s;
         dst[at] = lane;
     }
@@ -535,7 +536,7 @@ __global__ void add_hits_kernel(float* __restrict__ parts, const float* __restri
 void moe_hit_select(const int32_t* ids, const int32_t* res_row, int k, int n_expert, int32_t* slot, int32_t* dst,
                     int32_t* count, void* stream) {
     if (k < 1 || k > 32) { basalt::log::error("basalt", "moe_hit_select: k must be 1..32"); std::exit(1); }
-    hit_select_kernel<<<1, 32, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, res_row, k, n_expert, slot, dst, count);
+    hit_select_kernel<<<1, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, res_row, k, n_expert, slot, dst, count);
     check("moe_hit_select", stream);
 }
 
@@ -574,13 +575,13 @@ namespace {
 // every entry of the group (a token routed to that expert) computed from ONE read of each row.  Per entry the
 // arithmetic is `row_dot_s2_q8`'s, chunk by chunk in the same lane order, so every entry is bitwise the per-entry
 // hit kernel's.
-constexpr int GU_CHUNKS = (H / 32 + 31) / 32;   // 3: chunks of a gate/up row per lane (80 chunks / 32 lanes)
+constexpr int GU_CHUNKS = (H / 32 + 63) / 64;   // 2: chunks of a gate/up row per lane (80 chunks / 64 lanes)
 constexpr int GMAX = 8;                          // entries per group (tokens routed to one expert in a window)
 // a group holds one entry per token of the window routed to its expert, and the kernels below keep at
 // most GMAX of them (`min(..., GMAX)`): a longer window would drop entries without a word.
 static_assert(GMAX >= kVerifyMaxT, "a verify window's group can exceed GMAX entries");
-constexpr int GU_ROWS = 32;                      // gate/up rows per block: 4 per warp
-constexpr int D_ROWS = 64;                       // down rows per block: 8 per warp
+constexpr int GU_ROWS = 32;                      // gate/up rows per block: 8 per wave64
+constexpr int D_ROWS = 64;                       // down rows per block: 16 per wave64
 
 // One activation chunk's contribution, `row_dot_s2_q8`'s inner body with the 32 int8 of the chunk already in
 // aligned words: same dp4a sequence, same float expression, so the result is bitwise the per-entry kernel's.
@@ -629,7 +630,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * GU_ROWS;
-    for (int rr = warp; rr < GU_ROWS; rr += 8) {
+    for (int rr = warp; rr < GU_ROWS; rr += 4) {
         const int i = row0 + rr;
         const uint8_t* codes = blob + (size_t) i * ROW_GU;
         const uint8_t* scales = blob + O_GU_SCALES + (size_t) i * SC_GU * 2;
@@ -637,7 +638,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
         float dw[GU_CHUNKS];
 #pragma unroll
         for (int q = 0; q < GU_CHUNKS; ++q) {
-            const int c = lane + 32 * q;
+            const int c = lane + 64 * q;
             if (c < H / 32) {
                 cb[q] = *(const uint2*) (codes + (size_t) c * 8);
                 dw[q] = f16_at(scales + (size_t) (c >> 1) * 2);
@@ -647,7 +648,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
             float acc = 0.0f;
 #pragma unroll
             for (int q = 0; q < GU_CHUNKS; ++q) {
-                const int c = lane + 32 * q;
+                const int c = lane + 64 * q;
                 if (c >= H / 32) break;
                 acc += chunk_dot(cb[q], &xs_q[k][c * 8], dw[q], xs_d[k][c]);
             }
@@ -691,7 +692,7 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * D_ROWS;
-    for (int rr = warp; rr < D_ROWS; rr += 8) {
+    for (int rr = warp; rr < D_ROWS; rr += 4) {
         const int r = row0 + rr;
         const uint8_t* codes = blob + O_D_CODES + (size_t) r * ROW_D;
         const uint8_t* scales = blob + O_D_SCALES + (size_t) r * SC_D * 2;
@@ -760,7 +761,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * GU_ROWS;                 // even: a pair is always (gate r, up r)
-    for (int pp = warp; pp < GU_ROWS / 2; pp += 8) {
+    for (int pp = warp; pp < GU_ROWS / 2; pp += 4) {
         const int i = row0 + 2 * pp;
         const uint8_t* codes = blob + (size_t) i * ROW_GU;
         const uint8_t* scales = blob + O_GU_SCALES + (size_t) i * SC_GU * 2;
@@ -768,7 +769,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
         float dw0[GU_CHUNKS], dw1[GU_CHUNKS];
 #pragma unroll
         for (int q = 0; q < GU_CHUNKS; ++q) {
-            const int c = lane + 32 * q;
+            const int c = lane + 64 * q;
             if (c < NC) {
                 expand_codes(*(const uint2*) (codes + (size_t) c * 8), m0[q]);
                 expand_codes(*(const uint2*) (codes + ROW_GU + (size_t) c * 8), m1[q]);
@@ -780,7 +781,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
             float acc0 = 0.0f, acc1 = 0.0f;
 #pragma unroll
             for (int q = 0; q < GU_CHUNKS; ++q) {
-                const int c = lane + 32 * q;
+                const int c = lane + 64 * q;
                 if (c >= NC) break;
                 const int at = k * NC + c;
                 int X[8];
@@ -825,7 +826,7 @@ __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long
     __syncthreads();
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const int row0 = blockIdx.x * D_ROWS;
-    for (int pp = warp; pp < D_ROWS / 2; pp += 8) {
+    for (int pp = warp; pp < D_ROWS / 2; pp += 4) {
         const int r = row0 + 2 * pp;
         const uint8_t* codes = blob + O_D_CODES + (size_t) r * ROW_D;
         const uint8_t* scales = blob + O_D_SCALES + (size_t) r * SC_D * 2;
