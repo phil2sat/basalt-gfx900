@@ -16,17 +16,24 @@
 namespace basalt::kernels::px {
 namespace {
 
-constexpr int kPer = 4;           // candidates kept per tile of 32 rows
-constexpr int kMaxCand = 64;      // rows rescored exactly
-constexpr float kDelta = 5.0f;    // a row is rescored when its approximate score is within this of the best
+constexpr int kWaveSize = 64;
+constexpr unsigned long long kWaveMask = 0xffffffffffffffffull;
+constexpr int kTileRows = kWaveSize;
+constexpr int kFinalThreads = 512;
+constexpr int kFinalWaves = kFinalThreads / kWaveSize;
+constexpr int kPer = 4;
+constexpr int kMaxCand = 64;
+constexpr float kDelta = 5.0f;
 
-__host__ __device__ inline int64_t tiles(int64_t n_cap) { return (n_cap + 31) / 32; }
-__host__ __device__ constexpr int nw4(int n_in) { return n_in / 64; }   // uint4 of weight words per row
+__host__ __device__ inline int64_t tiles(int64_t n_cap) { return (n_cap + kTileRows - 1) / kTileRows; }
+__host__ __device__ constexpr int nw4(int n_in) { return n_in / 64; }
 
-inline size_t bytes(int64_t n_cap, int n_in) { return (size_t) tiles(n_cap) * nw4(n_in) * 32 * (16 + 4); }
+inline size_t bytes(int64_t n_cap, int n_in) {
+    return (size_t) tiles(n_cap) * nw4(n_in) * kTileRows * (16 + 4);
+}
 inline size_t scratch_bytes(int64_t n_cap) { return (size_t) tiles(n_cap) * (kPer + 1) * sizeof(float2); }
 inline uint16_t* scales(void* proxy, int64_t n_cap, int n_in) {
-    return (uint16_t*) ((char*) proxy + (size_t) tiles(n_cap) * nw4(n_in) * 32 * 16);
+    return (uint16_t*) ((char*) proxy + (size_t) tiles(n_cap) * nw4(n_in) * kTileRows * 16);
 }
 
 struct X81 {
@@ -78,15 +85,15 @@ __device__ __forceinline__ void pack_group(const float* w, int64_t row, int g, u
     constexpr int kNw4 = nw4(N_IN);
     float sh;
     const __half hs = fit_group<UNSHRINK>(w, sh);
-    const int tile = (int) (row >> 5), lane = (int) (row & 31), w4 = g / 2, h = g & 1;
+    const int tile = (int) (row / kTileRows), lane = (int) (row % kTileRows), w4 = g / 2, h = g & 1;
     uint32_t words[2] = {0u, 0u};
     for (int c = 0; c < 2; ++c)
         for (int ii = 0; ii < 4; ++ii)
             for (int bb = 0; bb < 4; ++bb) words[c] |= (uint32_t) level(w[c * 16 + 4 * ii + bb], sh) << (8 * bb + 2 * ii);
-    uint32_t* wd = reinterpret_cast<uint32_t*>(wq) + (((size_t) tile * kNw4 + w4) * 32 + lane) * 4 + 2 * h;
+    uint32_t* wd = reinterpret_cast<uint32_t*>(wq) + (((size_t) tile * kNw4 + w4) * kTileRows + lane) * 4 + 2 * h;
     wd[0] = words[0];
     wd[1] = words[1];
-    sc[(((size_t) tile * kNw4 + w4) * 32 + lane) * 2 + h] = __half_as_ushort(hs);
+    sc[(((size_t) tile * kNw4 + w4) * kTileRows + lane) * 2 + h] = __half_as_ushort(hs);
 }
 
 // The scoring stage's shared state (a kernel declares it __shared__): the activation's codes, its blocks' scales and
@@ -95,11 +102,12 @@ template <int N_IN>
 struct alignas(16) ScoreShared {
     int xi[N_IN / 4];
     float xs[N_IN / 32], xdd[N_IN / 32];
-    float red[4][32];
+    float red[4][kTileRows];
 };
 
 // Tile `tile` (32 rows) by a block of 128 threads: four warps split the row length, lane = row.  Writes the tile's best
 // kPer approximate scores and the tile's softmax partial (max, sum of exp(score - max)).
+// Tile `tile` (64 rows) by a block of 256 threads: four waves split the row length, lane = row.
 template <int N_IN, bool MAPPED>
 __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, const uint4* __restrict__ wq,
                                            const uint32_t* __restrict__ sc, const X81* __restrict__ x, int n_rows,
@@ -109,14 +117,14 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     static_assert(N_IN % 256 == 0 && NB <= 128, "rows of whole uint4 quarters, one q8_1 block a thread");
     int* xi = sh.xi;
     float *xs = sh.xs, *xdd = sh.xdd;
-    float (*red)[32] = sh.red;
-    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const size_t base = ((size_t) tile * kNw4 + warp * NW) * 32 + lane;
+    float (*red)[kTileRows] = sh.red;
+    const int tid = threadIdx.x, wave = tid / kWaveSize, lane = tid % kWaveSize;
+    const size_t base = ((size_t) tile * kNw4 + wave * NW) * kTileRows + lane;
+    const int row = tile * kTileRows + lane;
 #if defined(__HIP_PLATFORM_AMD__)
-    const int row = tile * 32 + lane;
-    const int32_t id = (MAPPED && warp == 0 && row < n_rows) ? __ldg(map + row) : 0;
+    const int32_t id = (MAPPED && wave == 0 && row < n_rows) ? __ldg(map + row) : 0;
     pdl_wait();
-    for (int i = tid; i < N_IN / 4; i += 128) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
+    for (int i = tid; i < N_IN / 4; i += 256) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
     if (tid < NB) {
         const int* q = reinterpret_cast<const int*>(x[tid].qs);
         int sum = 0;
@@ -129,18 +137,18 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     __syncthreads();
     float acc = 0.0f;
     for (int j = 0; j < NW; ++j) {
-        const uint4 wj = __ldcs(wq + base + (size_t) j * 32);
-        const uint32_t sj = __ldcs(sc + base + (size_t) j * 32);
-        const int w4 = warp * NW + j;
+        const uint4 wj = __ldcs(wq + base + (size_t) j * kTileRows);
+        const uint32_t sj = __ldcs(sc + base + (size_t) j * kTileRows);
+        const int w4 = wave * NW + j;
         const uint32_t ww[4] = {wj.x, wj.y, wj.z, wj.w};
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int g = 2 * w4 + h;
             int P = 0;
 #pragma unroll
-            for (int c = 0; c < 2; ++c) {
-                const uint32_t v = ww[2 * h + c];
-                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + c * 4]);
+            for (int cc = 0; cc < 2; ++cc) {
+                const uint32_t v = ww[2 * h + cc];
+                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + cc * 4]);
                 P = DP4A((int) (v & 0x03030303u), x0.x, P);
                 P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
                 P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
@@ -154,14 +162,13 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     uint4 w[NW];
     uint32_t s[NW];
 #pragma unroll
-    for (int j = 0; j < NW; ++j) {   // constant data: read before the wait
-        w[j] = __ldcs(wq + base + (size_t) j * 32);
-        s[j] = __ldcs(sc + base + (size_t) j * 32);
+    for (int j = 0; j < NW; ++j) {
+        w[j] = __ldcs(wq + base + (size_t) j * kTileRows);
+        s[j] = __ldcs(sc + base + (size_t) j * kTileRows);
     }
-    const int row = tile * 32 + lane;
-    const int32_t id = (MAPPED && warp == 0 && row < n_rows) ? __ldg(map + row) : 0;
+    const int32_t id = (MAPPED && wave == 0 && row < n_rows) ? __ldg(map + row) : 0;
     pdl_wait();
-    for (int i = tid; i < N_IN / 4; i += 128) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
+    for (int i = tid; i < N_IN / 4; i += 256) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
     if (tid < NB) {
         const int* q = reinterpret_cast<const int*>(x[tid].qs);
         int sum = 0;
@@ -175,16 +182,16 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     float acc = 0.0f;
 #pragma unroll
     for (int j = 0; j < NW; ++j) {
-        const int w4 = warp * NW + j;
+        const int w4 = wave * NW + j;
         const uint32_t ww[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int g = 2 * w4 + h;
             int P = 0;
 #pragma unroll
-            for (int c = 0; c < 2; ++c) {
-                const uint32_t v = ww[2 * h + c];
-                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + c * 4]);
+            for (int cc = 0; cc < 2; ++cc) {
+                const uint32_t v = ww[2 * h + cc];
+                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + cc * 4]);
                 P = DP4A((int) (v & 0x03030303u), x0.x, P);
                 P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
                 P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
@@ -195,28 +202,28 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
         }
     }
 #endif
-    red[warp][lane] = acc;
+    red[wave][lane] = acc;
     __syncthreads();
-    if (warp != 0) return;
+    if (wave != 0) return;
     float v = red[0][lane] + red[1][lane] + red[2][lane] + red[3][lane];
     if (row >= n_rows || id < 0) v = __int_as_float(0xff800000);
     float m = v;
 #pragma unroll
-    for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+    for (int o = kWaveSize / 2; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(kWaveMask, m, o, kWaveSize));
     float e = v > __int_as_float(0xff800000) ? __expf(v - m) : 0.0f;
 #pragma unroll
-    for (int o = 16; o; o >>= 1) e += __shfl_xor_sync(0xffffffffu, e, o);
+    for (int o = kWaveSize / 2; o; o >>= 1) e += __shfl_xor_sync(kWaveMask, e, o, kWaveSize);
     if (lane == 0) part[tile] = make_float2(m, e);
     for (int k = 0; k < kPer; ++k) {
         float bv = v;
         int bi = lane;
 #pragma unroll
-        for (int o = 16; o; o >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
-            const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+        for (int o = kWaveSize / 2; o; o >>= 1) {
+            const float ov = __shfl_xor_sync(kWaveMask, bv, o, kWaveSize);
+            const int oi = __shfl_xor_sync(kWaveMask, bi, o, kWaveSize);
             if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
         }
-        if (lane == 0) cand[tile * kPer + k] = make_float2(bv, __int_as_float(tile * 32 + bi));
+        if (lane == 0) cand[tile * kPer + k] = make_float2(bv, __int_as_float(tile * kTileRows + bi));
         if (lane == bi) v = __int_as_float(0xff800000);
     }
 }
