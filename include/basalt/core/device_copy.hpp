@@ -3,12 +3,44 @@
 // Header-only, so the vision libraries and the test programs that do not link `core` use it too.
 #pragma once
 
+#if defined(__HIP_PLATFORM_AMD__)
+#include <hip/hip_runtime_api.h>
+#else
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 
 namespace basalt::core {
 
+#if defined(__HIP_PLATFORM_AMD__)
+/// Whether any HIP device of this process is an integrated GPU, asked once.
+inline bool any_integrated_device() {
+    static const bool any = [] {
+        int n = 0;
+        if (hipGetDeviceCount(&n) != hipSuccess) {
+            (void) hipGetLastError();
+            return false;
+        }
+        for (int d = 0; d < n; ++d) {
+            int integrated = 0;
+            if (hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated, d) == hipSuccess && integrated != 0)
+                return true;
+            (void) hipGetLastError();
+        }
+        return false;
+    }();
+    return any;
+}
+
+/// Synchronous HIP copy with the same integrated-device ordering guarantee as the CUDA implementation.
+inline hipError_t device_copy(void* dst, const void* src, size_t count, hipMemcpyKind kind) {
+    const hipError_t e = hipMemcpy(dst, src, count, kind);
+    if (e != hipSuccess || kind == hipMemcpyDeviceToHost || kind == hipMemcpyDeviceToDevice || !any_integrated_device())
+        return e;
+    return hipStreamSynchronize(nullptr);
+}
+#else
 /// Whether any CUDA device of this process is an integrated GPU (cudaDevAttrIntegrated), asked once.
 inline bool any_integrated_device() {
     static const bool any = [] {
@@ -43,5 +75,7 @@ inline cudaError_t device_copy(void* dst, const void* src, size_t count, cudaMem
         return e;
     return cudaStreamSynchronize(nullptr);   // the default stream: the staged bytes have reached the device
 }
+
+#endif  // defined(__HIP_PLATFORM_AMD__)
 
 }  // namespace basalt::core
