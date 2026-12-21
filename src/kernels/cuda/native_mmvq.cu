@@ -50,7 +50,13 @@ constexpr int Q8K = 32;
 constexpr int QI = 32;
 constexpr int VDR = 2;
 constexpr int WARPS = 4;
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int WARP = 64;
+constexpr unsigned long long WARP_MASK = 0xffffffffffffffffull;
+#else
 constexpr int WARP = 32;
+constexpr unsigned int WARP_MASK = 0xffffffffu;
+#endif
 constexpr int QUANT_THREADS = 256;
 
 struct Q5KBlock {
@@ -134,7 +140,7 @@ __device__ __forceinline__ float warp_sum(float x) {
 #if defined(__HIP_PLATFORM_AMD__)
         x += __shfl_xor(x, offset, WARP);
 #else
-        x += __shfl_xor_sync(0xffffffff, x, offset, WARP);
+        x += __shfl_xor_sync(WARP_MASK, x, offset, WARP);
 #endif
     }
     return x;
@@ -146,10 +152,24 @@ __device__ __forceinline__ float warp_max(float x) {
 #if defined(__HIP_PLATFORM_AMD__)
         x = fmaxf(x, __shfl_xor(x, offset, WARP));
 #else
-        x = fmaxf(x, __shfl_xor_sync(0xffffffff, x, offset, WARP));
+        x = fmaxf(x, __shfl_xor_sync(WARP_MASK, x, offset, WARP));
 #endif
     }
     return x;
+}
+
+__device__ __forceinline__ float q8_1_subwave_sum(float value, unsigned long long mask) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value += __shfl_xor_sync(mask, value, offset, Q8K);
+    return value;
+}
+
+__device__ __forceinline__ float q8_1_subwave_max(float value, unsigned long long mask) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value = fmaxf(value, __shfl_xor_sync(mask, value, offset, Q8K));
+    return value;
 }
 
 __launch_bounds__(QUANT_THREADS, 1)
@@ -157,10 +177,16 @@ __global__ void native_quantize_q8_1_kernel(const float* __restrict__ x,
                                            Q81Block* __restrict__ y, int n_in) {
     pdl_wait();
     const int i = int(blockIdx.x) * QUANT_THREADS + int(threadIdx.x);
-    if (i >= n_in) return; // n_in is a multiple of 32: only whole warps return.
+    if (i >= n_in) return; // n_in is a multiple of 32: only complete Q8_1 sub-waves return.
+#if defined(__HIP_PLATFORM_AMD__)
+    // Each wave64 processes two adjacent 32-value Q8_1 blocks with independent native sub-wave shuffles.
+    const unsigned long long subwave_mask = 0xffffffffull << (threadIdx.x & 32);
+#else
+    const unsigned long long subwave_mask = 0xffffffffull;
+#endif
     const float xi = x[i];
-    const float amax = warp_max(fabsf(xi));
-    const float sum = warp_sum(xi);
+    const float amax = q8_1_subwave_max(fabsf(xi), subwave_mask);
+    const float sum = q8_1_subwave_sum(xi, subwave_mask);
     const float d = q8_1_finite(amax / 127.0f);   // q8_1_finite.hpp - the same bits for every finite block
     const int8_t q = q8_1_quant(xi, d, amax);
     y[i / Q8K].qs[i % Q8K] = q;
@@ -177,8 +203,13 @@ __global__ void native_swiglu_quantize_q8_1_kernel(const float* __restrict__ gat
     if (i >= n_in) return; // n_in is a multiple of 32: only whole warps return.
     const float gi = gate[i];
     const float xi = __fmul_rn(__fdividef(gi, __fadd_rn(1.0f, __expf(-gi))), up[i]);
-    const float amax = warp_max(fabsf(xi));
-    const float sum = warp_sum(xi);
+#if defined(__HIP_PLATFORM_AMD__)
+    const unsigned long long subwave_mask = 0xffffffffull << (threadIdx.x & 32);
+#else
+    const unsigned long long subwave_mask = 0xffffffffull;
+#endif
+    const float amax = q8_1_subwave_max(fabsf(xi), subwave_mask);
+    const float sum = q8_1_subwave_sum(xi, subwave_mask);
     const float d = q8_1_finite(amax / 127.0f);   // q8_1_finite.hpp - the same bits for every finite block
     const int8_t q = q8_1_quant(xi, d, amax);
     y[i / Q8K].qs[i % Q8K] = q;
