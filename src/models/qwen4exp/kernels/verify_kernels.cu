@@ -463,7 +463,7 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
             CommitPre<kVerifyMaxT> p;
             commit_pre_load(a, per_layer, n, i, p);
             commit_pre_run(a, per_layer, n, i, p);
-        } else {
+        } else if (threadIdx.x < 32) {
             gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                               a.qkv + (size_t) l * a.h_stride, a.C, n,
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
