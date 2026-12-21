@@ -71,12 +71,13 @@ bool TensorReader::read(const std::string& name, Tensor& out, std::string& err) 
     for (int i = 0; i < 4; ++i)
         out.ne[i] = i < (int) shape->items.size() ? shape->items[(size_t) i].i64() : 1;
     out.bytes.resize((size_t) bytes->i64());
-    // the tensor table's offsets are absolute file offsets
-    core::FileRange r(gguf_.path, (uint64_t) off->i64(), (uint64_t) bytes->i64());
-    if (r.offset < gguf_.offset || r.offset + r.bytes > gguf_.offset + gguf_.bytes) {
+    // the tensor table's offsets are relative to the gguf section
+    const uint64_t rel = (uint64_t) off->i64(), n = (uint64_t) bytes->i64();
+    if (rel + n > gguf_.bytes) {
         err = "tensor " + name + " lies outside the pack's gguf section";
         return false;
     }
+    core::FileRange r(gguf_.path, gguf_.offset + rel, n);
     return core::read_range(r, out.bytes, err);
 }
 
