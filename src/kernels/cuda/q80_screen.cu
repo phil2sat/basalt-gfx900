@@ -127,7 +127,7 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
         }
         __syncthreads();
     }
-    px::pick<false, false>(f, n, n_tiles, nullptr, nullptr, out_id, nullptr);
+    px::pick_block<false>(f, n, n_tiles, nullptr, nullptr, out_id, nullptr);
     if (out_logit && tid == 0) {
         float best = __int_as_float(0xff800000);
         const int32_t picked = *out_id;
