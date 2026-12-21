@@ -73,19 +73,19 @@ void native_moe_combine(const float* parts, const float* weights, const float* s
             || overlap(output, row_bytes, weights, weight_bytes)
             || (shared && overlap(output, row_bytes, shared, row_bytes)))
         throw std::invalid_argument("native MoE combine requires aligned spans and disjoint output");
-    combine<<<unsigned((n_embd + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    combine<<<unsigned((n_embd + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         parts, weights, shared, output, n_embd, int(k));
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_moe_combine_multi(const float* parts, const float* weights, const float* shared, float* output,
                               int64_t n_embd, int64_t k, int n_tok, void* stream) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1)
         throw std::invalid_argument("native MoE combine (multi) requires a stream, width, 1..15 experts, tokens");
-    combine<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    combine<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         parts, weights, shared, output, n_embd, int(k));
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 
 // DEC_MOE: combine's sum with each entry's row read from its tier (dec_moe.hpp), after the tiers this layer
@@ -286,7 +286,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         cudaLaunchConfig_t cfg{};
         cfg.gridDim = dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok);
         cfg.blockDim = dim3(128);
-        cfg.stream = reinterpret_cast<hipStream_t>(stream);
+        cfg.stream = static_cast<cudaStream_t>(stream);
         cfg.attrs = at;
         cfg.numAttrs = dep ? 1 : 0;
         const int ki = int(k);
@@ -304,8 +304,8 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,
                                       shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
-        const auto error = hipGetLastError();
-        if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+        const auto error = cudaGetLastError();
+        if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
         return;
     }
 #endif  // !__HIPCC__
