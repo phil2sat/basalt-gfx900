@@ -110,18 +110,6 @@ __global__ void __launch_bounds__(kThreads) write_kernel(float* __restrict__ str
     }
 }
 
-__global__ void relu2_kernel(const float* __restrict__ x, float* __restrict__ y, int64_t n, float cap) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) {
-        const float v = fmaxf(cap * tanhf(x[i] / cap), 0.0f);
-        y[i] = v * v;
-    }
-}
-
-__global__ void add_kernel(const float* __restrict__ a, const float* __restrict__ b, float* __restrict__ y, int64_t n) {
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
-        y[i] = a[i] + b[i];
-}
-
 __global__ void __launch_bounds__(kThreads) latent_combine_kernel(const float* __restrict__ e, const float* __restrict__ w,
                                                                    int k, int width, const float* __restrict__ norm,
                                                                    float eps, float* __restrict__ out) {
@@ -331,8 +319,6 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
     for (int c = threadIdx.x; c < width; c += kRingThreads) o[c] = __ldcv(host_rows + (size_t) p * width + c);
 }
 
-unsigned elems_grid(int64_t n) { return (unsigned) std::min<int64_t>((n + 255) / 256, 65535); }
-
 }  // namespace
 
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream) {
@@ -367,23 +353,11 @@ void write_streams(float* streams, const float* update, const float* write, cons
     check("write_streams");
 }
 
-void relu2(const float* x, float* y, int64_t n, float cap, void* stream) {
-    if (n <= 0) return;
-    relu2_kernel<<<elems_grid(n), 256, 0, (cudaStream_t) stream>>>(x, y, n, cap);
-    check("relu2");
-}
-
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream) {
     if (rows <= 0) return;
     latent_combine_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(e, w, k, width, norm, eps, out);
     check("latent_combine");
-}
-
-void add(const float* a, const float* b, float* y, int64_t n, void* stream) {
-    if (n <= 0) return;
-    add_kernel<<<elems_grid(n), 256, 0, (cudaStream_t) stream>>>(a, b, y, n);
-    check("add");
 }
 
 void mtp_concat(const float* e, const float* h, const float* we, const float* wh, float eps, int rows, int width,

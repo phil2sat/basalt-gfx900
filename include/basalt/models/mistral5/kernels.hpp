@@ -39,15 +39,11 @@ void read_norm(const float* streams, const float* logit, const float* w, float e
 void write_streams(float* streams, const float* update, const float* write, const float* retain, float max_forget,
                    int rows, int width, void* stream);
 
-// ---- glue -------------------------------------------------------------------------------------------------------------
+// ---- Mistral5-specific glue -----------------------------------------------------------------------------------------
 
-/// y = relu(cap tanh(x / cap))^2 over n values (the squared ReLU of the dense MLP and the shared expert).
-void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream);
-/// y = a + b over n values.
-void add(const float* a, const float* b, float* y, int64_t n, void* stream);
 /// out[r] = [rms(e[r]) * we | rms(h[r]) * wh]: the MTP block's input before its projection (e, h of `width` values).
 void mtp_concat(const float* e, const float* h, const float* we, const float* wh, float eps, int rows, int width,
                 float* out, void* stream);

@@ -66,6 +66,13 @@ void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream);
 /// `x[i] = x[i] / (1 + exp(-x[i]))`, in place.
 void silu_inplace(float* x, int64_t n, void* stream);
 
+/// `y[i] = max(cap * tanh(x[i] / cap), 0)^2`.
+/// The source and destination may alias. The caller supplies a finite positive cap.
+void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream);
+
+/// `y[i] = a[i] + b[i]`. The destination may alias either input.
+void add_values(const float* a, const float* b, float* y, int64_t n, void* stream);
+
 /// `build_norm`: `y[r][c] = x[r][c] / sqrt(MEAN_c(x[r]^2) + eps) * w[c]`, over the LAST axis.
 ///
 /// QSA's norm, used on `attn_q` (24x256), `attn_k` (2x256) and `indexer.q_proj` (4x128). `w` may be null.

@@ -79,8 +79,28 @@ __global__ void silu_kernel(float* __restrict__ x, int64_t n) {
     x[i] = (float) (v / (1.0 + exp(-v)));
 }
 
+__global__ void softcap_relu2_kernel(const float* __restrict__ x, float* __restrict__ y, int64_t n, float cap) {
+    const int64_t stride = (int64_t) gridDim.x * blockDim.x;
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        const float v = fmaxf(cap * tanhf(x[i] / cap), 0.0f);
+        y[i] = v * v;
+    }
+}
+
+__global__ void add_values_kernel(const float* __restrict__ a, const float* __restrict__ b,
+                                  float* __restrict__ y, int64_t n) {
+    const int64_t stride = (int64_t) gridDim.x * blockDim.x;
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        y[i] = a[i] + b[i];
+    }
+}
+
 /// A bounded launch: a zero-length grid is illegal, and `n == 0` is a real call (an empty selection).
 inline unsigned grid_for(int64_t n) { return (unsigned) ((n + THREADS - 1) / THREADS); }
+inline unsigned grid_for_strided(int64_t n) {
+    const int64_t blocks = (n + THREADS - 1) / THREADS;
+    return (unsigned) (blocks > 65535 ? 65535 : blocks);
+}
 
 /// One WARP per row, reduced through shuffles.  The rows here are short and few - (24, 256), (2, 256),
 /// (4, 128) - so a block-per-row tree would spend its time in `__syncthreads` for 8 warps of 32, and the whole
@@ -181,6 +201,24 @@ void silu_inplace(float* x, int64_t n, void* stream) {
     silu_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n);
     check_launch("silu_inplace");
     sync_if_needed(stream, "silu_inplace");
+}
+
+void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream) {
+    if (n <= 0) return;
+    if (!(cap > 0.0f) || !std::isfinite(cap)) {
+        basalt::log::error("basalt", "softcap_relu2 requires a finite positive cap");
+        std::exit(1);
+    }
+    softcap_relu2_kernel<<<grid_for_strided(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n, cap);
+    check_launch("softcap_relu2");
+    sync_if_needed(stream, "softcap_relu2");
+}
+
+void add_values(const float* a, const float* b, float* y, int64_t n, void* stream) {
+    if (n <= 0) return;
+    add_values_kernel<<<grid_for_strided(n), THREADS, 0, (cudaStream_t) stream>>>(a, b, y, n);
+    check_launch("add_values");
+    sync_if_needed(stream, "add_values");
 }
 
 __global__ void doorbell_wait_kernel(const volatile uint32_t* flag, const volatile uint32_t* seq) {

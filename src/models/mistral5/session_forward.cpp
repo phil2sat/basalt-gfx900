@@ -4,6 +4,7 @@
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -193,7 +194,7 @@ void Session::decode_experts(Work& w, const MoeWeights& mw, int rows, bool ring)
 
 void Session::shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out) {
     mx8(w, mw.sh_up, x, rows, w.ffh);
-    relu2(w.ffh, w.ffh, (int64_t) rows * mw.sh_up.rows, g_.clamp, stream_);
+    bk::softcap_relu2(w.ffh, w.ffh, (int64_t) rows * mw.sh_up.rows, g_.clamp, stream_);
     mx8(w, mw.sh_down, w.ffh, rows, out);
 }
 
@@ -207,7 +208,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         if (b.b.kind == Kind::Mlp) {
             read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
             mx8(w, b.up, w.xf, rows, w.ffh);
-            relu2(w.ffh, w.ffh, (int64_t) rows * b.up.rows, g_.clamp, stream_);
+            bk::softcap_relu2(w.ffh, w.ffh, (int64_t) rows * b.up.rows, g_.clamp, stream_);
             mx8(w, b.down, w.ffh, rows, w.upd);
             write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
             continue;
@@ -221,7 +222,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
         moe(w, b.moe, w.xr, rows, true, w.routed);
         shared_expert(w, b.moe, w.xf, rows, w.upd);
-        add(w.routed, w.upd, w.upd, (int64_t) rows * E, stream_);
+        bk::add_values(w.routed, w.upd, w.upd, (int64_t) rows * E, stream_);
         write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
     }
     read_norm(w.streams, m_.readout(), m_.output_norm(), eps, rows, E, w.hn, stream_);

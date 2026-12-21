@@ -535,6 +535,66 @@ int main(int argc, char** argv) {
         cudaFreeHost(h0); cudaFreeHost(h1); cudaFreeHost(h2);
     }
 
+    // The soft-clamped squared ReLU is shared by dense MLPs and routed experts.
+    {
+        constexpr int64_t n = 8193;
+        constexpr float cap = 16.0f;
+        std::vector<float> x((size_t) n), want((size_t) n), a((size_t) n), b((size_t) n);
+        for (int64_t i = 0; i < n; ++i) {
+            const float t = (float) ((i * 37) % 4097 - 2048) / 32.0f;
+            x[(size_t) i] = t;
+            const float v = std::fmax(cap * std::tanh(t / cap), 0.0f);
+            want[(size_t) i] = v * v;
+            a[(size_t) i] = (float) (i % 997) * 0.03125f - 12.0f;
+            b[(size_t) i] = 7.0f - (float) (i % 251) * 0.0625f;
+        }
+        float *dx = nullptr, *dy = nullptr, *da = nullptr, *db = nullptr;
+        check(cudaMalloc(&dx, (size_t) n * sizeof(float)), "softcap x");
+        check(cudaMalloc(&dy, ((size_t) n + 2) * sizeof(float)), "softcap y");
+        check(cudaMalloc(&da, (size_t) n * sizeof(float)), "add a");
+        check(cudaMalloc(&db, (size_t) n * sizeof(float)), "add b");
+        check(cudaMemcpy(dx, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "softcap upload");
+        check(cudaMemcpy(da, a.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "add a upload");
+        check(cudaMemcpy(db, b.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "add b upload");
+        check(cudaMemset(dy, 0, ((size_t) n + 2) * sizeof(float)), "softcap clear");
+        basalt::kernels::softcap_relu2(dx, dy + 1, n, cap, nullptr);
+        std::vector<float> got((size_t) n + 2);
+        check(cudaMemcpy(got.data(), dy, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "softcap download");
+        double rel = 0.0, mag = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            rel += std::fabs((double) got[(size_t) i + 1] - want[(size_t) i]);
+            mag += std::fabs((double) want[(size_t) i]);
+        }
+        rel /= mag > 1e-30 ? mag : 1e-30;
+        if (got.front() != 0.0f || got.back() != 0.0f || rel > 2e-6) {
+            std::printf("  softcap_relu2: rel %.3e, guard values %.1f / %.1f\n", rel, got.front(), got.back());
+            ++bad;
+        }
+        check(cudaMemcpy(dx, x.data(), (size_t) n * sizeof(float), cudaMemcpyHostToDevice), "softcap in-place upload");
+        basalt::kernels::softcap_relu2(dx, dx, n, cap, nullptr);
+        check(cudaMemcpy(got.data() + 1, dx, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost), "softcap in-place download");
+        int inplace_bad = 0;
+        for (int64_t i = 0; i < n; ++i)
+            inplace_bad += std::fabs((double) got[(size_t) i + 1] - want[(size_t) i]) > 2e-6;
+        if (inplace_bad) {
+            std::printf("  softcap_relu2 in-place: %d mismatches\n", inplace_bad);
+            ++bad;
+        }
+
+        basalt::kernels::add_values(da, db, db, n, nullptr);  // Alias the destination with the second input.
+        std::vector<float> sum((size_t) n);
+        check(cudaMemcpy(sum.data(), db, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost), "add download");
+        int add_bad = 0;
+        for (int64_t i = 0; i < n; ++i) add_bad += sum[(size_t) i] != a[(size_t) i] + b[(size_t) i];
+        if (add_bad) {
+            std::printf("  add_values: %d mismatches\n", add_bad);
+            ++bad;
+        }
+        std::printf("  shared softcap_relu2 / add_values: rel %.3e, in-place %d, add %d\n",
+                    rel, inplace_bad, add_bad);
+        cudaFree(dx); cudaFree(dy); cudaFree(da); cudaFree(db);
+    }
+
     std::printf("\nelementwise: %d failures\n", bad);
     if (bad) return 1;
     if (selftest) std::printf("elementwise_parity OK\n");
