@@ -24,7 +24,11 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/diag.hpp"
+#if !defined(__HIPCC__)
 #include <cuda_runtime.h>
+#else
+#include <hip/hip_runtime.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -282,7 +286,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         cudaLaunchConfig_t cfg{};
         cfg.gridDim = dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok);
         cfg.blockDim = dim3(128);
-        cfg.stream = static_cast<cudaStream_t>(stream);
+        cfg.stream = reinterpret_cast<hipStream_t>(stream);
         cfg.attrs = at;
         cfg.numAttrs = dep ? 1 : 0;
         const int ki = int(k);
@@ -300,16 +304,16 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,
                                       shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
-        const auto error = cudaGetLastError();
-        if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+        const auto error = hipGetLastError();
+        if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
         return;
     }
 #endif  // !__HIPCC__
     dm_combine_kernel<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0,
-                        static_cast<cudaStream_t>(stream)>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
+                        reinterpret_cast<hipStream_t>(stream)>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
                                                              output, n_embd, int(k), peer_done_m, host_flag_m, ring,
                                                              shared_gate);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 }
