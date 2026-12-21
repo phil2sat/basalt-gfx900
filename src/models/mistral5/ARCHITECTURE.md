@@ -19,7 +19,7 @@ Reference: llama.cpp `src/models/nemochonk.cpp` (graph: `build_trunk`, `build_mq
 | `ssm.*` | `group_count` 24 (heads), `state_size` 128 (d), `inner_size` 1536 (v*24 → v=64), `conv_kernel` 4, `time_step_rank` 24, Householder steps **r = 3** (llama.cpp hardcodes 3) |
 | `expert_weights_scale` | 3.16, `expert_weights_norm` true, `expert_gating_func` 2 = **sigmoid**, `router_bias_space` = `score` |
 | `context_length` | 1048576, `rope.freq_base` 10000 (the attention blocks apply **no** rope: `nope`, head dim 256) |
-| squared ReLU | `relu²`, cap 16 (`relu_clamp` 16 in llama.cpp: `min(max(x,0),16)^2`) |
+| squared ReLU | **soft**-clamped: `y = relu(16 * tanh(x/16))`, then `y*y` (llama.cpp `build_relu_clamp` + `ggml_sqr`) |
 | norms | `attention.layer_norm_rms_epsilon` 1e-5; the indexer's norms are plain LayerNorm (eps 1e-6, weight + bias) |
 
 ## Blocks (llama.cpp ids 0..39)
@@ -101,21 +101,29 @@ if ffn:
 logits = head( rms_norm(sum_s hc_head_read[s] * streams[s], output_norm) )
 ```
 
-DeltaProduct (`build_gdp`), h = 24 heads, d = 128, v = 64, r = 3:
+DeltaProduct (`build_gdp`), h = 24 heads, d = 128 (state size), v = 64, r = 3, conv = 4:
 
 ```
-qkv   = [wq(x) (h*d) | wk(x) (h*d*r) | wv(x) (h*v*r)]           # one vector of 16896
-qkv   = conv_state(qkv)          # 4-tap causal conv over time, state of 3 past rows per channel
-mixed = silu(ssm_conv(qkv, ssm_conv1d))
-q     = l2norm(part(0, d, 1))                       # d per head, one step
-k     = l2norm(part(h*d, d, r))                     # r steps of d per head
-v     = part(h*d*(1+r), v, r)                       # r steps of v per head, zero-padded to d
-beta  = sigmoid(ssm_beta(x))                        # r per head
-g     = softplus(ssm_alpha(x) + ssm_dt.bias) * ssm_a  # per head
-out   = delta_net(q, k, v, g, beta, state[il])      # r householder steps per token, state d x d per head
-out   = out_last_step ⊙ silu(attn_gate(x))
-out   = rms_norm(out per head) ⊙ ssm_norm
-return attn_output(out)
+qkv   = [wq(x) (h*d) | wk(x) (h*d*r) | wv(x) (h*v*r)]      # one vector of 16896, per token: [step][head][width]
+conv_in = cat(conv_state[conv-1=3][16896], qkv)            # the 3 kept rows first
+mixed[c] = silu( sum_{j=0..3} ssm_conv1d[c][j] * conv_in[t + j][c] )   # newest input multiplies j=3
+new conv_state = the last 3 rows of conv_in
+q     = l2norm(part(0, d, 1), 1e-6)         # one step, padded with (r-1) ZERO steps on the left
+k     = l2norm(part(h*d, d, r), 1e-6)       # r steps
+v     = part(h*d*(1+r), v, r)               # r steps, v wide
+beta  = sigmoid(ssm_beta(x))                # h*r values per token
+g     = softplus(ssm_alpha(x) + ssm_dt.bias) * ssm_a     # h values, used at step 0 only (steps 1..r-1: 0)
+state[il] is [d][d] per head (d x d, i = k axis, col = v axis, zero-initialised)
+for step s in 0..r-1:                       # one recurrence step each, same state:
+    g_s = exp(g) if s == 0 else 1
+    kv   = S^T k_s                          # per v column
+    delta = (v_s - g_s * kv) * beta_s
+    S     = g_s * S + k_s (x) delta         # outer product over the i axis
+    attn  = S^T q_s                         # q_s is zero for s < r-1, so only the last step's attn matters
+out   = attn_of_step_(r-1) [first v columns]    # the padded columns are discarded
+out   = out ⊙ silu(attn_gate(x))                # 1536 values
+out   = rms_norm(out per head over v, eps 1e-5) ⊙ ssm_norm     # [1536]
+return attn_output(out)                          # 1536 → 3072
 ```
 
 Sparse attention (`build_mqa`): q = 16 heads of 256 (no rope); k, v = one row per position (MQA); attention over all
@@ -131,13 +139,14 @@ indexer: k_row = LayerNorm(indexer.attn_k(x));  q_idx = LayerNorm(indexer.q_norm
 MoE (`build_moe`), x = ffn read, routed = shortcut:
 
 ```
-logits  = ffn_gate_inp(routed)                     # 512
+logits  = ffn_gate_inp(routed)                     # 512 (no gate bias)
+probs   = sigmoid(logits)
+select  = probs + exp_probs_b                      # router_bias_space = score: the bias on the SCORES
+idx     = top-10 of select                         # argsort_top_k
+weights = probs[idx] / clamp(sum_j probs[idx_j], 6.103515625e-5, inf) * 3.16      # weights_norm, w_scale
 latent  = ffn_latent_down(routed)                  # 768
-per expert e of the top-10 (sigmoid scores, bias exp_probs_b added in score space, then top-10):
-    h_e = relu2_cap16(ffn_up_exps[e] @ latent)     # 4096
-    y_e = ffn_down_exps[e] @ h_e                   # 768
-combine: sum_e (p_e / norm) * y_e * expert_weights_scale (3.16)   # weights_norm = true
-latent  = rms_norm(combined, ffn_routed_norm)
+combined = sum over the 10: weights_e * (ffn_down_exps[e] @ relu2(ffn_up_exps[e] @ latent))
+latent  = rms_norm(combined, ffn_routed_norm, eps 1e-5)
 return  ffn_down_shexp(relu2(ffn_up_shexp(x))) + ffn_latent_up(latent)
 ```
 
