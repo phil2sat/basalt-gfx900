@@ -181,6 +181,19 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
+bool native_fmt_gateless(int type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu2_cap) {
+    if (!(relu2_cap > 0.0f) || !native_fmt(type, d_type, n_embd, n_ff, f, err) || f.up_type != f.gu_type) {
+        if (err.empty()) err = "native experts: gateless layout needs one type and a positive ReLU2 cap";
+        return false;
+    }
+    f.relu2_cap = relu2_cap;
+    f.up_off = 0;
+    f.down_off = (size_t) n_ff * f.up_row;
+    f.bytes = f.down_off + (size_t) n_embd * f.d_row + f.tail;
+    return true;
+}
+
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
     if constexpr (platform::kArm64) {   // every activation format through the NEON build's quantizer
         traits(f.gu_act)->from_float(x, dst, f.n_embd);
@@ -204,6 +217,21 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
+    if (f.relu2_cap > 0.0f) {
+        const int n = (int) f.n_embd;
+        const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot;
+        const float cap = f.relu2_cap;
+        for (int r = r0; r < r1; ++r) {
+            const uint8_t* wr = blob + (size_t) r * f.gu_row;
+            for (int t = 0; t < nt; ++t) {
+                float u = 0.0f;
+                dot(n, &u, 0, wr, 0, act[t], 0, 1);
+                const float v = std::fmax(cap * std::tanh(u / cap), 0.0f);
+                ff[t][r] = v * v;
+            }
+        }
+        return;
+    }
     // The multi-token kernels decode the weights once for all tokens; the single-token ggml dot below serves the
     // formats without one.  A token's rows round the same alone as in a group, so greedy output does not depend on
     // the number of drafts in a window.  A format with only an AVX-2 kernel (IQ4_XS) takes it on AVX-2 CPUs
