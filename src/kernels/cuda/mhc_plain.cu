@@ -2,7 +2,7 @@
 // (projection and sigmoids, no softmax and no Sinkhorn) and of the final head.
 #include "basalt/kernels/mhc.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <stdexcept>
 
@@ -85,11 +85,11 @@ void hc_mixes_plain(const float* x, const float* hc_fn, const float* hc_scale, c
                     int n_mix, const HcPlainArgs& a, float* workspace, float* coef, void* stream) {
     const int flat = kHcMult * a.n_embd;
     if (flat % (kHcSplits * 4) || (n_mix != 8 && n_mix != 4)) throw std::invalid_argument("hc_mixes_plain: geometry");
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     plain_partial_kernel<<<dim3(kHcSplits, n_mix, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, n_mix, workspace);
     plain_coef_kernel<<<n_tokens, 32, 0, st>>>(workspace, hc_scale, hc_base, flat, n_mix, a.rms_eps, a.hc_eps,
                                                a.magnitude, coef, hc_plain_coef_stride(n_mix));
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 }  // namespace basalt::kernels
