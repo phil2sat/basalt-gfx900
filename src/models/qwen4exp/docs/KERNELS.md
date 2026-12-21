@@ -23,4 +23,4 @@ The decode MoE path intentionally uses two independent 32-lane subwaves because 
 
 Do not replace these operations with an unmasked Wave64 reduction: adjacent logical rows would mix. Do not apply this 32-lane subwave pattern to router or grouped S2 kernels that use physical Wave64.
 
-See [Decode MoE module map](DECODE_MOE.md) for the header split and include contract.
+See [Decode MoE module map](DECODE_MOE.md) and [Grouped S2 expert kernels](S2_EXPERTS.md) for module boundaries and include contracts.
