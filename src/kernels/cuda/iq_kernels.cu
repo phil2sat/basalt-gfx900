@@ -819,9 +819,20 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 #define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
 #define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int kIqWave = 64;
+constexpr unsigned long long kIqMask = 0xffffffffffffffffull;
+#else
+constexpr int kIqWave = 32;
+constexpr unsigned int kIqMask = 0xffffffffu;
+#endif
+constexpr int kIqRowsPerBlock = 128 / kIqWave;
+constexpr int kIqDownRows = 256 / kIqWave;
+
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = kIqWave / 2; o > 0; o >>= 1)
+        v += __shfl_xor_sync(kIqMask, v, o, kIqWave);
     return v;
 }
 
@@ -830,7 +841,7 @@ template<int TY>
 __device__ __forceinline__ float row_dot(const uint8_t* row, const block_q8_1* x, int nb, int lane) {
     using F = Fmt<TY>;
     float s = 0.0f;
-    for (int k = lane; k < nb * F::ipb; k += 32) {
+    for (int k = lane; k < nb * F::ipb; k += kIqWave) {
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         s += F::dot(row, x + kbx * (F::qk / 32), kbx, iqs);
     }
@@ -842,7 +853,7 @@ __global__ void __launch_bounds__(128) mmvq_kernel(const uint8_t* __restrict__ w
                                                    const block_q8_1* __restrict__ x, float* __restrict__ y, int n_in,
                                                    int n_out, int ncols) {
     pdl_wait();
-    const int row = blockIdx.x * 4 + threadIdx.y;
+    const int row = blockIdx.x * kIqRowsPerBlock + threadIdx.y;
     if (row >= n_out) return;
     const int lane = threadIdx.x;
     const int nb = n_in / Fmt<TY>::qk;
@@ -1590,13 +1601,13 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
     if constexpr (KC > 0) {
 #if defined(__HIP_PLATFORM_AMD__)
 #pragma clang loop unroll(disable)
-        for (int k = lane; k < KC; k += 32) call(k);
+        for (int k = lane; k < KC; k += kIqWave) call(k);
 #else
 #pragma unroll
-        for (int k = lane; k < KC; k += 32) call(k);
+        for (int k = lane; k < KC; k += kIqWave) call(k);
 #endif
     } else {
-        for (int k = lane; k < nb * F::ipb; k += 32) call(k);
+        for (int k = lane; k < nb * F::ipb; k += kIqWave) call(k);
     }
 #pragma unroll
     for (int c = 0; c < NC; ++c)
@@ -1658,7 +1669,7 @@ __device__ __forceinline__ void row_dot_40_sub8(const uint8_t* row, const block_
     for (int c = 0; c < NC; ++c) {
         if (EXACT_N || c < n) {
 #pragma unroll
-            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(0xffffffffu, s[c], o);
+            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
         }
     }
 }
@@ -1694,7 +1705,7 @@ __device__ __forceinline__ void row_dot_20_sub16(const uint8_t* row, const block
         if (EXACT_N || c < n) {
             s[c] = __fadd_rn(s[c], s16[c]);
 #pragma unroll
-            for (int o = 8; o > 0; o >>= 1) s[c] += __shfl_xor_sync(0xffffffffu, s[c], o);
+            for (int o = 8; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 16);
         }
     }
 }
@@ -1749,9 +1760,9 @@ __global__ void __launch_bounds__(128) mmvq_multi_kernel(const uint8_t* __restri
                                                          const block_q8_1* __restrict__ x, float* __restrict__ y,
                                                          int n_in, int n_out, int ncols) {
     __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<TY, STAGE_GRID>::value];
-    const uint32_t* s_grid = stage_iq_grid<TY, STAGE_GRID>(s_grid_buf, threadIdx.y * 32 + threadIdx.x, 128);
+    const uint32_t* s_grid = stage_iq_grid<TY, STAGE_GRID>(s_grid_buf, threadIdx.y * kIqWave + threadIdx.x, 128);
     pdl_wait();   // the grid table above is constant
-    const int row = blockIdx.x * 4 + threadIdx.y;
+    const int row = blockIdx.x * kIqRowsPerBlock + threadIdx.y;
     if (row >= n_out) return;
     const int lane = threadIdx.x;
     const int nb = n_in / Fmt<TY>::qk, xb = n_in / 32;
@@ -1770,7 +1781,7 @@ __global__ void __launch_bounds__(128) mmvq_multi_kernel(const uint8_t* __restri
 }
 
 // ---------------------------------------------------------------- grouped native experts
-constexpr int GU_ROWS = 8;     // rows per block (one warp each)
+constexpr int GU_ROWS = 256 / kIqWave;  // rows per block (one native wave per row)
 
 // Group g is computed by block row g % gridDim.y: rows y, y + gridDim.y, ... < *n_groups.  The callers size the
 // launch for the most groups a call can have (cap: every entry its own expert), but the count is only known on the
@@ -1785,8 +1796,8 @@ __global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long
                                                         const int32_t* __restrict__ ent_tok,
                                                         const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                         float* __restrict__ gate, float* __restrict__ up) {
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row = blockIdx.x * GU_ROWS + warp;             // 0 .. 2*n_ff
+    const int wave = threadIdx.x / kIqWave, lane = threadIdx.x % kIqWave;
+    const int row = blockIdx.x * GU_ROWS + wave;             // 0 .. 2*n_ff
     if (row >= 2 * L.n_ff) return;
     const bool is_up = row >= L.n_ff;
     const int r = is_up ? row - (int) L.n_ff : row;
@@ -1833,8 +1844,8 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
     if (blockIdx.y >= ng) return;
     __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<TG, STAGE_GRID>::value];
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 256);
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row = blockIdx.x * GU_ROWS + warp;             // 0 .. 2*n_ff
+    const int wave = threadIdx.x / kIqWave, lane = threadIdx.x % kIqWave;
+    const int row = blockIdx.x * GU_ROWS + wave;             // 0 .. 2*n_ff
     if (row >= 2 * L.n_ff) return;
     const bool is_up = row >= L.n_ff;
     const int r = is_up ? row - (int) L.n_ff : row;
@@ -1915,8 +1926,8 @@ __global__ void __launch_bounds__(256) native_gu_multi_sx_kernel(const unsigned 
     __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<TG, STAGE_GRID>::value];
     extern __shared__ __align__(16) uint32_t s_x[];
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 256);
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row = blockIdx.x * GU_ROWS + warp;             // 0 .. 2*n_ff
+    const int wave = threadIdx.x / kIqWave, lane = threadIdx.x % kIqWave;
+    const int row = blockIdx.x * GU_ROWS + wave;             // 0 .. 2*n_ff
     const bool valid = row < 2 * L.n_ff;                     // every thread stages, so none returns early
     const bool is_up = row >= L.n_ff;
     const int r = is_up ? row - (int) L.n_ff : row;
@@ -2385,8 +2396,8 @@ __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long lo
                                                           const int32_t* __restrict__ ent_dst,
                                                           const block_q8_1* __restrict__ hq, NativeExpertLayout L,
                                                           float* __restrict__ out) {
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int r = blockIdx.x * 8 + warp;
+    const int wave = threadIdx.x / kIqWave, lane = threadIdx.x % kIqWave;
+    const int r = blockIdx.x * kIqDownRows + wave;
     if (r >= L.n_embd) return;
     const size_t off = L.down_off + (size_t) r * L.d_row;
     const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
@@ -2552,8 +2563,8 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             return;
         }
     }
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int r = blockIdx.x * 8 + warp;
+    const int wave = threadIdx.x / kIqWave, lane = threadIdx.x % kIqWave;
+    const int r = blockIdx.x * kIqDownRows + wave;
     const bool valid_r = (r < L.n_embd);
     const size_t w_off = L.down_off + (size_t) (valid_r ? r : 0) * L.d_row;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
@@ -2669,7 +2680,7 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
         for (int c = 0; c < NC; ++c) {
             if (EXACT_N || c < n) {
 #pragma unroll
-                for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(0xffffffffu, s[c], o);
+                for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
             }
         }
         return;
@@ -2715,7 +2726,7 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
         if (EXACT_N || c < n) {
             s[c] = __fadd_rn(a02[c], __fadd_rn(a1[c], cur[c]));
 #pragma unroll
-            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(0xffffffffu, s[c], o);
+            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
         }
     }
 }
@@ -2836,10 +2847,16 @@ native_down_sub8_kernel(const unsigned long long* __restrict__ grp_ptr,
 // value i of a q8_1 row set (the warp holds block i / 32, lane = i % 32)
 __device__ __forceinline__ void q8_1_store(const float xi, block_q8_1* __restrict__ y, const long long i) {
     float amax = fabsf(xi), sum = xi;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Q8_1 stores remain 32 values per block; isolate each half-wave of the physical Wave64.
+    const unsigned long long subwave_mask = 0xffffffffull << (threadIdx.x & 32);
+#else
+    const unsigned int subwave_mask = 0xffffffffu;
+#endif
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-        sum += __shfl_xor_sync(0xffffffffu, sum, o);
+        amax = fmaxf(amax, __shfl_xor_sync(subwave_mask, amax, o, 32));
+        sum += __shfl_xor_sync(subwave_mask, sum, o, 32);
     }
     const float d = q8_1_finite(amax / 127.0f);   // q8_1_finite.hpp - the same bits for every finite block
     const int8_t q = q8_1_quant(xi, d, amax);
@@ -3400,7 +3417,7 @@ void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int
             }
         }
     }
-    const dim3 grid((unsigned) ((n_out + 3) / 4)), block(32, 4);
+    const dim3 grid((unsigned) ((n_out + kIqRowsPerBlock - 1) / kIqRowsPerBlock)), block(kIqWave, kIqRowsPerBlock);
     auto go = [&](auto kernel) { launch_pdl(kernel, grid, block, 0, s, W, rb, X, y, n_in, n_out, ncols); };
     if constexpr (!kSplit<TY>) go(mmvq_kernel<TY>);
     else if (g_old_kernels) go(mmvq_kernel<TY>);
@@ -4197,7 +4214,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
-    const int d_rows = (!g_old_kernels && L.n_ff == 640) ? (kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8)) : 8;
+    const int d_rows = (!g_old_kernels && L.n_ff == 640) ? (kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : kIqDownRows)) : kIqDownRows;
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
 #if !defined(__HIP_PLATFORM_AMD__)
     if (!v1 && !g_old_kernels && L.d_type == 40 && cap_groups <= kNvMaxGroups && L.n_ff == 1152 && L.n_embd % 32 == 0) {
