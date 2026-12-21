@@ -17,7 +17,7 @@
         "CMAKE_PREFIX_PATH": "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel",
         "BASALT_BACKEND": "HIP",
         "BASALT_HIP_ARCH": "gfx900",
-        "BASALT_MODELS": "qwen4exp",
+        "BASALT_MODELS": "qwen4exp;mistral5",
         "BASALT_ROCM_PATH": "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel",
         "BUILD_TESTING": "OFF"
       }
