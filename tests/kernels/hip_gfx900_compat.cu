@@ -43,6 +43,57 @@ __global__ void native_dp4a_kernel(const uint32_t* a, const uint32_t* b, const i
     unsigned_output[i] = basalt_dp4a(a[i], b[i], unsigned_acc[i]);
 }
 
+struct Wave64Output {
+    int wave_size;
+    int lane_id;
+    int reduction;
+    unsigned long long ballot;
+};
+
+__global__ void wave64_semantics_kernel(Wave64Output* output) {
+    const int lane = static_cast<int>(threadIdx.x % warpSize);
+    const unsigned long long full_mask = 0xffffffffffffffffull;
+    int sum = lane;
+    for (int offset = warpSize / 2; offset > 0; offset >>= 1)
+        sum += __shfl_xor_sync(full_mask, sum, offset, warpSize);
+    const unsigned long long ballot = __ballot_sync(full_mask, lane == 0 || lane == 63);
+    output[threadIdx.x] = Wave64Output{warpSize, lane, sum, ballot};
+}
+
+bool test_native_wave64_semantics() {
+    constexpr int kThreads = 64;
+    Wave64Output* device_output = nullptr;
+    if (!check(cudaMalloc(&device_output, kThreads * sizeof(Wave64Output)), "cudaMalloc Wave64 output"))
+        return false;
+
+    wave64_semantics_kernel<<<1, kThreads>>>(device_output);
+    bool ok = check(cudaGetLastError(), "wave64_semantics_kernel launch") &&
+              check(cudaDeviceSynchronize(), "wave64_semantics_kernel synchronize");
+
+    std::array<Wave64Output, kThreads> actual{};
+    if (ok) {
+        ok = check(cudaMemcpy(actual.data(), device_output, sizeof(actual), cudaMemcpyDeviceToHost),
+                   "cudaMemcpy Wave64 results");
+    }
+    if (ok) {
+        constexpr unsigned long long kExpectedBallot = 0x8000000000000001ull;
+        constexpr int kExpectedReduction = (63 * 64) / 2;
+        for (int lane = 0; lane < kThreads; ++lane) {
+            const Wave64Output& value = actual[static_cast<size_t>(lane)];
+            if (value.wave_size != 64 || value.lane_id != lane ||
+                value.reduction != kExpectedReduction || value.ballot != kExpectedBallot) {
+                std::fprintf(stderr,
+                             "native wave64 mismatch at lane %d: wave=%d lane=%d sum=%d ballot=%016llx\\n",
+                             lane, value.wave_size, value.lane_id, value.reduction, value.ballot);
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    return check(cudaFree(device_output), "cudaFree Wave64 output") && ok;
+}
+
 struct alignas(16) LoadInput {
     uint4 u4;
     float4 f4;
@@ -360,9 +411,9 @@ bool test_volatile_vector_loads() {
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
-    if (!test_default_stream_async_copy() || !test_byte_perm() ||
+    if (!test_native_wave64_semantics() || !test_default_stream_async_copy() || !test_byte_perm() ||
         !test_byte_abs_and_unsigned_dp4a() || !test_native_gfx900_dp4a() ||
         !test_volatile_vector_loads()) return 1;
-    std::puts("GFX900 HIP compatibility: PASS");
+    std::puts("GFX900 native HIP Wave64: PASS");
     return 0;
 }
