@@ -11,7 +11,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <stdexcept>
@@ -122,11 +122,11 @@ void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y,
 
     const dim3 grid(static_cast<unsigned>((n_out + kRowsPerCta - 1) / kRowsPerCta),
                     static_cast<unsigned>(ncols));
-    mxfp8_mmvq_gfx900_kernel<<<grid, kThreads, 0, static_cast<cudaStream_t>(stream)>>>(
+    mxfp8_mmvq_gfx900_kernel<<<grid, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         static_cast<const uint8_t*>(weights), static_cast<const uint8_t*>(x_q8_1), y, n_in, n_out, ncols);
-    const cudaError_t error = cudaGetLastError();
-    if (error != cudaSuccess) {
-        throw std::runtime_error(std::string("native_mxfp8_mmvq: ") + cudaGetErrorString(error));
+    const hipError_t error = hipGetLastError();
+    if (error != hipSuccess) {
+        throw std::runtime_error(std::string("native_mxfp8_mmvq: ") + hipGetErrorString(error));
     }
 }
 
