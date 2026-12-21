@@ -47,11 +47,33 @@ Eigenbau** und muss durch die qwen4exp-Implementierung ersetzt werden. Das ist d
 6. **Prefill**: Token für Token statt `prefill::Gemm`.
 7. **MTP, Vision, Profil, Doku**: fehlen.
 
+## Priorität 1: Prefill (heute 12 t/s, Token für Token — unter 10% des Möglichen)
+
+Der Prompt geht durch `prefill_chunk` → `token()` pro Token (28 Layer × 2 Host-Syncs + CPU-Experten).
+Batched, mit den vorhandenen Fork-Pfaden:
+
+| Schritt | Vorhandener Baustein |
+|---|---|
+| Projektionen T Zeilen × Gewicht (Q5_K/Q6_K/Q8_0) | `include/basalt/prefill/q8_gemm.hpp` (bzw. `moe_mmq.hpp`) statt `native_mmvq` je Token |
+| RMSNorm/Read der T Zeilen | `kernels/row_norm.hpp` (`rms_norm_rows`), `stream_read`/`stream_write` auf T Zeilen erweitern |
+| DeltaProduct über T Tokens | `include/basalt/kernels/gdn_prompt.hpp` (+ `gdn_commit.cuh` für den Zustand am Chunk-Ende), conv über T (`native_gdn_conv_*` mit T statt 1) |
+| SDSA über T + Kontext | Attention über Block (alle T Zeilen gegen KV[0..pos+T), kausal), KV-Append in einem Lauf; Indexer erst ab top_k |
+| MoE: T Tokens × top-10 | Router je Zeile (T Zeilen in einem Lauf), Experten gruppiert: `iq_mmvq` mit `ncols` (≤8) über die Zeilen eines Experten, oder `native_expert_grouped` um die relu2-Form erweitert (gu2/down-Kerne existieren) |
+| Head nur letzte Zeile | wie jetzt |
+
+Ziel: Chunk-Größe 512–2048 (Config `prefill: 2048`), `prefill_chunk` verarbeitet den ganzen Chunk in wenigen
+Launches, kein Host-Sync pro Layer (Router-IDs bleiben auf dem Gerät für den GPU-Expertenpfad; CPU-Fallback nur
+für die Misses mit einem Sync pro Layer).
+
+Außerdem beim langen Prompt (2115 Tokens) gefunden: Abbruch bei pp≈2027 mit
+`basalt: error: native MMVQ launch: invalid configuration argument` (Engine exit 1) — beim Umbau auf den
+Prefill-Pfad mit prüfen (Grid-Grenze eines `native_mmvq`-Launches, vermutlich Head/Projektion mit n_out 262144).
+
 ## Reihenfolge
 
 1. `load/*` + `decode/native_{dense,head}.cpp` übernehmen (LoadPlan, WeightTable, check_all, Stats-Grundlage).
 2. `decode/expert_dispatch.cpp` + `cache_size.cpp` (Profil, `ExpertPool`, elastic cache).
 3. `decode/session.cpp` + `kv_arena.cpp` (KV-Pool, `--kv`).
 4. `decode/verify/*` + `serve/*` (Fenster, Rewind, Konversations-Cache).
-5. Prefill-Batching (`prefill::Gemm`).
+5. Prefill-Batching — **siehe Priorität 1 oben**, zuerst.
 6. MTP (Block 40), Vision (Pixtral), Profil-Datei, `docs/models/mistral5.md`.
