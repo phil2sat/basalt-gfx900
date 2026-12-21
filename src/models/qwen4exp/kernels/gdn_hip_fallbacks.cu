@@ -8,7 +8,7 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/log.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdint>
@@ -25,9 +25,9 @@ int gdn_value_dim() { return gdn_value_heads() * kState; }
 constexpr float kInvSqrtState = 0.08838834764831845f;
 
 void check_kernel(const char* operation) {
-    const cudaError_t error = cudaGetLastError();
-    if (error != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", operation, cudaGetErrorString(error));
+    const hipError_t error = hipGetLastError();
+    if (error != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", operation, hipGetErrorString(error));
         std::abort();
     }
 }
@@ -402,7 +402,7 @@ void gdn_recurrence_impl(float* state, const In* h, const float* gate, const flo
         unsupported_kernel("invalid GDN recurrence arguments");
     }
 
-    const cudaStream_t gpu_stream = static_cast<cudaStream_t>(stream);
+    const hipStream_t gpu_stream = reinterpret_cast<hipStream_t>(stream);
     const int value_heads = gdn_value_heads();
     const int channels = gdn_channels();
     const int value_dim = gdn_value_dim();
@@ -451,7 +451,7 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
     if (!ab || !dt || !ssm_a || !gate || !beta) unsupported_kernel("invalid GDN gate arguments");
     const int heads = gdn_value_heads();
     const unsigned blocks = static_cast<unsigned>((tokens * heads + 255) / 256);
-    gdn_gates_kernel<float><<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    gdn_gates_kernel<float><<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         ab, dt, ssm_a, gate, beta, tokens, heads);
     check_kernel("gdn_gates");
 }
@@ -461,7 +461,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_weights, float
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid FP32 GDN convolution arguments");
     const int channels = gdn_channels();
-    gdn_conv_kernel<float><<<(channels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    gdn_conv_kernel<float><<<(channels + 255) / 256, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
@@ -471,7 +471,7 @@ void gdn_conv(float* history, const uint16_t* qkv, const float* conv_weights, ui
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid BF16 GDN convolution arguments");
     const int channels = gdn_channels();
-    gdn_conv_kernel<uint16_t><<<(channels + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    gdn_conv_kernel<uint16_t><<<(channels + 255) / 256, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
@@ -525,7 +525,7 @@ void dec_gdn_rec(const DecRecArgs& args, int tokens, void* stream) {
     const int64_t output_elements = static_cast<int64_t>(tokens) * args.h_v * kState;
     if (args.y16) {
         copy_bf16_kernel<<<static_cast<unsigned>((output_elements + 255) / 256), 256, 0,
-                           static_cast<cudaStream_t>(stream)>>>(output, args.y16, output_elements);
+                           reinterpret_cast<hipStream_t>(stream)>>>(output, args.y16, output_elements);
     }
     if (args.yq) {
         native_quantize_q8_1(output, args.yq, args.h_v * kState, tokens, stream);
