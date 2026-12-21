@@ -3337,7 +3337,8 @@ __global__ void __launch_bounds__(64) native_q8p_chain_gemv_kernel(Q8Planes w, S
         const float s01 = __fadd_rn(acc[c], __shfl_down_sync(0xffffffffffffffffull, acc[c], 4));
         const float s23 = __fadd_rn(s01, __shfl_down_sync(0xffffffffffffffffull, s01, 8));
         const float s47 = __fadd_rn(s23, __shfl_down_sync(0xffffffffffffffffull, s23, 16));
-        if (valid && lane == 0) p.y[(size_t) c * p.n_out + row] = qc_out(s47, softcap);
+        const float s815 = __fadd_rn(s47, __shfl_down_sync(0xffffffffffffffffull, s47, 32));
+        if (valid && lane == 0) p.y[(size_t) c * p.n_out + row] = qc_out(s815, softcap);
     }
 }
 
