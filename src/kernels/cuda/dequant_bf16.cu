@@ -6,8 +6,8 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/packed_byte.hpp"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -216,7 +216,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
     const int64_t row_bytes = cols / be * bb, gpr = cols / 32, total = rows * gpr;
     const unsigned grid = (unsigned) ((total + 255) / 256);
     const uint8_t* p = (const uint8_t*) blocks;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
 const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 #define DEQUANT_CASE(TY) \
     if (vec) dequant_kernel<TY, T, true><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out); \
@@ -236,8 +236,8 @@ const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
     case 42: DEQUANT_CASE(42);
     }
 #undef DEQUANT_CASE
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "dequant launch: %s", cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "dequant launch: %s", hipGetErrorString(e)); std::exit(1); }
 }
 
 }  // namespace
