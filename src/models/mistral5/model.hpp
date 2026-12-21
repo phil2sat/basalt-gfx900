@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/core/loader.hpp"
+#include "basalt/kernels/sampler.hpp"
 #include "basalt/model/adapter.hpp"
 #include "models/mistral5/engine.hpp"
 
@@ -17,13 +18,29 @@ public:
     ~Mistral5Session() override;
     model::Result decode_window(const model::DecodeRequest& r) override;
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
+    model::Result set_logit_bias(const float* bias) override;
+    model::Result resample_row(int row, const float* bias, int32_t& token) override;
+    model::Result copy_logits(int row, float* out) override;
+    model::Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
+    model::Result set_history(const int32_t* tokens, int64_t n) override;
     int64_t position() const { return pos_; }
 
 private:
+    bool sample_(int32_t& pick, const kernels::SamplerParams& sp, std::string& err);
+
     Engine* engine_ = nullptr;
     SessionState state_;
     int64_t pos_ = 0;
     std::vector<float> logits_;   ///< host copy of the last row's logits
+    std::vector<int32_t> seen_;   ///< the tokens consumed so far (the penalty history)
+    kernels::SamplerParams last_sampling_;
+    float* d_bias_ = nullptr;     ///< the request's logit bias (device, n_vocab)
+    float* d_mask_ = nullptr;     ///< resample_row's mask (device, n_vocab)
+    int32_t* d_picks_ = nullptr;
+    int32_t* d_hist_ = nullptr;   ///< the penalty history row
+    float* d_lp_out_ = nullptr;
+    float* d_lp_scratch_ = nullptr;
+    bool bias_on_ = false;
 };
 
 /// The weights and the sessions the pack's metadata describes.

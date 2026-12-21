@@ -31,6 +31,12 @@ __global__ void k_stream_write(float* streams, const float* mix, const float* w,
     }
 }
 
+__global__ void k_add_scaled(float* dst, const float* src, float w, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    dst[i] += w * src[i];
+}
+
 __global__ void k_relu2(const float* x, float* y, int64_t n, float cap) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -246,6 +252,10 @@ void stream_write(float* streams, const float* mix, const float* w, const float*
                   int n_stream, void* stream) {
     k_stream_write<<<(unsigned) ((n_embd + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>(
         streams, mix, w, update, (int) n_embd, n_stream);
+}
+
+void add_scaled(float* dst, const float* src, float w, int64_t n, void* stream) {
+    k_add_scaled<<<(unsigned) ((n + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>(dst, src, w, n);
 }
 
 void relu2(const float* x, float* y, int64_t n, float cap, void* stream) {

@@ -1,34 +1,80 @@
 // src/models/mistral5/model.cpp - the Mistral 5 load plan and sessions.
 #include "models/mistral5/model.hpp"
 
+#include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/pack.hpp"
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace basalt::models::mistral5 {
 namespace {
-
-int32_t argmax(const float* v, int64_t n) {
-    int32_t best = 0;
-    float bv = -INFINITY;
-    for (int64_t i = 0; i < n; ++i)
-        if (v[i] > bv) {
-            bv = v[i];
-            best = (int32_t) i;
-        }
-    return best;
-}
 
 model::Result fail(const std::string& msg) { return {model::Status::Error, msg}; }
 
 }  // namespace
 
-Mistral5Session::Mistral5Session(Engine* engine, SessionState state) : engine_(engine), state_(state) {}
+Mistral5Session::Mistral5Session(Engine* engine, SessionState state) : engine_(engine), state_(state) {
+    const int64_t nv = engine_->n_vocab();
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    if (cudaMalloc(&d_bias_, (size_t) nv * 4) != cudaSuccess) d_bias_ = nullptr;
+    if (cudaMalloc(&d_mask_, (size_t) nv * 4) != cudaSuccess) d_mask_ = nullptr;
+    if (cudaMalloc(&d_picks_, 4) != cudaSuccess) d_picks_ = nullptr;
+    if (cudaMalloc(&d_hist_, (size_t) 4096 * 4) != cudaSuccess) d_hist_ = nullptr;
+    if (cudaMalloc(&d_lp_out_, (size_t) kernels::kLogprobStride * 4) != cudaSuccess) d_lp_out_ = nullptr;
+    const size_t scratch = kernels::row_logprobs_scratch_floats(1, (int) nv);
+    if (cudaMalloc(&d_lp_scratch_, scratch * 4) != cudaSuccess) d_lp_scratch_ = nullptr;
+    (void) st;
+}
 
 Mistral5Session::~Mistral5Session() {
+    if (d_bias_) cudaFree(d_bias_);
+    if (d_mask_) cudaFree(d_mask_);
+    if (d_picks_) cudaFree(d_picks_);
+    if (d_hist_) cudaFree(d_hist_);
+    if (d_lp_out_) cudaFree(d_lp_out_);
+    if (d_lp_scratch_) cudaFree(d_lp_scratch_);
     if (engine_ && state_.streams) engine_->session_free(state_);
+}
+
+bool Mistral5Session::sample_(int32_t& pick, const kernels::SamplerParams& sp_in, std::string& err) {
+    if (!d_picks_) {
+        err = "mistral5: no sampler buffers";
+        return false;
+    }
+    kernels::SamplerParams sp = sp_in;
+    const int64_t nv = engine_->n_vocab();
+    sp.logit_bias = bias_on_ && d_bias_ ? d_bias_ : nullptr;
+    const int* history = nullptr;
+    int history_len = 0;
+    if (!sp.greedy && sp.penalty_last_n > 0 && d_hist_) {
+        const int64_t want = std::min<int64_t>(sp.penalty_last_n, 4096);
+        const int64_t have = (int64_t) seen_.size();
+        const int64_t take = std::min<int64_t>(want, have);
+        std::vector<int32_t> row((size_t) want, -1);
+        for (int64_t j = 0; j < take; ++j) row[(size_t) (want - take + j)] = seen_[(size_t) (have - take + j)];
+        if (cudaMemcpyAsync(d_hist_, row.data(), (size_t) want * 4, cudaMemcpyHostToDevice,
+                            (cudaStream_t) engine_->stream()) != cudaSuccess) {
+            err = "mistral5: history upload";
+            return false;
+        }
+        history = d_hist_;
+        history_len = (int) want;
+    }
+    kernels::sample_tokens(engine_->logits_dev(), 1, (int) nv, history, history_len, sp, d_picks_, engine_->stream());
+    if (cudaMemcpyAsync(&pick, d_picks_, 4, cudaMemcpyDeviceToHost, (cudaStream_t) engine_->stream()) != cudaSuccess) {
+        err = "mistral5: pick readback";
+        return false;
+    }
+    if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess) {
+        err = "mistral5: sampler sync";
+        return false;
+    }
+    return true;
 }
 
 model::Result Mistral5Session::decode_window(const model::DecodeRequest& r) {
@@ -42,18 +88,18 @@ model::Result Mistral5Session::decode_window(const model::DecodeRequest& r) {
         if (!engine_->token(state_, r.tokens[i], pos_ + i, last, err)) return fail("mistral5: " + err);
     }
     pos_ += r.n_tokens;
+    seen_.insert(seen_.end(), r.tokens, r.tokens + r.n_tokens);
     const int64_t nv = engine_->n_vocab();
     if (r.logits) {
         if (!engine_->copy_logits(r.logits, nv, err)) return fail("mistral5: " + err);
     }
     if (r.next_token || r.row_tokens) {
-        const float* lg = r.logits;
-        if (!lg) {
-            logits_.resize((size_t) nv);
-            if (!engine_->copy_logits(logits_.data(), nv, err)) return fail("mistral5: " + err);
-            lg = logits_.data();
-        }
-        const int32_t pick = argmax(lg, nv);
+        kernels::SamplerParams sp{};
+        if (r.sampling) sp = *r.sampling;
+        sp.greedy = sp.greedy || !r.sampling || sp.temperature <= 0.f;
+        last_sampling_ = sp;
+        int32_t pick = 0;
+        if (!sample_(pick, sp, err)) return fail(err);
         if (r.next_token) *r.next_token = pick;
         if (r.row_tokens) r.row_tokens[r.n_tokens - 1] = pick;
     }
@@ -71,6 +117,77 @@ model::Result Mistral5Session::prefill_chunk(const model::PrefillRequest& r) {
         if (r.progress) r.progress(i + 1);
     }
     pos_ += r.n_tokens;
+    seen_.insert(seen_.end(), r.tokens, r.tokens + r.n_tokens);
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::set_logit_bias(const float* bias) {
+    bias_on_ = bias != nullptr;
+    if (!bias_on_) return {model::Status::Ok, {}};
+    if (!d_bias_) return fail("mistral5: no bias buffer");
+    const int64_t nv = engine_->n_vocab();
+    if (cudaMemcpyAsync(d_bias_, bias, (size_t) nv * 4, cudaMemcpyHostToDevice, (cudaStream_t) engine_->stream()) !=
+        cudaSuccess)
+        return fail("mistral5: bias upload");
+    if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess)
+        return fail("mistral5: bias sync");
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::resample_row(int row, const float* bias, int32_t& token) {
+    if (row != 0) return fail("mistral5: resample_row out of range");
+    const int64_t nv = engine_->n_vocab();
+    kernels::SamplerParams sp = last_sampling_;
+    sp.greedy = sp.greedy || sp.temperature <= 0.f;
+    if (bias) {
+        if (!d_mask_) return fail("mistral5: no mask buffer");
+        if (cudaMemcpyAsync(d_mask_, bias, (size_t) nv * 4, cudaMemcpyHostToDevice, (cudaStream_t) engine_->stream()) !=
+            cudaSuccess)
+            return fail("mistral5: mask upload");
+        if (cudaStreamSynchronize((cudaStream_t) engine_->stream()) != cudaSuccess)
+            return fail("mistral5: mask sync");
+    }
+    // with a mask the sampler must use it; without, the session's own bias
+    const bool keep_bias = bias_on_;
+    float* const save_bias = d_bias_;
+    if (bias) {
+        d_bias_ = d_mask_;
+        bias_on_ = true;
+    }
+    std::string err;
+    const bool ok = sample_(token, sp, err);
+    if (bias) {
+        d_bias_ = save_bias;
+        bias_on_ = keep_bias;
+    }
+    return ok ? model::Result{model::Status::Ok, {}} : fail(err);
+}
+
+model::Result Mistral5Session::copy_logits(int row, float* out) {
+    if (row != 0) return fail("mistral5: copy_logits out of range (only the window's last row is scored)");
+    std::string err;
+    if (!engine_->copy_logits(out, engine_->n_vocab(), err)) return fail("mistral5: " + err);
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) {
+    if (row0 != 0 || n != 1 || !d_lp_out_ || !d_lp_scratch_) return fail("mistral5: row_logprobs out of range");
+    const int64_t nv = engine_->n_vocab();
+    cudaStream_t st = (cudaStream_t) engine_->stream();
+    // the host picks go through the history buffer (4 KB is enough for any top list)
+    if (cudaMemcpyAsync(d_hist_, picks, (size_t) n * 4, cudaMemcpyHostToDevice, st) != cudaSuccess)
+        return fail("mistral5: logprobs picks");
+    kernels::row_logprobs(engine_->logits_dev(), n, (int) nv, d_hist_, top, d_lp_out_, d_lp_scratch_, st);
+    if (cudaMemcpyAsync(out, d_lp_out_, (size_t) n * kernels::kLogprobStride * 4, cudaMemcpyDeviceToHost, st) !=
+        cudaSuccess)
+        return fail("mistral5: logprobs readback");
+    if (cudaStreamSynchronize(st) != cudaSuccess) return fail("mistral5: logprobs sync");
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::set_history(const int32_t* tokens, int64_t n) {
+    if (tokens && n > 0) seen_.assign(tokens, tokens + n);
+    else seen_.clear();
     return {model::Status::Ok, {}};
 }
 

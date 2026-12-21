@@ -19,6 +19,9 @@ void stream_read(float* out, const float* streams, const float* w, int64_t n_emb
 void stream_write(float* streams, const float* mix, const float* w, const float* update, int64_t n_embd,
                   int n_stream, void* stream);
 
+/// dst[i] += w * src[i]  (the routed experts' weighted sum, slot by slot).
+void add_scaled(float* dst, const float* src, float w, int64_t n, void* stream);
+
 /// y[i] = relu(cap * tanh(x[i] / cap))^2 (the soft-clamped squared ReLU of both FFNs).
 void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
 

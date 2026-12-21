@@ -8,6 +8,8 @@
 // (cpu::gemm) - the same split llama.cpp runs on this card.
 #pragma once
 
+#include "basalt/core/expert_cache.hpp"
+#include "basalt/platform/mapped_file.hpp"
 #include "models/mistral5/cpu/mat.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/tensor.hpp"
@@ -43,6 +45,9 @@ public:
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
     int64_t n_vocab() const { return g_->n_vocab; }
+    /// The last scored row's logits on the device, and the engine's stream (the sampler reads them there).
+    float* logits_dev() const { return d_logits_; }
+    void* stream() const { return stream_; }
 
 private:
     struct TRef {
@@ -51,6 +56,15 @@ private:
         int64_t ne0 = 0, ne1 = 0;
     };
 
+    /// The experts: the layout, the RAM source (resident arena, or the mmap section), and the VRAM slot cache.
+    struct ExpLayout {
+        int up_type = -1, d_type = -1;
+        size_t up_row = 0, d_row = 0, up_off = 0, down_off = 0, bytes = 0;
+        uint64_t off = 0;   ///< the layer's first blob's offset inside the experts section
+    };
+    /// The bytes of one expert's blob (the mmap'd experts section; the page cache is the RAM tier).
+    const uint8_t* blob_of(int64_t l, int64_t e) const;
+    bool experts_open(std::string& err);
     bool upload(std::string& err);
     TRef t(const std::string& name) const;
     const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
@@ -63,7 +77,6 @@ private:
                std::string& err);
     bool moe_(int64_t l, const float* x, const float* shortcut, float* update, std::string& err);
     bool dense_mlp_(int64_t l, const float* x, float* update, std::string& err);
-    const std::array<Tensor, 2>* expert_blob(int64_t l, int64_t e, std::string& err);
 
     const Pack* pack_ = nullptr;
     const Geometry* g_ = nullptr;
@@ -107,17 +120,21 @@ private:
     float* d_ffn2_ = nullptr;
     float* d_latent_ = nullptr;
     float* d_comb_ = nullptr;
+    float* d_yexp_ = nullptr;
     float* d_rlogit_ = nullptr;
     int32_t* d_rids_ = nullptr;
     float* d_rw_ = nullptr;
     float* d_hidden_ = nullptr;
     float* d_logits_ = nullptr;
     float* d_xq_ = nullptr;            ///< native_mmvq's Q8_1 activation scratch (room for n_ff_dense)
+    float* d_xq2_ = nullptr;           ///< a second Q8_1 scratch (the experts' hidden row, beside the latent's)
     // host staging
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
     std::vector<int32_t> h_ids_, h_sel_;
     std::vector<uint8_t> h_raw_;
-    std::map<int64_t, std::map<int64_t, std::array<Tensor, 2>>> blobs_;
+    platform::MappedFile map_;            ///< the pack's experts section, mapped
+    core::ExpertCache cache_;             ///< the VRAM expert slots (the hits run on the GPU)
+    std::vector<ExpLayout> expl_;         ///< per block
 };
 
 }  // namespace basalt::models::mistral5

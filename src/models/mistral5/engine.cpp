@@ -4,7 +4,9 @@
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/log.hpp"
 // The fork's gfx900 kernels (built into libmodel_qwen4exp_kernels): the DeltaProduct's recurrence and its
 // preprocessing, and the weighted RMS norm.  Their arithmetic is llama.cpp's pinned one.
 #include "basalt/models/qwen4exp/kernels/native_gdn.hpp"
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 namespace basalt::models::mistral5 {
 namespace {
@@ -48,6 +51,81 @@ const float* Engine::f(const std::string& name) const {
     if (it != f32_off_.end()) return (const float*) ((const char*) aux_ + it->second);
     const auto r = refs_.find(name);
     return r == refs_.end() ? nullptr : (const float*) r->second.ptr;
+}
+
+const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
+    const ExpLayout& x = expl_[(size_t) l];
+    if (x.bytes == 0 || !map_) return nullptr;
+    const uint64_t at = x.off + (uint64_t) e * x.bytes;
+    if (at + x.bytes > map_.size()) return nullptr;
+    return map_.data() + at;
+}
+
+bool Engine::experts_open(std::string& err) {
+    const Geometry& g = *g_;
+    core::ModelSources srcs;
+    core::model_sources(pack_->file, srcs);
+    if (srcs.experts.empty()) {
+        err = "the pack has no experts section";
+        return false;
+    }
+    // the blob is [up rows | down rows] (no gate): the offsets come from the two row sizes
+    expl_.assign((size_t) g.n_block, ExpLayout{});
+    size_t max_blob = 0;
+    for (int64_t l = 0; l < g.n_block; ++l) {
+        if (pack_->blocks[(size_t) l].ffn != Ffn::Moe) continue;
+        const ExpertLayer* e = reader_->expert_layer(l);
+        if (!e) {
+            err = "no experts.layout row for block " + std::to_string(l);
+            return false;
+        }
+        ExpLayout x;
+        x.up_type = e->gu_type;
+        x.d_type = e->d_type;
+        x.up_row = cpu::row_bytes_of(x.up_type, g.latent);
+        x.d_row = cpu::row_bytes_of(x.d_type, g.n_ff_exp);
+        x.up_off = 0;
+        x.down_off = x.up_row * (size_t) g.n_ff_exp;
+        x.bytes = x.down_off + x.d_row * (size_t) g.latent;
+        x.off = e->offset;
+        if (x.up_row == 0 || x.d_row == 0 || x.bytes != e->blob_bytes || x.off + x.bytes * (uint64_t) g.n_expert > srcs.experts.bytes) {
+            err = "block " + std::to_string(l) + ": blob size " + std::to_string(x.bytes) + " != layout's " +
+                  std::to_string(e->blob_bytes);
+            return false;
+        }
+        expl_[(size_t) l] = x;
+        max_blob = std::max(max_blob, x.bytes);
+    }
+    // the experts section mapped: the page cache is the RAM tier (22.7 GiB does not stay resident in 32 GiB)
+    std::string merr;
+    platform::MapOptions mo;
+    mo.offset = srcs.experts.offset;
+    mo.bytes = srcs.experts.bytes;
+    auto mapped = platform::MappedFile::open_ro(srcs.experts.path, &merr, mo);
+    if (!mapped) {
+        err = "the experts section cannot be mapped: " + merr;
+        return false;
+    }
+    map_ = std::move(*mapped);
+
+    // the VRAM slot cache from what the card has left after the weights
+    size_t free_b = 0, total_b = 0;
+    (void) cudaGetLastError();
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return false;
+    const size_t reserve = (size_t) 2048 << 20;
+    int64_t slots = free_b > reserve ? (int64_t) ((free_b - reserve) / max_blob) : 0;
+    if (slots > 0) {
+        std::string xerr;
+        if (!cache_.open(slots, g.n_block, g.n_expert, (int64_t) max_blob, xerr)) {
+            basalt::log::warn("basalt mistral5", "experts: no VRAM cache (%s)", xerr.c_str());
+            slots = 0;
+        }
+    }
+    basalt::log::info("basalt mistral5", "experts: %.1f GiB mapped; %lld VRAM slots of %.2f MiB (%.1f GiB), %lld experts total",
+                      (double) srcs.experts.bytes / 1073741824.0, (long long) cache_.slots(),
+                      (double) max_blob / 1048576.0, (double) cache_.bytes() / 1073741824.0,
+                      (long long) (g.n_block * g.n_expert));
+    return true;
 }
 
 bool Engine::upload(std::string& err) {
@@ -184,6 +262,7 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     d_hidden_ = (float*) take((size_t) E * 4);
     d_logits_ = (float*) take((size_t) g.n_vocab * 4);
     d_xq_ = take((size_t) ((g.n_ff_dense / 32 + 1) * 36));
+    d_xq2_ = take((size_t) ((std::max<int64_t>(g.n_ff_exp, g.n_ff_dense) / 32 + 1) * 36));
 
     h_latent_.assign((size_t) g.latent, 0.f);
     h_comb_.assign((size_t) g.latent, 0.f);
@@ -193,7 +272,8 @@ bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
     h_buf_.assign((size_t) std::max<int64_t>(g.n_ff_exp, E), 0.f);
     h_scores_.assign(1 << 20, 0.f);
     h_sel_.assign((size_t) g.idx_topk, 0);
-    return true;
+    d_yexp_ = (float*) take((size_t) g.latent * 4);
+    return experts_open(err);
 }
 
 size_t Engine::session_bytes(int64_t max_ctx) const {
@@ -385,15 +465,6 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
     return err.empty();
 }
 
-const std::array<Tensor, 2>* Engine::expert_blob(int64_t l, int64_t e, std::string& err) {
-    auto& per_layer = blobs_[l];
-    const auto it = per_layer.find(e);
-    if (it != per_layer.end()) return &it->second;
-    std::array<Tensor, 2> t2;
-    if (!reader_->read_expert(l, e, t2[0], t2[1], err)) return nullptr;
-    return &per_layer.emplace(e, std::move(t2)).first->second;
-}
-
 bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* update, std::string& err) {
     const Geometry& g = *g_;
     const std::string pre = "blk." + std::to_string(l) + ".";
@@ -412,26 +483,82 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     cudaMemcpyAsync(h_w_.data(), d_rw_, (size_t) g.n_expert_used * 4, cudaMemcpyDeviceToHost, S);
     if (ck(cudaStreamSynchronize(S), "moe sync", err)) return false;
 
-    std::fill(h_comb_.begin(), h_comb_.end(), 0.f);
-    std::vector<float> y_e((size_t) L, 0.f);
+    cudaMemsetAsync(d_comb_, 0, (size_t) L * 4, S);
+    struct Hit { int32_t slot; float w; };
+    struct Miss { const uint8_t* blob; float w; };
+    std::vector<Hit> hits;
+    std::vector<Miss> misses;
     for (int64_t j = 0; j < g.n_expert_used; ++j) {
         const int64_t e = h_ids_[(size_t) j];
-        const auto* blob = expert_blob(l, e, err);
-        if (!blob) return false;
-        cpu::Mat up, down;
-        if (!cpu::as_mat((*blob)[0], up, err) || !cpu::as_mat((*blob)[1], down, err)) return false;
-        if (!cpu::gemm(up, h_latent_.data(), 1, h_buf_.data(), err)) return false;
-        for (int64_t i = 0; i < F; ++i) {
-            const float y = 16.f * std::tanh(h_buf_[(size_t) i] / 16.f);
-            const float z = y > 0.f ? y : 0.f;
-            h_buf_[(size_t) i] = z * z;
-        }
-        if (!cpu::gemm(down, h_buf_.data(), 1, y_e.data(), err)) return false;
         const float wj = h_w_[(size_t) j];
-        for (int64_t i = 0; i < L; ++i) h_comb_[(size_t) i] += wj * y_e[(size_t) i];
+        int32_t slot = cache_.valid() ? cache_.slot_of(l, e) : -1;
+        if (slot < 0) {
+            const uint8_t* blob = blob_of(l, e);
+            if (!blob) {
+                err = "mistral5: no blob for block " + std::to_string(l) + " expert " + std::to_string(e);
+                return false;
+            }
+            if (cache_.valid()) {
+                const int32_t ns = cache_.admit(l, e);
+                std::string ferr;
+                if (ns >= 0 && cache_.fill_slot_blocking(ns, blob, ferr)) slot = ns;
+            }
+            if (slot < 0) {
+                misses.push_back({blob, wj});
+                continue;
+            }
+        }
+        hits.push_back({slot, wj});
     }
-    if (ck(cudaMemcpyAsync(d_comb_, h_comb_.data(), (size_t) L * 4, cudaMemcpyHostToDevice, S), "moe h2d", err))
-        return false;
+    const ExpLayout& xl = expl_[(size_t) l];
+    if (!hits.empty()) {
+        kernels::quantize_q8_1_rows(d_latent_, 1, L, d_xq_, stream_);
+        for (const Hit& hh : hits) {
+            const uint8_t* dev = cache_.device_slot(hh.slot);
+            kernels::iq_mmvq(xl.up_type, dev + xl.up_off, d_xq_, d_ffn_, (int) L, (int) F, 1, S);
+            relu2(d_ffn_, d_ffn2_, F, g.relu_cap, S);
+            kernels::quantize_q8_1_rows(d_ffn2_, 1, F, d_xq2_, stream_);
+            kernels::iq_mmvq(xl.d_type, dev + xl.down_off, d_xq2_, d_yexp_, (int) F, (int) L, 1, S);
+            add_scaled(d_comb_, d_yexp_, hh.w, L, S);
+        }
+    }
+    if (!misses.empty()) {
+        std::vector<std::vector<float>> outs(misses.size(), std::vector<float>((size_t) L, 0.f));
+        std::vector<std::thread> th;
+        th.reserve(misses.size());
+        for (size_t m = 0; m < misses.size(); ++m) {
+            th.emplace_back([&, m] {
+                const Miss& ms = misses[m];
+                cpu::Mat up, down;
+                up.data = ms.blob + xl.up_off;
+                up.type = xl.up_type;
+                up.ne0 = L;
+                up.ne1 = F;
+                up.row_bytes = xl.up_row;
+                down.data = ms.blob + xl.down_off;
+                down.type = xl.d_type;
+                down.ne0 = F;
+                down.ne1 = L;
+                down.row_bytes = xl.d_row;
+                std::vector<float> hb((size_t) F, 0.f);
+                std::string e2;
+                if (!cpu::gemm(up, h_latent_.data(), 1, hb.data(), e2)) return;
+                for (int64_t i = 0; i < F; ++i) {
+                    const float y = 16.f * std::tanh(hb[(size_t) i] / 16.f);
+                    const float z = y > 0.f ? y : 0.f;
+                    hb[(size_t) i] = z * z;
+                }
+                cpu::gemm(down, hb.data(), 1, outs[m].data(), e2);
+            });
+        }
+        for (auto& t : th) t.join();
+        std::fill(h_comb_.begin(), h_comb_.end(), 0.f);
+        for (size_t m = 0; m < misses.size(); ++m)
+            for (int64_t i = 0; i < L; ++i) h_comb_[(size_t) i] += misses[m].w * outs[m][(size_t) i];
+        if (ck(cudaMemcpyAsync(d_yexp_, h_comb_.data(), (size_t) L * 4, cudaMemcpyHostToDevice, S), "moe h2d", err))
+            return false;
+        kernels::add_inplace(d_comb_, d_yexp_, L, S);
+    }
     kernels::native_gr_rms_norm_weighted(d_comb_, f(pre + "ffn_routed_norm.weight"), d_latent_, (int) L, 1,
                                          g.rms_eps, stream_);
     proj_from(pre + "ffn_latent_up.weight", d_latent_, update, L, E, err);
