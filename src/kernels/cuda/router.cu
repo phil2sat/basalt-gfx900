@@ -24,7 +24,7 @@
 
 #include "basalt/kernels/pdl.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdint>
@@ -673,7 +673,7 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
     if (n_tokens <= 0) return;
     if (a.n_expert % 32 || a.n_expert > kMaxExpert || a.n_embd % 128 || a.n_embd > 4 * kMaxVec * kLogitThreads || a.k < 1 || a.k > 16 || a.k > a.n_expert)
         throw std::invalid_argument("router: unsupported geometry");
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     constexpr int kLaunchTok = kMaxTok * 65535;   // grid.y limit
     // a prompt's many tokens: gate rows four to a block where a thread's columns fit (the same bits, a quarter of the reads of x)
     constexpr int kRowsG = 4;
@@ -734,9 +734,9 @@ void router(const float* x, const float* gate, const float* bias, int n_tokens, 
 #if defined(__HIP_PLATFORM_AMD__)
     if (n_tokens > 0 && a.n_embd == 2304 && a.n_expert == 128 && a.k <= 16 && a.gate == RouterGate::Sigmoid &&
         !(a.prior > 0.0f && a.held.n > 0) && n_tokens >= 1 && n_tokens <= 8) {
-        router_fused_2304_128_kernel<<<128, 192, 0, (cudaStream_t) stream>>>(
+        router_fused_2304_128_kernel<<<128, 192, 0, reinterpret_cast<hipStream_t>(stream)>>>(
             x, gate, bias, n_tokens, a.k, a.weight_scale, logits, ids, weights);
-        if (!stream) cudaStreamSynchronize(nullptr);
+        if (!stream) hipStreamSynchronize(nullptr);
         return;
     }
 #endif
@@ -759,7 +759,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     if (n_tokens <= 0) return;
     if (a.n_expert % 32 || a.n_expert > kMaxExpert || a.k < 1 || a.k > 16 || a.k > a.n_expert)
         throw std::invalid_argument("router_select: unsupported geometry");
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
 #if defined(__HIP_PLATFORM_AMD__)
     if (a.n_expert == 128 && a.k <= 16) {
         if (a.prior > 0.0f && a.held.n > 0)
@@ -768,7 +768,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
         else
             launch_pdl(router_select_128_kernel<false>, dim3(n_tokens), dim3(32), 0, st, logits, bias, a.k,
                        a.weight_scale, (int) a.gate, ids, weights, a.held, 0.0f);
-        if (!stream) cudaStreamSynchronize(nullptr);
+        if (!stream) hipStreamSynchronize(nullptr);
         return;
     }
 #endif
@@ -784,7 +784,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     else
         launch_pdl(router_select_kernel<false>, dim3(n_tokens), dim3(a.n_expert), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
                    (int) a.gate, ids, weights, a.held, 0.0f);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) hipStreamSynchronize(nullptr);
 }
 
 }  // namespace basalt::kernels
