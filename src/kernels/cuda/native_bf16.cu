@@ -2,7 +2,7 @@
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -142,7 +142,7 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
     if (n_tok < 1 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || n_out <= 0 || (ldx & 1) != 0 || x == nullptr ||
         w == nullptr || y == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_multi: 1..8 rows, even n_in/ldx, aligned pointers");
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = reinterpret_cast<hipStream_t>(stream);
 #define MMVF_M(N) case N: \
     if (n_tok <= 4) launch_pdl(bf16_f32_mmvf_multi_kernel<N, 4>, dim3((unsigned) n_out), dim3(N), 0, st, x, ldx, w, y, \
                                ldy, (int) n_in, n_tok); \
@@ -154,9 +154,9 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
         MMVF_M(160); MMVF_M(192); MMVF_M(224); MMVF_M(256);
     }
 #undef MMVF_M
-    const cudaError_t result = cudaGetLastError();
-    if (result != cudaSuccess)
-        throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_multi launch: ") + cudaGetErrorString(result));
+    const hipError_t result = hipGetLastError();
+    if (result != hipSuccess)
+        throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_multi launch: ") + hipGetErrorString(result));
 }
 
 void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
@@ -169,7 +169,7 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
         (reinterpret_cast<uintptr_t>(w) & 3u) != 0 ||
         (reinterpret_cast<uintptr_t>(y) & 3u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf: null or misaligned pointer");
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = reinterpret_cast<hipStream_t>(stream);
 #define MMVF_CASE(N) case N: \
     launch_pdl(bf16_f32_mmvf_kernel<N>, dim3((unsigned) n_out), dim3(N), 0, st, x, w, y, (int) n_in); break
     switch (mmvf_block_size(n_in)) {
@@ -183,9 +183,9 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
         MMVF_CASE(256);
     }
 #undef MMVF_CASE
-    const cudaError_t result = cudaGetLastError();
-    if (result != cudaSuccess)
-        throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf launch: ") + cudaGetErrorString(result));
+    const hipError_t result = hipGetLastError();
+    if (result != hipSuccess)
+        throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf launch: ") + hipGetErrorString(result));
 }
 
 
