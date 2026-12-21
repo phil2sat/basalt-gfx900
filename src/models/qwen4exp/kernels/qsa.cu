@@ -264,7 +264,7 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
 
 // ================= 3. qsa_index =================
 
-/// One warp per indexer head, one block per pooled row; thread 0 sums the relu'd dots IN HEAD ORDER and maps
+/// One native Wave64 per indexer head, one block per pooled row; thread 0 sums the relu'd dots IN HEAD ORDER and maps
 /// the row's score onto its cells.  The reference's Relu is PER HEAD, so the dots cannot be summed first.
 __global__ void qsa_index_kernel(const float* __restrict__ pooled,
                                  const float* __restrict__ q_idx, const float* __restrict__ bias,
