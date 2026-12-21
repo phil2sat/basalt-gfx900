@@ -4,7 +4,6 @@
 
 #include "basalt/kernels/q8_1_finite.hpp"
 
-#include <cuda_fp16.h>
 
 #include <cstddef>
 #include <cstdint>
