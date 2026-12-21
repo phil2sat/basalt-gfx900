@@ -1125,8 +1125,8 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
         std::exit(1);
     }
     block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, reinterpret_cast<hipStream_t>(stream)>>>(scores, steps, max_blocks, cap, ids);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_topk: %s", cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_topk: %s", hipGetErrorString(e)); std::exit(1); }
 }
 
 namespace {
@@ -1198,8 +1198,8 @@ bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, 
         at[1].val.programmaticStreamSerializationAllowed = 1;
         cfg.numAttrs = 2;
     }
-    const hipError_t e = cudaLaunchKernelEx(&cfg, kern, scores, steps, max_blocks, cap, ids);
-    if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_topk cluster: %s", hipGetErrorString(e)); std::exit(1); }
+    const cudaError_t e = cudaLaunchKernelEx(&cfg, kern, scores, steps, max_blocks, cap, ids);
+    if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_topk cluster: %s", cudaGetErrorString(e)); std::exit(1); }
     return true;
 #endif  // !__HIPCC__
 }
