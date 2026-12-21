@@ -419,7 +419,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
 #pragma unroll
         for (int j = 0; j < NC; ++j)
             if (col == j && lane < 32) lmax[j] = fmaxf(lmax[j], cs - m);
-        cur = nxt;
+        if (nrow < n_scr) cur = nxt;
     }
 #pragma unroll
     for (int j = 0; j < NC; ++j) {   // the lanes holding column j share its maximum
