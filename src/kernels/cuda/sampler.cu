@@ -467,7 +467,7 @@ __device__ int drawn_pick(const int* ids, Prob prob, int n, const SamplerParams&
 }
 
 /// /// **THE TAIL ON ONE WARP.**  `sel_ids` / `sel_logit` (shared, `k` entries) are the top_k list in selection order;
-/// /// the 32 lanes of one warp call this and lane 0 writes `out[t]`.  The tail's doubles run on one warp (FP64 issues
+/// /// the 64 lanes of one native Wave64 call this and lane 0 writes `out[t]`.  The tail's doubles run on one Wave64 (FP64 issues
 /// /// at a small fraction of FP32): the lanes share the `exp`s (one per entry, into `ex`) and then the quotients, and
 /// /// lane 0 alone runs the two ORDERED sums and the two cumulative scans: the same `exp` of the same argument, the
 /// /// sums in the same order, `cum += e / sum` with the same correctly rounded quotient.  (`n_keep == 0`, reachable
@@ -940,7 +940,7 @@ __device__ __forceinline__ Cand warp_sort_wave(Cand c) {
     return c;
 }
 
-// the first 32 of two sorted lists, sorted: the first of a[i] and b[31 - i] keeps the union's first 32 as a bitonic
+// the first 64 of two sorted lists, sorted: the first of a[i] and b[63 - i] keeps the union's first 64 as a bitonic
 // sequence, which the half-cleaners then sort
 __device__ __forceinline__ Cand warp_merge_wave(const Cand& a, const Cand& b) {
     const int lane = (int) (threadIdx.x % kSamplerWave);
@@ -951,7 +951,7 @@ __device__ __forceinline__ Cand warp_merge_wave(const Cand& a, const Cand& b) {
     return c;
 }
 
-// the first 32 of `n` (a power of two, <= 16) sorted lists, by a tree of merges
+// the first 64 of `n` (a power of two, <= 16) sorted lists, by a tree of merges
 template <int n>
 __device__ __forceinline__ Cand warp_merge_tree(Cand (&c)[n]) {
 #pragma unroll
