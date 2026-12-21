@@ -821,13 +821,20 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 
 #if defined(__HIP_PLATFORM_AMD__)
 constexpr int kIqWave = 64;
-constexpr unsigned long long kIqMask = 0xffffffffffffffffull;
+using iq_mask_t = unsigned long long;
+constexpr iq_mask_t kIqMask = 0xffffffffffffffffull;
 #else
 constexpr int kIqWave = 32;
-constexpr unsigned int kIqMask = 0xffffffffu;
+using iq_mask_t = unsigned int;
+constexpr iq_mask_t kIqMask = 0xffffffffu;
 #endif
 constexpr int kIqRowsPerBlock = 128 / kIqWave;
 constexpr int kIqDownRows = 256 / kIqWave;
+
+__device__ __forceinline__ iq_mask_t iq_subwave_mask(int width) {
+    const int lane = threadIdx.x % kIqWave;
+    return ((iq_mask_t(1) << width) - 1) << (lane & ~(width - 1));
+}
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -1669,7 +1676,7 @@ __device__ __forceinline__ void row_dot_40_sub8(const uint8_t* row, const block_
     for (int c = 0; c < NC; ++c) {
         if (EXACT_N || c < n) {
 #pragma unroll
-            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
+            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(iq_subwave_mask(8), s[c], o, 8);
         }
     }
 }
@@ -1705,7 +1712,7 @@ __device__ __forceinline__ void row_dot_20_sub16(const uint8_t* row, const block
         if (EXACT_N || c < n) {
             s[c] = __fadd_rn(s[c], s16[c]);
 #pragma unroll
-            for (int o = 8; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 16);
+            for (int o = 8; o > 0; o >>= 1) s[c] += __shfl_xor_sync(iq_subwave_mask(16), s[c], o, 16);
         }
     }
 }
@@ -2680,7 +2687,7 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
         for (int c = 0; c < NC; ++c) {
             if (EXACT_N || c < n) {
 #pragma unroll
-                for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
+                for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(iq_subwave_mask(8), s[c], o, 8);
             }
         }
         return;
@@ -2726,7 +2733,7 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
         if (EXACT_N || c < n) {
             s[c] = __fadd_rn(a02[c], __fadd_rn(a1[c], cur[c]));
 #pragma unroll
-            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(kIqMask, s[c], o, 8);
+            for (int o = 4; o > 0; o >>= 1) s[c] += __shfl_xor_sync(iq_subwave_mask(8), s[c], o, 8);
         }
     }
 }
@@ -2847,12 +2854,8 @@ native_down_sub8_kernel(const unsigned long long* __restrict__ grp_ptr,
 // value i of a q8_1 row set (the warp holds block i / 32, lane = i % 32)
 __device__ __forceinline__ void q8_1_store(const float xi, block_q8_1* __restrict__ y, const long long i) {
     float amax = fabsf(xi), sum = xi;
-#if defined(__HIP_PLATFORM_AMD__)
-    // Q8_1 stores remain 32 values per block; isolate each half-wave of the physical Wave64.
-    const unsigned long long subwave_mask = 0xffffffffull << (threadIdx.x & 32);
-#else
-    const unsigned int subwave_mask = 0xffffffffu;
-#endif
+    // Q8_1 stores remain 32 values per block; isolate the corresponding 32-lane subgroup.
+    const iq_mask_t subwave_mask = iq_subwave_mask(32);
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         amax = fmaxf(amax, __shfl_xor_sync(subwave_mask, amax, o, 32));
