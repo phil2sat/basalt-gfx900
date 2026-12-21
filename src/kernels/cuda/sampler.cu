@@ -2068,19 +2068,20 @@ constexpr int kHipRadixBits = 8;
 constexpr int kHipRadixBins = 1 << kHipRadixBits;
 constexpr int kHipRadixThreads = 256;
 constexpr int kHipRadixItems = 4;
+constexpr int kHipRadixWaveSize = 64;
+constexpr int kHipRadixWaves = kHipRadixThreads / kHipRadixWaveSize;
 constexpr int kHipRadixBlockSpan = kHipRadixThreads * kHipRadixItems;
 
 __global__ void __launch_bounds__(kHipRadixThreads)
 hip_radix_hist_batched_kernel(const unsigned* __restrict__ keys, unsigned* __restrict__ block_hist,
                               int n, int blocks_per_row, int shift) {
-    __shared__ unsigned s_wave_hist[8][kHipRadixBins];
+    __shared__ unsigned s_wave_hist[kHipRadixWaves][kHipRadixBins];
     const int tid = (int) threadIdx.x;
     const int row = (int) blockIdx.y;
     const int blk = (int) blockIdx.x;
-    const int ws = (int) warpSize;
     const int lane = (int) __lane_id();
-    const int wave = (ws == 32) ? (tid >> 5) : (tid >> 6);
-    const int n_waves = (ws == 32) ? 8 : 4;
+    const int wave = tid / kHipRadixWaveSize;
+    constexpr int n_waves = kHipRadixWaves;
 
     for (int w = 0; w < n_waves; ++w) s_wave_hist[w][tid] = 0u;
 
@@ -2123,14 +2124,13 @@ hip_radix_hist_batched_kernel(const unsigned* __restrict__ keys, unsigned* __res
 
 __global__ void __launch_bounds__(kHipRadixThreads)
 hip_radix_scan_batched_kernel(unsigned* __restrict__ block_hist, int n_rows, int blocks_per_row) {
-    __shared__ unsigned s_wave_totals[8];
+    __shared__ unsigned s_wave_totals[kHipRadixWaves];
     const int tid = (int) threadIdx.x;
     const int row = (int) blockIdx.x;
     if (row >= n_rows) return;
-    const int ws = (int) warpSize;
     const int lane = (int) __lane_id();
-    const int wave = (ws == 32) ? (tid >> 5) : (tid >> 6);
-    const int n_waves = (ws == 32) ? 8 : 4;
+    const int wave = tid / kHipRadixWaveSize;
+    constexpr int n_waves = kHipRadixWaves;
 
     const size_t base = (size_t) row * blocks_per_row * kHipRadixBins + tid;
     unsigned run = 0u;
@@ -2155,16 +2155,16 @@ hip_radix_scan_batched_kernel(unsigned* __restrict__ block_hist, int n_rows, int
     }
 
     unsigned incl = run;
-    for (int off = 1; off < ws; off <<= 1) {
-        const unsigned o = __shfl_up(incl, (unsigned) off, ws);
+    for (int off = 1; off < kHipRadixWaveSize; off <<= 1) {
+        const unsigned o = __shfl_up(incl, (unsigned) off, kHipRadixWaveSize);
         if (lane >= off) incl += o;
     }
-    if (lane == ws - 1) s_wave_totals[wave] = incl;
+    if (lane == kHipRadixWaveSize - 1) s_wave_totals[wave] = incl;
     __syncthreads();
     if (wave == 0) {
         unsigned wt = (lane < n_waves) ? s_wave_totals[lane] : 0u;
-        for (int off = 1; off < 8; off <<= 1) {
-            const unsigned o = __shfl_up(wt, (unsigned) off, ws);
+        for (int off = 1; off < n_waves; off <<= 1) {
+            const unsigned o = __shfl_up(wt, (unsigned) off, kHipRadixWaveSize);
             if (lane >= off) wt += o;
         }
         if (lane < n_waves) s_wave_totals[lane] = wt;
@@ -2192,15 +2192,14 @@ __global__ void __launch_bounds__(kHipRadixThreads)
 hip_radix_scatter_batched_kernel(const unsigned* __restrict__ keys_in, const int* __restrict__ vals_in,
                                  unsigned* __restrict__ keys_out, int* __restrict__ vals_out,
                                  const unsigned* __restrict__ block_offsets, int n, int blocks_per_row, int shift) {
-    __shared__ unsigned s_wave_hist[8][kHipRadixBins];
-    __shared__ unsigned s_wave_base[8][kHipRadixBins];
+    __shared__ unsigned s_wave_hist[kHipRadixWaves][kHipRadixBins];
+    __shared__ unsigned s_wave_base[kHipRadixWaves][kHipRadixBins];
     const int tid = (int) threadIdx.x;
     const int row = (int) blockIdx.y;
     const int blk = (int) blockIdx.x;
-    const int ws = (int) warpSize;
     const int lane = (int) __lane_id();
-    const int wave = (ws == 32) ? (tid >> 5) : (tid >> 6);
-    const int n_waves = (ws == 32) ? 8 : 4;
+    const int wave = tid / kHipRadixWaveSize;
+    constexpr int n_waves = kHipRadixWaves;
 
     for (int w = 0; w < n_waves; ++w) s_wave_hist[w][tid] = 0u;
     unsigned my_bin_base = block_offsets[((size_t) row * blocks_per_row + blk) * kHipRadixBins + tid];
