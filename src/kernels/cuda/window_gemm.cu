@@ -36,23 +36,27 @@ void check(const char* what) {
 // ---- activations
 
 constexpr int kPackThreads = 512;
+constexpr int kWindowWave = 64;
+constexpr unsigned long long kWindowMask = 0xffffffffffffffffull;
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = kWindowWave / 2; o > 0; o >>= 1)
+        v += __shfl_xor_sync(kWindowMask, v, o, kWindowWave);
     return v;
 }
 // as dense_ops' block_sum (the same order, so norm_pack matches rms_norm_rows bit for bit)
 __device__ __forceinline__ float block_sum(float v, float* red) {
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nw = blockDim.x >> 5;
+    const int lane = threadIdx.x % kWindowWave, wave = threadIdx.x / kWindowWave;
+    const int nw = blockDim.x / kWindowWave;
     v = warp_sum(v);
 #if defined(__HIP_PLATFORM_AMD__)
     detail::lds_barrier();
-    if (lane == 0) red[warp] = v;
+    if (lane == 0) red[wave] = v;
     detail::lds_barrier();
 #else
     __syncthreads();
-    if (lane == 0) red[warp] = v;
+    if (lane == 0) red[wave] = v;
     __syncthreads();
 #endif
     float t = 0.0f;
@@ -92,7 +96,7 @@ constexpr int kPackHeld = 16;
 template <class X, bool F16 = false>
 __global__ void __launch_bounds__(kPackThreads) norm_pack_kernel(const X* x, const float* __restrict__ w, float eps,
                                                                  int64_t K, uint16_t* out, float* xn) {
-    __shared__ float red[32];
+    __shared__ float red[kPackThreads / kWindowWave];
     pdl_launch_dependents();
     const int tid = threadIdx.x, bd = blockDim.x;
     const bool held = K <= (int64_t) kPackHeld * bd;
