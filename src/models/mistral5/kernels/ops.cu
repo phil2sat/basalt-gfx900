@@ -271,13 +271,16 @@ void router_sigmoid_topk(const float* logits, const float* bias, int32_t* ids, f
 
 void gdp_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t heads, int64_t cols,
                   float eps, void* stream) {
-    k_gdp_out_norm<<<(unsigned) heads, (unsigned) cols, 0, static_cast<cudaStream_t>(stream)>>>(o, z, ssm_norm, y,
+    const unsigned block = (unsigned) (cols < 256 ? cols : 256);
+    k_gdp_out_norm<<<(unsigned) heads, block, 0, static_cast<cudaStream_t>(stream)>>>(o, z, ssm_norm, y,
                                                                                                cols, eps);
 }
 
 void layernorm(const float* x, const float* w, const float* b, float* y, int64_t rows, int64_t cols, float eps,
                void* stream) {
-    k_layernorm<<<(unsigned) rows, (unsigned) cols, 0, static_cast<cudaStream_t>(stream)>>>(x, w, b, y, cols, eps);
+    // the block strides over the columns, so cap it: cols can be the 3072-wide embedding (the indexer's q norm)
+    const unsigned block = (unsigned) (cols < 256 ? cols : 256);
+    k_layernorm<<<(unsigned) rows, block, 0, static_cast<cudaStream_t>(stream)>>>(x, w, b, y, cols, eps);
 }
 
 void sdsa_attend(const float* q, const float* kc, const float* vc, int64_t n_kv, const int32_t* ids, int64_t n_ids,

@@ -113,13 +113,9 @@ model::Result Mistral5Session::prefill_chunk(const model::PrefillRequest& r) {
         return fail("mistral5: a prompt chunk at position " + std::to_string(r.pos) + " (the state is at " +
                     std::to_string(pos_) + ")");
     std::string err;
-    int done = 0;
-    while (done < r.n_tokens) {
-        const int64_t take = std::min<int64_t>(512, r.n_tokens - done);
-        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err))
-            return fail("mistral5: " + err);
-        done += (int) take;
-        if (r.progress) r.progress(done);
+    for (int i = 0; i < r.n_tokens; ++i) {
+        if (!engine_->token(state_, r.tokens[i], pos_ + i, false, err)) return fail("mistral5: " + err);
+        if (r.progress) r.progress(i + 1);
     }
     pos_ += r.n_tokens;
     seen_.insert(seen_.end(), r.tokens, r.tokens + r.n_tokens);

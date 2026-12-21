@@ -54,7 +54,6 @@ public:
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     /// A prompt chunk of T tokens (T <= 512) at positions pos0..pos0+T-1, batched: the projections through the
     /// prompt GEMM, the rest through the T-token kernels, the routed experts grouped by expert (iq_mmvq with ncols).
-    bool prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
     /// The profiled placement of the hottest experts into the VRAM slots at start (`--expert-profile`).
     bool load_profile(const std::string& path, std::string& err);
@@ -154,9 +153,7 @@ private:
     float* d_xq2_ = nullptr;           ///< a second Q8_1 scratch (the experts' hidden row, beside the latent's)
     int64_t hits_ = 0, misses_ = 0, lookups_ = 0;
     std::string info_;
-    struct PrefillCtx;
 
-    PrefillCtx* pf_ = nullptr;
     // host staging
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
     std::vector<int32_t> h_ids_, h_sel_;
