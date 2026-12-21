@@ -90,7 +90,7 @@ __global__ void add_scaled_kernel(float* x, const float* y, const float* __restr
 
 __global__ void rms_norm_rows_bf16_kernel(const __hip_bfloat16* __restrict__ x, const float* __restrict__ w,
                                           float* __restrict__ out, int64_t cols, float eps) {
-    __shared__ float red[32];
+    __shared__ float red[1024 / kDenseWave];
     const __hip_bfloat16* xr = x + (int64_t) blockIdx.x * cols;
     float* yr = out + (int64_t) blockIdx.x * cols;
     float ss = 0.0f;
