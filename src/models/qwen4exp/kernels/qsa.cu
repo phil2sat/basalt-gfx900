@@ -48,7 +48,7 @@
 #include "basalt/models/qwen4exp/kernels/rope.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cfloat>
 #include <cmath>
@@ -68,20 +68,20 @@ void fail(const char* what) {
 }
 
 void check_launch(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa: %s launch: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa: %s launch: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
 
 /// The SYNCHRONOUS entry points must check their own wait.  Without this the sticky error from a kernel that
-/// faulted becomes visible only at the NEXT call's `cudaGetLastError()`, which then names the wrong kernel -
+/// faulted becomes visible only at the NEXT call's `hipGetLastError()`, which then names the wrong kernel -
 /// exactly the mis-attribution that makes a `kv_append` failure look like a later one.
 void check_sync(const char* what) {
-    const cudaError_t e = cudaDeviceSynchronize();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa: %s (synchronise): %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipDeviceSynchronize();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa: %s (synchronise): %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -559,8 +559,8 @@ namespace {
 int32_t* step_scratch() {
     static int32_t* d_step = nullptr;
     if (d_step == nullptr) {
-        if (cudaMalloc(&d_step, qsa_step_bytes()) != cudaSuccess) {
-            basalt::log::error("basalt", "qsa: step upload: cudaMalloc failed");
+        if (hipMalloc(&d_step, qsa_step_bytes()) != hipSuccess) {
+            basalt::log::error("basalt", "qsa: step upload: hipMalloc failed");
             std::exit(1);
         }
     }
@@ -569,7 +569,7 @@ int32_t* step_scratch() {
 
 void step_upload_raw(const int32_t* h_step) {
     int32_t* d = step_scratch();
-    if (basalt::core::device_copy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (basalt::core::device_copy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != hipSuccess) {
         basalt::log::error("basalt", "qsa: step upload: cudaMemcpy failed");
         std::exit(1);
     }
@@ -618,7 +618,7 @@ void kv_append_step(uint16_t* k_pool, uint16_t* v_pool, const int32_t* page_tabl
     if (step == nullptr) fail("kv_append: step is null");
     // The grid is the head x dim count, which is a CONSTANT - `kv_append` writes one cell.
     const long long n = s.n_head_kv * s.head_dim;
-    kv_append_kernel<<<grid_for(n, THREADS), THREADS, 0, (cudaStream_t) stream>>>(
+    kv_append_kernel<<<grid_for(n, THREADS), THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         k_pool, v_pool, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         host ? *host : KvHostPools{});
     check_launch("kv_append");
@@ -633,7 +633,7 @@ void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, 
     // THE GRID IS `max_blocks`, A CONSTANT - not this token's `n_bid + 1`.  The kernel returns for
     // `b > n_bid`, so the surplus blocks cost a launch and nothing else.
     const int threads = 32 * (int) s.idx_n_head;
-    qsa_index_kernel<<<(unsigned) max_blocks, threads, 0, (cudaStream_t) stream>>>(
+    qsa_index_kernel<<<(unsigned) max_blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         pooled, q_idx, bias, (int) s.idx_n_head, (int) s.idx_dim, s.idx_block, step, cell_scores);
     check_launch("qsa_index");
     if (stream == nullptr) check_sync("qsa_index");
@@ -653,7 +653,7 @@ void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, co
         std::exit(1);
     }
     // One block, so the launch is already constant; the kernel reads `n_kv` and `width` from `step`.
-    topk_kernel<<<1, TOPK_THREADS, 0, (cudaStream_t) stream>>>(cell_scores, step, ids);
+    topk_kernel<<<1, TOPK_THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(cell_scores, step, ids);
     check_launch("topk_512");
     if (stream == nullptr) check_sync("topk_512");
 }
@@ -667,7 +667,7 @@ void kv_gather_step(const uint16_t* k_pool, const uint16_t* v_pool, const int32_
     // THE GRID IS THE CAPACITY.  The kernel reads the real `n_ids` from `step` and its `if (i >= total) return;`
     // guard leaves the surplus threads idle.
     const long long total = max_ids * s.n_head_kv * (s.head_dim / 4);
-    kv_gather_kernel<<<grid_for(total, 256), 256, 0, (cudaStream_t) stream>>>(
+    kv_gather_kernel<<<grid_for(total, 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
         k_pool, v_pool, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         k_scratch, v_scratch);
     check_launch("kv_gather");
@@ -688,17 +688,17 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     // per DEVICE: the opt-in is a device setting (a layer split runs this on two cards)
     static size_t s_configured_dev[64] = {};
     int cur_dev = 0;
-    cudaError_t e = cudaGetDevice(&cur_dev);
-    if (e != cudaSuccess || cur_dev < 0 || cur_dev >= 64) {
-        basalt::log::error("basalt", "qsa: cudaGetDevice: %s", cudaGetErrorString(e));
+    hipError_t e = hipGetDevice(&cur_dev);
+    if (e != hipSuccess || cur_dev < 0 || cur_dev >= 64) {
+        basalt::log::error("basalt", "qsa: hipGetDevice: %s", hipGetErrorString(e));
         std::exit(1);
     }
     size_t& s_configured = s_configured_dev[cur_dev];
     if (smem > s_configured) {
         int max_shared = 0;
-        e = cudaDeviceGetAttribute(&max_shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, cur_dev);
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "qsa: max shared-memory attribute: %s", cudaGetErrorString(e));
+        e = hipDeviceGetAttribute(&max_shared, hipDeviceAttributeSharedMemPerBlockOptin, cur_dev);
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "qsa: max shared-memory attribute: %s", hipGetErrorString(e));
             std::exit(1);
         }
         if ((int) smem > max_shared) {
@@ -706,14 +706,14 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
                          (long long) max_ids, smem, max_shared);
             std::exit(1);
         }
-        e = cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "qsa: qsa_attend: shared opt-in: %s", cudaGetErrorString(e));
+        e = hipFuncSetAttribute(reinterpret_cast<const void*>(qsa_attend_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "qsa: qsa_attend: shared opt-in: %s", hipGetErrorString(e));
             std::exit(1);
         }
         s_configured = smem;
     }
-    qsa_attend_kernel<<<(unsigned) s.n_head, (unsigned) s.head_dim, smem, (cudaStream_t) stream>>>(
+    qsa_attend_kernel<<<(unsigned) s.n_head, (unsigned) s.head_dim, smem, reinterpret_cast<hipStream_t>(stream)>>>(
         q, k_scratch, v_scratch, step, (int) s.n_head, (int) s.n_head_kv, (int) s.head_dim, attn, weights);
     check_launch("qsa_attend");
     if (stream == nullptr) check_sync("qsa_attend");
@@ -756,7 +756,7 @@ void indexer_key_append(const float* raw, const int32_t* pos_dev, int32_t pos_ba
     // **ONE LAUNCH, NO HOST BRANCH ON THE POSITION.**  The completion rotation is inside the kernel now.  The
     // arguments here are identical for every token, which is the property a CUDA graph needs: this function can
     // be captured and replayed, and the position arrives through `pos_dev` like every other kernel's data.
-    indexer_key_append_kernel<<<1, threads, smem, (cudaStream_t) stream>>>(
+    indexer_key_append_kernel<<<1, threads, smem, reinterpret_cast<hipStream_t>(stream)>>>(
         raw, pos_dev, (int) pos_base, w_k_norm, eps, b.tail, b.dead, b.pooled, b.block_pos, (int) s.idx_dim,
         (int) s.idx_block, (int) s.n_rot, cos_tab, sin_tab, mrope_table());
     check_launch("indexer_key_append");
@@ -816,7 +816,7 @@ void qsa_attend(const float* q, const uint16_t* k_scratch, const uint16_t* v_scr
 void qsa_gate_apply(const float* attn, const float* q_full, const QsaShapes& s, uint16_t* out, void* stream) {
     validate(s, "qsa_gate_apply");
     const long long n = s.n_head * s.head_dim;
-    qsa_gate_apply_kernel<<<grid_for(n, 256), 256, 0, (cudaStream_t) stream>>>(attn, q_full, (int) s.n_head,
+    qsa_gate_apply_kernel<<<grid_for(n, 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(attn, q_full, (int) s.n_head,
                                                                               (int) s.head_dim, out);
     check_launch("qsa_gate_apply");
     if (stream == nullptr) check_sync("qsa_gate_apply");
