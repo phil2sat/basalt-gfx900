@@ -9,7 +9,9 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kThreads = 256;
-constexpr int kWarps = kThreads / 32;
+constexpr int kWaveSize = 64;
+constexpr int kWaves = kThreads / kWaveSize;
+constexpr unsigned long long kWaveMask = 0xffffffffffffffffull
 constexpr int kPart = 4 + 2 * kLogprobMaxTop;   // a chunk's scratch: max, (pad), exp sum (double), top ids, top values
 constexpr int kMaxVocab = 1 << 20;              // the widest head the merge's shared memory holds
 
@@ -18,19 +20,19 @@ __device__ __forceinline__ bool better(float v, int i, float bv, int bi) { retur
 // ranked after (pv, pi): what the next argmax round may take
 __device__ __forceinline__ bool after(float v, int i, float pv, int pi) { return v < pv || (v == pv && i > pi); }
 
-// The block's best (value, id) of every thread's own `bv`/`bi`: within each warp, then across the warps through shared
-// memory. Every thread gets the result.
+// The block's best (value, id) of every thread's own `bv`/`bi`: within each native Wave64, then across waves through
+// shared memory. Every thread gets the result.
 __device__ void block_best(float& bv, int& bi, float* s_v, int* s_i, int tid) {
-    for (int o = 16; o > 0; o >>= 1) {
-        const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
-        const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+    for (int o = kWaveSize / 2; o > 0; o >>= 1) {
+        const float ov = __shfl_xor_sync(kWaveMask, bv, o, kWaveSize);
+        const int oi = __shfl_xor_sync(kWaveMask, bi, o, kWaveSize);
         if (better(ov, oi, bv, bi)) { bv = ov; bi = oi; }
     }
-    if ((tid & 31) == 0) { s_v[tid >> 5] = bv; s_i[tid >> 5] = bi; }
+    if ((tid % kWaveSize) == 0) { s_v[tid / kWaveSize] = bv; s_i[tid / kWaveSize] = bi; }
     __syncthreads();
     bv = s_v[0];
     bi = s_i[0];
-    for (int w = 1; w < kWarps; ++w)
+    for (int w = 1; w < kWaves; ++w)
         if (better(s_v[w], s_i[w], bv, bi)) { bv = s_v[w]; bi = s_i[w]; }
     __syncthreads();
 }
@@ -39,9 +41,9 @@ __device__ void block_best(float& bv, int& bi, float* s_v, int* s_i, int tid) {
 __device__ void chunk_stage(const float* __restrict__ logits, int n_vocab, int top, float* __restrict__ scratch, int chunk,
                             int row, int tid) {
     __shared__ float s_x[kLogprobChunk];
-    __shared__ float s_v[kWarps];
-    __shared__ int s_i[kWarps];
-    __shared__ double s_d[kWarps];
+    __shared__ float s_v[kWaves];
+    __shared__ int s_i[kWaves];
+    __shared__ double s_d[kWaves];
     const int i0 = chunk * kLogprobChunk;
     const int n = min(kLogprobChunk, n_vocab - i0);
     const float* src = logits + (size_t) row * (size_t) n_vocab + i0;
@@ -57,13 +59,14 @@ __device__ void chunk_stage(const float* __restrict__ logits, int n_vocab, int t
     } else if (mx > 0.0f) {
         for (int i = tid; i < n; i += kThreads) sum += s_x[i] == mx ? 1.0 : 0.0;
     }
-    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-    if ((tid & 31) == 0) s_d[tid >> 5] = sum;
+    for (int o = kWaveSize / 2; o > 0; o >>= 1)
+        sum += __shfl_xor_sync(kWaveMask, sum, o, kWaveSize);
+    if ((tid % kWaveSize) == 0) s_d[tid / kWaveSize] = sum;
     __syncthreads();
     float* part = scratch + ((size_t) row * row_logprobs_chunks(n_vocab) + chunk) * kPart;
     if (tid == 0) {
         double total = 0.0;
-        for (int w = 0; w < kWarps; ++w) total += s_d[w];
+        for (int w = 0; w < kWaves; ++w) total += s_d[w];
         part[0] = mx;
         reinterpret_cast<double*>(part)[1] = total;
     }
@@ -87,8 +90,8 @@ __device__ void chunk_stage(const float* __restrict__ logits, int n_vocab, int t
 // row `row`: the chunks merged in order, then the top entries among their candidates
 __device__ void merge_stage(const float* __restrict__ logits, int n_vocab, const int32_t* __restrict__ picks, int top,
                             float* __restrict__ out, const float* __restrict__ scratch, int row, int tid) {
-    __shared__ float s_v[kWarps];
-    __shared__ int s_i[kWarps];
+    __shared__ float s_v[kWaves];
+    __shared__ int s_i[kWaves];
     __shared__ double s_lse;
     __shared__ double s_inf_lp;
     __shared__ double s_c[(kMaxVocab + kLogprobChunk - 1) / kLogprobChunk];
