@@ -9,6 +9,7 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/loader.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "models/mistral5/cpu/mat.hpp"
@@ -36,11 +37,14 @@ struct SessionState {
 class Engine {
 public:
     ~Engine();
-    bool open(Pack& pack, TensorReader& reader, std::string& err);
-    /// The experts the qwen4exp way: the process-wide layout (expert_layout_load_text), the RAM arena source
-    /// (core::ArenaExpertSource; the mapped source when the machine cannot hold the section), the VRAM slot cache
-    /// (core::ExpertCache) and the CPU worker pool (kernels::cpu::ExpertPool).
-    bool open_experts(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, std::string& err);
+    /// plan: allocates the VRAM slabs and queues the pack's gguf section as LoadPlan items (the loader reads it).
+    bool open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err);
+    /// attach (the reads have landed): the f16/bf16/2-bit parameters into f32, then the experts the qwen4exp way:
+    /// the process-wide layout (expert_layout_load_text), the RAM arena source (core::ArenaExpertSource; the mapped
+    /// source when the machine cannot hold the section), the VRAM slot cache (core::ExpertCache), the CPU worker
+    /// pool (kernels::cpu::ExpertPool), and the profile's placement.
+    bool attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, const std::string& profile,
+                std::string& err);
     /// The bytes one conversation's state needs for `max_ctx`.
     size_t session_bytes(int64_t max_ctx) const;
     bool session_new(SessionState& s, int64_t max_ctx, std::string& err) const;
@@ -79,7 +83,9 @@ private:
     };
 
     const uint8_t* blob_of(int64_t l, int64_t e) const;
-    bool upload(std::string& err);
+    bool upload(core::LoadPlan& reads, std::string& err);
+    bool convert_params(std::string& err);
+    bool experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, std::string& err);
     TRef t(const std::string& name) const;
     const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
     bool embed_row(int32_t tok, std::string& err);

@@ -295,7 +295,6 @@ model::Result Mistral5Session::restore_cells(const std::vector<core::Conversatio
 
 model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,
                                   std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
-    (void) reads;
     std::string err;
     if (req.paths.empty()) return fail("mistral5: no model path");
     pack_ = std::make_unique<Pack>();
@@ -304,11 +303,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     reader_ = std::make_unique<TensorReader>();
     if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
     engine_ = std::make_unique<Engine>();
-    if (!engine_->open(*pack_, *reader_, err)) return fail("mistral5: " + err);
-    if (!engine_->open_experts(req.pool_workers, req.pool_affinity_given, req.pool_affinity, err))
-        return fail("mistral5: " + err);
-    if (!req.expert_profile.empty() && !engine_->load_profile(req.expert_profile, err))
-        return fail("mistral5: " + err);
+    if (!engine_->open(*pack_, *reader_, reads, err)) return fail("mistral5: " + err);
+    basalt::log::info("basalt mistral5", "plan: %zu items, %llu bytes counted", reads.items().size(),
+                      (unsigned long long) reads.counted());
 
     int n_gdp = 0, n_attn = 0, n_moe = 0, n_dense = 0, n_none = 0;
     for (const Block& b : pack_->blocks) {
@@ -351,8 +348,10 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
 
 model::Result Mistral5Model::attach(const model::LoadRequest& req,
                                     std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
-    (void) req;
     if (sessions.empty()) return fail("mistral5: no session was planned");
+    std::string err;
+    if (!engine_->attach(req.pool_workers, req.pool_affinity_given, req.pool_affinity, req.expert_profile, err))
+        return fail("mistral5: " + err);
     return {model::Status::Ok, {}};
 }
 

@@ -66,7 +66,15 @@ const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
     return esrc_ ? esrc_->blob(l, e) : nullptr;
 }
 
-bool Engine::open_experts(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
+bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
+                    const std::string& profile, std::string& err) {
+    if (!convert_params(err)) return false;
+    if (!experts_open(pool_workers, affinity_given, affinity, err)) return false;
+    if (!profile.empty() && !load_profile(profile, err)) return false;
+    return true;
+}
+
+bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
                           std::string& err) {
     const Geometry& g = *g_;
     core::ModelSources srcs;
@@ -120,7 +128,7 @@ bool Engine::open_experts(int pool_workers, bool affinity_given, kernels::cpu::P
     return true;
 }
 
-bool Engine::upload(std::string& err) {
+bool Engine::upload(core::LoadPlan& reads, std::string& err) {
     const core::Json* tensors = pack_->file.meta().get("tensors");
     if (!tensors) {
         err = "no tensor table";
@@ -129,14 +137,19 @@ bool Engine::upload(std::string& err) {
     const core::FileRange gguf = pack_->file.range("gguf");
     gguf_bytes_ = (size_t) gguf.bytes;
     if (ck(cudaMalloc(&gguf_dev_, gguf_bytes_), "cudaMalloc gguf", err)) return false;
-    std::vector<uint8_t> buf;
-    const uint64_t chunk = 64ull << 20;
-    for (uint64_t off = 0; off < gguf.bytes; off += chunk) {
-        const uint64_t n = std::min<uint64_t>(chunk, gguf.bytes - off);
-        core::FileRange r(gguf.path, gguf.offset + off, n);
-        if (!core::read_range(r, buf, err)) return false;
-        if (ck(cudaMemcpy((char*) gguf_dev_ + off, buf.data(), (size_t) n, cudaMemcpyHostToDevice), "upload", err))
-            return false;
+    {
+        const int file = reads.file(gguf.path);
+        const uint64_t chunk = 64ull << 20;
+        for (uint64_t off = 0; off < gguf.bytes; off += chunk) {
+            const uint64_t n = std::min<uint64_t>(chunk, gguf.bytes - off);
+            core::LoadItem it;
+            it.file = file;
+            it.off = gguf.offset + off;
+            it.bytes = n;
+            it.dev = (uint8_t*) gguf_dev_ + off;
+            it.device = 0;
+            reads.add(it);
+        }
     }
     // the gguf section lives in VRAM now: its file pages must not hold RAM (MemFree is what the serve's
     // start guard reads, and the experts' mapping needs the page cache)
@@ -159,7 +172,11 @@ bool Engine::upload(std::string& err) {
         r.ne1 = shape->items.size() > 1 ? shape->items[1].i64() : 1;
         refs_[name] = r;
     }
+    return true;
+}
 
+bool Engine::convert_params(std::string& err) {
+    const core::Json* tensors = pack_->file.meta().get("tensors");
     // f32 copies of the file's 16-bit and 2-bit parameter tensors: compute is f32 only, and the fork's GPU dots
     // have no 2-bit kernel (the indexer's 4-row projection).
     std::vector<std::string> convert;
@@ -200,12 +217,12 @@ bool Engine::upload(std::string& err) {
     return true;
 }
 
-bool Engine::open(Pack& pack, TensorReader& reader, std::string& err) {
+bool Engine::open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err) {
     pack_ = &pack;
     g_ = &pack.g;
     reader_ = &reader;
     if (ck(cudaStreamCreateWithFlags((cudaStream_t*) &stream_, cudaStreamNonBlocking), "stream", err)) return false;
-    if (!upload(err)) return false;
+    if (!upload(reads, err)) return false;
 
     const Geometry& g = *g_;
     const int64_t E = g.n_embd;
