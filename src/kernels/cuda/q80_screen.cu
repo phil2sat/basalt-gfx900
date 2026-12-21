@@ -18,7 +18,7 @@ namespace {
 
 constexpr int kScreenWave = 64;
 constexpr unsigned long long kScreenMask = 0xffffffffffffffffull;
-constexpr int kRowsPerFinalBlock = 512 / (4 * kScreenWave);
+constexpr int kRowsPerFinalBlock = 512 / kScreenWave;
 
 struct Q80B {
     __half d;
@@ -68,26 +68,30 @@ __global__ void __launch_bounds__(256) q80_screen_score_kernel(const uint4* __re
     px::score_tile<N_IN, false>(sh, (int) blockIdx.x, wq, sc, x, n_rows, nullptr, cand, part);
 }
 
-// One Q8_0 output row is split over four native waves, matching native_mmvq's small-Q80 GFX900 mapping.
-// Each wave owns 16 Q8_0 blocks per lane group and advances by 64 blocks; the four wave partials are added
-// in wave order before the final Wave64 reduction.
+// One native wave64 computes one Q8_0 output row. Each lane keeps four ordered partials,
+// preserving the original v=0..3 accumulation sequence while covering 64 Q8_0 blocks per iteration.
 template <int NB>
-__device__ __forceinline__ float q80_row_partial(const Q80B* __restrict__ w, const int4* __restrict__ xe,
-                                                  int lane, int wave_in_row) {
-    const int kqs = 2 * (lane % 4);
-    float acc = 0.0f;
-    for (int kbx = 16 * wave_in_row + lane / 4; kbx < NB; kbx += kScreenWave) {
-        const Q80B* weight = w + kbx;
-        const int4 activation = xe[kbx * 4 + lane % 4];
-        int sumi = DP4A(q80_word(weight->qs, kqs), activation.x, 0);
-        sumi = DP4A(q80_word(weight->qs, kqs + 1), activation.y, sumi);
-        const float d = __half2float(weight->d);
-        acc += d * __int_as_float(activation.z) * float(sumi);
+__device__ __forceinline__ float q80_row_dot(const Q80B* __restrict__ w, const int4* __restrict__ xe,
+                                              int lane) {
+    const int kqs = 2 * (lane & 3);
+    float sums[4];
+#pragma unroll
+    for (int v = 0; v < 4; ++v) {
+        sums[v] = 0.0f;
+        for (int kbx = 16 * v + lane / 4; kbx < NB; kbx += kScreenWave) {
+            const Q80B* weight = w + kbx;
+            const int4 activation = xe[kbx * 4 + (lane & 3)];
+            int sumi = DP4A(q80_word(weight->qs, kqs), activation.x, 0);
+            sumi = DP4A(q80_word(weight->qs, kqs + 1), activation.y, sumi);
+            const float d = __half2float(weight->d);
+            sums[v] += d * __int_as_float(activation.z) * float(sumi);
+        }
     }
-    return acc;
+    const float total = ((sums[0] + sums[1]) + sums[2]) + sums[3];
+    return wave_sum(total);
 }
 
-// One block scores two candidate rows at a time; each row uses four Wave64 partials, matching native MMVQ.
+// One native Wave64 scores one candidate row; eight candidate rows are processed per 512-thread block.
 template <int N_IN>
 __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __restrict__ head,
                                                                const Q81B* __restrict__ x, int n_tiles,
@@ -97,12 +101,9 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
     static_assert(NB >= 32, "the one-column layout of rows of 32 blocks or more");
     __shared__ __align__(16) int4 xe[NB * 4];
     __shared__ px::Final f;
-    __shared__ float row_partials[kRowsPerFinalBlock][4][kScreenWave];
     const int tid = threadIdx.x;
     const int lane = tid % kScreenWave;
     const int wave = tid / kScreenWave;
-    const int row_group = wave / 4;
-    const int wave_in_row = wave % 4;
     pdl_wait();
     if (tid == 0) f.cnt = 0;
     for (int i = tid; i < NB * 4; i += blockDim.x) {
@@ -118,27 +119,16 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
     }
     const int batches = (n + kRowsPerFinalBlock - 1) / kRowsPerFinalBlock;
     for (int batch = 0; batch < batches; ++batch) {
-        const int candidate = row_group + batch * kRowsPerFinalBlock;
-        float partial = 0.0f;
+        const int candidate = wave + batch * kRowsPerFinalBlock;
         if (candidate < n) {
             const Q80B* row = head + (size_t) f.list[candidate] * NB;
-            partial = q80_row_partial<NB>(row, xe, lane, wave_in_row);
-        }
-        row_partials[row_group][wave_in_row][lane] = partial;
-        __syncthreads();
-        if (wave_in_row == 0 && candidate < n) {
-            float total = row_partials[row_group][0][lane];
-            total += row_partials[row_group][1][lane];
-            total += row_partials[row_group][2][lane];
-            total += row_partials[row_group][3][lane];
-            total = wave_sum(total);
-            if (lane == 0) f.ex[candidate] = total;
+            const float score = q80_row_dot<NB>(row, xe, lane);
+            if (lane == 0) f.ex[candidate] = score;
         }
         __syncthreads();
     }
-    if (wave != 0) return;
     px::pick<false, false>(f, n, n_tiles, nullptr, nullptr, out_id, nullptr);
-    if (out_logit && lane == 0) {
+    if (out_logit && tid == 0) {
         float best = __int_as_float(0xff800000);
         const int32_t picked = *out_id;
         for (int candidate = 0; candidate < n; ++candidate)
