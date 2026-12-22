@@ -20,7 +20,16 @@
 #include <string>
 #include <vector>
 
-#include <hip_runtime.h>
+#include <hip/hip_runtime.h>
+#define HIP_CHECK(call)                                                                                 \
+    do {                                                                                                   \
+        const hipError_t status_ = (call);                                                                 \
+        if (status_ != hipSuccess) {                                                                       \
+            std::fprintf(stderr, "HIP call failed: %s (%s) at %s:%d\\n", #call, hipGetErrorString(status_), \
+                         __FILE__, __LINE__);                                                              \
+            std::exit(2);                                                                                  \
+        }                                                                                                   \
+    } while (0)
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/vision/encoder_cpu.hpp"
@@ -189,22 +198,22 @@ void check_patch_rows(int w, int h) {
     const Size canvas = padded_canvas(w, h, g);
     const int gx = canvas.w / P, n = gx * (canvas.h / P), vals = 3 * P * P;
     uint8_t* d_img = nullptr;
-    __nv_bfloat16* d_rows = nullptr;
-    hipMalloc(&d_img, img.rgb.size());
-    hipMalloc(&d_rows, (size_t) n * vals * 2);
-    hipMemcpy(d_img, img.rgb.data(), img.rgb.size(), hipMemcpyHostToDevice);
+    __hip_bfloat16* d_rows = nullptr;
+    HIP_CHECK(hipMalloc(&d_img, img.rgb.size()));
+    HIP_CHECK(hipMalloc(&d_rows, (size_t) n * vals * 2));
+    HIP_CHECK(hipMemcpy(d_img, img.rgb.data(), img.rgb.size(), hipMemcpyHostToDevice));
     const PixelNorm nm{{kClipMean[0], kClipMean[1], kClipMean[2]}, {kClipStd[0], kClipStd[1], kClipStd[2]}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
     // two launches of parts of the rows, as the encoder's chunks make them
     const int half = n / 2;
     launch_patch_rows(d_img, w, h, gx, P, nm, d_rows, 0, half, nullptr);
     launch_patch_rows(d_img, w, h, gx, P, nm, d_rows + (size_t) half * vals, half, n - half, nullptr);
     std::vector<uint16_t> dev((size_t) n * vals);
-    hipMemcpy(dev.data(), d_rows, dev.size() * 2, hipMemcpyDeviceToHost);
+    HIP_CHECK(hipMemcpy(dev.data(), d_rows, dev.size() * 2, hipMemcpyDeviceToHost));
     size_t differ = 0;
     for (size_t i = 0; i < dev.size(); ++i) differ += dev[i] != bf16(host[i]);
     verdict("patch rows " + std::to_string(w) + "x" + std::to_string(h) + " (values unlike the host's)", (double) differ, 0.0);
-    hipFree(d_img);
-    hipFree(d_rows);
+    HIP_CHECK(hipFree(d_img));
+    HIP_CHECK(hipFree(d_rows));
 }
 
 // torch's bilinear resampling, align_corners false, as vision_utils' helper computes its taps, in double
@@ -222,15 +231,15 @@ void check_positions(int gx, int gy) {
     const std::vector<float>& tab = W["v.position_embd.weight"];
     const int n = gx * gy;
     float *d_x = nullptr, *d_tab = nullptr, *d_cls = nullptr;
-    hipMalloc(&d_x, (size_t) (n + 1) * E * 4);
-    hipMalloc(&d_tab, tab.size() * 4);
-    hipMalloc(&d_cls, E * 4);
-    hipMemset(d_x, 0, (size_t) (n + 1) * E * 4);
-    hipMemcpy(d_tab, tab.data(), tab.size() * 4, hipMemcpyHostToDevice);
-    hipMemcpy(d_cls, W["v.class_embd"].data(), E * 4, hipMemcpyHostToDevice);
+    HIP_CHECK(hipMalloc(&d_x, (size_t) (n + 1) * E * 4));
+    HIP_CHECK(hipMalloc(&d_tab, tab.size() * 4));
+    HIP_CHECK(hipMalloc(&d_cls, E * 4));
+    HIP_CHECK(hipMemset(d_x, 0, (size_t) (n + 1) * E * 4));
+    HIP_CHECK(hipMemcpy(d_tab, tab.data(), tab.size() * 4, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_cls, W["v.class_embd"].data(), E * 4, hipMemcpyHostToDevice));
     launch_embed_cls(d_x, d_cls, d_tab, gx, gy, EDGE, E, nullptr);
     std::vector<float> x((size_t) (n + 1) * E);
-    hipMemcpy(x.data(), d_x, x.size() * 4, hipMemcpyDeviceToHost);
+    HIP_CHECK(hipMemcpy(x.data(), d_x, x.size() * 4, hipMemcpyDeviceToHost));
     double worst = 0;
     for (int c = 0; c < E; ++c) worst = std::max(worst, (double) std::fabs(x[c] - W["v.class_embd"][(size_t) c]));
     std::vector<float> ref((size_t) n * E);
@@ -247,9 +256,9 @@ void check_positions(int gx, int gy) {
     const std::string tag = " " + std::to_string(gy) + "x" + std::to_string(gx) + " patches";
     verdict("class token row" + tag, worst, 0.0);
     verdict("position table against double" + tag, rel_l2(x.data() + E, ref.data(), ref.size()), 2e-6);
-    hipFree(d_x);
-    hipFree(d_tab);
-    hipFree(d_cls);
+    HIP_CHECK(hipFree(d_x));
+    HIP_CHECK(hipFree(d_tab));
+    HIP_CHECK(hipFree(d_cls));
 }
 
 // q and k turned on their interleaved pairs (pairs 0..15 by the column + 1, 16..31 by the row + 1, the class token not
@@ -259,21 +268,21 @@ void check_rotation(int gx, int gy) {
     const std::vector<float> g = randn((size_t) n * 3 * E, 1.f), bias = randn(3 * E, 0.1f);
     float *d_g = nullptr, *d_b = nullptr, *d_tab = nullptr;
     __half *d_q = nullptr, *d_k = nullptr, *d_v = nullptr;
-    hipMalloc(&d_g, g.size() * 4);
-    hipMalloc(&d_b, bias.size() * 4);
-    hipMalloc(&d_tab, (size_t) n * 64 * 4);
-    for (__half** p : {&d_q, &d_k, &d_v}) hipMalloc(p, (size_t) H * n * D * 2);
-    hipMemcpy(d_g, g.data(), g.size() * 4, hipMemcpyHostToDevice);
-    hipMemcpy(d_b, bias.data(), bias.size() * 4, hipMemcpyHostToDevice);
+    HIP_CHECK(hipMalloc(&d_g, g.size() * 4));
+    HIP_CHECK(hipMalloc(&d_b, bias.size() * 4));
+    HIP_CHECK(hipMalloc(&d_tab, (size_t) n * 64 * 4));
+    for (__half** p : {&d_q, &d_k, &d_v}) HIP_CHECK(hipMalloc(p, (size_t) H * n * D * 2));
+    HIP_CHECK(hipMemcpy(d_g, g.data(), g.size() * 4, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_b, bias.data(), bias.size() * 4, hipMemcpyHostToDevice));
     launch_rope_axial(d_tab, n, gx, nullptr);
     // two chunks of rows, as the encoder runs them
     const int half = n / 2;
     launch_qkv_axial(d_g, d_b, d_tab, d_q, d_k, d_v, n, 0, half, nullptr);
     launch_qkv_axial(d_g + (size_t) half * 3 * E, d_b, d_tab, d_q, d_k, d_v, n, half, n - half, nullptr);
     std::vector<__half> q((size_t) H * n * D), k = q, v = q;
-    hipMemcpy(q.data(), d_q, q.size() * 2, hipMemcpyDeviceToHost);
-    hipMemcpy(k.data(), d_k, k.size() * 2, hipMemcpyDeviceToHost);
-    hipMemcpy(v.data(), d_v, v.size() * 2, hipMemcpyDeviceToHost);
+    HIP_CHECK(hipMemcpy(q.data(), d_q, q.size() * 2, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(k.data(), d_k, k.size() * 2, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(v.data(), d_v, v.size() * 2, hipMemcpyDeviceToHost));
     std::vector<float> got, ref;
     for (int t = 0; t < n; ++t) {
         int py = -1, px = -1;
@@ -298,7 +307,7 @@ void check_rotation(int gx, int gy) {
                 }
     }
     verdict("q, k turned, v kept " + std::to_string(gy) + "x" + std::to_string(gx) + " patches", rel_l2(got.data(), ref.data(), got.size()), 1e-3);
-    for (void* p : {(void*) d_g, (void*) d_b, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) hipFree(p);
+    for (void* p : {(void*) d_g, (void*) d_b, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) HIP_CHECK(hipFree(p));
 }
 
 // The HIP encoder against the CPU encoder per stage on a w x h picture, and the merge + projection against double.
@@ -360,18 +369,18 @@ void check_encoder(const basalt::core::FileRange& fr, int w, int h) {
 template <class Fn>
 double time_us(Fn fn) {
     fn();
-    hipDeviceSynchronize();
+    HIP_CHECK(hipDeviceSynchronize());
     hipEvent_t a, b;
-    hipEventCreate(&a);
-    hipEventCreate(&b);
-    hipEventRecord(a);
+    HIP_CHECK(hipEventCreate(&a));
+    HIP_CHECK(hipEventCreate(&b));
+    HIP_CHECK(hipEventRecord(a));
     for (int i = 0; i < 10; ++i) fn();
-    hipEventRecord(b);
-    hipEventSynchronize(b);
+    HIP_CHECK(hipEventRecord(b));
+    HIP_CHECK(hipEventSynchronize(b));
     float ms = 0;
-    hipEventElapsedTime(&ms, a, b);
-    hipEventDestroy(a);
-    hipEventDestroy(b);
+    HIP_CHECK(hipEventElapsedTime(&ms, a, b));
+    HIP_CHECK(hipEventDestroy(a));
+    HIP_CHECK(hipEventDestroy(b));
     return ms * 100.0;
 }
 
@@ -379,22 +388,22 @@ double time_us(Fn fn) {
 void bench() {
     const int cols = 103, gx = 2 * cols, n = gx * gx, T = n + 1, w = cols * 2 * P;
     uint8_t* d_img = nullptr;
-    __nv_bfloat16* d_rows = nullptr;
+    __hip_bfloat16* d_rows = nullptr;
     float *x = nullptr, *g = nullptr, *tab = nullptr, *vec = nullptr, *pos = nullptr;
     __half *q = nullptr, *k = nullptr, *v = nullptr;
-    hipMalloc(&d_img, (size_t) w * w * 3);
-    hipMalloc(&d_rows, (size_t) n * 3 * P * P * 2);
-    hipMalloc(&x, (size_t) T * E * 4);
-    hipMalloc(&g, (size_t) T * 3 * E * 4);
-    hipMalloc(&tab, (size_t) T * 64 * 4);
-    hipMalloc(&vec, (size_t) 3 * E * 4);
-    hipMalloc(&pos, (size_t) EDGE * EDGE * E * 4);
-    for (__half** p : {&q, &k, &v}) hipMalloc(p, (size_t) H * T * D * 2);
-    hipMemset(d_img, 100, (size_t) w * w * 3);
-    hipMemset(g, 0, (size_t) T * 3 * E * 4);
-    hipMemset(x, 0, (size_t) T * E * 4);
-    hipMemset(vec, 0, (size_t) 3 * E * 4);
-    hipMemset(pos, 0, (size_t) EDGE * EDGE * E * 4);
+    HIP_CHECK(hipMalloc(&d_img, (size_t) w * w * 3));
+    HIP_CHECK(hipMalloc(&d_rows, (size_t) n * 3 * P * P * 2));
+    HIP_CHECK(hipMalloc(&x, (size_t) T * E * 4));
+    HIP_CHECK(hipMalloc(&g, (size_t) T * 3 * E * 4));
+    HIP_CHECK(hipMalloc(&tab, (size_t) T * 64 * 4));
+    HIP_CHECK(hipMalloc(&vec, (size_t) 3 * E * 4));
+    HIP_CHECK(hipMalloc(&pos, (size_t) EDGE * EDGE * E * 4));
+    for (__half** p : {&q, &k, &v}) HIP_CHECK(hipMalloc(p, (size_t) H * T * D * 2));
+    HIP_CHECK(hipMemset(d_img, 100, (size_t) w * w * 3));
+    HIP_CHECK(hipMemset(g, 0, (size_t) T * 3 * E * 4));
+    HIP_CHECK(hipMemset(x, 0, (size_t) T * E * 4));
+    HIP_CHECK(hipMemset(vec, 0, (size_t) 3 * E * 4));
+    HIP_CHECK(hipMemset(pos, 0, (size_t) EDGE * EDGE * E * 4));
     launch_rope_axial(tab, T, gx, nullptr);
     const PixelNorm nm{{kClipMean[0], kClipMean[1], kClipMean[2]}, {kClipStd[0], kClipStd[1], kClipStd[2]}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
     auto line = [](const char* what, double us, double bytes) {
@@ -415,7 +424,7 @@ void bench() {
          (double) T * E * 8);
     for (void* p : {(void*) d_img, (void*) d_rows, (void*) x, (void*) g, (void*) tab, (void*) vec, (void*) pos, (void*) q,
                     (void*) k, (void*) v})
-        hipFree(p);
+        HIP_CHECK(hipFree(p));
 }
 
 }  // namespace

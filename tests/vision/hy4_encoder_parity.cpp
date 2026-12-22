@@ -18,7 +18,16 @@
 #include <string>
 #include <vector>
 
-#include <hip_runtime.h>
+#include <hip/hip_runtime.h>
+#define HIP_CHECK(call)                                                                                 \
+    do {                                                                                                   \
+        const hipError_t status_ = (call);                                                                 \
+        if (status_ != hipSuccess) {                                                                       \
+            std::fprintf(stderr, "HIP call failed: %s (%s) at %s:%d\\n", #call, hipGetErrorString(status_), \
+                         __FILE__, __LINE__);                                                              \
+            std::exit(2);                                                                                  \
+        }                                                                                                   \
+    } while (0)
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/vision/encoder_cpu.hpp"
@@ -173,18 +182,18 @@ void check_interp() {
         {2, 2, {3.53853154f,5.27940416f,2.35916686f,6.34249926f}},
     };
     float* d_tab = nullptr;
-    hipMalloc(&d_tab, table.size() * 4);
-    hipMemcpy(d_tab, table.data(), table.size() * 4, hipMemcpyHostToDevice);
+    HIP_CHECK(hipMalloc(&d_tab, table.size() * 4));
+    HIP_CHECK(hipMemcpy(d_tab, table.data(), table.size() * 4, hipMemcpyHostToDevice));
     for (const Ref& r : refs) {
         const int n = r.gx * r.gy;
         float *d_x = nullptr, *d_b = nullptr;
-        hipMalloc(&d_x, (size_t) n * E * 4);
-        hipMalloc(&d_b, E * 4);
-        hipMemset(d_x, 0, (size_t) n * E * 4);
-        hipMemset(d_b, 0, E * 4);
+        HIP_CHECK(hipMalloc(&d_x, (size_t) n * E * 4));
+        HIP_CHECK(hipMalloc(&d_b, E * 4));
+        HIP_CHECK(hipMemset(d_x, 0, (size_t) n * E * 4));
+        HIP_CHECK(hipMemset(d_b, 0, E * 4));
         launch_embed_finish_interp(d_x, d_b, d_tab, n, r.gx, r.gy, T, nullptr);
         std::vector<float> x((size_t) n * E);
-        hipMemcpy(x.data(), d_x, x.size() * 4, hipMemcpyDeviceToHost);
+        HIP_CHECK(hipMemcpy(x.data(), d_x, x.size() * 4, hipMemcpyDeviceToHost));
         // row t is merge order; channel 0 and channel 7 (an offset of 3.5 added by the table)
         double worst = 0;
         for (int t = 0; t < n; ++t) {
@@ -194,10 +203,10 @@ void check_interp() {
                               (double) std::fabs(x[(size_t) t * E + 7] - 3.5f - r.v[(size_t) py * r.gx + px])});
         }
         verdict("position table " + std::to_string(r.gy) + "x" + std::to_string(r.gx) + " against torch", worst, 2e-5);
-        hipFree(d_x);
-        hipFree(d_b);
+        HIP_CHECK(hipFree(d_x));
+        HIP_CHECK(hipFree(d_b));
     }
-    hipFree(d_tab);
+    HIP_CHECK(hipFree(d_tab));
 }
 
 // double precision merge, projection and newline of post-encoder rows, to check the end of the pipeline independently
