@@ -3,9 +3,7 @@ set(_mistral5_kernel_sources
   src/models/mistral5/kernels/ops.cu
   src/models/mistral5/kernels/sdsa.cu
   src/models/mistral5/kernels/vision.cu)
-if(BASALT_BACKEND STREQUAL "HIP")
-  set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
-endif()
+set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
 add_library(mistral5_kernels STATIC ${_mistral5_kernel_sources})
 target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(mistral5_kernels PUBLIC ${_gpu_runtime_target})

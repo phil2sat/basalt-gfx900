@@ -35,7 +35,7 @@ __device__ __forceinline__ uint16_t bf(float f) {
 // W.hi + W.lo carries ~16 mantissa bits of the activation - the decode path's FP32 x to within ~1e-5.
 __device__ __forceinline__ uint16_t bf_lo(float f, uint16_t hi) { return bf(f - __uint_as_float((uint32_t) hi << 16)); }
 __device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
-__device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__float2half_rn(f)); }
+__device__ __forceinline__ uint16_t hf(float f) { return hip_half_to_bits(__float2half_rn(f)); }
 // A SwiGLU product for an FP16 GEMM: saturated, so a token with a massive activation cannot turn into inf and then
 // NaN in the down projection (decode's q8_1 has room to ~8e6; FP16 ends at 65504).  A NaN stays NaN (fminf/fmaxf
 // would make it -65504 and hide where it came from); finite values below 65504 round exactly as before.
@@ -54,9 +54,15 @@ __device__ float block_sum(float v, float* sh) {
     __syncthreads();
     return sh[0];
 }
+void check(hipError_t status, const char* what) {
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "prefill %s: %s", what, hipGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "prefill %s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    check(hipGetLastError(), what);
 }
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
 
@@ -364,7 +370,7 @@ __global__ void blob_dequant_kernel(const uint8_t* __restrict__ blob, uint16_t* 
         const int64_t row = i / (int64_t) GU_ROW, byte = i % (int64_t) GU_ROW;
         const uint8_t c = blob[row * GU_ROW + byte];
         const uint8_t* sp = blob + O_GU_SC + (size_t) (row * GU_SC + (byte * 4) / 64) * 2;
-        const float d = __half2float(__ushort_as_half((uint16_t) (sp[0] | (sp[1] << 8))));
+        const float d = __half2float(hip_half_from_bits((uint16_t) (sp[0] | (sp[1] << 8))));
         uint16_t* o = gu16 + row * N + byte * 4;
 #pragma unroll
         for (int k = 0; k < 4; ++k) { const float v = (float) (((c >> (2 * k)) & 3) - 1) * d; o[k] = HALF ? hf(v) : bf(v); }
@@ -372,7 +378,7 @@ __global__ void blob_dequant_kernel(const uint8_t* __restrict__ blob, uint16_t* 
         const int64_t j = i - n_gu, row = j / (int64_t) D_ROW, byte = j % (int64_t) D_ROW;
         const uint8_t c = blob[O_D_CODES + row * D_ROW + byte];
         const uint8_t* sp = blob + O_D_SC + (size_t) (row * D_SC + (byte * 4) / 64) * 2;
-        const float d = __half2float(__ushort_as_half((uint16_t) (sp[0] | (sp[1] << 8))));
+        const float d = __half2float(hip_half_from_bits((uint16_t) (sp[0] | (sp[1] << 8))));
         uint16_t* o = d16 + row * SFF + byte * 4;
 #pragma unroll
         for (int k = 0; k < 4; ++k) { const float v = (float) (((c >> (2 * k)) & 3) - 1) * d; o[k] = HALF ? hf(v) : bf(v); }
@@ -497,7 +503,7 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
     __syncthreads();
     const float amax = fmaxf(wm[0], wm[1]);
     const uint16_t sb = hf(amax / 127.0f);
-    const float sf = __half2float(__ushort_as_half(sb));
+    const float sf = __half2float(hip_half_from_bits(sb));
     int q = 0;
     if (sf > 0.0f) { q = __float2int_rn(x / sf); q = q < -127 ? -127 : (q > 127 ? 127 : q); }
     if (page >= 0) {
@@ -536,40 +542,40 @@ void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const in
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
                void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
     if (T <= 0) return;
-    kv_append_kernel<<<dim3((unsigned) T, 2, 8), 64, 0, (cudaStream_t) stream>>>(
+    kv_append_kernel<<<dim3((unsigned) T, 2, 8), 64, 0, (hipStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
         host ? *host : basalt::kernels::KvHostPools{}, stage ? *stage : basalt::kernels::KvHostPools{});
     check("kv_append");
 }
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    to_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
+    to_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (hipStream_t) stream>>>(x, y, n);
     check("to_f16");
 }
 void round_f16(const float* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    round_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
+    round_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (hipStream_t) stream>>>(x, y, n);
     check("round_f16");
 }
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo) {
     if (n <= 0) return;
-    to_bf16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, ylo, n);
+    to_bf16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (hipStream_t) stream>>>(x, y, ylo, n);
     check("to_bf16");
 }
 
 void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t* xn16, int64_t T, void* stream,
              uint16_t* xn16_lo) {
-    gr_norm_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, xn, xn16, xn16_lo);
+    gr_norm_kernel<<<(unsigned) (T * HC), 256, 0, (hipStream_t) stream>>>(R, w_norm, eps, xn, xn16, xn16_lo);
     check("gr_norm");
 }
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
                 uint16_t* xn16_lo) {
-    gr_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
+    gr_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (hipStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo);
     check("gr_norm_rs");
 }
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
               int64_t T, void* stream, uint16_t* mixed_h, uint16_t* mixed16_lo) {
-    gr_mix_r_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(R, rs, w_norm, gated, mixed, mixed16, T,
+    gr_mix_r_kernel<<<blocks_for(T * N), 256, 0, (hipStream_t) stream>>>(R, rs, w_norm, gated, mixed, mixed16, T,
                                                                           mixed_h, mixed16_lo);
     check("gr_mix_r");
 }
@@ -586,7 +592,7 @@ bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const
         return false;
     if (T <= 0) return true;
     const dim3 grid(N / UM_BD, (unsigned) ((T + UM_BM - 1) / UM_BM));
-    gr_up_mix_kernel<<<grid, 256, UM_SMEM, (cudaStream_t) stream>>>(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h,
+    gr_up_mix_kernel<<<grid, 256, UM_SMEM, (hipStream_t) stream>>>(lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h,
                                                                     mixed16_lo, T);
     check("gr_up_mix");
     return true;
@@ -594,25 +600,25 @@ bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const
 }
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
                       float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo) {
-    gr_write_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next, eps,
+    gr_write_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (hipStream_t) stream>>>(R, bo, inj, inj_ld, w_norm_next, eps,
                                                                                       rs, xn16, xn16_lo);
     check("gr_write_norm_rs");
 }
 void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo) {
-    gr_silu_kernel<<<blocks_for(T * LR), 256, 0, (cudaStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
+    gr_silu_kernel<<<blocks_for(T * LR), 256, 0, (hipStream_t) stream>>>(lo, lo16, lo16_lo, T * LR);
     check("gr_silu");
 }
 void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream,
             uint16_t* mixed_h, uint16_t* mixed16_lo) {
-    gr_mix_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(xn, gated, mixed, mixed16, T, mixed_h, mixed16_lo);
+    gr_mix_kernel<<<blocks_for(T * N), 256, 0, (hipStream_t) stream>>>(xn, gated, mixed, mixed16, T, mixed_h, mixed16_lo);
     check("gr_mix");
 }
 void gr_write(float* R, const float* bo, const float* inj, int64_t inj_ld, int64_t T, void* stream) {
-    gr_write_kernel<<<blocks_for(T * D), 256, 0, (cudaStream_t) stream>>>(R, bo, inj, inj_ld, T);
+    gr_write_kernel<<<blocks_for(T * D), 256, 0, (hipStream_t) stream>>>(R, bo, inj, inj_ld, T);
     check("gr_write");
 }
 void gr_broadcast(const float* e, float* R, int64_t T, void* stream) {
-    gr_broadcast_kernel<<<blocks_for(T * D), 256, 0, (cudaStream_t) stream>>>(e, R, T);
+    gr_broadcast_kernel<<<blocks_for(T * D), 256, 0, (hipStream_t) stream>>>(e, R, T);
     check("gr_broadcast");
 }
 void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream,
@@ -638,33 +644,33 @@ __global__ void route_count_kernel(const int32_t* __restrict__ ids, int64_t n, u
     }
 }
 void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, void* stream) {
-    route_count_kernel<<<(unsigned) std::min<int64_t>(64, (n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(ids, n, hist, n_expert);
+    route_count_kernel<<<(unsigned) std::min<int64_t>(64, (n + 255) / 256), 256, 0, (hipStream_t) stream>>>(ids, n, hist, n_expert);
     check("route_count");
 }
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
-    blob_dequant_kernel<false><<<blocks_for(2LL * SFF * (N / 4) + (int64_t) N * (SFF / 4)), 256, 0, (cudaStream_t) stream>>>(blob, gu16, down16);
+    blob_dequant_kernel<false><<<blocks_for(2LL * SFF * (N / 4) + (int64_t) N * (SFF / 4)), 256, 0, (hipStream_t) stream>>>(blob, gu16, down16);
     check("blob_dequant");
 }
 void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
-    blob_dequant_kernel<true><<<blocks_for(2LL * SFF * (N / 4) + (int64_t) N * (SFF / 4)), 256, 0, (cudaStream_t) stream>>>(blob, gu16, down16);
+    blob_dequant_kernel<true><<<blocks_for(2LL * SFF * (N / 4) + (int64_t) N * (SFF / 4)), 256, 0, (hipStream_t) stream>>>(blob, gu16, down16);
     check("blob_dequant_f16");
 }
 void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream) {
     if (n <= 0) return;
-    swiglu_il_kernel<<<blocks_for(n * SFF), 256, 0, (cudaStream_t) stream>>>(gu, h16, n);
+    swiglu_il_kernel<<<blocks_for(n * SFF), 256, 0, (hipStream_t) stream>>>(gu, h16, n);
     check("swiglu_interleaved");
 }
 void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void* stream, int64_t width) {
     if (n <= 0) return;
     // width 0: this shape's expert width (the shared expert's rows)
     const int64_t total = n * (width > 0 ? width : SFF);
-    swiglu_pair_kernel<<<blocks_for(total), 256, 0, (cudaStream_t) stream>>>(g, u, h16, total);
+    swiglu_pair_kernel<<<blocks_for(total), 256, 0, (hipStream_t) stream>>>(g, u, h16, total);
     check("swiglu_pair");
 }
 void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* h16, int64_t n, int64_t width, void* stream) {
     if (n <= 0) return;
     const int64_t total = n * (width > 0 ? width : SFF);
-    swiglu_pair_bf16_kernel<<<blocks_for(total), 256, 0, (cudaStream_t) stream>>>(g, u, h16, total);
+    swiglu_pair_bf16_kernel<<<blocks_for(total), 256, 0, (hipStream_t) stream>>>(g, u, h16, total);
     check("swiglu_pair_f16");
 }
 namespace {
@@ -682,30 +688,30 @@ __global__ void copy_f4_kernel(float4* __restrict__ dst, const float4* __restric
 void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream) {
     if (n <= 0) return;
     const int64_t n4 = n / 4, b = std::min<int64_t>((n4 + 255) / 256, 4096);
-    if (n4 > 0) copy_f4_kernel<<<(unsigned) b, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const float4*) src, n4);
+    if (n4 > 0) copy_f4_kernel<<<(unsigned) b, 256, 0, (hipStream_t) stream>>>((float4*) dst, (const float4*) src, n4);
     if (n % 4) copy_i32((int32_t*) dst + n4 * 4, (const int32_t*) src + n4 * 4, n % 4, stream);
     check("copy_f32_wide");
 }
 void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
     if (n <= 0) return;
     const int64_t b = (n + 255) / 256;
-    copy_i32_kernel<<<(unsigned) (b < 256 ? b : 256), 256, 0, (cudaStream_t) stream>>>(dst, src, n);
+    copy_i32_kernel<<<(unsigned) (b < 256 ? b : 256), 256, 0, (hipStream_t) stream>>>(dst, src, n);
     check("copy_i32");
 }
 void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int64_t n, int64_t width, void* stream) {
     if (n <= 0) return;
-    gather_rows16_kernel<<<blocks_for(n * (width / 8)), 256, 0, (cudaStream_t) stream>>>(x16, src, dst16, n, width);
+    gather_rows16_kernel<<<blocks_for(n * (width / 8)), 256, 0, (hipStream_t) stream>>>(x16, src, dst16, n, width);
     check("gather_rows16");
 }
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
                  int64_t T, int64_t k, void* stream) {
     if (T <= 0) return;
-    moe_combine_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, k);
+    moe_combine_kernel<<<blocks_for(T * N), 256, 0, (hipStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, k);
     check("moe_combine");
 }
 void rms_rows(float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, float eps, void* stream) {
     if (rows <= 0) return;
-    rms_rows_kernel<<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, w, cols, ld, eps);
+    rms_rows_kernel<<<(unsigned) rows, 256, 0, (hipStream_t) stream>>>(x, w, cols, ld, eps);
     check("rms_rows");
 }
 void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
@@ -720,21 +726,21 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
     const basalt::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
     const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
     if (rt.cos != nullptr)
-        rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
+        rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (hipStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
             basalt::kernels::mrope_table(), rt);
     else
-        rope_kernel<false><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
+        rope_kernel<false><<<(unsigned) (T * heads), 32, 0, (hipStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
             basalt::kernels::mrope_table(), rt);
     check("rope");
 }
 void split_q(const float* q_full, float* q, int64_t T, void* stream) {
-    split_q_kernel<<<blocks_for(T * NH * HD), 256, 0, (cudaStream_t) stream>>>(q_full, q, T);
+    split_q_kernel<<<blocks_for(T * NH * HD), 256, 0, (hipStream_t) stream>>>(q_full, q, T);
     check("split_q");
 }
 void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t T, void* stream) {
-    gate_attn_kernel<<<blocks_for(T * NH * HD), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out16, T);
+    gate_attn_kernel<<<blocks_for(T * NH * HD), 256, 0, (hipStream_t) stream>>>(attn, q_full, out16, T);
     check("gate_attn");
 }
 // ---- the PLE block works on the FP32 rows of R: r_widen turns n BF16 values (held in the first half of their FP32
@@ -752,12 +758,12 @@ __global__ void r_narrow_kernel(uint16_t* __restrict__ R, int64_t n) {
 }
 void r_widen(uint16_t* R, int64_t n, void* stream) {
     if (R == nullptr || n <= 0) return;
-    r_widen_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(R, n);
+    r_widen_kernel<<<blocks_for(n), 256, 0, (hipStream_t) stream>>>(R, n);
     check("r_widen");
 }
 void r_narrow(uint16_t* R, int64_t n, void* stream) {
     if (R == nullptr || n <= 0) return;
-    r_narrow_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(R, n);
+    r_narrow_kernel<<<blocks_for(n), 256, 0, (hipStream_t) stream>>>(R, n);
     check("r_narrow");
 }
 

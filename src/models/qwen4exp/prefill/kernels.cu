@@ -9,8 +9,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -23,6 +23,21 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 namespace basalt::prefill {
+namespace {
+
+__device__ __forceinline__ uint16_t hip_half_to_bits(__half value) {
+    uint16_t bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+__device__ __forceinline__ __half hip_half_from_bits(uint16_t bits) {
+    __half value;
+    __builtin_memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+}  // namespace
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -263,7 +278,7 @@ __global__ void h_to_f_kernel(const uint16_t* __restrict__ x, float* __restrict_
 }  // namespace
 void h_to_f(const uint16_t* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    h_to_f_kernel<<<(unsigned) ((n + 8 * 256 - 1) / (8 * 256)), 256, 0, (cudaStream_t) stream>>>(x, y, n);
+    h_to_f_kernel<<<(unsigned) ((n + 8 * 256 - 1) / (8 * 256)), 256, 0, (hipStream_t) stream>>>(x, y, n);
 }
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
     switch (shape_index()) {
@@ -276,12 +291,17 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
     prefill_flash::to_bf16(x, y, n, stream, ylo);
 }
 void warm_prompt_kernels() {
-    cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, prefill_a3b::gr_broadcast_kernel);   // this file's kernels, every shape's copy
-    (void) cudaGetLastError();
-    // the GDN prompt kernels and the indexer's are shared with the decode path and load with their first launch
-    (void) cudaFuncGetAttributes(&a, prefill_flash::gr_norm_kernel);
-    (void) cudaGetLastError();
+    hipFuncAttributes attributes{};
+    const hipError_t a3b_status = hipFuncGetAttributes(&attributes, prefill_a3b::gr_broadcast_kernel);
+    if (a3b_status != hipSuccess) {
+        basalt::log::error("basalt", "prefill warmup a3b gr_broadcast: %s", hipGetErrorString(a3b_status));
+        std::exit(EXIT_FAILURE);
+    }
+    const hipError_t flash_status = hipFuncGetAttributes(&attributes, prefill_flash::gr_norm_kernel);
+    if (flash_status != hipSuccess) {
+        basalt::log::error("basalt", "prefill warmup flash gr_norm: %s", hipGetErrorString(flash_status));
+        std::exit(EXIT_FAILURE);
+    }
 }
 
 }  // namespace basalt::prefill
