@@ -2,6 +2,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 
 #include "basalt/models/qwen4exp/decode/verify.hpp"
+#include <hip/hip_runtime_api.h>
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include <algorithm>
@@ -26,9 +27,14 @@ struct Bump {
 };
 
 inline bool mapped(size_t bytes, void** h, void** d) {
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;   // multi-GPU: portable only with a peer - the peer card writes its rows into them
+    const unsigned flags = hipHostAllocMapped | (peer_portable() ? hipHostAllocPortable : 0);
+    if (hipHostAlloc(h, bytes, flags) != hipSuccess) return false;
     std::memset(*h, 0, bytes);
-    return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
+    if (hipHostGetDevicePointer(d, *h, 0) == hipSuccess) return true;
+    (void) hipHostFree(*h);
+    *h = nullptr;
+    *d = nullptr;
+    return false;
 }
 
 inline basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
