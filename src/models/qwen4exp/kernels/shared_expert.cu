@@ -134,8 +134,19 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
     native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
     if (stream2 != nullptr) {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
-        hipEventRecord(reinterpret_cast<hipEvent_t>(join), reinterpret_cast<hipStream_t>(stream)2);
-        hipStreamWaitEvent(cs, reinterpret_cast<hipEvent_t>(join), 0);
+        const hipError_t record_status =
+            hipEventRecord(reinterpret_cast<hipEvent_t>(join), reinterpret_cast<hipStream_t>(stream2));
+        if (record_status != hipSuccess) {
+            (void) hipGetLastError();
+            throw std::runtime_error(std::string("shared_expert_multi_rows event record: ") +
+                                     hipGetErrorString(record_status));
+        }
+        const hipError_t wait_status = hipStreamWaitEvent(cs, reinterpret_cast<hipEvent_t>(join), 0);
+        if (wait_status != hipSuccess) {
+            (void) hipGetLastError();
+            throw std::runtime_error(std::string("shared_expert_multi_rows stream wait: ") +
+                                     hipGetErrorString(wait_status));
+        }
     } else {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
