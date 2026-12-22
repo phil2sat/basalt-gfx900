@@ -31,7 +31,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <array>
 #include <atomic>
@@ -88,10 +88,10 @@ DecodeGaps& decode_gaps();
 struct DecodeEvents {
     enum Kind { kVerifyPre, kVerifyPost, kCommitPre, kCommitPost, kDraftPre, kDraftPost, kRunEntry, kKinds };
     bool on = false;
-    std::vector<cudaEvent_t> ev;     // [window * kKinds + kind]
+    std::vector<hipEvent_t> ev;     // [window * kKinds + kind]
     std::vector<char> set;
     size_t window = 0;
-    cudaEvent_t cal = nullptr;       // clock alignment: the host time of GPU time zero (ms)
+    hipEvent_t cal = nullptr;       // clock alignment: the host time of GPU time zero (ms)
     double cal_host = 0;
     std::vector<unsigned> tags;      // per window: what the host did around it (bit per kind of work)
     void tag(unsigned bits) { if (on && window < tags.size()) tags[window] |= bits; }
@@ -102,7 +102,7 @@ struct DecodeEvents {
     }
     void enable(size_t max_windows);
     void next_window() { if (on) ++window; }
-    void record(Kind k, cudaStream_t s, size_t ahead = 0);
+    void record(Kind k, hipStream_t s, size_t ahead = 0);
     /// per-window medians and means (ms) of the spans and gaps; clears the trace
     std::string report();
 };
@@ -136,7 +136,7 @@ public:
 
     /// The watchdog's view of the window in flight: the layer, the GPU's sequence, the flags.
     void diag(std::FILE* f) const;
-    /// the device plan's words while a window is stalled - the ring CUDA0 last published and its tiers, and on the peer
+    /// the device plan's words while a window is stalled - the ring device 0 last published and its tiers, and on the peer
     /// card the ring it was rung for, the ring it finished and whether its kernel still runs.  Empty without the
     /// device plan.
     std::string dm_note() const;
@@ -154,7 +154,7 @@ public:
     /// kVerifyMaxT only bounds the graphs, not this verifier.
     int max_t() const { return max_t_; }
     /// The stream its windows and commits run on.
-    cudaStream_t stream() const { return cs_; }
+    hipStream_t stream() const { return cs_; }
 
     /// One window: `tokens[0..T)` at positions pos0.., the pool served per layer; `out[t]` = argmax after token t.
     /// The PLE rows are gathered here from `ss.ple_prev` and the tokens.  Captures the T-token graph on first use.
@@ -235,8 +235,8 @@ public:
     /// model file's table, their bytes copied in `reads`' pass; called before the expert cache takes the free memory.
     /// False with `err` when a matrix this device holds has no copy in the table or no VRAM for it.
     static bool prepare_hc8(const WeightTable& wt, const ModelGeometry& g, LoadPlan& reads, std::string& err);
-    /// The CUDA0 bytes the GDN mixer split by key head loads after the expert cache is sized (CUDA0's packed rows and
-    /// columns of its key heads), for CUDA0 on dev0 and the peer on dev1; 0 when the split is not taken.
+    /// The device 0 bytes the GDN mixer split by key head loads after the expert cache is sized (device 0's packed rows and
+    /// columns of its key heads), for device 0 on dev0 and the peer on dev1; 0 when the split is not taken.
     static int64_t gs_cuda0_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1);
     /// The peer bytes the split loads after the peer's expert tier is filled (its key heads' rows, columns, gates,
     /// state slices and the mixer's rows); 0 when the split is not taken.
@@ -248,7 +248,7 @@ public:
     /// The peer bytes the head split by vocabulary loads after the peer's expert tier is filled, for a head of
     /// `row_bytes` per row and native `type`, windows of up to max_t tokens; 0 when the split is not taken.
     static int64_t hs_peer_bytes(size_t row_bytes, int type, int64_t n_vocab, int64_t n_embd, int max_t, int dev0, int dev1);
-    /// The head is split for its two-stage screen (a Q8_0 head, a peer slower than CUDA0): the peer's bytes are taken
+    /// The head is split for its two-stage screen (a Q8_0 head, a peer slower than device 0): the peer's bytes are taken
     /// before its expert tier is filled.
     static bool hs_two_stage(int type, int64_t n_vocab, int64_t n_embd, int max_t, int dev0, int dev1);
     /// The bytes prepare_hc8 will place when `has` names the tensors the model holds (0 with the copies off).
@@ -261,7 +261,7 @@ public:
     bool dm_presync(std::string& err) { return dm_ == nullptr || dm_sync(err); }
     /// Work queued on `s` after this call starts only once the window stream has run everything queued on it so far (the
     /// residency uploads of dm_presync), so a large copy on `s` cannot hold the small uploads back in the copy queue.
-    bool dm_fence(cudaStream_t s);
+    bool dm_fence(hipStream_t s);
     /// The adaptive tier's landed words (DmGlueArgs::landed): device, one per layer, null without the device-planned
     /// tail.  A round's copies into the slots write the round's number into a layer's word once that layer's are in.
     unsigned int* landed_words() const;
@@ -349,7 +349,7 @@ public:
     void set_pipelined(void* snap) { pair_snap_ = snap; }
     /// The next window's graph on this verifier waits for `e` (then it forgets it): work on the same card it must not
     /// overlap, such as the drafter's chain.
-    void set_wait_event(cudaEvent_t e) { wait_ev_ = e; }
+    void set_wait_event(hipEvent_t e) { wait_ev_ = e; }
     static uint64_t pair_snapshot_bytes(const ModelGeometry& g, const SessionState& ss, int64_t lb, int64_t le);
     /// `guess` runs once this window's stage 0 has served its last ring: it writes the next window's tokens to `tokb` and
     /// returns their count, or 0 for no guess (then this is `run`).  `tb` gets that count.
@@ -386,16 +386,16 @@ private:
     ExpertSource* warm_src_ = nullptr;
     DecMoe* dm_ = nullptr;   // the device-planned MoE tail (null: off)
     bool dm_init(std::string& err);
-    // the head split by vocabulary with the peer card, when the peer streams its rows faster than CUDA0 does
+    // the head split by vocabulary with the peer card, when the peer streams its rows faster than device 0 does
     void hs_init();
     void hs_free();
     /// The peer's share of this window's head (T columns), queued behind its persistent window: a no-op without the
     /// two-stage split or for an exact head.
     bool hs_launch(int T, std::string& err);
-    // the GDN mixer split by key head with the peer card, when the peer streams the mixer's bytes faster than CUDA0
+    // the GDN mixer split by key head with the peer card, when the peer streams the mixer's bytes faster than device 0
     void gs_init();
     void gs_free();
-    // the peer's heads of every GDN layer between CUDA0's full state and gs_state_: to the peer before the first split
+    // the peer's heads of every GDN layer between device 0's full state and gs_state_: to the peer before the first split
     // window, back before anything reads the whole state (wait_commit, a batch window); between windows only
     bool gs_move(bool to_peer, std::string& err);
     bool dm_sync(std::string& err);        ///< the residency tables to the devices, before a window
@@ -406,7 +406,7 @@ private:
     std::string peer_released();           ///< after a release: whether the peer window ended (see dm_note)
     bool capture(int T, std::string& err);
     // run(), in three parts: the launch, the host's serving of the rings, the finish
-    bool run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after = nullptr);
+    bool run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, hipEvent_t after = nullptr);
     bool run_serve(PoolMultiFn pool, void* user, std::string& err);
     bool run_end(int32_t* out, std::string& err);
     /// A Q8_0 head in bit planes runs two-stage in the window (q80p_vhead) with the exact list this long: the top_k of
@@ -435,8 +435,8 @@ private:
     } fl_;
     // the pair's snapshot and optimistic commit
     void* pair_snap_ = nullptr;
-    cudaEvent_t wait_ev_ = nullptr;
-    cudaEvent_t ev_opt_ = nullptr;         ///< recorded behind an optimistic commit
+    hipEvent_t wait_ev_ = nullptr;
+    hipEvent_t ev_opt_ = nullptr;         ///< recorded behind an optimistic commit
     int64_t snap_pos0_ = 0;
     int32_t snap_ple_[2] = {-1, -1};
     bool pl_save(std::string& err);
@@ -452,8 +452,8 @@ private:
     bool last_batch_ = false;              ///< the last run was a batch window (set_plan_slot: one group)
     /// One window graph per (hand-off base, row count, doorbell variant) and one commit graph per row count.  Which
     /// slots the rows are is data (the staged segment tables), so a membership change re-records nothing.
-    std::map<uint64_t, cudaGraphExec_t> exec_bm_;
-    std::map<int, cudaGraphExec_t> commit_bm_;
+    std::map<uint64_t, hipGraphExec_t> exec_bm_;
+    std::map<int, hipGraphExec_t> commit_bm_;
     int last_rows_[8] = {};                ///< the slot of each row of the last batch window
     const int32_t* bh_d_ = nullptr;        ///< set_batch_history
     int bh_len_ = 0;
@@ -462,7 +462,7 @@ private:
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const { return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull); }
     /// Instantiates a finished batch capture as the executable of a new key.
-    bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
+    bool instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::string& err, bool priority = false);
     std::vector<basalt::kernels::SamplerParams> slot_sp_;
     bool sample_rows(int S, std::string& err);   ///< the sampled slots' rows of the last batch window
     int32_t* h_commitb_ = nullptr; int32_t* m_commitb_ = nullptr;   // per slot [1, 0, pos, -1 ..], stride 2 + max_t
@@ -528,7 +528,7 @@ private:
     void stage_inputs(int T, const int32_t* tokens, int64_t pos0);
     bool staged_ = false;
     bool capture_commit(std::string& err);
-    bool record_window(int T, cudaStream_t cs, std::string& err);
+    bool record_window(int T, hipStream_t cs, std::string& err);
     double prof_graph0_ = 0;                        // the graph's start to layer 0's first stamp (ns, summed)
     static constexpr int kProfPer = 33;              // stamps per layer (32 left the hc-read second
                                       // half's up-stamp at slot 32 = the next layer's slot 0: D8)
@@ -548,24 +548,24 @@ private:
     int64_t last_pos0_ = 0;
     int32_t last_tokens_[8] = {};
     int64_t n_vocab_ = 0;
-    cudaStream_t cs_ = nullptr;
-    cudaStream_t sh_cs_ = nullptr;
-    cudaStream_t sh_hi_ = nullptr;   // the shared expert's side stream at the greatest priority
-    cudaStream_t sh_hi2_ = nullptr;  // its up projection's, beside the gate projection
-    cudaEvent_t ev_sh2_ = nullptr;
-    cudaEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
-    cudaStream_t qs_[3] = {nullptr, nullptr, nullptr};   // a QSA layer's branches
-    cudaEvent_t qev_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-    cudaStream_t ring_hi_ = nullptr;   // the MoE ring's stream at the greatest priority
-    cudaEvent_t ev_ring_ = nullptr, ev_ring_join_ = nullptr;
-    cudaStream_t ple_s_ = nullptr;   // layer 1's PLE projections, from the window's start
-    cudaEvent_t ev_ple_fork_ = nullptr, ev_ple_join_ = nullptr;
+    hipStream_t cs_ = nullptr;
+    hipStream_t sh_cs_ = nullptr;
+    hipStream_t sh_hi_ = nullptr;   // the shared expert's side stream at the greatest priority
+    hipStream_t sh_hi2_ = nullptr;  // its up projection's, beside the gate projection
+    hipEvent_t ev_sh2_ = nullptr;
+    hipEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
+    hipStream_t qs_[3] = {nullptr, nullptr, nullptr};   // a QSA layer's branches
+    hipEvent_t qev_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    hipStream_t ring_hi_ = nullptr;   // the MoE ring's stream at the greatest priority
+    hipEvent_t ev_ring_ = nullptr, ev_ring_join_ = nullptr;
+    hipStream_t ple_s_ = nullptr;   // layer 1's PLE projections, from the window's start
+    hipEvent_t ev_ple_fork_ = nullptr, ev_ple_join_ = nullptr;
     bool ple_side_ = false;          // the window's graph computes them there (the host raises h_flag_[8] with the rows)
-    cudaGraphExec_t exec_[9] = {};
-    cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
-    cudaGraphExec_t commit_exec_ = nullptr;
+    hipGraphExec_t exec_[9] = {};
+    hipGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
+    hipGraphExec_t commit_exec_ = nullptr;
     struct SoloGraphs {
-        cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, commit = nullptr;
+        hipGraphExec_t exec[9] = {}, exec_nr[9] = {}, commit = nullptr;
     };
     std::map<SessionState*, SoloGraphs> solo_sets_;   // the solo graphs of the sessions not bound now
 
@@ -588,14 +588,14 @@ private:
     uint32_t* h_flagB_ = nullptr; uint32_t* m_flagB_ = nullptr;  // the PCIe share's DMA copies have landed
     std::function<void()> post_launch_;
     std::function<void()> served_hook_;
-    cudaEvent_t fence_ev_ = nullptr;      // dm_fence
+    hipEvent_t fence_ev_ = nullptr;      // dm_fence
     bool landed_glue_ = true;             // every device-planned layer captured so far ran dec_moe_glue
-    cudaEvent_t commit_done_ = nullptr;   // recorded after an async commit (set_commit_async); see wait_commit
+    hipEvent_t commit_done_ = nullptr;   // recorded after an async commit (set_commit_async); see wait_commit
     bool commit_pending_ = false;
     // The async commit's own stream, after an event on cs_.  The next window's first node (the finisher) takes what the
     // commit has not claimed and returns once it is complete; h_pend_ is the epoch whose begin kernel has run.
-    cudaStream_t cm_ = nullptr;
-    cudaEvent_t ev_commit_go_ = nullptr;
+    hipStream_t cm_ = nullptr;
+    hipEvent_t ev_commit_go_ = nullptr;
     basalt::kernels::CommitCtl* commit_ctl_ = nullptr;
     uint32_t* h_pend_ = nullptr; uint32_t* m_pend_ = nullptr;   // the epoch the commit's begin kernel last started
     uint32_t commit_epoch_ = 0;
@@ -606,8 +606,8 @@ private:
     // until the previous layer's combine has its CPU rows, later ones), joined before the layer's GDN kernels.  The
     // same launches (and one before each QSA layer) read the next layer's projection weights into L2 while the
     // previous layer's combine waits for the CPU pool or the peer's rows.
-    cudaStream_t lz_s_ = nullptr;
-    cudaEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
+    hipStream_t lz_s_ = nullptr;
+    hipEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
     bool lz_pending_ = false;                       ///< a commit whose lazy layers no window has applied yet
     bool finisher_on() const;                        ///< solo windows start with the finisher
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
@@ -654,34 +654,34 @@ private:
     float* hit_xs_ = nullptr;
     void* hit_scratch_ = nullptr;
     float *head_mixed_ = nullptr, *head_inj_ = nullptr, *head_logits_ = nullptr;
-    // head split: CUDA0 computes rows [0, hs_rows_), the peer the rest; hs_rows_ 0 means no split
+    // head split: device 0 computes rows [0, hs_rows_), the peer the rest; hs_rows_ 0 means no split
     int hs_rows_ = 0, hs_dev_ = -1;
     void* hs_w_ = nullptr;           // peer: head rows [hs_rows_, n_vocab_)
     void* hs_xq_ = nullptr;          // peer: the head's q8_1 input
     float* hs_y_ = nullptr;          // peer: its logits, T rows of n_vocab_ - hs_rows_
-    float* hs_y0_ = nullptr;         // CUDA0: its logits, T rows of hs_rows_
+    float* hs_y0_ = nullptr;         // device 0: its logits, T rows of hs_rows_
     void* hs_hxq_ = nullptr;         // pinned staging of the input
     float* hs_hy_ = nullptr;         // pinned staging of the peer's logits
-    cudaStream_t hs_s_ = nullptr;    // peer
-    cudaEvent_t hs_in_ = nullptr;    // CUDA0: the input is staged
-    cudaEvent_t hs_out_ = nullptr;   // peer: its logits are staged
-    // the two-stage head's split (hs_two_): the peer screens its rows on its copy against CUDA0's published thresholds
-    // and lists its scored entries; CUDA0 screens the rest and writes the list into its columns.  The cards meet in
+    hipStream_t hs_s_ = nullptr;    // peer
+    hipEvent_t hs_in_ = nullptr;    // device 0: the input is staged
+    hipEvent_t hs_out_ = nullptr;   // peer: its logits are staged
+    // the two-stage head's split (hs_two_): the peer screens its rows on its copy against device 0's published thresholds
+    // and lists its scored entries; device 0 screens the rest and writes the list into its columns.  The cards meet in
     // host memory (the link, the input and the list blocks), the peer's part queued behind its persistent window.
     bool hs_two_ = false;
     uint32_t hs_seq_ = 0;             // the last window number written to the link
     int* hs_k_ = nullptr;             // peer: the list length fetched with the input
     void* hs_scr_ = nullptr;          // peer: its two-stage scratch
     void* hs_link_ = nullptr;         // pinned, both cards: the window number and each card's words
-    void* hs_input_ = nullptr;        // pinned, both cards: CUDA0's q8_1 columns and list length
+    void* hs_input_ = nullptr;        // pinned, both cards: device 0's q8_1 columns and list length
     void* hs_list_ = nullptr;         // pinned, both cards: the peer's listed entries
-    cudaStream_t hs_cs_ = nullptr;    // CUDA0: posts the input beside the head
-    cudaEvent_t hs_fork_ = nullptr;   // CUDA0: the head's input is quantized
-    cudaEvent_t hs_post_ = nullptr;   // CUDA0: the input is posted
-    // GDN mixer split by key head: CUDA0 owns key heads [0, gs_nk0_), the peer the rest; gs_nk0_ 0 means no split
+    hipStream_t hs_cs_ = nullptr;    // device 0: posts the input beside the head
+    hipEvent_t hs_fork_ = nullptr;   // device 0: the head's input is quantized
+    hipEvent_t hs_post_ = nullptr;   // device 0: the input is posted
+    // GDN mixer split by key head: device 0 owns key heads [0, gs_nk0_), the peer the rest; gs_nk0_ 0 means no split
     struct GsLayer {   // peer: one GDN layer's weights for its heads (gdn_head_split.hpp layout)
         void *wqkv = nullptr, *wz = nullptr, *wo = nullptr;
-        void *wqkv0 = nullptr, *wz0 = nullptr, *wo0 = nullptr;   // CUDA0: its heads' packed qkv/z rows, out columns
+        void *wqkv0 = nullptr, *wz0 = nullptr, *wo0 = nullptr;   // device 0: its heads' packed qkv/z rows, out columns
         float *conv_w = nullptr, *dt = nullptr, *ssm_a = nullptr, *gamma = nullptr;
         uint16_t *wa = nullptr, *wb = nullptr;
         int tq = -1, tz = -1, to = -1;
@@ -694,17 +694,17 @@ private:
     uint8_t* gs_mix_ = nullptr;
     void* gs_pxq_ = nullptr;
     // mapped: the fp32 rows per ring and the peer's out-projection partial; peer: the layer table and its scratch;
-    // CUDA0: its heads' packed qkv / z
+    // device 0: its heads' packed qkv / z
     float *gs_h_x_ = nullptr, *gs_m_x_ = nullptr, *gs_h_part_ = nullptr, *gs_m_part_ = nullptr;
     basalt::kernels::DmMixLayer* gs_mixl_ = nullptr;
     float* gs_pscr_ = nullptr;
     float *gs_qkv0_ = nullptr, *gs_z0_ = nullptr;
     // the peer's commit of its heads (the window's rows in gs_pscr_); live: gs_state_ holds the truth of its heads for
-    // session gs_ss_ (CUDA0's copies of them are stale); split: the last window ran split
+    // session gs_ss_ (device 0's copies of them are stale); split: the last window ran split
     basalt::kernels::GdnCommitLayers gs_ca_;
     bool gs_live_ = false, gs_split_ = false;
     SessionState* gs_ss_ = nullptr;
-    float *gs_h_full_ = nullptr, *gs_h_slice_ = nullptr;   // pinned staging for gs_move: CUDA0's whole layers, the slice
+    float *gs_h_full_ = nullptr, *gs_h_slice_ = nullptr;   // pinned staging for gs_move: device 0's whole layers, the slice
     uint8_t* vhead_scratch_ = nullptr;   // the two-stage head's histogram and row list (q6k_vhead, q80p_vhead)
     int32_t* head_from_d_ = nullptr;
     int32_t* head_keep_d_ = nullptr;     // q80p_vhead's list length, read by the captured head (null: no such head)
