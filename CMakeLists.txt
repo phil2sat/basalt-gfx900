@@ -21,24 +21,8 @@ if(BASALT_BACKEND STREQUAL "HIP")
   endif()
   list(PREPEND CMAKE_PREFIX_PATH "${BASALT_ROCM_PATH}")
 endif()
-if(NOT BASALT_BACKEND STREQUAL "CUDA" AND NOT BASALT_BACKEND STREQUAL "HIP")
-  message(FATAL_ERROR "BASALT_BACKEND is '${BASALT_BACKEND}'; expected CUDA or HIP")
-endif()
-
-if(BASALT_BACKEND STREQUAL "HIP")
-  project(basalt VERSION 0.5.7 LANGUAGES C CXX)
-  set(BASALT_ARM64 OFF)
-  set(BASALT_CUDA_CC 120)
-  add_compile_definitions(BASALT_CUDA_CC=120)
-else()
-  # The compute capability defaults by target architecture (120 on x86-64, 121 on Arm64), which is known only after
-  # project(): cmake/target_arch.cmake sets it there when the caller named none.
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(_basalt_cuda_arch_default ON)
-  endif()
-  project(basalt VERSION 0.5.7 LANGUAGES C CXX CUDA)
-  include(cmake/target_arch.cmake)
-endif()
+project(basalt VERSION 0.5.7 LANGUAGES C CXX)
+set(BASALT_ARM64 OFF)
 add_compile_definitions(BASALT_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -49,14 +33,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(BUILD_TESTING "Build the tests and parity programs" OFF)
-# Covers the project's own C++ and CUDA sources only; off by default so a newer compiler's new warning cannot break a user build.
+# Covers the project's own C++ and HIP sources only; off by default so a newer compiler's new warning cannot break a user build.
 option(WERROR "Treat compiler warnings as errors" OFF)
-# Optional peer architectures: building the peer-tier kernels for sm_89 (Ada) in addition to sm_120
-# allows a non-Blackwell card to serve as the expert tier, but adds build time.
-option(PEER_ADA "Compile peer kernels for sm_89 (Ada) in addition to sm_120" OFF)
-if(PEER_ADA AND BASALT_BACKEND STREQUAL "HIP")
-  message(FATAL_ERROR "PEER_ADA is a CUDA-only option and cannot be used with BASALT_BACKEND=HIP")
-endif()
 if(BUILD_TESTING)
   enable_testing()
 endif()
@@ -75,7 +53,6 @@ function(basalt_gpu_test)
   _basalt_labelled_test(gpu ${ARGN})
 endfunction()
 
-if(BASALT_BACKEND STREQUAL "HIP")
   set(CMAKE_HIP_STANDARD 20)
   set(CMAKE_HIP_STANDARD_REQUIRED ON)
   set(CMAKE_HIP_EXTENSIONS OFF)
@@ -125,22 +102,6 @@ if(BASALT_BACKEND STREQUAL "HIP")
   find_library(BASALT_HIPBLAS_LIBRARY NAMES hipblas PATHS ${BASALT_ROCM_PATH}/lib ${BASALT_ROCM_PATH}/lib64 REQUIRED NO_DEFAULT_PATH)
   set(_gpu_blas_target ${BASALT_HIPBLAS_LIBRARY})
   set(_gpu_include_directories ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/hip_shim ${BASALT_ROCM_PATH}/include)
-else()
-# the CUDA language gives the .cu compile rules but not the imported targets, so `CUDA::cudart` is brought in
-# explicitly for the host-side programs that call the runtime themselves
-find_package(CUDAToolkit REQUIRED)
-# Main kernels (NVFP4 tensor cores, TMA, Blackwell instructions) compile for sm_120 only.
-# When PEER_ADA is enabled, peer kernels (Q8_1/Q2_0 expert rows, standard CUDA) additionally compile
-# for sm_89 (Ada) so a non-Blackwell card can serve as the expert tier.
-# cmake/target_arch.cmake has checked CMAKE_CUDA_ARCHITECTURES: one capability, 12.0 or 12.1 (BASALT_CUDA_CC).
-if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
-  message(FATAL_ERROR "CUDA ${CMAKE_CUDA_COMPILER_VERSION}: basalt needs CUDA 13.0 or newer")
-endif()
-message(STATUS "basalt: CUDA arch ${CMAKE_CUDA_ARCHITECTURES}")
-set(_gpu_runtime_target CUDA::cudart)
-set(_gpu_blas_target CUDA::cublas)
-set(_gpu_include_directories ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
-endif()
 
 # MSVC reports __cplusplus as 199711L unless /Zc:__cplusplus is given. cuda.h applies alignas(TENSOR_MAP_ALIGN) to
 # CUtensorMap only when __cplusplus says C++11 or later, so without the option the type keeps the 8-byte alignment
@@ -152,17 +113,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
-  # nvcc takes host-compiler options through -Xcompiler, and this reaches every CUDA target.
-  string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:__cplusplus")
-endif()
-# CCCL in CUDA 13.2 and later rejects cl.exe's traditional preprocessor (C1189); nvcc's default Windows host is cl.exe.
-if(WIN32)
-  file(TO_CMAKE_PATH "${CMAKE_CUDA_HOST_COMPILER}" _cuda_host)
-  get_filename_component(_cuda_host "${_cuda_host}" NAME)
-  string(TOLOWER "${_cuda_host}" _cuda_host)
-  if(_cuda_host STREQUAL "" OR _cuda_host MATCHES "^cl(\\.exe)?$")
-    string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
-  endif()
 endif()
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
@@ -378,16 +328,7 @@ if(BASALT_BACKEND STREQUAL "HIP")
     PROPERTIES LANGUAGE HIP)
 endif()
 target_include_directories(inkling2_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-if(BASALT_BACKEND STREQUAL "CUDA")
-  # the routed experts on tensor cores (the E2M1 codes convert with sm_120a instructions)
-  add_library(inkling2_experts STATIC src/models/inkling2/kernels/experts.cu)
-  set_target_properties(inkling2_experts PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
-  target_include_directories(inkling2_experts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(inkling2_experts PUBLIC ${_gpu_runtime_target})
-  target_link_libraries(inkling2_kernels PUBLIC inkling2_experts ${_gpu_runtime_target})
-else()
-  target_link_libraries(inkling2_kernels PUBLIC ${_gpu_runtime_target})
-endif()
+target_link_libraries(inkling2_kernels PUBLIC ${_gpu_runtime_target})
 add_library(model_inkling2 STATIC src/models/inkling2/adapter.cpp src/models/inkling2/pretok_inkling2.cpp
   src/models/inkling2/pack.cpp src/models/inkling2/model.cpp src/models/inkling2/session.cpp src/models/inkling2/walk.cpp
   src/models/inkling2/prompt.cpp src/models/inkling2/vision.cpp src/models/inkling2/vision_encoder.cpp
@@ -702,46 +643,6 @@ add_executable(basalt-load src/models/qwen4exp/plan/load_main.cpp)
 target_link_libraries(basalt-load PRIVATE core kernels)
 endif()
 
-# Peer-tier compilation: the expert-window decode kernels, the peer prefill mmq/iota kernels and the
-# small utility kernels that run on the peer card additionally compile for sm_89 (Ada), so a non-Blackwell
-# card can serve as the expert tier. Must be set BEFORE the targets that compile these files are defined.
-if(PEER_ADA)
-  add_compile_definitions(BASALT_PEER_ADA=1)
-  set_source_files_properties(
-    src/models/qwen4exp/kernels/dec_moe.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q0_m0.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q0_m1.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q1_m0.cu
-    src/models/qwen4exp/kernels/dec_moe_peer_q1_m1.cu
-    src/prefill/moe_mmq.cu
-    src/prefill/mmq/mmq_host.cu
-    src/prefill/mmq/quantize.cu
-    src/prefill/mmq/instances/mmq_q2_0.cu
-    src/prefill/mmq/instances/mmq_iq1_s.cu
-    src/prefill/mmq/instances/mmq_iq1_m.cu
-    src/prefill/mmq/instances/mmq_iq2_xxs.cu
-    src/prefill/mmq/instances/mmq_iq2_xs.cu
-    src/prefill/mmq/instances/mmq_iq2_s.cu
-    src/prefill/mmq/instances/mmq_iq3_xxs.cu
-    src/prefill/mmq/instances/mmq_iq3_s.cu
-    src/prefill/mmq/instances/mmq_iq4_nl.cu
-    src/prefill/mmq/instances/mmq_mxfp4.cu
-    src/prefill/mmq/instances/mmq_iq4_xs.cu
-    src/prefill/mmq/instances/mmq_q8_0.cu
-    src/prefill/mmq/instances/mmq_q5_0.cu
-    src/prefill/mmq/instances/mmq_q5_1.cu
-    src/prefill/mmq/instances/mmq_q2_k.cu
-    src/prefill/mmq/instances/mmq_q3_k.cu
-    src/prefill/mmq/instances/mmq_q4_k.cu
-    src/prefill/mmq/instances/mmq_q5_k.cu
-    src/prefill/mmq/instances/mmq_q6_k.cu
-    src/kernels/cuda/iq_kernels.cu
-    src/kernels/cuda/quantize_act.cu
-    src/kernels/cuda/wait_abort.cu
-    src/kernels/cuda/sampler.cu
-    src/kernels/cuda/elementwise.cu
-    PROPERTIES COMPILE_OPTIONS "--generate-code=arch=compute_89,code=sm_89")
-endif()
 
 # ---- kernels ----
 # Naive first, each with a parity test against a reference that was itself validated against ggml.  The
@@ -1132,11 +1033,7 @@ target_include_directories(serve_shared PRIVATE ${CMAKE_BINARY_DIR}/stamp)
 target_include_directories(basalt-bench PRIVATE ${CMAKE_BINARY_DIR}/stamp)
 target_link_libraries(basalt-bench PRIVATE engine_session platform warnings ${CMAKE_DL_LIBS})
 basalt_embed_manifest(basalt-bench)
-if(BASALT_BACKEND STREQUAL "HIP")
   set(_basalt_bench_gpu_ver "HIP-${CMAKE_HIP_COMPILER_VERSION}")
-else()
-  set(_basalt_bench_gpu_ver "${CMAKE_CUDA_COMPILER_VERSION}")
-endif()
 target_compile_definitions(basalt-bench PRIVATE
   BASALT_BENCH_ENGINE="$<TARGET_FILE:basalt>"
   BASALT_BENCH_DEVICE="$<TARGET_FILE:basalt-device>"
