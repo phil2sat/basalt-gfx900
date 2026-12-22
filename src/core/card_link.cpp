@@ -52,7 +52,7 @@ double probe_h2d_gbps(std::string* samples) {
     hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice);   // warmup: context up, copy engine primed
     float ms[kBursts] = {};
     // the bursts run back to back on the stream, an event between each two
-    cudaEvent_t ev[kBursts + 1];
+    hipEvent_t ev[kBursts + 1];
     int n_ev = 0;
     while (n_ev <= kBursts && hipEventCreate(&ev[n_ev]) == hipSuccess) ++n_ev;
     bool ok = n_ev == kBursts + 1;
