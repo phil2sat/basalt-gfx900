@@ -14,7 +14,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 #include <atomic>
@@ -282,7 +282,7 @@ void FileExpertSource::close() {
     repin_join();
     if (complement_arena_ != nullptr) {
         if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
-        else if (complement_pinned_ && !complement_partial_) (void) cudaFreeHost(complement_arena_);
+        else if (complement_pinned_ && !complement_partial_) (void) hipHostFree(complement_arena_);
         else {
             if (complement_partial_) unregister_complement();
             if (complement_locked_ > 0)
@@ -292,14 +292,14 @@ void FileExpertSource::close() {
         }
     }
     if (top_arena_ != nullptr) {
-        if (top_pinned_) (void) cudaFreeHost(top_arena_);
+        if (top_pinned_) (void) hipHostFree(top_arena_);
         else {
             if (top_locked_ > 0) basalt::platform::unlock_resident(top_arena_, top_locked_);
             std::free(top_arena_);
         }
     }
     for (const detail::HomeRegion& r : homes_) {
-        if (r.pinned) (void) cudaFreeHost(r.arena);
+        if (r.pinned) (void) hipHostFree(r.arena);
         else {
             if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
@@ -313,7 +313,7 @@ void FileExpertSource::close() {
     top_bytes_ = top_locked_ = 0;
     top_pinned_ = false;
     if (xstage_ != nullptr) {
-        if (xstage_pinned_) (void) cudaFreeHost(xstage_);
+        if (xstage_pinned_) (void) hipHostFree(xstage_);
         else std::free(xstage_);
     }
     xstage_ = nullptr;
@@ -536,10 +536,10 @@ bool FileExpertSource::plan_cache_complement(
         err = "FileExpertSource: the GPU expert cache is not fully filled";
         return false;
     }
-    const cudaError_t sync = cudaDeviceSynchronize();
-    if (sync != cudaSuccess) {
-        err = std::string("FileExpertSource: GPU expert cache is not ready: ") + cudaGetErrorString(sync);
-        (void) cudaGetLastError();
+    const hipError_t sync = hipDeviceSynchronize();
+    if (sync != hipSuccess) {
+        err = std::string("FileExpertSource: GPU expert cache is not ready: ") + hipGetErrorString(sync);
+        (void) hipGetLastError();
         return false;
     }
 
@@ -853,7 +853,7 @@ void FileExpertSource::pin_landed_complement() {
         RamPin rp = pin_ram(complement_allocation_, pc.bounds, /*mapped=*/true, &device);
         if (rp.allocation_backed) {
             partial_pin = bytes;
-            note = "CUDA-pinned through host VMM";
+            note = "HIP-pinned through host VMM";
         } else {
             partial_pin = std::min(bytes, rp.registered_bytes);
             lock_off = rp.lock_off;
@@ -864,7 +864,7 @@ void FileExpertSource::pin_landed_complement() {
                 note = "registered " + std::to_string(partial_pin >> 20) + " MiB in " +
                        std::to_string(slice_at.size()) + " ranges";
                 if (rp.capped) note += "; " + rp.cap_why;
-                if (!rp.refused.empty()) note += "; CUDA registration refused (" + rp.refused + ")";
+                if (!rp.refused.empty()) note += "; HIP registration refused (" + rp.refused + ")";
             } else if (device != nullptr) {
                 note = "page-locked and mapped";
             } else {
@@ -899,11 +899,11 @@ uint64_t FileExpertSource::pin_pending() const {
 void FileExpertSource::release_complement() {
     if (complement_arena_ == nullptr) return;
     if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
-    else if (pending_complement_.pinned_ok) (void) cudaFreeHost(complement_arena_);
+    else if (pending_complement_.pinned_ok) (void) hipHostFree(complement_arena_);
     else {
         if (complement_pin_limit_ > 0) {   // registered after the reads
-            if (complement_slice_at_.empty()) (void) cudaHostUnregister(complement_arena_);
-            else for (uint64_t off : complement_slice_at_) (void) cudaHostUnregister((uint8_t*) complement_arena_ + off);
+            if (complement_slice_at_.empty()) (void) hipHostUnregister(complement_arena_);
+            else for (uint64_t off : complement_slice_at_) (void) hipHostUnregister((uint8_t*) complement_arena_ + off);
         }
         if (complement_locked_ > 0) basalt::platform::unlock_resident((uint8_t*) complement_arena_ + complement_lock_off_, complement_locked_);
         if (complement_allocation_.data()) complement_allocation_.reset();
@@ -991,17 +991,17 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
         r.bytes = bytes;
         if (complement_pinned_ || top_pinned_) {
             void* arena = nullptr;
-            if (cudaHostAlloc(&arena, (size_t) bytes, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess) {
+            if (hipHostMalloc(&arena, (size_t) bytes, hipHostMallocMapped | hipHostMallocPortable) == hipSuccess) {
                 void* alias = nullptr;
-                if (cudaHostGetDevicePointer(&alias, arena, 0) == cudaSuccess && alias != nullptr) {
+                if (hipHostGetDevicePointer(&alias, arena, 0) == hipSuccess && alias != nullptr) {
                     r.arena = arena;
                     r.device = (const uint8_t*) alias;
                     r.pinned = true;
                 } else {
-                    (void) cudaFreeHost(arena);
+                    (void) hipHostFree(arena);
                 }
             }
-            (void) cudaGetLastError();
+            (void) hipGetLastError();
         }
         if (r.arena == nullptr) {
             r.arena = std::malloc((size_t) bytes);
@@ -1065,7 +1065,7 @@ uint64_t FileExpertSource::homes_reclaim() {
                                              return f.first >= r.base && f.first - r.base < r.bytes;
                                          }),
                           spare_free_.end());
-        if (r.pinned) (void) cudaFreeHost(r.arena);
+        if (r.pinned) (void) hipHostFree(r.arena);
         else {
             if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
@@ -1158,17 +1158,17 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     const uint8_t* device = nullptr;
     bool pinned_ok = false;
     uint64_t locked = 0;
-    if (pin && cudaHostAlloc(&arena, (size_t) total, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess) {
+    if (pin && hipHostMalloc(&arena, (size_t) total, hipHostMallocMapped | hipHostMallocPortable) == hipSuccess) {
         void* alias = nullptr;
-        if (cudaHostGetDevicePointer(&alias, arena, 0) == cudaSuccess && alias != nullptr) {
+        if (hipHostGetDevicePointer(&alias, arena, 0) == hipSuccess && alias != nullptr) {
             device = (const uint8_t*) alias;
             pinned_ok = true;
         } else {
-            (void) cudaFreeHost(arena);
+            (void) hipHostFree(arena);
             arena = nullptr;
         }
     }
-    (void) cudaGetLastError();
+    (void) hipGetLastError();
     if (arena == nullptr) {
         arena = std::malloc((size_t) total);
         if (arena == nullptr) return 0;
@@ -1189,7 +1189,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     Loader top_loader;
     std::string read_err;
     if (!top_loader.run(top_plan, read_err)) {
-        if (pinned_ok) (void) cudaFreeHost(arena);
+        if (pinned_ok) (void) hipHostFree(arena);
         else {
             if (locked > 0) basalt::platform::unlock_resident(arena, locked);
             std::free(arena);
@@ -1228,7 +1228,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
     for (const uint64_t b : layer_blob_bytes_) blob = std::max(blob, b);
     if (blob == 0 || n <= 0) { err = "FileExpertSource: no expert geometry for the exchange buffers"; return false; }
     if (xstage_ != nullptr) {
-        if (xstage_pinned_) (void) cudaFreeHost(xstage_);
+        if (xstage_pinned_) (void) hipHostFree(xstage_);
         else std::free(xstage_);
         xstage_ = nullptr;
         xstage_cap_ = 0;
@@ -1239,10 +1239,10 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
         return false;
     }
     void* p = nullptr;
-    if (cudaHostAlloc(&p, total, cudaHostAllocDefault) == cudaSuccess && p != nullptr) {
+    if (hipHostMalloc(&p, total, hipHostMallocDefault) == hipSuccess && p != nullptr) {
         xstage_pinned_ = true;
     } else {
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         p = std::malloc(total);
         xstage_pinned_ = false;
         if (p == nullptr) { err = "FileExpertSource: cannot allocate the exchange buffers"; return false; }
@@ -1463,13 +1463,13 @@ void FileExpertSource::unregister_complement() {
     if (unpinned_ || complement_arena_ == nullptr) return;
     if (pin_units_.size() >= 2 && pin_state_) {
         for (size_t i = 0; i + 1 < pin_units_.size(); ++i)
-            if (pin_state_[i].load() == 1) (void) cudaHostUnregister((uint8_t*) complement_arena_ + pin_units_[i]);
+            if (pin_state_[i].load() == 1) (void) hipHostUnregister((uint8_t*) complement_arena_ + pin_units_[i]);
     } else if (!complement_slice_at_.empty()) {
-        for (uint64_t off : complement_slice_at_) (void) cudaHostUnregister((uint8_t*) complement_arena_ + off);
+        for (uint64_t off : complement_slice_at_) (void) hipHostUnregister((uint8_t*) complement_arena_ + off);
     } else {
-        (void) cudaHostUnregister(complement_arena_);
+        (void) hipHostUnregister(complement_arena_);
     }
-    (void) cudaGetLastError();
+    (void) hipGetLastError();
 }
 
 bool FileExpertSource::unpin_complement(std::string& err) {
@@ -1522,11 +1522,11 @@ void FileExpertSource::repin_start(int threads) {
             for (;;) {
                 const size_t i = pin_next_.fetch_add(1);
                 if (i >= n) return;
-                const cudaError_t e = cudaHostRegister((uint8_t*) complement_arena_ + pin_units_[i],
+                const hipError_t e = hipHostRegister((uint8_t*) complement_arena_ + pin_units_[i],
                                                        (size_t) (pin_units_[i + 1] - pin_units_[i]),
-                                                       cudaHostRegisterPortable | cudaHostRegisterMapped);
-                if (e != cudaSuccess) (void) cudaGetLastError();
-                pin_state_[i].store(e == cudaSuccess ? 1 : 2, std::memory_order_release);
+                                                       hipHostRegisterPortable | hipHostRegisterMapped);
+                if (e != hipSuccess) (void) hipGetLastError();
+                pin_state_[i].store(e == hipSuccess ? 1 : 2, std::memory_order_release);
             }
         });
 }
@@ -1756,8 +1756,8 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         std::vector<uint64_t> starts = a->slice_bytes > 0 ? a->slice_starts : std::vector<uint64_t>{0};
         for (uint64_t off : starts) {
             void* d = nullptr;
-            if (cudaHostGetDevicePointer(&d, (void*) (base_ + off), 0) != cudaSuccess) {
-                (void) cudaGetLastError();
+            if (hipHostGetDevicePointer(&d, (void*) (base_ + off), 0) != hipSuccess) {
+                (void) hipGetLastError();
                 dev_slice_.clear();
                 break;
             }

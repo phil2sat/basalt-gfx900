@@ -144,7 +144,7 @@ public:
     /// window: the places move only between windows.
     virtual const uint8_t* resident_blob(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return nullptr; }
 
-    /// Whether `blob(layer, expert)` lies in page-locked, CUDA-registered memory, so an asynchronous host-to-device
+    /// Whether `blob(layer, expert)` lies in page-locked, HIP-registered memory, so an asynchronous host-to-device
     /// copy can DMA it directly (no staging copy on the CPU).
     virtual bool pinned(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
 
@@ -211,7 +211,7 @@ struct GpuPlanSink {
     /// Raises flag B: the PCIe groups of this layer are planned and the graph may stage them.
     void (*staged)(void* ctx) = nullptr;
     void* ctx = nullptr;
-    /// the window planned this layer on the device; ext_kind[i] is entry i's tier (0 CUDA0, 2 the peer, -1 the CPU).
+    /// the window planned this layer on the device; ext_kind[i] is entry i's tier (0 HIP0, 2 the peer, -1 the CPU).
     /// The pool then computes only the CPU entries, publishes no plan and launches no peer.
     const int32_t* ext_kind = nullptr;
 };
@@ -252,7 +252,7 @@ public:
     /// fallback for later cache reloads. This is opt-in because the complement may still be a large allocation.
     ///
     /// The resident RAM mode (`--resident-experts`, `--resident-cpu-experts`):
-    ///   - `pin`: page-locked and mapped (`cudaHostAlloc`), so the prompt path copies it by DMA and the verify window
+    ///   - `pin`: page-locked and mapped (`hipHostMalloc`), so the prompt path copies it by DMA and the verify window
     ///     may read a share of the misses over PCIe; when the driver refuses, ordinary memory locked in the working set
     ///     instead.  `pin = false` is ordinary pageable memory.
     ///   - `lend_from_slot` >= 0: the GPU-cache slots from there to the end are the prompt path's lend region; their
@@ -514,7 +514,7 @@ private:
 // cache happens to hold the experts section.
 //
 // This class reads the experts section into a `PinnedArena` once at startup, so the expert stream comes from anonymous
-// memory the OS has no cheaper reason to evict.  `PinnedArena` also tries `cudaHostRegister`, which the GPU needs for
+// memory the OS has no cheaper reason to evict.  `PinnedArena` also tries `hipHostRegister`, which the GPU needs for
 // the cache fills and the CPU/PCIe miss split - but registration is best-effort and reported, not assumed.
 class ArenaExpertSource : public ExpertSource {
 public:
