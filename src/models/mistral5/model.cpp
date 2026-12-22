@@ -76,6 +76,13 @@ bool Mistral5Session::sample_(int32_t& pick, const kernels::SamplerParams& sp_in
         err = "mistral5: sampler sync";
         return false;
     }
+    if (pick < 0 || pick >= nv) {
+        char msg[200];
+        std::snprintf(msg, sizeof msg, "mistral5: sampler returned id %d (bits 0x%08x) at position %lld, temp %g top_k %d",
+                      (int) pick, (unsigned) pick, (long long) pos_, (double) sp.temperature, sp.top_k);
+        err = msg;
+        return false;
+    }
     return true;
 }
 
