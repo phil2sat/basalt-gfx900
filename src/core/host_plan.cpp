@@ -25,7 +25,7 @@ bool host_plan(size_t bytes) {
     return true;
 }
 
-cudaError_t host_alloc(void** p, size_t bytes, unsigned flags) {
+hipError_t host_alloc(void** p, size_t bytes, unsigned flags) {
     {
         const std::lock_guard<std::mutex> lk(g_mu);
         size_t pick = g_held.size();
@@ -40,7 +40,7 @@ cudaError_t host_alloc(void** p, size_t bytes, unsigned flags) {
             g_held.erase(g_held.begin() + (std::ptrdiff_t) pick);
         }
     }
-    return cudaHostAlloc(p, bytes, flags);
+    return hipHostMalloc(p, bytes, flags);
 }
 
 uint64_t host_plan_bytes() {
