@@ -51,6 +51,59 @@ Decode:
 Reference points on the same card: qwen4exp 35.5 tok/s decode / 234–268 tok/s prefill (95 % hits), llama.cpp ~25 tok/s /
 177 tok/s.
 
+### Kernel and subsystem timings (measured in the sessions of 12-21/12-22)
+
+Per token, sections (`MISTRAL5_TOKEN_TIME`, 24-token prompt, 4 decode tokens; the splits synchronise, so they read a
+little high):
+
+| section | ms/token | share | note |
+|---|---|---|---|
+| GDP (32 blocks) | 15.0–17.6 | ~30 % | projections + conv + DeltaProduct scan + out projection |
+| SDSA (8 blocks) | 7.6 | ~13 % | was 136.5 before the split-K attention rewrite (2114 context) |
+| FFN / MoE (28 blocks) | 26.0–28.2 | ~48 % | detailed below |
+| embedding + head | 2.0–3.6 | ~5 % | `output.weight` Q5_K (553.6 MB) + sampling |
+| **token** | **~53–57** | 100 % | 17–18 tok/s |
+
+MoE block sections (`MISTRAL5_TOKEN_TIME`, one token, T = 1):
+
+| section | ms/token (28 blocks) | what |
+|---|---|---|
+| router | 1.9 | `f32_rows_dot` 512 × 3072 (was 12.5 before the parallel top-k; 1.7 with the BF16 copy, now F32 again) |
+| top-k | 1.6 | `router_sigmoid_topk` (sigmoid + bias + 10 rounds of argmax) |
+| latent_down | 0.6 | 3072 → 768 GEMV per block |
+| route copy | 0.7 | doorbell: latent + ids + weights to mapped pinned memory, host reads them |
+| hits | 9.7–12.6 | the 5–6 VRAM residents: `native_expert_grouped` (Q4/Q5 quantised dots, 1 row a group) |
+| promo + cpu | 0.1 | `combine_weighted_rows` + the CPU pool's result copy (the pool overlaps the GPU launch) |
+| tail | 10.9 | shared expert 3072→4096→3072 + latent_up 768→3072 + routed RMS norm |
+| **MoE total** | **~26–28** | |
+
+SDSA block (`MISTRAL5_SDSA_TIME`, decode): proj (`attn_q/k/v` + `indexer.attn_k` GEMVs) → split-K attention 16 heads ×
+chunks of 128 cells → merge → `attn_output`. The whole block is 7.6 ms/token at 2114 context (136.5 ms before: one warp
+per head per cell with the top-k on the host).
+
+Prefill, 4600-token prompt, chunk 2048 (`MISTRAL5_PREFILL_TIME`, seconds, one chunk each):
+
+| op | chunk 1 (2048, dense window) | chunk 2 (2048, indexer path) | chunk 3 (503) |
+|---|---|---|---|
+| dense GEMM (bf16, `Gemm::bf16` → hipblasSgemm f32) | 5.10 | 5.00 | 1.55 |
+| GDP (conv + scan + norms) | 1.00 | 0.98 | 0.24 |
+| SDSA + indexer | 0.42 | 32.42 | 7.97 |
+| MoE host (routing, gather, scatter) | 0.36 | 0.35 | 0.09 |
+| MoE device (expert MMQ + staging copies) | 8.59 | 8.64 | 3.01 |
+| copy stream span (staging H2D) | 7.70 | 7.35 | 2.11 |
+| **chunk** | **15.5** | **47.9** | **12.9** |
+
+Rates: dense GEMM ≈ 4 TFLOP/s; expert MMQ ≈ 830 GFLOP/s (258 GFLOP a layer for 2048 tokens); the 32.4 s of chunk 2
+are 2048 rows × 2048 selected cells × 2 KB (MQA K/V) × 8 layers, at the time served by 4 warps a block (16 blocks a row,
+3 of 4 warps idle). The per-row MQA kernel (one block a row, all 16 heads sharing the K/V row) cut the whole 4600-token
+prefill from 150.2 s to 76.4 s; not in the tree today.
+
+Sampler (wide path, top_k 0, 262144 entries, 4 radix passes of 8 bits, one row): the histogram kernel counts all
+262144 entries (256/256 bins match a host histogram); the wave-scan bin offsets were wrong (bin 255 block 0 at
+162,379 instead of 260,411, max 186,299) and the warp-ballot scatter wrote 147,263 of 262,144 slots in pass 0
+(27,491 with a stable scatter and the wrong offsets); both replaced by the serial scan/scatter, since when the wide path
+returns sensible ids again.
+
 ## Accuracy against the CPU reference
 
 `build-gfx900/mistral5_ref` (fp32 oracle, matches llama.cpp) vs the GPU logits:
