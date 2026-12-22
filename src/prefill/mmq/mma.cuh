@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The int8 tensor-core tiles and instructions the MMQ kernels use, from ggml-cuda/mma.cuh of llama.cpp commit
+// The int8 tensor-core tiles and instructions the MMQ kernels use, from ggml MMQ matrix tiles of llama.cpp commit
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp), trimmed to the I-major int32
 // tiles.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 //
@@ -13,7 +13,7 @@
 #include "basalt/kernels/hip_wmma.cuh"
 #endif
 
-namespace ggml_cuda_mma {
+namespace ggml_mmq_mma {
 
     template <int I_, int J_, typename T>
     struct tile {
