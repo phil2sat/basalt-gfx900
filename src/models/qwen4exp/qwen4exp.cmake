@@ -110,9 +110,11 @@ target_include_directories(model_qwen4exp_engine PUBLIC ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(model_qwen4exp_engine PUBLIC core model tiers model_qwen4exp_kernels kernels_cpu ${_gpu_runtime_target})
 
 # The prompt path: batched prompt processing.
-set(_qwen4exp_gemm_source src/models/qwen4exp/prefill/gemm_hip.cu)
-set_source_files_properties(${_qwen4exp_gemm_source} PROPERTIES LANGUAGE HIP)
-add_library(model_qwen4exp_prefill STATIC ${_qwen4exp_gemm_source} src/models/qwen4exp/prefill/kernels.cu
+set(_qwen4exp_prefill_device_sources
+  src/models/qwen4exp/prefill/gemm_hip.cu
+  src/models/qwen4exp/prefill/kernels.cu)
+set_source_files_properties(${_qwen4exp_prefill_device_sources} PROPERTIES LANGUAGE HIP)
+add_library(model_qwen4exp_prefill STATIC ${_qwen4exp_prefill_device_sources}
   src/models/qwen4exp/prefill/lifecycle.cpp
   src/models/qwen4exp/prefill/layout.cpp
   src/models/qwen4exp/prefill/projection.cpp
