@@ -16,7 +16,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/program/flag_rules.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -39,9 +39,9 @@ Mistral5Model::Mistral5Model() = default;
 Mistral5Model::~Mistral5Model() {
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
-    if (tier_rows_) cudaFreeHost(tier_rows_);
-    for (void* p : dev_) cudaFree(p);
-    if (embd_host_) cudaFreeHost(embd_host_);
+    if (tier_rows_) (void) hipHostFree(tier_rows_);
+    for (void* p : dev_) (void) hipFree(p);
+    if (embd_host_) (void) hipHostFree(embd_host_);
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -51,8 +51,8 @@ bool Mistral5Model::experts_off() const { return experts_ && experts_->off_card(
 
 void* Mistral5Model::device_buf(uint64_t bytes) {
     void* p = nullptr;
-    if (cudaMalloc(&p, bytes) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipMalloc(&p, bytes) != hipSuccess) {
+        (void) hipGetLastError();
         return nullptr;
     }
     dev_.push_back(p);
@@ -168,7 +168,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "mistral5: " + err};
     flags_ = req;
-    cudaGetDevice(&device_);
+    if (const hipError_t status = hipGetDevice(&device_); status != hipSuccess) {
+        return {model::Status::Error, std::string("mistral5: hipGetDevice: ") + hipGetErrorString(status)};
+    }
 #if defined(__HIP_PLATFORM_AMD__)
     kv_ = KvFmt::Bf16;
 #else
@@ -282,7 +284,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (want < 1024 || (g.context_length > 0 && want > g.context_length))
         return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
     size_t free_b = 0, total_b = 0;
-    basalt::core::gpu_mem_info(&free_b, &total_b);
+    if (const hipError_t status = basalt::core::gpu_mem_info(&free_b, &total_b); status != hipSuccess) {
+        return fail(std::string("hipMemGetInfo: ") + hipGetErrorString(status));
+    }
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
     program::log_vram_reserve("basalt mistral5", reserve);
@@ -351,9 +355,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.pool_affinity_given = req.pool_affinity_given;
     s.expert_profile = req.expert_profile;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
-    if (cudaHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
-                      cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
+                     hipHostAllocMapped | hipHostAllocPortable) != hipSuccess) {
+        (void) hipGetLastError();
         tier_rows_ = nullptr;
         err = "cannot pin the experts' host rows";
         return false;
