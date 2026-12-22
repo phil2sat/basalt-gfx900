@@ -9,7 +9,7 @@
 
 #include "models/mistral5/model.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <cstdint>
 #include <memory>
@@ -39,21 +39,21 @@ public:
 
     /// Before a call's chunks: the tier lends the room, the buffers and the staging open and the experts' tables are
     /// written. Nothing when already begun.
-    bool begin(cudaStream_t st, std::string& err);
+    bool begin(hipStream_t st, std::string& err);
     /// The room back to the tier (its copies refilled); before a window decodes.
-    bool end(cudaStream_t st, std::string& err);
+    bool end(hipStream_t st, std::string& err);
     bool began() const { return began_; }
     Work& work() { return *w_; }
 
     /// The chunk's tokens (null: picture rows) and positions pos0.. to the work's io.
-    void stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st);
+    void stage(const int32_t* tokens, int rows, int64_t pos0, hipStream_t st);
     /// The first two MoE layers' staging copies, at a chunk's start.
-    void start(cudaStream_t st);
+    void start(hipStream_t st);
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the GFX900 software MXFP8 MMVQ path.
-    void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st);
+    void mx8(const Mx8& m, const float* x, int rows, float* y, hipStream_t st);
     /// The routed experts of MoE layer `l`: latent rows `lat` [rows][n_latent], choices `ids` [rows][k] into `out`
     /// [rows * k][n_latent] (row r * k + slot); then the layer's staging is free for the layer two after it.
-    void experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    void experts(int l, const float* lat, const int32_t* ids, int rows, float* out, hipStream_t st);
 
 private:
     void issue(int l);
@@ -66,8 +66,8 @@ private:
     std::unique_ptr<Work> w_;
     std::unique_ptr<prefill::mmq::Context> mmq_;
     std::set<std::pair<int, int64_t>> loaded_;
-    cudaStream_t copy_ = nullptr;
-    cudaEvent_t copied_[2] = {}, done_[2] = {}, staged_ = nullptr;
+    hipStream_t copy_ = nullptr;
+    hipEvent_t copied_[2] = {}, done_[2] = {}, staged_ = nullptr;
     int32_t* io_h_ = nullptr;           // pinned [2][kChunk]
     std::vector<void*> bufs_;
     bool began_ = false;
