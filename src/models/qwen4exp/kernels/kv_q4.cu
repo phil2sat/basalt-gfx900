@@ -192,7 +192,7 @@ void need_256(const QsaShapes& s, const char* what) {
 
 }  // namespace
 
-void fwht256_cuda(const float* src, float* dst, int64_t n_rows, void* stream) {
+void fwht256_hip(const float* src, float* dst, int64_t n_rows, void* stream) {
     if (n_rows <= 0) return;
     const int rows_per_block = 2;
     const int64_t num_blocks = (n_rows + rows_per_block - 1) / rows_per_block;

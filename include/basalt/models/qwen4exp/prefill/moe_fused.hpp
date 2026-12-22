@@ -12,7 +12,7 @@
 //     of H in its epilogue, then down into the per-slot rows the existing combine reads.
 // The 2-bit codes are unpacked in registers and multiplied with mma.sync m16n8k32 (s8 x s8 -> s32); Q2_0's offset
 // (w = d * (q - 1)) is folded into the activation blocks' sums.  The numbers differ from MMQ's (another int8
-// rounding of the activations and of H) by about as much as MMQ differs from FP32 (tests/cuda/prefill_fused_moe_test).
+// rounding of the activations and of H) by about as much as MMQ differs from FP32 (tests/hip/prefill_fused_moe_test).
 #pragma once
 
 #include <cstddef>
@@ -25,7 +25,7 @@ constexpr int kTileRows = 64;
 /// Experts per launch: their blob pointers travel in the launch's parameters (1 KB).
 constexpr int kMaxBatch = 128;
 
-/// This build has the kernels (a CUDA build).
+/// This build has the kernels (a HIP build).
 bool built();
 /// built(), and the current device has int8 tensor cores (mma.sync with s8 operands at m16n8k32).
 bool available();
