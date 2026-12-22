@@ -16,8 +16,23 @@
 namespace basalt::kernels {
 namespace {
 
+__device__ __forceinline__ uint16_t dequant_half_to_bits(__half value) {
+    uint16_t bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+__device__ __forceinline__ __half dequant_half_from_bits(uint16_t bits) {
+    __half value;
+    __builtin_memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+}  // namespace
+namespace {
+
 __device__ __forceinline__ float h2f(const uint8_t* p) {
-    return __half2float(__ushort_as_half((uint16_t) (p[0] | (p[1] << 8))));
+    return __half2float(dequant_half_from_bits((uint16_t) (p[0] | (p[1] << 8))));
 }
 __device__ __forceinline__ uint16_t f2bf(float f) {
     uint32_t u = __float_as_uint(f);
@@ -29,7 +44,7 @@ __device__ __forceinline__ uint16_t f2bf(float f) {
 }
 __device__ __forceinline__ void put(uint16_t* o, int i, float v) { o[i] = f2bf(v); }
 struct H16 { uint16_t v; };
-__device__ __forceinline__ void put(H16* o, int i, float v) { o[i].v = __half_as_ushort(__float2half_rn(v)); }
+__device__ __forceinline__ void put(H16* o, int i, float v) { o[i].v = dequant_half_to_bits(__float2half_rn(v)); }
 __device__ __forceinline__ void put(float* o, int i, float v) { o[i] = v; }
 
 __constant__ int8_t kv_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
