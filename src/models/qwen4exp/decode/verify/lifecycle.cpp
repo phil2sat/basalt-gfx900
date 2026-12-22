@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -41,67 +42,67 @@ Verifier::~Verifier() {
         Verifier* me = this;
         slot.compare_exchange_strong(me, nullptr);
     }
-    if (cs_) cudaStreamSynchronize(cs_);
-    if (cm_) cudaStreamSynchronize(cm_);
-    if (sh_cs_) cudaStreamSynchronize(sh_cs_);
-    if (sh_hi_) cudaStreamSynchronize(sh_hi_);
-    if (sh_hi2_) cudaStreamSynchronize(sh_hi2_);
-    if (ring_hi_) cudaStreamSynchronize(ring_hi_);
-    for (cudaStream_t q : qs_)
-        if (q) cudaStreamSynchronize(q);
+    if (cs_) hipStreamSynchronize(cs_);
+    if (cm_) hipStreamSynchronize(cm_);
+    if (sh_cs_) hipStreamSynchronize(sh_cs_);
+    if (sh_hi_) hipStreamSynchronize(sh_hi_);
+    if (sh_hi2_) hipStreamSynchronize(sh_hi2_);
+    if (ring_hi_) hipStreamSynchronize(ring_hi_);
+    for (hipStream_t q : qs_)
+        if (q) hipStreamSynchronize(q);
     dm_free();
     for (auto& e : exec_)
-        if (e) cudaGraphExecDestroy(e);
+        if (e) hipGraphExecDestroy(e);
     for (auto& e : exec_nr_)
-        if (e) cudaGraphExecDestroy(e);
-    if (commit_exec_) cudaGraphExecDestroy(commit_exec_);
+        if (e) hipGraphExecDestroy(e);
+    if (commit_exec_) hipGraphExecDestroy(commit_exec_);
     for (auto& kv : solo_sets_) {
         for (auto& e : kv.second.exec)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) hipGraphExecDestroy(e);
         for (auto& e : kv.second.exec_nr)
-            if (e) cudaGraphExecDestroy(e);
-        if (kv.second.commit) cudaGraphExecDestroy(kv.second.commit);
+            if (e) hipGraphExecDestroy(e);
+        if (kv.second.commit) hipGraphExecDestroy(kv.second.commit);
     }
     for (auto& kv : exec_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
+        if (kv.second) hipGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
-    if (arena_b_) cudaFree(arena_b_);
-    if (logit_bias_device_) cudaFree(logit_bias_device_);
-    if (row_bias_device_) cudaFree(row_bias_device_);
-    if (lp_buf_) cudaFree(lp_buf_);
-    if (h_commitb_) cudaFreeHost(h_commitb_);
-    if (h_segb_) cudaFreeHost(h_segb_);
-    if (h_qseg_) cudaFreeHost(h_qseg_);
-    if (cs_) cudaStreamDestroy(cs_);
-    if (cm_) cudaStreamDestroy(cm_);
-    if (ev_commit_go_) cudaEventDestroy(ev_commit_go_);
-    if (commit_ctl_) cudaFree(commit_ctl_);
-    if (lz_s_) cudaStreamDestroy(lz_s_);
-    if (lz_fork_) cudaEventDestroy(lz_fork_);
-    if (lz_join_) cudaEventDestroy(lz_join_);
-    if (sh_cs_) cudaStreamDestroy(sh_cs_);
-    if (sh_hi_) cudaStreamDestroy(sh_hi_);
-    if (sh_hi2_) cudaStreamDestroy(sh_hi2_);
-    if (ev_sh2_) cudaEventDestroy(ev_sh2_);
-    if (ring_hi_) cudaStreamDestroy(ring_hi_);
-    if (ple_s_) cudaStreamDestroy(ple_s_);
-    if (ev_ple_fork_) cudaEventDestroy(ev_ple_fork_);
-    if (ev_ple_join_) cudaEventDestroy(ev_ple_join_);
-    for (cudaStream_t q : qs_)
-        if (q) cudaStreamDestroy(q);
-    for (cudaEvent_t e : qev_)
-        if (e) cudaEventDestroy(e);
-    if (ev_ring_) cudaEventDestroy(ev_ring_);
-    if (ev_ring_join_) cudaEventDestroy(ev_ring_join_);
-    if (commit_done_) cudaEventDestroy(commit_done_);
-    if (ev_fork_) cudaEventDestroy(ev_fork_);
-    if (ev_join_) cudaEventDestroy(ev_join_);
-    if (arena_) cudaFree(arena_);
+        if (kv.second) hipGraphExecDestroy(kv.second);
+    if (arena_b_) hipFree(arena_b_);
+    if (logit_bias_device_) hipFree(logit_bias_device_);
+    if (row_bias_device_) hipFree(row_bias_device_);
+    if (lp_buf_) hipFree(lp_buf_);
+    if (h_commitb_) hipHostFree(h_commitb_);
+    if (h_segb_) hipHostFree(h_segb_);
+    if (h_qseg_) hipHostFree(h_qseg_);
+    if (cs_) hipStreamDestroy(cs_);
+    if (cm_) hipStreamDestroy(cm_);
+    if (ev_commit_go_) hipEventDestroy(ev_commit_go_);
+    if (commit_ctl_) hipFree(commit_ctl_);
+    if (lz_s_) hipStreamDestroy(lz_s_);
+    if (lz_fork_) hipEventDestroy(lz_fork_);
+    if (lz_join_) hipEventDestroy(lz_join_);
+    if (sh_cs_) hipStreamDestroy(sh_cs_);
+    if (sh_hi_) hipStreamDestroy(sh_hi_);
+    if (sh_hi2_) hipStreamDestroy(sh_hi2_);
+    if (ev_sh2_) hipEventDestroy(ev_sh2_);
+    if (ring_hi_) hipStreamDestroy(ring_hi_);
+    if (ple_s_) hipStreamDestroy(ple_s_);
+    if (ev_ple_fork_) hipEventDestroy(ev_ple_fork_);
+    if (ev_ple_join_) hipEventDestroy(ev_ple_join_);
+    for (hipStream_t q : qs_)
+        if (q) hipStreamDestroy(q);
+    for (hipEvent_t e : qev_)
+        if (e) hipEventDestroy(e);
+    if (ev_ring_) hipEventDestroy(ev_ring_);
+    if (ev_ring_join_) hipEventDestroy(ev_ring_join_);
+    if (commit_done_) hipEventDestroy(commit_done_);
+    if (ev_fork_) hipEventDestroy(ev_fork_);
+    if (ev_join_) hipEventDestroy(ev_join_);
+    if (arena_) hipFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_};
     for (void* h : hosts)
-        if (h) cudaFreeHost(h);
+        if (h) hipHostFree(h);
 }
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -113,7 +114,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (slot.load() == this || slot.compare_exchange_strong(none, this)) break;
     }
     release_gpu_fn().store(&release_live_verifiers);
-    cudaGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
+    hipGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
     basalt::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
     basalt::kernels::hc_fused_init();
     basalt::kernels::wait_abort_init();
@@ -264,18 +265,18 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     };
     Bump count;
     carve(count);
-    if (cudaMalloc(&arena_, count.used) != cudaSuccess) {
+    if (hipMalloc(&arena_, count.used) != hipSuccess) {
         err = "verify: the device arena (" + std::to_string(count.used >> 20) + " MiB) does not fit";
         return false;
     }
-    cudaMemset(arena_, 0, count.used);
+    hipMemset(arena_, 0, count.used);
     prof_on_ = diagnostics().profile;
     if (prof_on_) decode_gaps().host_on = true;
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);
     if (prof_on_) {
         const size_t np = (size_t) g.n_layers * kProfPer + 8;
-        if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
-        else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
+        if (hipMalloc((void**) &prof_, np * 8) != hipSuccess) { prof_on_ = false; prof_ = nullptr; hipGetLastError(); }
+        else { hipMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
     }
     Bump real;
     real.base = (uint8_t*) arena_;
@@ -283,62 +284,62 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     sink_.staging_cap = kStagingBlobs;
     (void) TS;
     int cs_least = 0, cs_greatest = 0;
-    cudaDeviceGetStreamPriorityRange(&cs_least, &cs_greatest);
+    hipDeviceGetStreamPriorityRange(&cs_least, &cs_greatest);
     const int cs_prio = main_high_ ? cs_greatest : 0;
-    if (cudaStreamCreateWithPriority(&cs_, cudaStreamNonBlocking, cs_prio) != cudaSuccess ||
-        cudaStreamCreateWithFlags(&sh_cs_, cudaStreamNonBlocking) != cudaSuccess) {
+    if (hipStreamCreateWithPriority(&cs_, hipStreamNonBlocking, cs_prio) != hipSuccess ||
+        hipStreamCreateWithFlags(&sh_cs_, hipStreamNonBlocking) != hipSuccess) {
         err = "verify: stream create failed";
         return false;
     }
     {
         int least = 0, greatest = 0;
-        if (cudaDeviceGetStreamPriorityRange(&least, &greatest) != cudaSuccess ||
-            cudaStreamCreateWithPriority(&sh_hi_, cudaStreamNonBlocking, greatest) != cudaSuccess ||
-            cudaStreamCreateWithPriority(&sh_hi2_, cudaStreamNonBlocking, greatest) != cudaSuccess ||
-            cudaEventCreateWithFlags(&ev_sh2_, cudaEventDisableTiming) != cudaSuccess ||
-            cudaStreamCreateWithPriority(&ring_hi_, cudaStreamNonBlocking, greatest) != cudaSuccess ||
-            cudaEventCreateWithFlags(&ev_ring_, cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&ev_ring_join_, cudaEventDisableTiming) != cudaSuccess ||
-            cudaStreamCreateWithFlags(&ple_s_, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&ev_ple_fork_, cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&ev_ple_join_, cudaEventDisableTiming) != cudaSuccess) {
+        if (hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
+            hipStreamCreateWithPriority(&sh_hi_, hipStreamNonBlocking, greatest) != hipSuccess ||
+            hipStreamCreateWithPriority(&sh_hi2_, hipStreamNonBlocking, greatest) != hipSuccess ||
+            hipEventCreateWithFlags(&ev_sh2_, hipEventDisableTiming) != hipSuccess ||
+            hipStreamCreateWithPriority(&ring_hi_, hipStreamNonBlocking, greatest) != hipSuccess ||
+            hipEventCreateWithFlags(&ev_ring_, hipEventDisableTiming) != hipSuccess ||
+            hipEventCreateWithFlags(&ev_ring_join_, hipEventDisableTiming) != hipSuccess ||
+            hipStreamCreateWithFlags(&ple_s_, hipStreamNonBlocking) != hipSuccess ||
+            hipEventCreateWithFlags(&ev_ple_fork_, hipEventDisableTiming) != hipSuccess ||
+            hipEventCreateWithFlags(&ev_ple_join_, hipEventDisableTiming) != hipSuccess) {
             err = "verify: side stream create failed";
             return false;
         }
         basalt::log::info("basalt verify", "side branches at stream priority %d", greatest);
     }
-    if (cudaStreamCreateWithPriority(&cm_, cudaStreamNonBlocking, cs_prio) != cudaSuccess ||
-        cudaEventCreateWithFlags(&ev_commit_go_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaMalloc((void**) &commit_ctl_, sizeof(basalt::kernels::CommitCtl)) != cudaSuccess ||
-        cudaMemset(commit_ctl_, 0, sizeof(basalt::kernels::CommitCtl)) != cudaSuccess) {
+    if (hipStreamCreateWithPriority(&cm_, hipStreamNonBlocking, cs_prio) != hipSuccess ||
+        hipEventCreateWithFlags(&ev_commit_go_, hipEventDisableTiming) != hipSuccess ||
+        hipMalloc((void**) &commit_ctl_, sizeof(basalt::kernels::CommitCtl)) != hipSuccess ||
+        hipMemset(commit_ctl_, 0, sizeof(basalt::kernels::CommitCtl)) != hipSuccess) {
         err = "verify: commit stream create failed";
         return false;
     }
     {
         int sms = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_ >= 0 ? device_ : 0);
+        hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, device_ >= 0 ? device_ : 0);
         fin_blocks_ = sms;
         mid_max_t_ = sms < 160 ? basalt::kernels::kMidChainMaxT : 4;
     }
     if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_) ||
-        cudaStreamCreateWithPriority(&lz_s_, cudaStreamNonBlocking, cs_prio) != cudaSuccess ||
-        cudaEventCreateWithFlags(&lz_fork_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&lz_join_, cudaEventDisableTiming) != cudaSuccess) {
+        hipStreamCreateWithPriority(&lz_s_, hipStreamNonBlocking, cs_prio) != hipSuccess ||
+        hipEventCreateWithFlags(&lz_fork_, hipEventDisableTiming) != hipSuccess ||
+        hipEventCreateWithFlags(&lz_join_, hipEventDisableTiming) != hipSuccess) {
         err = "verify: lazy commit stream create failed";
         return false;
     }
     *(volatile uint32_t*) h_pend_ = 0;
-    if (cudaEventCreateWithFlags(&commit_done_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&ev_join_, cudaEventDisableTiming) != cudaSuccess) {
+    if (hipEventCreateWithFlags(&commit_done_, hipEventDisableTiming) != hipSuccess ||
+        hipEventCreateWithFlags(&ev_fork_, hipEventDisableTiming) != hipSuccess ||
+        hipEventCreateWithFlags(&ev_join_, hipEventDisableTiming) != hipSuccess) {
         err = "verify: event create failed";
         return false;
     }
     {
         int least = 0, greatest = 0;
-        bool qok = cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess;
-        for (auto& q : qs_) qok = qok && cudaStreamCreateWithPriority(&q, cudaStreamNonBlocking, greatest) == cudaSuccess;
-        for (auto& e : qev_) qok = qok && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) == cudaSuccess;
+        bool qok = hipDeviceGetStreamPriorityRange(&least, &greatest) == hipSuccess;
+        for (auto& q : qs_) qok = qok && hipStreamCreateWithPriority(&q, hipStreamNonBlocking, greatest) == hipSuccess;
+        for (auto& e : qev_) qok = qok && hipEventCreateWithFlags(&e, hipEventDisableTiming) == hipSuccess;
         if (!qok) { err = "verify: QSA branch stream create failed"; return false; }
     }
     // Check whether 100% of experts across [lb_, le_) are resident in this stage's VRAM cache.
@@ -366,13 +367,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (all_resident_ || device_plan_) {
         bool ok2 = true;
         if (device_plan_)
-            ok2 = cudaMalloc((void**) &skip_, 64) == cudaSuccess && cudaMemset(skip_, 0, 64) == cudaSuccess;
+            ok2 = hipMalloc((void**) &skip_, 64) == hipSuccess && hipMemset(skip_, 0, 64) == hipSuccess;
         if (ok2 && hits.slot_off != nullptr && hits.n_slots > 0) {
-            ok2 = cudaMalloc((void**) &slot_off_d_, (size_t) hits.n_slots * sizeof(unsigned long long)) == cudaSuccess &&
+            ok2 = hipMalloc((void**) &slot_off_d_, (size_t) hits.n_slots * sizeof(unsigned long long)) == hipSuccess &&
                   basalt::core::device_copy(slot_off_d_, hits.slot_off, (size_t) hits.n_slots * sizeof(unsigned long long),
-                             cudaMemcpyHostToDevice) == cudaSuccess;
+                             hipMemcpyHostToDevice) == hipSuccess;
         }
-        if (!ok2) { cudaGetLastError(); all_resident_ = false; device_plan_ = false; }
+        if (!ok2) { hipGetLastError(); all_resident_ = false; device_plan_ = false; }
     }
     if (!dm_init(err)) return false;
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,

@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -21,17 +22,17 @@ using namespace verify_detail;
 // A host-to-device upload in pieces of at most kSmallCopy bytes: a copy that small passes the expert copies queued on
 // the card's copy engine (an adaptive round's), a larger one waits behind all of them.
 constexpr size_t kSmallCopy = 16384;
-static cudaError_t copy_small(void* dst, const void* src, size_t bytes, cudaStream_t s) {
+static hipError_t copy_small(void* dst, const void* src, size_t bytes, hipStream_t s) {
     for (size_t o = 0; o < bytes; o += kSmallCopy) {
-        const cudaError_t e = cudaMemcpyAsync((uint8_t*) dst + o, (const uint8_t*) src + o, std::min(kSmallCopy, bytes - o),
-                                              cudaMemcpyHostToDevice, s);
-        if (e != cudaSuccess) return e;
+        const hipError_t e = hipMemcpyAsync((uint8_t*) dst + o, (const uint8_t*) src + o, std::min(kSmallCopy, bytes - o),
+                                              hipMemcpyHostToDevice, s);
+        if (e != hipSuccess) return e;
     }
-    return cudaSuccess;
+    return hipSuccess;
 }
 
 // The residency tables the window classifies with: host_res and the peer's, as they are now (between windows).
-// Each upload is queued on the stream that reads it (CUDA0's window, the peer's): a plain cudaMemcpy from pageable
+// Each upload is queued on the stream that reads it (HIP device 0's window, the peer's): a plain hipMemcpy from pageable
 // memory may return before its DMA lands, and the window's route kernel would then read a table half old, half new
 // (an expert with two tiers in one ring).
 bool Verifier::dm_sync(std::string& err) {
@@ -60,7 +61,7 @@ bool Verifier::dm_sync(std::string& err) {
         decode_events().tag(1u << 4);
         const int32_t* src = d->shadow0.data() + a;
         if (pin) { std::memcpy(pin_res0 + a, src, (b - a) * 4); src = pin_res0 + a; }
-        if (copy_small(d->res0 + a, src, (b - a) * 4, cs_) != cudaSuccess) {
+        if (copy_small(d->res0 + a, src, (b - a) * 4, cs_) != hipSuccess) {
             err = "verify: device-planned MoE residency upload";
             return false;
         }
@@ -75,7 +76,7 @@ bool Verifier::dm_sync(std::string& err) {
                                                                                              : (size_t) slot * hits_.blob))
                                  : 0ull;
         }
-        if (copy_small(d->ptab0 + a, p, (b - a) * 8, cs_) != cudaSuccess) {
+        if (copy_small(d->ptab0 + a, p, (b - a) * 8, cs_) != hipSuccess) {
             err = "verify: glue table upload";
             return false;
         }
@@ -97,7 +98,7 @@ bool Verifier::dm_sync(std::string& err) {
         decode_events().tag(1u << 5);
         const int32_t* src = d->shadow1.data() + a;
         if (pin) { std::memcpy(pin_res1 + a, src, (b - a) * 4); src = pin_res1 + a; }
-        if (copy_small(d->res1 + a, src, (b - a) * 4, cs_) != cudaSuccess) {
+        if (copy_small(d->res1 + a, src, (b - a) * 4, cs_) != hipSuccess) {
             err = "verify: device-planned MoE peer residency upload";
             return false;
         }
@@ -110,7 +111,7 @@ bool Verifier::dm_sync(std::string& err) {
             unsigned long long* p = pin_ptab1 + a;
             if (!pin) { pv.resize(b - a); p = pv.data(); }
             for (size_t i = a; i < b; ++i) p[i - a] = addr(i);
-            if (cudaMemcpyAsync(d->ptab + a, p, (b - a) * 8, cudaMemcpyHostToDevice, d->ps) != cudaSuccess) {
+            if (hipMemcpyAsync(d->ptab + a, p, (b - a) * 8, hipMemcpyHostToDevice, d->ps) != hipSuccess) {
                 err = "verify: device-planned MoE peer table upload";
                 return false;
             }
@@ -143,7 +144,7 @@ bool Verifier::dm_sync(std::string& err) {
         a = ch.front();
         b = (size_t) ch.back() + 1;
         std::memcpy(x.shadow.data() + a, now + a, (b - a) * 4);
-        if (copy_small(x.res + a, x.shadow.data() + a, (b - a) * 4, cs_) != cudaSuccess) {
+        if (copy_small(x.res + a, x.shadow.data() + a, (b - a) * 4, cs_) != hipSuccess) {
             err = "verify: device-planned MoE residency upload of a further peer";
             return false;
         }
@@ -154,7 +155,7 @@ bool Verifier::dm_sync(std::string& err) {
         if (ch.size() > (size_t) basalt::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
             std::vector<unsigned long long> pv(b - a);
             for (size_t i = a; i < b; ++i) pv[i - a] = addr(i);
-            if (cudaMemcpyAsync(x.ptab + a, pv.data(), (b - a) * 8, cudaMemcpyHostToDevice, x.ps) != cudaSuccess) {
+            if (hipMemcpyAsync(x.ptab + a, pv.data(), (b - a) * 8, hipMemcpyHostToDevice, x.ps) != hipSuccess) {
                 err = "verify: device-planned MoE table upload of a further peer";
                 return false;
             }
@@ -192,22 +193,22 @@ bool Verifier::landed_need(uint32_t round, std::string& err) {
     uint32_t* src = dm_->landed_pin + dm_->landed_i;
     dm_->landed_i = (dm_->landed_i + 1) % DecMoe::kPinSlots;
     *src = round;
-    if (cudaMemcpyAsync(dm_->landed + dm_->rings, src, 4, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
+    if (hipMemcpyAsync(dm_->landed + dm_->rings, src, 4, hipMemcpyHostToDevice, cs_) != hipSuccess) {
         err = "verify: the landed words' upload";
         return false;
     }
     return true;
 }
 
-bool Verifier::dm_fence(cudaStream_t s) {
+bool Verifier::dm_fence(hipStream_t s) {
     if (dm_ == nullptr) return true;
     const OnDevice on_device(device_);
-    if (fence_ev_ == nullptr && cudaEventCreateWithFlags(&fence_ev_, cudaEventDisableTiming) != cudaSuccess) {
-        cudaGetLastError();
+    if (fence_ev_ == nullptr && hipEventCreateWithFlags(&fence_ev_, hipEventDisableTiming) != hipSuccess) {
+        hipGetLastError();
         fence_ev_ = nullptr;
         return false;
     }
-    return cudaEventRecord(fence_ev_, cs_) == cudaSuccess && cudaStreamWaitEvent(s, fence_ev_, 0) == cudaSuccess;
+    return hipEventRecord(fence_ev_, cs_) == hipSuccess && hipStreamWaitEvent(s, fence_ev_, 0) == hipSuccess;
 }
 
 }  // namespace basalt::core

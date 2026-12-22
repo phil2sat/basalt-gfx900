@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -38,8 +39,8 @@ bool Verifier::pl_save(std::string& err) {
     for (int64_t l = lb_; l < le_; ++l) n_gdn += is_qsa_layer(g, l) ? 0 : 1;
     float* const snap = (float*) pair_snap_;
     if (n_gdn > 0 &&
-        cudaMemcpyAsync(snap, ss.gdn_state + (size_t) (gdn0 - ss.gdn_ord0) * gdn_floats, (size_t) n_gdn * gdn_floats * 4,
-                        cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        hipMemcpyAsync(snap, ss.gdn_state + (size_t) (gdn0 - ss.gdn_ord0) * gdn_floats, (size_t) n_gdn * gdn_floats * 4,
+                        hipMemcpyDeviceToDevice, cs_) != hipSuccess) {
         err = "verify: the pair's state snapshot";
         return false;
     }
@@ -60,14 +61,14 @@ bool Verifier::pl_restore(std::string& err) {
     for (int64_t l = 0; l < lb_; ++l) gdn0 += is_qsa_layer(g, l) ? 0 : 1;
     for (int64_t l = lb_; l < le_; ++l) n_gdn += is_qsa_layer(g, l) ? 0 : 1;
     if (n_gdn > 0 &&
-        cudaMemcpyAsync(ss.gdn_state + (size_t) (gdn0 - ss.gdn_ord0) * gdn_floats, pair_snap_, (size_t) n_gdn * gdn_floats * 4,
-                        cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        hipMemcpyAsync(ss.gdn_state + (size_t) (gdn0 - ss.gdn_ord0) * gdn_floats, pair_snap_, (size_t) n_gdn * gdn_floats * 4,
+                        hipMemcpyDeviceToDevice, cs_) != hipSuccess) {
         err = "verify: the pair's state restore";
         return false;
     }
     if (!pl_qsa_copy(false, err)) return false;
-    const cudaError_t se = cudaStreamSynchronize(cs_);
-    if (se != cudaSuccess) { err = std::string("verify: the pair's state restore: ") + cudaGetErrorString(se); return false; }
+    const hipError_t se = hipStreamSynchronize(cs_);
+    if (se != hipSuccess) { err = std::string("verify: the pair's state restore: ") + hipGetErrorString(se); return false; }
     ss.ple_prev[0] = snap_ple_[0];
     ss.ple_prev[1] = snap_ple_[1];
     return true;
@@ -109,8 +110,8 @@ bool Verifier::pl_qsa_copy(bool save, std::string& err) {
         add(st.idx_block_pos, mine + kPairRows * ID, 1);
     }
     if (list.n > 0) word_copy_list(list, cs_);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { err = std::string("verify: the pair's indexer snapshot: ") + cudaGetErrorString(e); return false; }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { err = std::string("verify: the pair's indexer snapshot: ") + hipGetErrorString(e); return false; }
     return true;
 }
 
@@ -125,14 +126,14 @@ bool Verifier::pl_commit_opt(int n_keep, std::string& err) {
     if (++commit_epoch_ == 0) ++commit_epoch_;
     h_commit_[2 + max_t_] = (int32_t) commit_epoch_;
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    const cudaError_t le = cudaGraphLaunch(commit_exec_, cs_);
-    if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
-    if (ev_opt_ == nullptr && cudaEventCreateWithFlags(&ev_opt_, cudaEventDisableTiming) != cudaSuccess) {
+    const hipError_t le = hipGraphLaunch(commit_exec_, cs_);
+    if (le != hipSuccess) { err = std::string("verify: commit launch: ") + hipGetErrorString(le); return false; }
+    if (ev_opt_ == nullptr && hipEventCreateWithFlags(&ev_opt_, hipEventDisableTiming) != hipSuccess) {
         err = "verify: event create failed";
         return false;
     }
-    cudaEventRecord(ev_opt_, cs_);
-    (void) cudaStreamQuery(cs_);
+    hipEventRecord(ev_opt_, cs_);
+    (void) hipStreamQuery(cs_);
     if (ple_stage())
         for (int t = 0; t < n_keep; ++t) {
             ss_->ple_prev[0] = ss_->ple_prev[1];

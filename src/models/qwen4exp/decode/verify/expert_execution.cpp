@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -75,23 +76,23 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     return true;
 }
 
-// The peer window ends with CUDA0's last ring.
+// The peer window ends with HIP device 0's last ring.
 bool Verifier::dm_end(std::string& err) {
     if (dm_ == nullptr) return true;
     for (DecMoe::XPeer& x : dm_->xp) {
         if (!x.live) continue;
         const OnDevice on(x.dev);
         x.live = false;
-        const cudaError_t pe = cudaStreamSynchronize(x.ps);
-        if (pe != cudaSuccess) { err = std::string("verify: a further peer's window: ") + cudaGetErrorString(pe); return false; }
+        const hipError_t pe = hipStreamSynchronize(x.ps);
+        if (pe != hipSuccess) { err = std::string("verify: a further peer's window: ") + hipGetErrorString(pe); return false; }
         const std::string ab = basalt::kernels::dec_moe_peer_diag(x.h_w + 32);
         if (!ab.empty()) { err = "verify: a further peer's window " + ab; return false; }
     }
     if (!dm_->peer_live) return true;
     const OnDevice on(dm_->pdev);
     dm_->peer_live = false;
-    const cudaError_t pe = cudaStreamSynchronize(dm_->ps);
-    if (pe != cudaSuccess) { err = std::string("verify: the peer window: ") + cudaGetErrorString(pe); return false; }
+    const hipError_t pe = hipStreamSynchronize(dm_->ps);
+    if (pe != hipSuccess) { err = std::string("verify: the peer window: ") + hipGetErrorString(pe); return false; }
     const std::string ab = basalt::kernels::dec_moe_peer_diag(dm_->h_w + 32);
     if (!ab.empty()) { err = "verify: the peer window " + ab; return false; }
     return true;
