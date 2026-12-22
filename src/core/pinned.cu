@@ -4,7 +4,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <atomic>
 #include <cerrno>
@@ -50,27 +50,27 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
     backing = region_backing == basalt::platform::RegionBacking::LargePages ? PageBacking::LargePages
                                                                              : PageBacking::NormalPages;
 
-    // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
+    // Register with HIP BEFORE any page is touched: hipHostRegister pins what is resident now, and a region
     // that has already been faulted in page by page is far more expensive to register and may fail outright.
     if (base) {
         const RamPin p = pin_ram(base, bytes, bytes, bounds, /*mapped=*/true);
         registered_bytes = p.registered_bytes;
         locked_bytes = p.locked_bytes;
         if (p.refused.empty()) {
-            note = "cudaHostRegister PORTABLE ok; " + note;
+            note = "hipHostRegister PORTABLE ok; " + note;
         } else if (p.sliced) {
             slice_bytes = 1;   // sliced; the uniform constructor records the size
             slice_starts = p.slice_starts;
             registered_slices = p.slices;
             char gib[32];
             std::snprintf(gib, sizeof gib, "%.1f", (double) p.cap / (double) (1ull << 30));
-            note = "cudaHostRegister of the whole arena FAILED (" + p.refused + "); " +
+            note = "hipHostRegister of the whole arena FAILED (" + p.refused + "); " +
                    (p.capped ? "slices capped at " + std::string(gib) + " GiB (" + p.cap_why + "); " : std::string()) +
                    std::to_string(registered_slices) + " slices pinned (" + std::to_string(registered_bytes >> 30) +
                    " GiB); " + note;
             if (registered_bytes < bytes) note = p.lock_note + "; " + note;
         } else {
-            note = "cudaHostRegister FAILED (" + p.refused + ") - the arena is NOT pinned, so copies will be slow; " + note;
+            note = "hipHostRegister FAILED (" + p.refused + ") - the arena is NOT pinned, so copies will be slow; " + note;
             note = p.lock_note + "; " + note;
         }
     }
@@ -80,9 +80,9 @@ PinnedArena::~PinnedArena() {
     if (base) {
         if (locked_bytes) basalt::platform::unlock_resident((uint8_t*) base + (slice_bytes ? registered_bytes : 0), locked_bytes);
         if (slice_bytes) {
-            for (uint64_t off : slice_starts) cudaHostUnregister((uint8_t*) base + off);
+            for (uint64_t off : slice_starts) hipHostUnregister((uint8_t*) base + off);
         } else if (!platform::kBoundHostRegistration || registered_bytes > 0) {
-            cudaHostUnregister(base);
+            hipHostUnregister(base);
         }
         basalt::platform::free_region(mapping_base ? mapping_base : base, mapping_bytes ? mapping_bytes : capacity);
         base = nullptr;
@@ -96,31 +96,31 @@ StreamStats stream_bandwidth(const uint8_t* src, uint64_t bytes, uint64_t chunk,
     st.bytes = bytes * (uint64_t) iters;
     st.chunk = chunk;
     uint8_t* dst = nullptr;
-    cudaStream_t s{};
-    if (cudaMalloc(&dst, (size_t) chunk) != cudaSuccess) {
-        basalt::log::error("basalt", "stream_bandwidth: cudaMalloc failed for %llu B", (unsigned long long) chunk);
+    hipStream_t s{};
+    if (hipMalloc(&dst, (size_t) chunk) != hipSuccess) {
+        basalt::log::error("basalt", "stream_bandwidth: hipMalloc failed for %llu B", (unsigned long long) chunk);
         st.seconds = -1.0;
         return st;
     }
-    cudaStreamCreate(&s);
+    hipStreamCreate(&s);
 
     // one untimed pass so the first transfer's page-fault and setup cost is not in the measurement
     for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-        cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s);
+        hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
     }
-    cudaStreamSynchronize(s);
+    hipStreamSynchronize(s);
 
     const auto t0 = std::chrono::steady_clock::now();
     for (int it = 0; it < iters; ++it) {
         for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-            cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s);
+            hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
         }
     }
-    cudaStreamSynchronize(s);
+    hipStreamSynchronize(s);
     st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    cudaStreamDestroy(s);
-    cudaFree(dst);
+    hipStreamDestroy(s);
+    hipFree(dst);
     return st;
 }
 

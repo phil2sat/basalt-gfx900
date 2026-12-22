@@ -4,7 +4,7 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/vmm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 
@@ -13,19 +13,19 @@ namespace basalt::core {
 namespace {
 // The new bytes are zero before any other stream can read them.
 bool clear_extent(void* data, uint64_t bytes, bool& idle) {
-    const cudaError_t clear = cudaMemsetAsync(data, 0, bytes, nullptr);
-    idle = cudaStreamSynchronize(nullptr) == cudaSuccess;
-    return clear == cudaSuccess && idle;
+    const hipError_t clear = hipMemsetAsync(data, 0, bytes, nullptr);
+    idle = hipStreamSynchronize(nullptr) == hipSuccess;
+    return clear == hipSuccess && idle;
 }
 }  // namespace
 
 ElasticArray::~ElasticArray() {
     if (!base_) return;
     if (plain_) {
-        cudaFree(base_);
+        hipFree(base_);
         return;
     }
-    if (cudaDeviceSynchronize() != cudaSuccess) return;
+    if (hipDeviceSynchronize() != hipSuccess) return;
     for (const Extent& e : extents_) vmm::unmap(base_ + e.off, e.bytes, e.handle);
     vmm::release_range(base_, reserved_);
 }
@@ -42,13 +42,13 @@ bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules
         }
     }
     void* p = nullptr;
-    if (cudaMalloc(&p, bytes) != cudaSuccess) {
+    if (hipMalloc(&p, bytes) != hipSuccess) {
         err = "out of device memory for the array";
         return false;
     }
     bool idle = false;
     if (!clear_extent(p, bytes, idle)) {
-        cudaFree(p);
+        hipFree(p);
         err = "cannot initialize the array";
         return false;
     }
@@ -108,7 +108,7 @@ bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) 
 
 void ElasticArray::trim(uint64_t bytes) {
     if (unusable_ || plain_ || !base_ || extents_.empty() || extents_.back().off < bytes) return;
-    if (cudaDeviceSynchronize() != cudaSuccess) {   // a reader may still use what would go
+    if (hipDeviceSynchronize() != hipSuccess) {   // a reader may still use what would go
         unusable_ = true;
         return;
     }
