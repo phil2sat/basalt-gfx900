@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "basalt/core/device_copy.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -21,12 +23,12 @@ void Prefill::route_hist_reset() {
         const core::OnDevice od(m.device);
         if (m.hist == nullptr) {
             m.hist_n = m.g->n_layers * m.g->n_expert;
-            if (cudaMalloc((void**) &m.hist, (size_t) m.hist_n * 4) != cudaSuccess) { m.hist = nullptr; m.hist_on = false; }
+            if (hipMalloc((void**) &m.hist, (size_t) m.hist_n * 4) != hipSuccess) { m.hist = nullptr; m.hist_on = false; }
             else m.owned.push_back(m.hist);
         }
         if (m.hist != nullptr) {
-            cudaStreamSynchronize(m.cs);
-            cudaMemset(m.hist, 0, (size_t) m.hist_n * 4);
+            hipStreamSynchronize(m.cs);
+            hipMemset(m.hist, 0, (size_t) m.hist_n * 4);
         }
         m.hist_tokens = 0;
         m.hist_on = m.hist != nullptr;
@@ -40,9 +42,9 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
     m.hist_on = false;
     {
         const core::OnDevice od(m.device);
-        cudaStreamSynchronize(m.cs);
+        hipStreamSynchronize(m.cs);
         std::vector<uint32_t> h((size_t) m.hist_n);
-        if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+        if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (out.size() != h.size()) out.assign(h.size(), 0u);
         for (size_t i = 0; i < h.size(); ++i) out[i] += h[i];
         tokens = std::max(tokens, m.hist_tokens);

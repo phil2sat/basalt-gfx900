@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -50,7 +52,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     }
     const basalt::kernels::KvHostPools* host_w = &st.host;
     if (st.kv_hybrid) {   // K8V4: K INT8 unrotated, V rotated Q4_0 (only V and the output rotate)
-        basalt::kernels::fwht256_inplace_cuda(m.Vc, T * 2, m.cs);
+        basalt::kernels::fwht256_inplace_hip(m.Vc, T * 2, m.cs);
         kv_append(m.Kc, m.Kc, T, p0, st.page_table, s.page_size, nullptr, nullptr,
                   st.k_q, st.k_q, st.k_scale, st.k_scale, m.cs, nullptr,   // mode 0: no host mirror
                   staged ? &m.stage : nullptr);
@@ -58,8 +60,8 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                       nullptr, staged ? &m.stage : nullptr);
     } else {
         if (st.kv_rot) {   // rotated K and V (kv_q4.hpp), the queries below too, the output back
-            basalt::kernels::fwht256_inplace_cuda(m.Kc, T * 2, m.cs);
-            basalt::kernels::fwht256_inplace_cuda(m.Vc, T * 2, m.cs);
+            basalt::kernels::fwht256_inplace_hip(m.Kc, T * 2, m.cs);
+            basalt::kernels::fwht256_inplace_hip(m.Vc, T * 2, m.cs);
         }
         if (st.kv_q4)
             basalt::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kc, m.Vc, s, m.cs,
@@ -72,7 +74,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     split_q(m.Qf, m.q, T, m.cs);
     rms_rows(m.q, (const float*) wqn->data, T * NH, 256, 256, EPS, m.cs);
     rope(m.q, T, NH, 256, NH * 256, p0, basalt::kernels::rope_scaling(), m.cs);
-    if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(m.q, T * NH, m.cs);
+    if (st.kv_rot) basalt::kernels::fwht256_inplace_hip(m.q, T * NH, m.cs);
     rms_rows(m.q_idx, (const float*) wiqn->data, T * 4, IDXD, IDXD, EPS, m.cs);
     rope(m.q_idx, T, 4, IDXD, 4 * IDXD, p0, basalt::kernels::rope_scaling(), m.cs);
     // the indexer appends, token by token; then scores + selection for many queries at once:
@@ -123,8 +125,8 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                 float* sc = nullptr;
                 int32_t* ids = nullptr;
                 const bool ok =
-                    cudaMalloc((void**) &sc, (size_t) m.sel_batch * (size_t) m.max_blocks * sizeof(float)) == cudaSuccess &&
-                    cudaMalloc((void**) &ids, (size_t) m.sel_batch * (size_t) m.cap * sizeof(int32_t)) == cudaSuccess;
+                    hipMalloc((void**) &sc, (size_t) m.sel_batch * (size_t) m.max_blocks * sizeof(float)) == hipSuccess &&
+                    hipMalloc((void**) &ids, (size_t) m.sel_batch * (size_t) m.cap * sizeof(int32_t)) == hipSuccess;
                 if (sc) m.owned.push_back(sc);
                 if (ids) m.owned.push_back(ids);
                 if (!ok) {
@@ -165,14 +167,14 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                    m.steps_dev + t0 * basalt::kernels::kStepCount, m.cap,
                                                    s, m.attn_scratch, m.attn + t0 * ZV, nb, m.cs);
         }
-    if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(m.attn, T * NH, m.cs);
+    if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_hip(m.attn, T * NH, m.cs);
     gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
     if (!proj(m.gemm, wo, m.attn_h, nullptr, m.bo, T, v.name("attn_output.weight"), err)) return false;
     ++qsa_index;
     return true;
 }
 
-void log_two_pass_counts(cudaStream_t cs) {
+void log_two_pass_counts(hipStream_t cs) {
     namespace tp = basalt::kernels::two_pass;
     unsigned long long c[tp::kStatCount] = {};
     if (!basalt::kernels::qsa_two_pass_stats(c, true, cs) || c[tp::kStCalls] == 0) return;

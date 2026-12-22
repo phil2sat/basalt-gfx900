@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #pragma once
 
 #include "state.hpp"
@@ -25,7 +27,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 /// The two-pass QSA scorer's device counters (--exp qsa_two_pass_check=1), logged and zeroed at a prompt's end.
-void log_two_pass_counts(cudaStream_t cs);
+void log_two_pass_counts(hipStream_t cs);
 
 struct Prefill::Run {
     struct Chunk;
@@ -66,7 +68,7 @@ struct Prefill::Run {
     const bool single_chunk = first_stage ? n <= m.T : owner.single_chunk_;
     // the first chunk may be shorter (head_chunk_); the rest are m.T long
     const int64_t head = first_stage && n > m.T ? std::min(owner.head_chunk_, m.T) : 0;
-    const cudaStream_t cs = (cudaStream_t) m.cs;
+    const hipStream_t cs = (hipStream_t) m.cs;
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
@@ -155,13 +157,13 @@ struct Prefill::Run::Chunk {
     int64_t iss_streamed = 0, iss_dma = 0;
     struct RouteSnapshot {
         uint32_t* counts = nullptr;   // pinned host copy, one immutable row per layer
-        cudaStream_t stream = nullptr;
-        std::vector<cudaEvent_t> ready;
+        hipStream_t stream = nullptr;
+        std::vector<hipEvent_t> ready;
         std::atomic<int64_t> recorded{-1};
         ~RouteSnapshot() {
-            if (recorded.load() >= 0) cudaStreamSynchronize(stream);
-            for (cudaEvent_t event : ready) if (event) cudaEventDestroy(event);
-            if (counts) cudaFreeHost(counts);
+            if (recorded.load() >= 0) hipStreamSynchronize(stream);
+            for (hipEvent_t event : ready) if (event) hipEventDestroy(event);
+            if (counts) hipHostFree(counts);
         }
     } route_snapshot;
     std::thread issuer;

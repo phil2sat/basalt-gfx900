@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -19,13 +21,13 @@ using namespace detail;
 bool Prefill::Run::Chunk::publish_route(int64_t layer) {
     if (!route_snapshot.counts) return true;
     const size_t stride = (size_t) g.n_expert, offset = (size_t) layer * stride;
-    if (cudaMemcpyAsync(route_snapshot.counts + offset, m.hist + offset, stride * sizeof(uint32_t),
-                        cudaMemcpyDeviceToHost, cs) != cudaSuccess) {
+    if (hipMemcpyAsync(route_snapshot.counts + offset, m.hist + offset, stride * sizeof(uint32_t),
+                        hipMemcpyDeviceToHost, cs) != hipSuccess) {
         err = "prefill: could not read routing counts";
         return false;
     }
-    if (cudaEventRecord(route_snapshot.ready[(size_t) layer], cs) != cudaSuccess) {
-        cudaStreamSynchronize(cs);  // the copy still owns the host row until it finishes
+    if (hipEventRecord(route_snapshot.ready[(size_t) layer], cs) != hipSuccess) {
+        hipStreamSynchronize(cs);  // the copy still owns the host row until it finishes
         err = "prefill: could not record routing readiness";
         return false;
     }
@@ -38,18 +40,18 @@ bool Prefill::Run::Chunk::start_stream() {
         const size_t bytes = (size_t) g.n_layers * g.n_expert * sizeof(uint32_t);
         route_snapshot.stream = cs;
         uint32_t* counts = nullptr;
-        if (cudaMallocHost((void**) &counts, bytes) == cudaSuccess) {
+        if (hipHostMalloc((void**) &counts, bytes) == hipSuccess) {
             route_snapshot.ready.resize((size_t) g.n_layers, nullptr);
             bool ready = true;
-            for (cudaEvent_t& event : route_snapshot.ready) {
-                if (cudaEventCreateWithFlags(&event, cudaEventDisableTiming) != cudaSuccess) {
+            for (hipEvent_t& event : route_snapshot.ready) {
+                if (hipEventCreateWithFlags(&event, hipEventDisableTiming) != hipSuccess) {
                     ready = false;
                     break;
                 }
             }
             // A missing hint leaves the original streaming path available.
             if (ready) route_snapshot.counts = counts;
-            else cudaFreeHost(counts);
+            else hipHostFree(counts);
         }
     }
     if (stream_all) {
@@ -101,30 +103,30 @@ bool Prefill::Run::Chunk::start_stream() {
                 const int sl = (int) (idx % (size_t) m.ring);
                 const auto th = Clock::now();
                 const bool skip = pinned_copy.skip(en, route_snapshot.counts != nullptr, m.stage_live[sl],
-                    [&] { cudaEventSynchronize(m.used[m.used_of[sl]]); },
+                    [&] { hipEventSynchronize(m.used[m.used_of[sl]]); },
                     [&] { return route_snapshot.recorded.load(std::memory_order_acquire); },
                     [&](int32_t layer) -> const uint32_t* {
-                        if (cudaEventQuery(route_snapshot.ready[(size_t) layer]) != cudaSuccess) return nullptr;
+                        if (hipEventQuery(route_snapshot.ready[(size_t) layer]) != hipSuccess) return nullptr;
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_bytes(en.l);
-                if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+                if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
                 if (!skip) {
                     if (en.pdev != nullptr) {
                         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], en.pdev, bytes, m.copy);
-                        else cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy);
+                        else hipMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy);
                         ++iss_dma;
                     } else if (en.job < 0) {
-                        cudaMemcpyAsync(m.stage_dev[sl], en.blob, bytes, cudaMemcpyHostToDevice, m.copy);
+                        hipMemcpyAsync(m.stage_dev[sl], en.blob, bytes, hipMemcpyHostToDevice, m.copy);
                         ++iss_dma;
                     } else {
                         const uint8_t* hb = m.stager->wait(en.job);
-                        cudaMemcpyAsync(m.stage_dev[sl], hb, bytes, cudaMemcpyHostToDevice, m.copy);
+                        hipMemcpyAsync(m.stage_dev[sl], hb, bytes, hipMemcpyHostToDevice, m.copy);
                         m.stager->issued_one(en.job, m.copy);
                     }
                 }
                 // Preserve the ring dependency even when routing proves the copy is unnecessary.
-                cudaEventRecord(m.copied[sl], m.copy);
+                hipEventRecord(m.copied[sl], m.copy);
                 m.stage_live[sl] = true;
                 iss_ms += ms_since(th);
                 if (!skip) ++iss_streamed;

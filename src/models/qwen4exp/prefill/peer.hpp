@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #pragma once
 
 #include "common.hpp"
@@ -46,16 +48,16 @@ inline size_t peer_down_at(const MmqPlan& mp) { return al256(MMQ_GROUP * mp.gu_m
 // synchronous staged peer copy.
 struct PeerStage {
     // a failed call here would let a buffer be reused early and corrupt weights silently: stop instead
-    static void must(cudaError_t e, const char* what) {
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt", "prefill peer stage: %s: %s", what, cudaGetErrorString(e));
+    static void must(hipError_t e, const char* what) {
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "prefill peer stage: %s: %s", what, hipGetErrorString(e));
             std::exit(1);
         }
     }
     static constexpr int kBufs = 16;
     uint8_t* buf[kBufs] = {};
-    cudaEvent_t d2h[kBufs] = {}, h2d[kBufs] = {};
-    cudaStream_t stream = nullptr;
+    hipEvent_t d2h[kBufs] = {}, h2d[kBufs] = {};
+    hipStream_t stream = nullptr;
     int dev = -1, n = 0;
     bool ok = false;
     size_t bytes = 0;
@@ -65,40 +67,40 @@ struct PeerStage {
         dev = peer_dev;
         bytes = blob_bytes;
         for (int i = 0; i < kBufs; ++i)
-            if (cudaHostAlloc((void**) &buf[i], bytes, cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); release(); return false; }
+            if (hipHostMalloc((void**) &buf[i], bytes, hipHostMallocDefault) != hipSuccess) { hipGetLastError(); release(); return false; }
         // h2d is recorded on the primary's copy stream, so it belongs to the current (primary) device; the rest to the peer
         for (int i = 0; i < kBufs; ++i)
-            if (cudaEventCreateWithFlags(&h2d[i], cudaEventDisableTiming) != cudaSuccess) { release(); return false; }
+            if (hipEventCreateWithFlags(&h2d[i], hipEventDisableTiming) != hipSuccess) { release(); return false; }
         const core::OnDevice od(dev);
-        if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) { release(); return false; }
+        if (hipStreamCreateWithFlags(&stream, hipStreamNonBlocking) != hipSuccess) { release(); return false; }
         for (int i = 0; i < kBufs; ++i)
-            if (cudaEventCreateWithFlags(&d2h[i], cudaEventDisableTiming) != cudaSuccess) { release(); return false; }
+            if (hipEventCreateWithFlags(&d2h[i], hipEventDisableTiming) != hipSuccess) { release(); return false; }
         ok = true;
         return true;
     }
     // queue `src` (on the peer) into `dst` (on the current device) behind `copy_stream`'s earlier work
-    void copy(void* dst, const void* src, size_t nbytes, cudaStream_t copy_stream) {
+    void copy(void* dst, const void* src, size_t nbytes, hipStream_t copy_stream) {
         const int b = n++ % kBufs;
         {
             const core::OnDevice od(dev);
-            must(cudaStreamWaitEvent(stream, h2d[b], 0), "wait for the buffer's previous host-to-device copy");
-            must(cudaMemcpyAsync(buf[b], src, nbytes, cudaMemcpyDeviceToHost, stream), "device-to-host copy");
-            must(cudaEventRecord(d2h[b], stream), "record the device-to-host copy");
+            must(hipStreamWaitEvent(stream, h2d[b], 0), "wait for the buffer's previous host-to-device copy");
+            must(hipMemcpyAsync(buf[b], src, nbytes, hipMemcpyDeviceToHost, stream), "device-to-host copy");
+            must(hipEventRecord(d2h[b], stream), "record the device-to-host copy");
         }
-        must(cudaStreamWaitEvent(copy_stream, d2h[b], 0), "wait for the device-to-host copy");
-        must(cudaMemcpyAsync(dst, buf[b], nbytes, cudaMemcpyHostToDevice, copy_stream), "host-to-device copy");
-        must(cudaEventRecord(h2d[b], copy_stream), "record the host-to-device copy");
+        must(hipStreamWaitEvent(copy_stream, d2h[b], 0), "wait for the device-to-host copy");
+        must(hipMemcpyAsync(dst, buf[b], nbytes, hipMemcpyHostToDevice, copy_stream), "host-to-device copy");
+        must(hipEventRecord(h2d[b], copy_stream), "record the host-to-device copy");
     }
     void release() {
         ok = false;
         for (int i = 0; i < kBufs; ++i) {
-            if (buf[i]) cudaFreeHost(buf[i]);
+            if (buf[i]) hipHostFree(buf[i]);
             buf[i] = nullptr;
-            if (d2h[i]) cudaEventDestroy(d2h[i]);
-            if (h2d[i]) cudaEventDestroy(h2d[i]);
+            if (d2h[i]) hipEventDestroy(d2h[i]);
+            if (h2d[i]) hipEventDestroy(h2d[i]);
             d2h[i] = h2d[i] = nullptr;
         }
-        if (stream) { const core::OnDevice od(dev); cudaStreamDestroy(stream); }
+        if (stream) { const core::OnDevice od(dev); hipStreamDestroy(stream); }
         stream = nullptr;
     }
     ~PeerStage() { release(); }

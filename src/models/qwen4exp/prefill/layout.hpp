@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #pragma once
 
 #include "common.hpp"
@@ -13,7 +15,7 @@
 
 namespace basalt::prefill::detail {
 
-// Either cudaMalloc (owned, freed with the object) or a bump allocation from a borrowed region; with no base and
+// Either hipMalloc (owned, freed with the object) or a bump allocation from a borrowed region; with no base and
 // no region it only counts, which is how `bytes_needed` sizes the region.
 struct Alloc {
     uint8_t* base = nullptr;
@@ -30,7 +32,7 @@ struct Alloc {
             return p;
         }
         void* p = nullptr;
-        if (cudaMalloc(&p, bytes) != cudaSuccess) { ok = false; return nullptr; }
+        if (hipMalloc(&p, bytes) != hipSuccess) { ok = false; return nullptr; }
         owned->push_back(p);
         used += bytes;
         return (T*) p;
