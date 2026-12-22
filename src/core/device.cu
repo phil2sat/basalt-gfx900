@@ -172,7 +172,7 @@ bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std
         if (ordinal >= 0 && ordinal != prev) cudaSetDevice(prev);
         if (mem_error != hipSuccess) {
             why = device_fault(call, mem_error, at);
-            hipGetLastError();
+            (void) hipGetLastError();
             return false;
         }
 #else
