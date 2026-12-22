@@ -21,6 +21,12 @@
 
 #include <hip/hip_runtime_api.h>
 
+// ROCm host_defines.h can define __noinline__ as an empty macro in host C++ translation units.
+// Remove the macro before later standard-library headers parse GNU attribute names.
+#ifdef __noinline__
+#undef __noinline__
+#endif
+
 #include <cstdint>
 #include <functional>
 #include <string>
