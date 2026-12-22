@@ -22,7 +22,7 @@ bool clear_extent(void* data, uint64_t bytes, bool& idle) {
 ElasticArray::~ElasticArray() {
     if (!base_) return;
     if (plain_) {
-        hipFree(base_);
+        (void) hipFree(base_);
         return;
     }
     if (hipDeviceSynchronize() != hipSuccess) return;
@@ -48,7 +48,7 @@ bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules
     }
     bool idle = false;
     if (!clear_extent(p, bytes, idle)) {
-        hipFree(p);
+        (void) hipFree(p);
         err = "cannot initialize the array";
         return false;
     }
