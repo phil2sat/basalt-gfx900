@@ -5,7 +5,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <cstdint>
 #include <memory>
@@ -40,18 +40,18 @@ public:
     /// Before a window: the last window's choices through the tier's lookups and promotions, the copies the one before it
     /// carried landed and the tables written again (on `stream`) when the placement moved. The doorbell's thread spins
     /// from here.
-    bool begin_window(cudaStream_t stream, std::string& err);
+    bool begin_window(hipStream_t stream, std::string& err);
     /// After layer l's router: the rows and choices of the pairs off the card to the host (`x` the experts' latent input
     /// rows); and the window's choices into the log.
-    void ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
+    void ring(int l, int rows, const float* x, const int32_t* ids, hipStream_t stream);
     /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event.
-    void merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream);
+    void merge(int l, int rows, const int32_t* ids, float* out, hipStream_t stream);
     /// Once the window is launched: each layer's queued copies go out behind its event.
     void issue_copies();
     /// At the window's end (before its sync): the choices' log to the host, for the next begin_window.
-    void end_window(int rows, cudaStream_t stream);
+    void end_window(int rows, hipStream_t stream);
     /// Before a prompt: every queued copy lands and the tables follow (the prompt reads the places as they are).
-    bool prompt_begin(cudaStream_t stream, std::string& err);
+    bool prompt_begin(hipStream_t stream, std::string& err);
     /// Whether the doorbell's thread hit an error: the bell is aborted for good.
     bool failed(std::string& err) const;
 
