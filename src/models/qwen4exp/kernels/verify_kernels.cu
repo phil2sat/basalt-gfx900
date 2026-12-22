@@ -9,7 +9,6 @@
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
-#include "basalt/core/draft_cum.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -38,18 +37,18 @@ void check(const char* what) {
     if (e != hipSuccess) { basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e)); std::exit(1); }
 }
 int wall_clock_rate_khz() {
-#if defined(__HIPCC__)
     int device = 0, rate = 0;
-    hipError_t e = hipGetDevice(&device);
-    if (e == hipSuccess) e = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
-    if (e != hipSuccess || rate <= 0) {
-        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s", hipGetErrorString(e));
+    hipError_t status = hipGetDevice(&device);
+    if (status == hipSuccess) {
+        status = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
+    }
+    if (status != hipSuccess || rate <= 0) {
+        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s",
+                           hipGetErrorString(status));
+        (void) hipGetLastError();
         std::exit(1);
     }
     return rate;
-#else
-    return 0;
-#endif
 }
 
 __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __restrict__ hist,
@@ -469,7 +468,7 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)
+    // The NVIDIA-only bulk-prefetch path is not available on GFX900 HIP.
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
         bool off = false;
@@ -487,35 +486,7 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
     uint32_t v;
     while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) __nanosleep(256);
     if (!tier_wait(v)) return;
-    // step k of every block covers [k * blocks + b, +1) * step of the ranges laid end to end; after its requests a block
-    // reads the step's last word (it lands once that part is in L2), then looks at the stop word again
-#if !defined(__HIPCC__)
-    uint64_t total_b = 0;
-    for (int r = 0; r < kLazyPfRanges; ++r) total_b += pf.n[r];
-    uint32_t acc = 0;
-    for (uint64_t o0 = (uint64_t) blockIdx.x * kLazyPfStep; o0 < total_b; o0 += (uint64_t) kLazyPfBlocks * kLazyPfStep) {
-        const uint64_t o1 = min(o0 + kLazyPfStep, total_b);
-        const char* last = nullptr;
-        for (uint64_t o = o0; o < o1;) {
-            int r = 0;
-            uint64_t ro = o;
-            while (r < kLazyPfRanges - 1 && ro >= pf.n[r]) { ro -= pf.n[r]; ++r; }
-            const uint64_t take = min(min(o1 - o, pf.n[r] - ro), (uint64_t) 32768);
-            const char* src = (const char*) pf.p[r] + ro;
-            if (take >= 16) {
-                asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
-                last = src + (take & ~15ull) - 16;
-            }
-            o += take;
-        }
-        if (last != nullptr) {
-            const uint4 w = __ldcg((const uint4*) last);
-            acc ^= w.x ^ w.y ^ w.z ^ w.w;
-        }
-        if (!tier_wait(ld_acquire(stop))) break;
-    }
-    if (acc == 0x9e3779b9u) ctl->w[(size_t) kCtlWords * 10 + 1] = acc;   // keeps the reads (never in practice)
-#endif  // !__HIPCC__
+
 }
 
 // the same over a segmented window: blockIdx.y = the window row whose segment it commits (only a segment's first row)
@@ -842,36 +813,18 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
     check("mtp_take_row");
 }
 
-#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-namespace {
-struct CondHandles { unsigned long long h[16]; };
-__global__ void mtp_draft_cond_kernel(CondHandles hs, int n, const float* __restrict__ probs,
-                                      const int32_t* __restrict__ row, const int32_t* __restrict__ th_bits,
-                                      const float* hist, int j) {
-    const float p = probs[*row];
-    // the same products, in the same order, as draft_keep on the host
-    float c = 1.0f;
-    for (int i = 0; i < j; ++i) c = c * basalt::core::draft_cum_acc(((const volatile float*) hist)[i]);
-    c = c * basalt::core::draft_cum_acc(p);
-    const bool keep = c >= __int_as_float(*th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-}
-}  // namespace
-
 bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, const int32_t* row,
                     const int32_t* th_bits, void* stream, const float* hist, int j) {
-    if (n < 1 || n > 16) { basalt::log::error("basalt", "mtp_draft_cond: n out of range"); std::exit(1); }
-    CondHandles hs{};
-    for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_draft_cond_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(hs, n, probs, row, th_bits, hist, j);
-    check("mtp_draft_cond");
-    return true;
+    (void) h;
+    (void) n;
+    (void) probs;
+    (void) row;
+    (void) th_bits;
+    (void) stream;
+    (void) hist;
+    (void) j;
+    return false;
 }
-#else
-bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*, const int32_t*, void*, const float*,
-                    int) { return false; }
-#endif
 
 namespace {
 struct MtpStageArgs {
@@ -913,42 +866,30 @@ void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f
 }
 
 namespace {
-struct StepEndCond { unsigned long long h[16]; };
 __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32_t* __restrict__ row_dev,
-                                    int32_t* __restrict__ tok_dst, int32_t* out, int j, const float* probs, float* out_p,
-                                    StepEndCond hs, int n, const int32_t* __restrict__ th_bits,
-                                    const float* hist) {
+                                    int32_t* __restrict__ tok_dst, int32_t* out, int j, const float* probs,
+                                    float* out_p) {
     const int row = *row_dev;
-    const int32_t tok = ids[row];
-    const float p = probs[row];
-    *tok_dst = tok;
-    ((volatile float*) out_p)[j] = p;
+    const int32_t token = ids[row];
+    *tok_dst = token;
+    ((volatile float*) out_p)[j] = probs[row];
     __threadfence_system();
-    ((volatile int32_t*) out)[j] = tok;
-#if !defined(__HIPCC__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12040
-    if (n <= 0) return;
-    // the same products, in the same order, as draft_keep on the host
-    float c = 1.0f;
-    for (int i = 0; i < j; ++i) c = c * basalt::core::draft_cum_acc(((const volatile float*) hist)[i]);
-    c = c * basalt::core::draft_cum_acc(p);
-    const bool keep = c >= __int_as_float(*th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
-    for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
-#endif
+    ((volatile int32_t*) out)[j] = token;
 }
 }  // namespace
 
-bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
-                  float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
-                  const float* hist, void* stream) {
-#if defined(__HIPCC__) || !(defined(CUDART_VERSION) && CUDART_VERSION >= 12040)
+bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j,
+                  const float* probs, float* out_p, const unsigned long long* h, int n,
+                  const int32_t* th_bits, const float* hist, void* stream) {
+    (void) h;
+    (void) th_bits;
+    (void) hist;
     if (n > 0) return false;
-#endif
-    if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
-    StepEndCond hs{};
-    for (int k = 0; k < n; ++k) hs.h[k] = h[k];
-    mtp_step_end_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
-                                                            hist);
+    if (n < 0) {
+        basalt::log::error("basalt", "mtp_step_end: negative conditional handle count");
+        std::exit(1);
+    }
+    mtp_step_end_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, row_dev, tok_dst, out, j, probs, out_p);
     check("mtp_step_end");
     return true;
 }
