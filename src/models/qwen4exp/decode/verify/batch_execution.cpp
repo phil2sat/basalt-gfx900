@@ -127,9 +127,13 @@ bool Verifier::dm_stage_places(std::string& err) {
         d->stage_host[i] = v;
     }
     d->stage_gen = gen;
-    if (changed && cudaMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
-        err = std::string("verify: the staged share's addresses: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
+    if (changed) {
+        const hipError_t copy_status =
+            hipMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, hipMemcpyHostToDevice, cs_);
+        if (copy_status != hipSuccess) {
+            err = std::string("verify: the staged share's addresses: ") + hipGetErrorString(copy_status);
+            return false;
+        }
     }
     return true;
 }
@@ -149,9 +153,9 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
-    const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(R)], cs_);
-    if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
-    (void) cudaStreamQuery(cs_);
+    const hipError_t le = hipGraphLaunch(exec_bm_[bkey(R)], cs_);
+    if (le != hipSuccess) { err = std::string("verify: batch launch: ") + hipGetErrorString(le); return false; }
+    (void) hipStreamQuery(cs_);
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
     const int64_t steps = ar_on() ? 0 : le_ - lb_;   // the zero-doorbell graph rings no layer
@@ -169,10 +173,10 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
             const auto now = Clock::now();
             if (now - last_flush > std::chrono::microseconds(2000)) {
                 last_flush = now;
-                const cudaError_t q = cudaStreamQuery(cs_);
-                if (q != cudaErrorNotReady && *seq < want) {
+                const hipError_t q = hipStreamQuery(cs_);
+                if (q != hipErrorNotReady && *seq < want) {
                     err = "verify batch: layer " + std::to_string(l) + " never rang (" +
-                          (q == cudaSuccess ? std::string("graph finished") : std::string(cudaGetErrorString(q))) + ")";
+                          (q == hipSuccess ? std::string("graph finished") : std::string(hipGetErrorString(q))) + ")";
                     return false;
                 }
             }
@@ -210,10 +214,10 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
         ms_pool += ms_since(b);
     }
     progress_at("verify batch: waiting for the GPU to finish the window", R);
-    const cudaError_t se = cudaStreamSynchronize(cs_);
+    const hipError_t se = hipStreamSynchronize(cs_);
     const bool dm_ok = !dm || dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
-    if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
+    if (se != hipSuccess) { err = std::string("verify batch: ") + hipGetErrorString(se); return false; }
     if (!ar_plan_intact(err)) return false;
     if (prof_on_) collect_profile();
     ++windows;
@@ -248,8 +252,8 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     order_after_commit();
-    const cudaError_t le = cudaGraphLaunch(commit_bm_[last_t_], cs_);
-    if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
+    const hipError_t le = hipGraphLaunch(commit_bm_[last_t_], cs_);
+    if (le != hipSuccess) { err = std::string("verify: batch commit launch: ") + hipGetErrorString(le); return false; }
     // (the PLE history the commit leaves is known from the tokens: it advances now, the graph runs beside the caller)
     if (ple_stage())
         for (int sg = 0, r0 = 0; sg < last_nseg_; r0 += last_seg_len_[sg], ++sg) {
@@ -266,8 +270,8 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
 
 bool Verifier::commit_slots_end(std::string& err) {
     const OnDevice on_device(device_);
-    const cudaError_t se = cudaStreamSynchronize(cs_);
-    if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }
+    const hipError_t se = hipStreamSynchronize(cs_);
+    if (se != hipSuccess) { err = std::string("verify: batch commit: ") + hipGetErrorString(se); return false; }
     ms_commit += ms_since(commit_t0_);
     return next_ == nullptr || next_->commit_slots(commit_next_keep_.empty() ? nullptr : commit_next_keep_.data(), err);
 }
@@ -291,7 +295,13 @@ bool Verifier::sample_rows(int S, std::string& err) {
                                        m_out_ + t, cs_);
         any = true;
     }
-    if (any && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "verify batch: the row sampling failed"; return false; }
+    if (any) {
+        const hipError_t sync_status = hipStreamSynchronize(cs_);
+        if (sync_status != hipSuccess) {
+            err = std::string("verify batch: the row sampling failed: ") + hipGetErrorString(sync_status);
+            return false;
+        }
+    }
     return true;
 }
 
