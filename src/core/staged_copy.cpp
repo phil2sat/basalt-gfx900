@@ -12,18 +12,18 @@ StagedCopy::~StagedCopy() { release(); }
 
 void StagedCopy::release() {
     for (int b = 0; b < kBufs; ++b) {
-        if (buf_[b] != nullptr) hipHostFree(buf_[b]);
+        if (buf_[b] != nullptr) (void) hipHostFree(buf_[b]);
         buf_[b] = nullptr;
         live_[b] = false;
     }
     if (src_dev_ >= 0) {
         const OnDevice on(src_dev_);
-        if (src_stream_ != nullptr) { hipStreamSynchronize(src_stream_); hipStreamDestroy(src_stream_); }
-        for (hipEvent_t& e : d2h_) { if (e != nullptr) hipEventDestroy(e); e = nullptr; }
+        if (src_stream_ != nullptr) { (void) hipStreamSynchronize(src_stream_); (void) hipStreamDestroy(src_stream_); }
+        for (hipEvent_t& e : d2h_) { if (e != nullptr) (void) hipEventDestroy(e); e = nullptr; }
     }
     if (dst_dev_ >= 0) {
         const OnDevice on(dst_dev_);
-        if (dst_stream_ != nullptr) { hipStreamSynchronize(dst_stream_); hipStreamDestroy(dst_stream_); }
+        if (dst_stream_ != nullptr) { (void) hipStreamSynchronize(dst_stream_); (void) hipStreamDestroy(dst_stream_); }
         for (hipEvent_t& e : h2d_) { if (e != nullptr) hipEventDestroy(e); e = nullptr; }
     }
     src_stream_ = dst_stream_ = nullptr;
