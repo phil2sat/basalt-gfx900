@@ -41,13 +41,13 @@ struct Meta {                           // one block, uploaded with one copy per
 /// Switches the calling thread to `dev` and back.  The engine's own thread lives on device 0.
 struct On {
     int prev = 0;
-    explicit On(int dev) { cudaGetDevice(&prev); if (prev != dev) cudaSetDevice(dev); }
-    ~On() { int cur = 0; cudaGetDevice(&cur); if (cur != prev) cudaSetDevice(prev); }
+    explicit On(int dev) { hipGetDevice(&prev); if (prev != dev) hipSetDevice(dev); }
+    ~On() { int cur = 0; hipGetDevice(&cur); if (cur != prev) hipSetDevice(prev); }
 };
 
-bool ck(cudaError_t e, const char* what, std::string& err) {
-    if (e == cudaSuccess) return true;
-    err = std::string("peer experts: ") + what + ": " + cudaGetErrorString(e);
+bool ck(hipError_t e, const char* what, std::string& err) {
+    if (e == hipSuccess) return true;
+    err = std::string("peer experts: ") + what + ": " + hipGetErrorString(e);
     return false;
 }
 
@@ -62,29 +62,29 @@ void PeerExperts::close() {
         std::string e;
         raise(0, nullptr, nullptr, e);   // an armed share's wait ends
         On on(device_);
-        if (stream_) cudaStreamSynchronize(stream_);
-        if (refill_) cudaStreamSynchronize(refill_);
+        if (stream_) hipStreamSynchronize(stream_);
+        if (refill_) hipStreamSynchronize(refill_);
         cache_.close();
-        if (d_x_) cudaFree(d_x_);
-        if (d_out_) cudaFree(d_out_);
-        if (d_meta_) cudaFree(d_meta_);
-        if (d_q8_) cudaFree(d_q8_);
-        if (d_scratch_) cudaFree(d_scratch_);
-        if (h_x_) cudaFreeHost(h_x_);
-        if (h_out_) cudaFreeHost(h_out_);
-        if (h_meta_) cudaFreeHost(h_meta_);
-        if (go_) cudaFreeHost(go_);
-        if (refill_ev_) cudaEventDestroy(refill_ev_);
-        if (evict_ev_) cudaEventDestroy(evict_ev_);
-        if (stream_) cudaStreamDestroy(stream_);
-        if (refill_) cudaStreamDestroy(refill_);
-        for (cudaEvent_t e : marks_) cudaEventDestroy(e);
-        if (fetch_) cudaStreamSynchronize(fetch_);
-        if (scratch_base_) cudaFree(scratch_base_);
-        if (d_fplan_) cudaFree(d_fplan_);
-        if (h_fplan_) cudaFreeHost(h_fplan_);
-        if (fetch_ev_) cudaEventDestroy(fetch_ev_);
-        if (fetch_) cudaStreamDestroy(fetch_);
+        if (d_x_) hipFree(d_x_);
+        if (d_out_) hipFree(d_out_);
+        if (d_meta_) hipFree(d_meta_);
+        if (d_q8_) hipFree(d_q8_);
+        if (d_scratch_) hipFree(d_scratch_);
+        if (h_x_) hipHostFree(h_x_);
+        if (h_out_) hipHostFree(h_out_);
+        if (h_meta_) hipHostFree(h_meta_);
+        if (go_) hipHostFree(go_);
+        if (refill_ev_) hipEventDestroy(refill_ev_);
+        if (evict_ev_) hipEventDestroy(evict_ev_);
+        if (stream_) hipStreamDestroy(stream_);
+        if (refill_) hipStreamDestroy(refill_);
+        for (hipEvent_t e : marks_) hipEventDestroy(e);
+        if (fetch_) hipStreamSynchronize(fetch_);
+        if (scratch_base_) hipFree(scratch_base_);
+        if (d_fplan_) hipFree(d_fplan_);
+        if (h_fplan_) hipHostFree(h_fplan_);
+        if (fetch_ev_) hipEventDestroy(fetch_ev_);
+        if (fetch_) hipStreamDestroy(fetch_);
     }
     scratch_base_ = nullptr;
     scratch_.clear();
@@ -138,7 +138,7 @@ bool PeerExperts::open(int device, const std::vector<std::pair<int32_t, int32_t>
     // the pairs the primary does not hold, in rank order, as many as fit
     On on(device);
     size_t free_b = 0, total_b = 0;
-    if (!ck(basalt::core::gpu_mem_info(&free_b, &total_b), "cudaMemGetInfo", err)) { close(); return false; }
+    if (!ck(basalt::core::gpu_mem_info(&free_b, &total_b), "hipMemGetInfo", err)) { close(); return false; }
     const uint64_t reserve = (uint64_t) std::max(reserve_mib, 128) << 20;
     const uint64_t budget = free_b > reserve ? free_b - reserve : 0;
     std::vector<std::pair<int32_t, int32_t>> pick;
@@ -164,10 +164,10 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
                           std::string& err) {
     close();
     int count = 0;
-    if (!ck(cudaGetDeviceCount(&count), "cudaGetDeviceCount", err)) return false;
+    if (!ck(hipGetDeviceCount(&count), "hipGetDeviceCount", err)) return false;
     if (device < 1 || device >= count) {
-        err = "peer experts: CUDA device " + std::to_string(device) + " is not visible (" + std::to_string(count) +
-              " devices; set CUDA_VISIBLE_DEVICES)";
+        err = "peer experts: HIP device " + std::to_string(device) + " is not visible (" + std::to_string(count) +
+              " devices; set HIP_VISIBLE_DEVICES)";
         return false;
     }
     n_layers_ = n_layers;
@@ -181,18 +181,18 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
     // scratch first, so the slots take what is really left
     const size_t scratch = scratch_bytes(n_ff);
     const bool alloc_ok =
-        ck(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err) &&
-        ck(cudaStreamCreateWithFlags(&refill_, cudaStreamNonBlocking), "refill stream", err) &&
-        ck(cudaEventCreateWithFlags(&refill_ev_, cudaEventDisableTiming), "event", err) &&
-        ck(cudaEventCreateWithFlags(&evict_ev_, cudaEventDisableTiming), "event", err) &&
-        ck(cudaHostAlloc((void**) &h_x_, (size_t) CAP * n_embd * sizeof(float), cudaHostAllocPortable | cudaHostAllocMapped), "input staging", err) &&
-        ck(cudaHostAlloc((void**) &h_out_, (size_t) CAP * n_embd * sizeof(float), cudaHostAllocPortable | cudaHostAllocMapped), "result staging", err) &&
-        ck(cudaHostAlloc(&h_meta_, sizeof(Meta), cudaHostAllocPortable | cudaHostAllocMapped), "plan staging", err) &&
-        ck(cudaMalloc((void**) &d_x_, (size_t) CAP * n_embd * sizeof(float)), "input", err) &&
-        ck(cudaMalloc((void**) &d_out_, (size_t) CAP * n_embd * sizeof(float)), "result", err) &&
-        ck(cudaMalloc(&d_meta_, sizeof(Meta)), "plan", err) &&
-        ck(cudaMalloc((void**) &d_q8_, (size_t) CAP * (n_embd / 32) * 36), "activations", err) &&
-        ck(cudaMalloc(&d_scratch_, scratch), "scratch", err);
+        ck(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "stream", err) &&
+        ck(hipStreamCreateWithFlags(&refill_, hipStreamNonBlocking), "refill stream", err) &&
+        ck(hipEventCreateWithFlags(&refill_ev_, hipEventDisableTiming), "event", err) &&
+        ck(hipEventCreateWithFlags(&evict_ev_, hipEventDisableTiming), "event", err) &&
+        ck(hipHostMalloc((void**) &h_x_, (size_t) CAP * n_embd * sizeof(float), hipHostMallocPortable | hipHostMallocMapped), "input staging", err) &&
+        ck(hipHostMalloc((void**) &h_out_, (size_t) CAP * n_embd * sizeof(float), hipHostMallocPortable | hipHostMallocMapped), "result staging", err) &&
+        ck(hipHostMalloc(&h_meta_, sizeof(Meta), hipHostMallocPortable | hipHostMallocMapped), "plan staging", err) &&
+        ck(hipMalloc((void**) &d_x_, (size_t) CAP * n_embd * sizeof(float)), "input", err) &&
+        ck(hipMalloc((void**) &d_out_, (size_t) CAP * n_embd * sizeof(float)), "result", err) &&
+        ck(hipMalloc(&d_meta_, sizeof(Meta)), "plan", err) &&
+        ck(hipMalloc((void**) &d_q8_, (size_t) CAP * (n_embd / 32) * 36), "activations", err) &&
+        ck(hipMalloc(&d_scratch_, scratch), "scratch", err);
     if (!alloc_ok) { close(); return false; }
     return true;
 }
@@ -211,21 +211,21 @@ bool PeerExperts::open_plain(int device, int64_t n_layers, int64_t n_expert, int
     constexpr int kMarks = 256;   // marks outstanding at once: a few exchanges per layer of two windows
     marks_.assign(kMarks, nullptr);
     bool made = true;
-    for (cudaEvent_t& e : marks_) made = made && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) == cudaSuccess;
+    for (hipEvent_t& e : marks_) made = made && hipEventCreateWithFlags(&e, hipEventDisableTiming) == hipSuccess;
     const bool ok =
-        ck(made ? cudaSuccess : cudaErrorMemoryAllocation, "exchange marks", err) &&
-        ck(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err) &&
-        ck(cudaStreamCreateWithFlags(&refill_, cudaStreamNonBlocking), "read stream", err) &&
-        ck(rows ? cudaHostGetDevicePointer((void**) &rows_map_, rows, 0) : cudaSuccess, "mapped rows", err) &&
-        ck(cudaHostAlloc(&h_meta_, sizeof(Meta), cudaHostAllocPortable | cudaHostAllocMapped), "plan staging", err) &&
-        ck(cudaHostGetDevicePointer(&meta_map_, h_meta_, 0), "mapped plan", err) &&
-        ck(cudaHostAlloc((void**) &go_, 64, cudaHostAllocPortable | cudaHostAllocMapped), "plan word", err) &&
-        ck(cudaHostGetDevicePointer((void**) &go_map_, go_, 0), "mapped plan word", err) &&
-        ck(cudaMalloc(&d_meta_, sizeof(Meta)), "plan", err) &&
-        ck(cudaMalloc((void**) &d_x_, row_bytes * CAP), "input", err) &&
-        ck(cudaMalloc((void**) &d_out_, row_bytes * CAP), "rows", err) &&
-        ck(cudaMalloc((void**) &d_q8_, (size_t) CAP * (size_t) (n_embd / 32) * 36), "q8_1 rows", err) &&
-        ck(cudaMalloc(&d_scratch_, basalt::kernels::native_expert_scratch_bytes((int) CAP, n_ff)), "scratch", err);
+        ck(made ? hipSuccess : hipErrorMemoryAllocation, "exchange marks", err) &&
+        ck(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "stream", err) &&
+        ck(hipStreamCreateWithFlags(&refill_, hipStreamNonBlocking), "read stream", err) &&
+        ck(rows ? hipHostGetDevicePointer((void**) &rows_map_, rows, 0) : hipSuccess, "mapped rows", err) &&
+        ck(hipHostMalloc(&h_meta_, sizeof(Meta), hipHostMallocPortable | hipHostMallocMapped), "plan staging", err) &&
+        ck(hipHostGetDevicePointer(&meta_map_, h_meta_, 0), "mapped plan", err) &&
+        ck(hipHostMalloc((void**) &go_, 64, hipHostMallocPortable | hipHostMallocMapped), "plan word", err) &&
+        ck(hipHostGetDevicePointer((void**) &go_map_, go_, 0), "mapped plan word", err) &&
+        ck(hipMalloc(&d_meta_, sizeof(Meta)), "plan", err) &&
+        ck(hipMalloc((void**) &d_x_, row_bytes * CAP), "input", err) &&
+        ck(hipMalloc((void**) &d_out_, row_bytes * CAP), "rows", err) &&
+        ck(hipMalloc((void**) &d_q8_, (size_t) CAP * (size_t) (n_embd / 32) * 36), "q8_1 rows", err) &&
+        ck(hipMalloc(&d_scratch_, basalt::kernels::native_expert_scratch_bytes((int) CAP, n_ff)), "scratch", err);
     if (!ok) {
         close();
         return false;
@@ -237,13 +237,13 @@ bool PeerExperts::open_plain(int device, int64_t n_layers, int64_t n_expert, int
 uint64_t PeerExperts::room() const {
     On on(device_);
     size_t free_b = 0, total_b = 0;
-    return basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess ? (uint64_t) free_b : 0;
+    return basalt::core::gpu_mem_info(&free_b, &total_b) == hipSuccess ? (uint64_t) free_b : 0;
 }
 
 bool PeerExperts::open_slots(const std::vector<int64_t>& slot_bytes, std::string& err) {
     On on(device_);
     if (!cache_.open_sized(slot_bytes, n_layers_, n_expert_, err)) return false;
-    return ck(cudaDeviceSynchronize(), "slots", err);
+    return ck(hipDeviceSynchronize(), "slots", err);
 }
 
 void PeerExperts::exchange_slot(int32_t slot, uint8_t* out, const uint8_t* in, uint64_t bytes) {
@@ -253,35 +253,35 @@ void PeerExperts::exchange_slot(int32_t slot, uint8_t* out, const uint8_t* in, u
 
 void PeerExperts::slot_out(int32_t slot, uint8_t* out, uint64_t off, uint64_t n) {
     On on(device_);
-    cudaMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, cudaMemcpyDeviceToHost, refill_);
+    hipMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, hipMemcpyDeviceToHost, refill_);
 }
 
 void PeerExperts::slot_in(int32_t slot, const uint8_t* in, uint64_t off, uint64_t n) {
     On on(device_);
-    cudaMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, cudaMemcpyHostToDevice, refill_);
+    hipMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, hipMemcpyHostToDevice, refill_);
 }
 
 int64_t PeerExperts::mark_in() {
     if (marks_.empty()) return -1;
     On on(device_);
-    cudaEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_);
+    hipEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_);
     return marks_made_++;
 }
 
-void PeerExperts::copies_after(cudaEvent_t ev) {
+void PeerExperts::copies_after(hipEvent_t ev) {
     On on(device_);
-    cudaStreamWaitEvent(refill_, ev, 0);
+    hipStreamWaitEvent(refill_, ev, 0);
 }
 
 bool PeerExperts::read_wait(std::string& err) {
     On on(device_);
-    return ck(cudaStreamSynchronize(refill_), "reading experts", err);
+    return ck(hipStreamSynchronize(refill_), "reading experts", err);
 }
 
 bool PeerExperts::read_until(int64_t m, std::string& err) {
     if (m < 0 || m + (int64_t) marks_.size() <= marks_made_) return read_wait(err);   // no mark, or its event was taken again
     On on(device_);
-    return ck(cudaEventSynchronize(marks_[(size_t) (m % (int64_t) marks_.size())]), "reading experts", err);
+    return ck(hipEventSynchronize(marks_[(size_t) (m % (int64_t) marks_.size())]), "reading experts", err);
 }
 
 bool PeerExperts::fill(const std::vector<std::pair<int32_t, int32_t>>& pick, LoadPlan& reads, std::string& err) {
@@ -298,9 +298,9 @@ bool PeerExperts::fill(const std::vector<std::pair<int32_t, int32_t>>& pick, Loa
     const bool opened = lay.native ? cache_.open_sized(sizes, n_layers, n_expert, err)
                                    : cache_.open((int64_t) pick.size(), n_layers, n_expert, (int64_t) lay.max_blob, err);
     if (!opened) { err = "peer experts: " + err; close(); return false; }
-    // open() zeroes the arena with cudaMemset on the legacy stream, which is not ordered against the non-blocking
+    // open() zeroes the arena with hipMemset on the legacy stream, which is not ordered against the non-blocking
     // refill stream: wait for it, or the zeroing can land on top of the fills
-    if (!ck(cudaDeviceSynchronize(), "arena zeroing", err)) { close(); return false; }
+    if (!ck(hipDeviceSynchronize(), "arena zeroing", err)) { close(); return false; }
     std::vector<int32_t> pick_slots(pick.size());
     for (size_t i = 0; i < pick.size(); ++i) {
         const auto& pr = pick[i];
@@ -411,9 +411,9 @@ bool PeerExperts::arm(const kernels::NativeExpertLayout& L, const float* x, int6
     const int64_t cap = n_tok * k;
     if (cap <= 0 || cap > CAP) { err = "peer experts: window too large"; return false; }
     On on(device_);
-    const cudaStream_t s = stream_;
+    const hipStream_t s = stream_;
     if (x != x_host_) {
-        if (!ck(cudaHostGetDevicePointer((void**) &x_map_, const_cast<float*>(x), 0), "mapped activations", err)) return false;
+        if (!ck(hipHostGetDevicePointer((void**) &x_map_, const_cast<float*>(x), 0), "mapped activations", err)) return false;
         x_host_ = x;
     }
     Meta* dm = (Meta*) d_meta_;
@@ -456,12 +456,12 @@ bool PeerExperts::raise(int64_t layer, const int32_t* ids, const int32_t* kind, 
 bool PeerExperts::open_scratch(int n, uint64_t bytes, std::string& err) {
     On on(device_);
     const uint64_t stride = (bytes + 255) / 256 * 256;
-    const bool ok = ck(cudaMalloc((void**) &scratch_base_, stride * (uint64_t) n), "scratch slots", err) &&
-                    ck(cudaStreamCreateWithFlags(&fetch_, cudaStreamNonBlocking), "fetch stream", err) &&
-                    ck(cudaEventCreateWithFlags(&fetch_ev_, cudaEventDisableTiming), "fetch event", err) &&
-                    ck(cudaHostAlloc(&h_fplan_, sizeof(Meta), cudaHostAllocPortable | cudaHostAllocMapped), "fetched plan staging", err) &&
-                    ck(cudaHostGetDevicePointer(&fplan_map_, h_fplan_, 0), "mapped fetched plan", err) &&
-                    ck(cudaMalloc(&d_fplan_, sizeof(Meta)), "fetched plan", err);
+    const bool ok = ck(hipMalloc((void**) &scratch_base_, stride * (uint64_t) n), "scratch slots", err) &&
+                    ck(hipStreamCreateWithFlags(&fetch_, hipStreamNonBlocking), "fetch stream", err) &&
+                    ck(hipEventCreateWithFlags(&fetch_ev_, hipEventDisableTiming), "fetch event", err) &&
+                    ck(hipHostMalloc(&h_fplan_, sizeof(Meta), hipHostMallocPortable | hipHostMallocMapped), "fetched plan staging", err) &&
+                    ck(hipHostGetDevicePointer(&fplan_map_, h_fplan_, 0), "mapped fetched plan", err) &&
+                    ck(hipMalloc(&d_fplan_, sizeof(Meta)), "fetched plan", err);
     if (!ok) return false;   // no slot to fetch into; close() frees what was taken
     scratch_bytes_ = stride;
     scratch_.assign((size_t) n, -1);
@@ -474,8 +474,8 @@ const uint8_t* PeerExperts::fetch(int64_t expert, const uint8_t* src, uint64_t b
     scratch_[(size_t) s] = expert;
     uint8_t* dst = scratch_base_ + (uint64_t) s * scratch_bytes_;
     On on(device_);
-    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, fetch_);
-    cudaEventRecord(fetch_ev_, fetch_);
+    hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, fetch_);
+    hipEventRecord(fetch_ev_, fetch_);
     return dst;
 }
 
@@ -523,9 +523,9 @@ bool PeerExperts::plan_fetched(const int32_t* ids, int64_t n, const int32_t* kin
 bool PeerExperts::run_fetched(std::string& err) {
     if (fetched_rows_ == 0) return true;
     On on(device_);
-    const cudaStream_t s = stream_;
+    const hipStream_t s = stream_;
     Meta* dm = (Meta*) d_fplan_;
-    if (!ck(cudaStreamWaitEvent(s, fetch_ev_, 0), "fetched experts", err)) return false;
+    if (!ck(hipStreamWaitEvent(s, fetch_ev_, 0), "fetched experts", err)) return false;
     // the plan alone (no rows to quantize: the share left its activations on the card), read where it is
     basalt::kernels::quantize_q8_1_rows_copy(nullptr, 0, n_embd_, nullptr, fplan_map_, d_fplan_, (int) (sizeof(Meta) / 4), s);
     basalt::kernels::native_expert_grouped(armed_L_, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, fetched_groups_, fetched_rows_,
@@ -547,11 +547,11 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
     if (groups == 0) return true;
     launched_rows_ = rows;
     On on(device_);
-    const cudaStream_t s = stream_;
+    const hipStream_t s = stream_;
     // direct: x is the verifier's pinned (portable) doorbell row block - copied from where it is
     if (!direct) std::memcpy(h_x_, x, (size_t) (n_tok * n_embd_) * sizeof(float));
-    if (!ck(cudaMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), cudaMemcpyHostToDevice, s), "input", err) ||
-        !ck(cudaMemcpyAsync(d_meta_, h_meta_, sizeof(Meta), cudaMemcpyHostToDevice, s), "plan", err))
+    if (!ck(hipMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), hipMemcpyHostToDevice, s), "input", err) ||
+        !ck(hipMemcpyAsync(d_meta_, h_meta_, sizeof(Meta), hipMemcpyHostToDevice, s), "plan", err))
         return false;
     basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s);
     Meta* dm = (Meta*) d_meta_;
@@ -566,7 +566,7 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
         launched_direct_ = true;
         return true;
     }
-    return ck(cudaMemcpyAsync(h_out_, d_out_, (size_t) rows * n_embd_ * sizeof(float), cudaMemcpyDeviceToHost, s),
+    return ck(hipMemcpyAsync(h_out_, d_out_, (size_t) rows * n_embd_ * sizeof(float), hipMemcpyDeviceToHost, s),
               "results", err);
 }
 
@@ -575,8 +575,8 @@ bool PeerExperts::idle(std::string& err) {
     {
         On on(device_);
         // spin on the stream (a blocking sync would sleep the pool thread and wake it late)
-        cudaError_t e;
-        while ((e = cudaStreamQuery(stream_)) == cudaErrorNotReady) {
+        hipError_t e;
+        while ((e = hipStreamQuery(stream_)) == hipErrorNotReady) {
         }
         if (!ck(e, "finish", err)) return false;
     }
@@ -646,29 +646,29 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
             if (!fsrc_->has_resident(s.layer, s.out)) {
                 uint8_t* dst = fsrc_->spare_take(s.layer, off);
                 if (dst == nullptr) continue;
-                if (!ck(cudaMemcpyAsync(dst, cache_.device_slot(slot), (size_t) lay.blob_bytes(s.layer),
-                                        cudaMemcpyDeviceToHost, refill_), "evict", err)) {
+                if (!ck(hipMemcpyAsync(dst, cache_.device_slot(slot), (size_t) lay.blob_bytes(s.layer),
+                                        hipMemcpyDeviceToHost, refill_), "evict", err)) {
                     fsrc_->spare_return(s.layer, off);
                     return false;
                 }
             }
             evicting_.push_back({s.layer, s.in, s.out, slot, off});
         }
-        return evicting_.empty() || ck(cudaEventRecord(evict_ev_, refill_), "evict event", err);
+        return evicting_.empty() || ck(hipEventRecord(evict_ev_, refill_), "evict event", err);
     }
     for (const Swap& s : swaps) {
         const size_t in = (size_t) (s.layer * n_expert_ + s.in), out = (size_t) (s.layer * n_expert_ + s.out);
         const int32_t slot = res_[out];
         const uint8_t* b = src_->blob(s.layer, s.in);
         if (slot < 0 || b == nullptr) continue;
-        if (!ck(cudaMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(s.layer), cudaMemcpyHostToDevice,
+        if (!ck(hipMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(s.layer), hipMemcpyHostToDevice,
                                 refill_), "refill", err))
             return false;
         res_[out] = kNotResident;              // evicted now: the CPU computes it meanwhile
         pending_.emplace_back((int32_t) in, slot);
         ++swaps_;
     }
-    return ck(cudaEventRecord(refill_ev_, refill_), "refill event", err);
+    return ck(hipEventRecord(refill_ev_, refill_), "refill event", err);
 }
 
 std::vector<size_t> PeerExperts::incoming() const {
@@ -692,18 +692,18 @@ bool PeerExperts::reassign(int64_t layer, int32_t in, int64_t lout, int32_t out,
         if (x.slot == slot) return true;
     const auto& lay = basalt::kernels::cpu::expert_layout();
     On on(device_);
-    if (!ck(cudaMemcpyAsync(cache_.device_slot(slot), blob, (size_t) lay.blob_bytes(lout), cudaMemcpyHostToDevice,
+    if (!ck(hipMemcpyAsync(cache_.device_slot(slot), blob, (size_t) lay.blob_bytes(lout), hipMemcpyHostToDevice,
                             refill_), "reassign", err))
         return false;
     pending_.emplace_back((int32_t) i_out, slot);
     ++swaps_;
-    return ck(cudaEventRecord(refill_ev_, refill_), "reassign event", err);
+    return ck(hipEventRecord(refill_ev_, refill_), "reassign event", err);
 }
 
-bool PeerExperts::copy_to(int64_t layer, int64_t expert, uint8_t* dst, cudaStream_t stream, std::string& err) {
+bool PeerExperts::copy_to(int64_t layer, int64_t expert, uint8_t* dst, hipStream_t stream, std::string& err) {
     const uint8_t* p = slot_ptr(layer, expert);
     if (p == nullptr) { err = "peer experts: an expert to copy out is not resident"; return false; }
-    return ck(cudaMemcpyPeerAsync(dst, 0, p, device_, (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(layer),
+    return ck(hipMemcpyPeerAsync(dst, 0, p, device_, (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(layer),
                                   stream), "copy to the primary", err);
 }
 
@@ -727,18 +727,18 @@ bool PeerExperts::give_back(const std::vector<std::pair<int32_t, int32_t>>& lent
         const int64_t l = i / n_expert_, e = i % n_expert_;
         const uint8_t* b = src_->blob(l, e);
         if (b == nullptr) { err = "peer experts: a lent expert has no host copy"; return false; }
-        if (!ck(cudaMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(l), cudaMemcpyHostToDevice, refill_),
+        if (!ck(hipMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, refill_),
                 "give back", err))
             return false;
     }
-    return ck(cudaEventRecord(refill_ev_, refill_), "give back event", err);
+    return ck(hipEventRecord(refill_ev_, refill_), "give back event", err);
 }
 
 bool PeerExperts::give_back_wait(std::vector<std::pair<int32_t, int32_t>>& lent, std::string& err) {
     if (lent.empty()) return true;
     {
         On on(device_);
-        if (!ck(cudaEventSynchronize(refill_ev_), "give back", err)) return false;
+        if (!ck(hipEventSynchronize(refill_ev_), "give back", err)) return false;
     }
     for (const auto& [i, slot] : lent) res_[(size_t) i] = slot;
     lent.clear();
@@ -768,12 +768,12 @@ bool PeerExperts::place(const std::vector<std::pair<int32_t, int32_t>>& want, in
         const int64_t l = i / n_expert_, e = i % n_expert_;
         const uint8_t* b = src_->blob(l, e);
         if (b == nullptr) continue;
-        if (!ck(cudaMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(l), cudaMemcpyHostToDevice, refill_),
+        if (!ck(hipMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, refill_),
                 "place", err))
             return false;
         done.emplace_back(slot, i);
     }
-    if (!ck(cudaStreamSynchronize(refill_), "place", err)) return false;
+    if (!ck(hipStreamSynchronize(refill_), "place", err)) return false;
     for (const auto& [slot, i] : done) res_[(size_t) i] = slot;
     std::fill(hold_.begin(), hold_.end(), 0);
     moved = (int64_t) done.size();
@@ -817,13 +817,13 @@ bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_
         On on(device_);
         for (const Copy& c : copies)
             if (!ready(c.src, c.bytes) ||
-                cudaMemcpyAsync(c.dst, c.src, (size_t) c.bytes, cudaMemcpyHostToDevice, refill_) != cudaSuccess) {
-                (void) cudaGetLastError();
+                hipMemcpyAsync(c.dst, c.src, (size_t) c.bytes, hipMemcpyHostToDevice, refill_) != hipSuccess) {
+                (void) hipGetLastError();
                 wake_failed_ = true;
                 return;
             }
-        if (cudaEventRecord(refill_ev_, refill_) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (hipEventRecord(refill_ev_, refill_) != hipSuccess) {
+            (void) hipGetLastError();
             wake_failed_ = true;
         }
     });
@@ -844,8 +844,8 @@ bool PeerExperts::wake_wait(std::string& err) {
 bool PeerExperts::issue_pending(bool wait) {
     if (evicting_.empty()) return true;
     On on(device_);
-    if (wait) cudaEventSynchronize(evict_ev_);
-    else if (cudaEventQuery(evict_ev_) != cudaSuccess) return false;
+    if (wait) hipEventSynchronize(evict_ev_);
+    else if (hipEventQuery(evict_ev_) != hipSuccess) return false;
     // the victims are in RAM now: they are computed from there while their slots take the incoming experts
     const auto& lay = basalt::kernels::cpu::expert_layout();
     for (const Evict& x : evicting_) {
@@ -861,8 +861,8 @@ bool PeerExperts::issue_pending(bool wait) {
             continue;
         }
         if (b == nullptr ||
-            cudaMemcpyAsync(cache_.device_slot(x.slot), b, (size_t) lay.blob_bytes(x.layer), cudaMemcpyHostToDevice,
-                            refill_) != cudaSuccess) {
+            hipMemcpyAsync(cache_.device_slot(x.slot), b, (size_t) lay.blob_bytes(x.layer), hipMemcpyHostToDevice,
+                            refill_) != hipSuccess) {
             basalt::log::warn("basalt", "peer experts: an exclusive swap failed (layer %d, expert %d)", (int) x.layer,
                          (int) x.in);
             continue;
@@ -872,7 +872,7 @@ bool PeerExperts::issue_pending(bool wait) {
         ++swaps_;
     }
     evicting_.clear();
-    return pending_.empty() || cudaEventRecord(refill_ev_, refill_) == cudaSuccess;
+    return pending_.empty() || hipEventRecord(refill_ev_, refill_) == hipSuccess;
 }
 
 void PeerExperts::apply_pending(bool wait) {
@@ -880,8 +880,8 @@ void PeerExperts::apply_pending(bool wait) {
     if (pending_.empty()) return;
     {
         On on(device_);
-        if (wait) cudaEventSynchronize(refill_ev_);
-        else if (cudaEventQuery(refill_ev_) != cudaSuccess) return;
+        if (wait) hipEventSynchronize(refill_ev_);
+        else if (hipEventQuery(refill_ev_) != hipSuccess) return;
     }
     for (const auto& [i, slot] : pending_) {
         res_[(size_t) i] = slot;

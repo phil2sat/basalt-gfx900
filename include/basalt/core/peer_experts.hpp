@@ -19,7 +19,7 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <cstdint>
 #include <functional>
@@ -33,7 +33,7 @@ namespace basalt::core {
 class LoadPlan;
 
 /// multi-GPU: set once at startup when a peer device is configured (--peer-device N).  The mapped host buffers
-/// the peer card writes into are then allocated with cudaHostAllocPortable; without a peer the flag stays off.
+/// the peer card writes into are then allocated with hipHostMallocPortable; without a peer the flag stays off.
 void set_peer_portable(bool on);
 bool peer_portable();
 
@@ -73,7 +73,7 @@ public:
     void slot_out(int32_t slot, uint8_t* out, uint64_t off, uint64_t n);
     void slot_in(int32_t slot, const uint8_t* in, uint64_t off, uint64_t n);
     /// The copies queued from now on start after `ev` (an event of any card).
-    void copies_after(cudaEvent_t ev);
+    void copies_after(hipEvent_t ev);
     bool read_wait(std::string& err);
     /// A mark behind the pieces queued so far; `read_until` waits until they landed.
     int64_t mark_in();
@@ -178,7 +178,7 @@ public:
     /// being copied out.
     void hold(int64_t layer, int64_t expert) { hold_[(size_t) (layer * n_expert_ + expert)] = 1; }
     /// Copies (layer, expert)'s bytes from the peer's slot into `dst` on device 0 (queued on `stream`).
-    bool copy_to(int64_t layer, int64_t expert, uint8_t* dst, cudaStream_t stream, std::string& err);
+    bool copy_to(int64_t layer, int64_t expert, uint8_t* dst, hipStream_t stream, std::string& err);
     /// PEER_PROMOTE: `in` of `layer` moved to the primary, which gave up `out` of `lout` (`blob`: its bytes in host
     /// memory, a blob of the same size).  The slot `in` held takes `out`, resident at `apply_pending`.  Call only
     /// between verify windows.
@@ -213,12 +213,12 @@ private:
     static constexpr uint64_t kHasPlace = ~0ull;
     struct Evict { int32_t layer, in, out, slot; uint64_t off; };
     std::vector<Evict> evicting_;                     ///< exclusive swaps whose victim is still being copied to RAM
-    cudaEvent_t evict_ev_ = nullptr;
+    hipEvent_t evict_ev_ = nullptr;
     int64_t resident_ = 0, entries_ = 0, experts_ = 0, swaps_ = 0;
     std::pair<int32_t, int32_t> first_{0, 0};   ///< the fill's first pair, which verify_fill checks
-    cudaStream_t stream_ = nullptr, refill_ = nullptr;
-    cudaEvent_t refill_ev_ = nullptr;
-    std::vector<cudaEvent_t> marks_;                  ///< open_plain: mark_in's marks, reused in turn
+    hipStream_t stream_ = nullptr, refill_ = nullptr;
+    hipEvent_t refill_ev_ = nullptr;
+    std::vector<hipEvent_t> marks_;                  ///< open_plain: mark_in's marks, reused in turn
     int64_t marks_made_ = 0;
     float* h_x_ = nullptr;   float* d_x_ = nullptr;   // n_tok x n_embd
     float* h_out_ = nullptr; float* d_out_ = nullptr; // compact rows
@@ -244,8 +244,8 @@ private:
     uint64_t scratch_bytes_ = 0;
     std::vector<int64_t> scratch_;                    ///< [scratch slot] the expert fetched into it, or -1
     int scratch_used_ = 0;
-    cudaStream_t fetch_ = nullptr;                    ///< the scratch slots' copies
-    cudaEvent_t fetch_ev_ = nullptr;                  ///< behind the last of them
+    hipStream_t fetch_ = nullptr;                    ///< the scratch slots' copies
+    hipEvent_t fetch_ev_ = nullptr;                  ///< behind the last of them
     void* h_fplan_ = nullptr;                         ///< the fetched entries' plan: staging (mapped), as this card
     void* fplan_map_ = nullptr;                       ///< addresses it, and on the card
     void* d_fplan_ = nullptr;
