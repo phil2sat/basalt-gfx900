@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Quantizes float activation rows to the block_q8_1_mmq layout, gathering rows through an index map.
 // llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp),
-// ggml/src/ggml-cuda/quantize.cu.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
+// ggml MMQ quantizer.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #include "quantize.cuh"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include <cstdint>
@@ -30,7 +30,7 @@ static __global__ void quantize_mmq_q8_1(
     }
 
     const int64_t i00 = i0;
-    ggml_cuda_pdl_sync();
+    ggml_mmq_pdl_sync();
 
     const int64_t i2  = blockIdx.z % ne2;
     const int64_t i3  = blockIdx.z / ne2;
@@ -107,17 +107,17 @@ static __global__ void quantize_mmq_q8_1(
     }
 }
 
-void quantize_mmq_q8_1_cuda(
+void quantize_mmq_q8_1(
         const float * x, const int32_t * ids, void * vy, const ggml_type type_x,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3, cudaStream_t stream) {
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3, hipStream_t stream) {
     GGML_ASSERT(ne00 % 4 == 0);
     GGML_ASSERT(ne0 % QK8_1_MMQ == 0);
 
-    // ne1 tends to assume the highest values, therefore use it as the "x" dimension of the CUDA grid:
-    const int64_t block_num_y = (ne0 + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
+    // ne1 tends to assume the highest values, therefore use it as the "x" dimension of the HIP grid:
+    const int64_t block_num_y = (ne0 + 4*MMQ_QUANTIZE_BLOCK_SIZE - 1) / (4*MMQ_QUANTIZE_BLOCK_SIZE);
     const dim3 num_blocks(ne1, block_num_y, ne2*ne3);
-    const dim3 block_size(CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 1, 1);
+    const dim3 block_size(MMQ_QUANTIZE_BLOCK_SIZE, 1, 1);
     switch (mmq_get_q8_1_ds_layout(type_x)) {
         case MMQ_Q8_1_DS_LAYOUT_D4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D4><<<num_blocks, block_size, 0, stream>>>(
