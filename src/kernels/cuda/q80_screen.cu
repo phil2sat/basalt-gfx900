@@ -137,12 +137,15 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
     }
 }
 
-void check(const char* what) {
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
-        std::exit(1);
+void check(hipError_t status, const char* what) {
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(status));
+        std::exit(EXIT_FAILURE);
     }
+}
+
+void check(const char* what) {
+    check(hipGetLastError(), what);
 }
 
 void check_width(int n_in, const char* what) {
@@ -163,7 +166,7 @@ size_t q80_screen_scratch_bytes(int64_t n_rows) { return px::scratch_bytes(n_row
 void q80_screen_pack(const void* head_q8_0, int n_in, int64_t n_rows, void* screen, void* stream) {
     check_width(n_in, "q80_screen_pack");
     const hipStream_t s = reinterpret_cast<hipStream_t>(stream);
-    hipMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
+    check(hipMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s), "q80_screen_pack memset");
     const int64_t total = n_rows * (n_in / 32);
     q80_screen_pack_kernel<3072><<<(unsigned) ((total + 127) / 128), 128, 0, s>>>(
         (const Q80B*) head_q8_0, n_rows, (uint4*) screen, px::scales(screen, n_rows, n_in));

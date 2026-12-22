@@ -597,8 +597,8 @@ __device__ __forceinline__ float vec_dot_mxfp8_q8_1(const void* __restrict__ vbq
     for (int i = 0; i < 2; ++i) {
         const uint32_t q4 = *(const uint32_t*) (q + 4 * i);
         const int a4 = get_int_b4(y->qs, 2 * qtr + i);
-        const float2 f0 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 & 0xFFFFu), __NV_E4M3));
-        const float2 f1 = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (q4 >> 16), __NV_E4M3));
+        const float2 f0 = __half22float2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q4 & 0xFFFFu), __HIP_E4M3));
+        const float2 f1 = __half22float2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q4 >> 16), __HIP_E4M3));
         sumf = fmaf(f0.x, (float) (int8_t) (a4), sumf);
         sumf = fmaf(f0.y, (float) (int8_t) (a4 >> 8), sumf);
         sumf = fmaf(f1.x, (float) (int8_t) (a4 >> 16), sumf);

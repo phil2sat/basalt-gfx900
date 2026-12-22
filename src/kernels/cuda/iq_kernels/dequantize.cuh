@@ -341,7 +341,7 @@ __device__ void dq_mxfp8(const void* vx, int64_t ibs, dst_t* yy, int tid) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         const uint16_t pair = (uint16_t) q[2 * j] | ((uint16_t) q[2 * j + 1] << 8);
-        const float2 f = __half22float2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) pair, __NV_E4M3));
+        const float2 f = __half22float2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) pair, __HIP_E4M3));
         y[2 * j + 0] = cvt<dst_t>(f.x * d);
         y[2 * j + 1] = cvt<dst_t>(f.y * d);
     }
@@ -540,7 +540,7 @@ void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int
     }
 }
 
-#include "gu2.cuh"
+#include "../gu2.cuh"
 
 #if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
 __device__ __forceinline__ int nvfp4_decode_nibs_hip(uint32_t uq) {

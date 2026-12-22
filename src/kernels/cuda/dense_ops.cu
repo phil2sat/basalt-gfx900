@@ -33,7 +33,7 @@ constexpr int HD = 256;   // attention head width
 constexpr int kDenseWave = 64;
 constexpr unsigned long long kDenseMask = 0xffffffffffffffffull;
 
-inline __hip_bfloat162 make_bfloat162_rn(float lo, float hi) {
+__device__ __forceinline__ __hip_bfloat162 make_bfloat162_rn(float lo, float hi) {
     return __hip_bfloat162{__float2bfloat16(lo), __float2bfloat16(hi)};
 }
 

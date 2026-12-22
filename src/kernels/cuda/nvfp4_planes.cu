@@ -122,6 +122,18 @@ __global__ void q8_to_planes_kernel(const uint8_t* __restrict__ blocks, int64_t 
     *reinterpret_cast<uint2*>(dst + r * (K / 2) + g * 8) = make_uint2(w[0], w[1]);
     dst[scale_offset(rows, K) + scale_index(r, g, K)] = (uint8_t) sb;
 }
+
+void check(hipError_t status, const char* what) {
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+void check(const char* what) {
+    check(hipGetLastError(), what);
+}
+
 }  // namespace
 
 void to_blocks(const void* planes, int64_t rows, int64_t K, void* blocks, void* stream) {
@@ -132,11 +144,7 @@ void to_blocks(const void* planes, int64_t rows, int64_t K, void* blocks, void* 
     const int64_t n = rows * (K / 64);
     to_blocks_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((const uint8_t*) planes, rows, K,
                                                                                       (uint8_t*) blocks);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "nvfp4 planes: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
+    check("nvfp4 planes kernel launch");
 }
 
 void from_blocks(const void* blocks, int64_t rows, int64_t K, void* planes, void* stream) {
@@ -162,12 +170,15 @@ void from_q8(const void* q8_blocks, int64_t rows, int64_t K, void* planes, float
     const int64_t valid_rows = (src_rows > 0 && src_rows < rows) ? src_rows : rows;
     const hipStream_t s = reinterpret_cast<hipStream_t>(stream);
     unsigned* amax = reinterpret_cast<unsigned*>(scale);   // the scale's word holds the maximum first
-    hipMemsetAsync(amax, 0, sizeof(unsigned), s);
+    check(hipMemsetAsync(amax, 0, sizeof(unsigned), s), "nvfp4p::from_q8 memset");
     q8_amax_kernel<<<1024, 256, 0, s>>>((const uint8_t*) q8_blocks, valid_rows * K, amax);
+    check("nvfp4p::from_q8 amax kernel launch");
     q8_gs_kernel<<<1, 1, 0, s>>>(amax, scale);
+    check("nvfp4p::from_q8 scale kernel launch");
     const int64_t n = rows * (K / 16);
     q8_to_planes_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>((const uint8_t*) q8_blocks, rows, K, valid_rows, scale,
                                                                       (uint8_t*) planes);
+    check("nvfp4p::from_q8 conversion kernel launch");
 }
 
 }  // namespace basalt::kernels::nvfp4p
