@@ -1,4 +1,4 @@
-// src/kernels/cuda/gu2.cuh - DEC_GU2=1: the grouped gate/up rows of the grid formats (IQ1_S, IQ2_XXS, IQ2_XS,
+// src/kernels/hip/gu2.cuh - DEC_GU2=1: the grouped gate/up rows of the grid formats (IQ1_S, IQ2_XXS, IQ2_XS,
 // IQ2_S, IQ3_XXS, IQ3_S), Q2_0 and IQ4_XS with n_embd 2560 or 5120, two rows a warp.  Included by iq_kernels.cu (its
 // Split / Fmt / grid helpers).
 //
@@ -9,8 +9,10 @@
 // scale and sum go to lane - 16 by shuffle before its add.  At 5120 a row is five whole passes.  The weight side
 // differs only in how the same integers are made: the part's words are aligned 32-bit loads funnel-shifted to the
 // 2-byte block layout, the grid table is in shared memory for every format, and a sign byte's masks come from
-// prmt's sign-replicating mode instead of the SIMD compare and subtract.
+// GFX900 byte-mask expansion instead of the SIMD compare and subtract.
 #pragma once
+
+#include "basalt/kernels/dp4a.hpp"
 
 namespace gu2 {
 
@@ -32,13 +34,7 @@ __device__ __forceinline__ void int2_at(const uint8_t* p, uint32_t& v0, uint32_t
 
 // each byte's top bit over the whole byte (__byte_perm takes 3-bit selectors only)
 __device__ __forceinline__ uint32_t prmt_sign(uint32_t x) {
-#if defined(__HIP_PLATFORM_AMD__)
     return ((x >> 7) & 0x01010101u) * 0xffu;
-#else
-    uint32_t r;
-    asm("prmt.b32 %0, %1, 0, 0xba98;" : "=r"(r) : "r"(x));
-    return r;
-#endif
 }
 // sign byte s (bit j: value j negative): byte j of m0 all ones for bits 0..3, of m1 for bits 4..7
 __device__ __forceinline__ void masks(uint32_t s, uint32_t& m0, uint32_t& m1) {
@@ -398,7 +394,7 @@ __device__ __forceinline__ void pair(const uint8_t* blob, int row, int e0, int e
             rows2<TY, 3, KC>(wr, rb, r, e, 3, ent_tok, xq, dst, n_ff, grid, lane);
             e += 3;
         } else {
-            // 5120-value rows three entries at a time: the decode then fits kGu2MinBlocks' registers
+            // 5120-value rows three entries at a time: the decode then fits register budget
             constexpr int kNC = KC == 160 ? 3 : 6;
             const int m = min(n, kNC);
             rows2<TY, kNC, KC>(wr, rb, r, e, m, ent_tok, xq, dst, n_ff, grid, lane);
@@ -429,15 +425,9 @@ template<int TG> inline constexpr bool kGu2Q2 = kGu2<TG> || TG == 42;
 constexpr int GU2_ROWS = 16;   // rows per block: two a warp
 // three blocks an SM at 5120-value rows, where a format's decode fits the 80 registers that leaves (IQ2_S's and
 // IQ3_S's would spill); the 2560-value rows as they were
-template<int TG, int KC> inline constexpr int kGu2MinBlocks = KC == 160 && TG != 21 && TG != 22 ? 3 : 1;
-
 // native_gu_multi_kernel's rows, GU2_ROWS a block; the same group stride.  TU: the up rows' type; KC: calls a row.
 template<int TG, int TU = TG, int KC = 80>
-#if defined(__HIP_PLATFORM_AMD__)
 __global__ void __launch_bounds__(256)
-#else
-__global__ void __launch_bounds__(256, kGu2MinBlocks<TG, KC>)
-#endif
 native_gu2_kernel(const unsigned long long* __restrict__ grp_ptr,
                   const int32_t* __restrict__ grp_start,
                   const int32_t* __restrict__ n_groups,
@@ -477,13 +467,9 @@ __host__ __device__ inline bool gu2_usable(const NativeExpertLayout& L, int kc =
 __device__ __forceinline__ void pdl_trigger() { pdl_launch_dependents(); }   // a no-op on a build below sm_90
 
 __device__ __forceinline__ void prefetch_l2(const uint8_t* p, int bytes, int tid) {
-#if defined(__HIP_PLATFORM_AMD__)
     (void) p;
     (void) bytes;
     (void) tid;
-#else
-    for (int o = tid * 128; o < bytes; o += 256 * 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
-#endif
 }
 
 // swiglu_q8_1_entries_kernel's body after the wait
@@ -504,25 +490,11 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_pdl_kernel(const floa
 }
 
 template<typename... KArgs, typename... Args>
-void launch_dependent_smem(void (*kernel)(KArgs...), dim3 grid, size_t smem, cudaStream_t s, Args... args) {
-#if defined(__HIP_PLATFORM_AMD__)
-    kernel<<<grid, dim3(256), smem, s>>>(args...);
-#else
-    cudaLaunchAttribute at[1];
-    at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
-    at[0].val.programmaticStreamSerializationAllowed = 1;
-    cudaLaunchConfig_t cfg{};
-    cfg.gridDim = grid;
-    cfg.blockDim = dim3(256);
-    cfg.dynamicSmemBytes = smem;
-    cfg.stream = s;
-    cfg.attrs = at;
-    cfg.numAttrs = 1;
-    (void) cudaLaunchKernelEx(&cfg, kernel, args...);   // an error stays for the caller's check
-#endif
+void launch_dependent_smem(void (*kernel)(KArgs...), dim3 grid, size_t smem, hipStream_t stream, Args... args) {
+    kernel<<<grid, dim3(256), smem, stream>>>(args...);
 }
 
 template<typename... KArgs, typename... Args>
-void launch_dependent(void (*kernel)(KArgs...), dim3 grid, cudaStream_t s, Args... args) {
-    launch_dependent_smem(kernel, grid, 0, s, args...);
+void launch_dependent(void (*kernel)(KArgs...), dim3 grid, hipStream_t stream, Args... args) {
+    launch_dependent_smem(kernel, grid, 0, stream, args...);
 }
