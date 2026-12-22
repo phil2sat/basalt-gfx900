@@ -99,7 +99,6 @@ F16_HD inline float f32_from_f16(uint16_t h) {
 /// bytes, but fp16 saturates at 65504 (`f16_from_f32` returns inf beyond it, and a single large V row then poisons
 /// every attention read that touches its page), while bf16 keeps fp32's exponent range.
 F16_HD inline uint16_t kv16_from_f32(float f) {
-#if defined(__HIP_PLATFORM_AMD__)
     return bf16_from_f32(f);
 }
 
