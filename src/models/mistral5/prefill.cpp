@@ -519,7 +519,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     int64_t n_stream = 0;
                     for (size_t gi = 0; gi < groups.size(); ++gi) {
                         const Grp& gp = groups[gi];
-                        if (cache_.valid() && cache_.slot_of(l, gp.e) >= 0) continue;   // resident: the GPU's
+                        if (cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], gp.e) >= 0) continue;   // resident: the GPU's
                         if (!blob_of(l, gp.e)) continue;
                         ++n_stream;
                         const int64_t rows = gp.to - gp.at;
@@ -602,7 +602,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     for (; copied < upto && copied < (int64_t) groups.size(); ++copied) {
                         const Grp& gp = groups[(size_t) copied];
                         if (on_cpu[(size_t) copied]) continue;
-                        if (cache_.valid() && cache_.slot_of(l, gp.e) >= 0) continue;
+                        if (cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], gp.e) >= 0) continue;
                         const uint8_t* blob = blob_of(l, gp.e);
                         if (!blob) continue;
                         const int r = (int) (copied % PrefillCtx::kRing);
@@ -622,7 +622,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     const Grp& gp = groups[(size_t) gi];
                     // the cache is read only here (its LRU admits during decode): a resident expert is read in place,
                     // the others come into the ring
-                    const int32_t slot = cache_.valid() ? cache_.slot_of(l, gp.e) : -1;
+                    const int32_t slot = cache_.valid() ? cache_.slot_of(moe_layer_[(size_t) l], gp.e) : -1;
                     const uint8_t* dev = nullptr;
                     int r = -1;
                     if (slot >= 0) {

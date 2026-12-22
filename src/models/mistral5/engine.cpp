@@ -256,7 +256,7 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
     if (std::getenv("MISTRAL5_NO_CACHE")) slots = 0;
     if (slots > 0) {
         std::string xerr;
-        if (!cache_.open(slots, g.n_block, g.n_expert, max_blob, xerr)) {
+        if (!cache_.open(slots, n_moe_, g.n_expert, max_blob, xerr)) {
             basalt::log::warn("basalt mistral5", "experts: no VRAM cache (%s)", xerr.c_str());
             slots = 0;
         } else {
@@ -491,7 +491,7 @@ void Engine::adapt_layer(int64_t l, int max_swaps, bool async, std::string& err)
     auto& h = heat_;
     std::vector<int32_t> cand;
     for (int32_t e = 0; e < (int32_t) n; ++e)
-        if (cache_.slot_of(l, e) < 0 && h[base + (size_t) e] > 0.f) cand.push_back(e);
+        if (cache_.slot_of(moe_layer_[(size_t) l], e) < 0 && h[base + (size_t) e] > 0.f) cand.push_back(e);
     if (cand.empty()) return;
     std::sort(cand.begin(), cand.end(), [&](int32_t a, int32_t b) {
         const float ha = h[base + (size_t) a], hb = h[base + (size_t) b];
@@ -500,19 +500,19 @@ void Engine::adapt_layer(int64_t l, int max_swaps, bool async, std::string& err)
     int done = 0;
     for (const int32_t e : cand) {
         if (done >= max_swaps) break;
-        int32_t slot = cache_.admit(l, e);
+        int32_t slot = cache_.admit(moe_layer_[(size_t) l], e);
         if (slot < 0) {   // the layer's slots are full: its coldest resident gives way, if the candidate is hotter
             int32_t victim = -1;
             float coldest = 0.f;
             for (int32_t x = 0; x < (int32_t) n; ++x) {
-                if (cache_.slot_of(l, x) < 0) continue;
+                if (cache_.slot_of(moe_layer_[(size_t) l], x) < 0) continue;
                 const float hx = h[base + (size_t) x];
                 if (victim < 0 || hx < coldest) { victim = x; coldest = hx; }
             }
             if (victim < 0) break;
             if (!(h[base + (size_t) e] > coldest * 1.1f + 1.f)) break;
-            slot = cache_.slot_of(l, victim);
-            cache_.replace(l, victim, e);
+            slot = cache_.slot_of(moe_layer_[(size_t) l], victim);
+            cache_.replace(moe_layer_[(size_t) l], victim, e);
         }
         if (slot < 0) break;
         const uint8_t* blob = blob_of(l, e);
@@ -534,7 +534,7 @@ bool Engine::save_profile(const std::string& path, std::string& err) {
     std::vector<uint8_t> resident(heat_.size(), 0);
     for (int64_t l = 0; l < g_->n_block; ++l)
         for (int64_t e = 0; e < g_->n_expert; ++e)
-            if (cache_.slot_of(l, e) >= 0) resident[(size_t) (l * g_->n_expert + e)] = 1;
+            if (cache_.slot_of(moe_layer_[(size_t) l], e) >= 0) resident[(size_t) (l * g_->n_expert + e)] = 1;
     std::vector<double> heat(heat_.begin(), heat_.end());
     std::vector<std::pair<int32_t, int32_t>> prior;
     const auto ranked = core::rank_learned_profile(g_->n_block, g_->n_expert, resident, heat, prior);
@@ -554,9 +554,9 @@ bool Engine::load_profile(const std::string& path, std::string& err) {
     for (const auto& [l, e] : ranked) {
         if (filled >= cache_.slots()) break;
         if (kernels::cpu::expert_layout().bytes[(size_t) l] == 0) continue;
-        if (cache_.slot_of(l, e) >= 0) continue;
-        const int32_t slot = cache_.admit(l, e);
-        if (slot < 0) break;
+        if (cache_.slot_of(moe_layer_[(size_t) l], e) >= 0) continue;
+        const int32_t slot = cache_.admit(moe_layer_[(size_t) l], e);
+        if (slot < 0) continue;   // this layer's quota is full: the other layers still fill
         const uint8_t* blob = blob_of(l, e);
         if (!blob) continue;
         std::string ferr;
@@ -580,7 +580,7 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
     for (const int32_t p : map_.pairs()) {
         const int64_t ml = p / g.n_expert, e = p % g.n_expert;
         const int64_t b = ml < (int64_t) moe_block_.size() ? moe_block_[(size_t) ml] : -1;
-        const bool on_gpu = b >= 0 && cache_.valid() && cache_.slot_of(b, e) >= 0;
+        const bool on_gpu = b >= 0 && cache_.valid() && cache_.slot_of(moe_layer_[(size_t) b], e) >= 0;
         homes.push_back((uint8_t) (on_gpu ? core::ExpertHome::Vram
                                           : ram_bytes_ > 0 ? core::ExpertHome::Ram : core::ExpertHome::File));
     }
@@ -905,7 +905,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         const float wj = db_hw_[(size_t) j];
         if (map_.is_open() && moe_layer_[(size_t) l] >= 0) map_.note(moe_layer_[(size_t) l], (int) e);
         heat_[(size_t) (l * g.n_expert + e)] += 1.f;
-        const int32_t slot = cache_.valid() ? cache_.slot_of(l, e) : core::kNotResident;
+        const int32_t slot = cache_.valid() ? cache_.slot_of(moe_layer_[(size_t) l], e) : core::kNotResident;
         if (slot >= 0) {
             ++hits_;
             kind[j] = 0;
@@ -918,7 +918,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         }
         // compulsory miss: a free slot is taken and filled on the compute stream; the fill and the kernel are on one
         // stream in that order, so it is a GPU hit in this call (qwen4exp's expert_hit_run)
-        const int32_t cand = cache_.valid() ? cache_.admit(l, e) : core::kNotResident;
+        const int32_t cand = cache_.valid() ? cache_.admit(moe_layer_[(size_t) l], e) : core::kNotResident;
         if (cand >= 0) {
             std::string ferr;
             if (!cache_.fill_slot(cand, blob, S, ferr)) {
@@ -980,7 +980,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     for (int64_t j = 0; j < K; ++j) {
         if (kind[j] < 0) continue;
         const int64_t e = db_hids_[(size_t) j];
-        const uint8_t* p = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(l, e)) : esrc_->device_alias(l, e);
+        const uint8_t* p = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(moe_layer_[(size_t) l], e)) : esrc_->device_alias(l, e);
         if (p == nullptr) continue;
         h_grp_ptr_[(size_t) ngpu] = (uint64_t) (uintptr_t) p;
         h_grp_start_[(size_t) ngpu] = ngpu;
@@ -1010,7 +1010,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             for (int64_t j = 0; j < K; ++j) {
                 if (kind[j] < 0) continue;
                 const int64_t e = db_hids_[(size_t) j];
-                const uint8_t* dev = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(l, e))
+                const uint8_t* dev = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(moe_layer_[(size_t) l], e))
                                                   : esrc_->device_alias(l, e);
                 kernels::iq_mmvq(fmt.up_type, dev + fmt.up_off, d_xq_, d_ffn_, (int) L, (int) F, 1, S);
                 relu2(d_ffn_, d_ffn2_, F, g.relu_cap, S);
