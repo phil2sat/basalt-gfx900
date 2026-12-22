@@ -6,7 +6,7 @@
 // 16h + j, 16h + 4 + j, 16h + 8 + j, 16h + 12 + j from its low bits up).
 #pragma once
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <cstdint>
 
 namespace basalt::kernels::q80p {
