@@ -55,15 +55,15 @@ __device__ __forceinline__ int neg(uint32_t g, uint32_t m) { return (int) ((g ^ 
 __device__ __forceinline__ int dp8(const int (&g)[8], const block_q8_1* __restrict__ x) {
     int s = 0;
 #pragma unroll
-    for (int j = 0; j < 8; ++j) s = ggml_cuda_dp4a(g[j], get_int_b4(x->qs, j), s);
+    for (int j = 0; j < 8; ++j) s = DP4A(g[j], get_int_b4(x->qs, j), s);
     return s;
 }
 __device__ __forceinline__ int dp8_ls2(const int (&g)[8], const block_q8_1* __restrict__ x, int ls0, int ls1) {
     int s0 = 0, s1 = 0;
 #pragma unroll
-    for (int j = 0; j < 4; ++j) s0 = ggml_cuda_dp4a(g[j], get_int_b4(x->qs, j), s0);
+    for (int j = 0; j < 4; ++j) s0 = DP4A(g[j], get_int_b4(x->qs, j), s0);
 #pragma unroll
-    for (int j = 4; j < 8; ++j) s1 = ggml_cuda_dp4a(g[j], get_int_b4(x->qs, j), s1);
+    for (int j = 4; j < 8; ++j) s1 = DP4A(g[j], get_int_b4(x->qs, j), s1);
     return (s0 * ls0 + s1 * ls1 + (s0 + s1) / 2) / 4;
 }
 
@@ -97,8 +97,8 @@ template<> struct Fmt2<19> {   // IQ1_S: 50-byte blocks (d, qs[32], qh[8] as 16-
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
             const int u = get_int_b4(x->qs, j);
-            sumi = ggml_cuda_dp4a(r.g[j], u, sumi);
-            sumy = ggml_cuda_dp4a(u, 0x01010101, sumy);
+            sumi = DP4A(r.g[j], u, sumi);
+            sumy = DP4A(u, 0x01010101, sumy);
         }
         d = __fmul_rn(r.dw * r.ls, __low2float(x->ds));
         f = __fmaf_rn(r.delta, (float) sumy, (float) sumi);
@@ -268,8 +268,8 @@ template<> struct Fmt2<23> {   // IQ4_XS: 136-byte blocks of 256 values (d, scal
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            sumi = ggml_cuda_dp4a(r.v[j].x, get_int_b4(x->qs, j), sumi);
-            sumi = ggml_cuda_dp4a(r.v[j].y, get_int_b4(x->qs, j + 4), sumi);
+            sumi = DP4A(r.v[j].x, get_int_b4(x->qs, j), sumi);
+            sumi = DP4A(r.v[j].y, get_int_b4(x->qs, j + 4), sumi);
         }
         sumi *= r.ls - 32;
         d = r.dw * __low2float(x->ds);
@@ -285,8 +285,8 @@ template<> struct Fmt2<42> {   // Q2_0: 18-byte blocks of 64 values, two calls a
         int s = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            s = ggml_cuda_dp4a(get_int_b4(x->qs, 2 * j), r.qx[j], s);
-            s = ggml_cuda_dp4a(get_int_b4(x->qs, 2 * j + 1), r.qy[j], s);
+            s = DP4A(get_int_b4(x->qs, 2 * j), r.qx[j], s);
+            s = DP4A(get_int_b4(x->qs, 2 * j + 1), r.qy[j], s);
         }
         d = r.d2 * __low2float(x->ds);
         f = (float) s;

@@ -175,7 +175,8 @@ void native_grouped_set_v1(bool v1) { g_grouped_v1 = v1; }
 bool native_grouped_v1() { return g_grouped_v1; }
 int native_expert_phase() { return g_exp_phase; }
 void native_grouped_set_mma_hint(bool on) {
-    t_gu_mma_hint = on ? 1 : 0;
+    // GFX900 has no tensor-core MMA path; keep the public control as a no-op.
+    (void) on;
 }
 
 namespace {
