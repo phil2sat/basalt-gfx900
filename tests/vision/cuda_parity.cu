@@ -1,15 +1,15 @@
-// tests/vision/cuda_parity.cu - the encoder's kernels against host references, a microbench line for each, and the
-// whole CUDA encoder against the CPU encoder on an image.
+// tests/vision/hip_parity.cu - the encoder's kernels against host references, a microbench line for each, and the
+// whole HIP encoder against the CPU encoder on an image.
 //
-//   vision_cuda_parity kernels
-//   vision_cuda_parity encoder <mmproj.gguf> <image>
-//   vision_cuda_parity video <model.basalt | mmproj.gguf> <clip>
+//   vision_hip_parity kernels
+//   vision_hip_parity encoder <mmproj.gguf> <image>
+//   vision_hip_parity video <model.basalt | mmproj.gguf> <clip>
 //
 // kernels: random inputs at the real geometry (1152 columns, 16 heads of 72); each result against a double
 // precision host computation of the same operation, bitwise repeatability, and a row's independence of the rows
 // around it; then a timing line per kernel.  encoder: per tap relative L2 against the CPU encoder run with the same
 // bf16 input rounding, and the end-to-end time.  video: a clip's groups through the two-tap patch embedding (the CPU
-// encoder against a double precision W0.a + W1.b, a pair of equal frames against the still-picture path, the CUDA
+// encoder against a double precision W0.a + W1.b, a pair of equal frames against the still-picture path, the HIP
 // encoder against the CPU one per group) and a microbench line for the K = 1536 patch product.  Exit status 1 when a
 // gate fails.
 #include <algorithm>
@@ -24,13 +24,13 @@
 #include <string>
 #include <vector>
 
-#if !defined(BASALT_HIP)
-#include <cublas_v2.h>
-#endif
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/vision/encoder_cpu.hpp"
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 #include "basalt/vision/video.hpp"
 #include "vision_kernels.cuh"
 
@@ -42,26 +42,26 @@ constexpr int E = 1152, H = 16, D = 72, DP = 80;   // the 1152-wide towers
 int g_fail = 0;
 std::mt19937 rng(7);
 
-#define CHECK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { std::printf("CUDA error %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); std::exit(2); } } while (0)
+#define CHECK(x) do { hipError_t e_ = (x); if (e_ != hipSuccess) { std::printf("HIP error %s at %s:%d\n", hipGetErrorString(e_), __FILE__, __LINE__); std::exit(2); } } while (0)
 
 template <class T>
 T* dev(const std::vector<T>& h) {
     T* d;
-    CHECK(cudaMalloc(&d, h.size() * sizeof(T)));
-    CHECK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
+    CHECK(hipMalloc(&d, h.size() * sizeof(T)));
+    CHECK(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice));
     return d;
 }
 template <class T>
 T* dev_empty(size_t n) {
     T* d;
-    CHECK(cudaMalloc(&d, n * sizeof(T)));
-    CHECK(cudaMemset(d, 0, n * sizeof(T)));
+    CHECK(hipMalloc(&d, n * sizeof(T)));
+    CHECK(hipMemset(d, 0, n * sizeof(T)));
     return d;
 }
 template <class T>
 std::vector<T> host(const T* d, size_t n) {
     std::vector<T> h(n);
-    CHECK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
+    CHECK(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost));
     return h;
 }
 
@@ -88,16 +88,18 @@ void verdict(const char* what, double err, double gate) {
 template <class F>
 double time_ms(F fn, int iters = 20) {
     fn();
-    CHECK(cudaDeviceSynchronize());
-    cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a);
+    CHECK(hipDeviceSynchronize());
+    hipEvent_t a{}, b{};
+    CHECK(hipEventCreate(&a));
+    CHECK(hipEventCreate(&b));
+    CHECK(hipEventRecord(a));
     for (int i = 0; i < iters; ++i) fn();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
-    float ms;
-    cudaEventElapsedTime(&ms, a, b);
+    CHECK(hipEventRecord(b));
+    CHECK(hipEventSynchronize(b));
+    float ms = 0.0f;
+    CHECK(hipEventElapsedTime(&ms, a, b));
+    (void) hipEventDestroy(a);
+    (void) hipEventDestroy(b);
     return ms / iters;
 }
 
@@ -120,18 +122,18 @@ void test_attention() {
                         qd[s] = __half2float(q[p]); kd[s] = __half2float(k[p]); vd[s] = __half2float(v[p]);
                     }
             __half *dq = dev(q), *dk = dev(k), *dv = dev(v);
-            __nv_bfloat16* dout = dev_empty<__nv_bfloat16>((size_t) n * W);
+            __hip_bfloat16* dout = dev_empty<__hip_bfloat16>((size_t) n * W);
             launch_attention(dq, dk, dv, dout, n, 0, n, Dh, scale_log2, 0);
-            CHECK(cudaDeviceSynchronize());
+            CHECK(hipDeviceSynchronize());
             const auto o1 = host(dout, (size_t) n * W);
             launch_attention(dq, dk, dv, dout, n, 0, n, Dh, scale_log2, 0);
-            CHECK(cudaDeviceSynchronize());
+            CHECK(hipDeviceSynchronize());
             bool same = std::memcmp(o1.data(), host(dout, (size_t) n * W).data(), o1.size() * 2) == 0;
             // a range of the queries gives the rows the whole run gives
             if (n >= 100) {
                 const int a = 37, b = n - 5;
                 launch_attention(dq, dk, dv, dout, n, a, b, Dh, scale_log2, 0);
-                CHECK(cudaDeviceSynchronize());
+                CHECK(hipDeviceSynchronize());
                 same = same && std::memcmp(&o1[(size_t) a * W], host(dout, (size_t) (b - a) * W).data(), (size_t) (b - a) * W * 2) == 0;
             }
             // host reference on a sample of rows (all rows up to 64, else 64 spread rows)
@@ -162,17 +164,17 @@ void test_attention() {
             std::snprintf(name, sizeof name, "n=%d%s", n, same ? "" : " (not repeatable)");
             verdict(name, rel_l2(got, ref), 4e-3);
             if (!same) ++g_fail;
-            cudaFree(dq); cudaFree(dk); cudaFree(dv); cudaFree(dout);
+            hipFree(dq); (void) hipFree(dk); hipFree(dv); (void) hipFree(dout);
         }
         for (int n : {1024, 4096, 16384}) {
             std::vector<__half> z((size_t) H * n * DPh, to_half(0.5f));
             __half *dq = dev(z), *dk = dev(z), *dv = dev(z);
-            __nv_bfloat16* dout = dev_empty<__nv_bfloat16>((size_t) n * W);
+            __hip_bfloat16* dout = dev_empty<__hip_bfloat16>((size_t) n * W);
             const double ms = time_ms([&] { launch_attention(dq, dk, dv, dout, n, 0, n, Dh, scale_log2, 0); }, 5);
             const double flops = 4.0 * n * (double) n * Dh * H;
             std::printf("  bench attention n=%-6d %9.1f us/call  %6.1f TFLOP/s (16 heads x %d)\n", n, ms * 1e3,
                         flops / (ms * 1e-3) / 1e12, Dh);
-            cudaFree(dq); cudaFree(dk); cudaFree(dv); cudaFree(dout);
+            hipFree(dq); (void) hipFree(dk); hipFree(dv); (void) hipFree(dout);
         }
     }
 }
@@ -183,9 +185,9 @@ void test_layernorm() {
     std::vector<float> x = randn((size_t) n * E, 3.f), w = randn(E, 1.f), b = randn(E, 0.5f);
     for (auto& v : w) v += 1.f;
     float *dx = dev(x), *dw = dev(w), *db = dev(b);
-    __nv_bfloat16* dy = dev_empty<__nv_bfloat16>((size_t) n * E);
+    __hip_bfloat16* dy = dev_empty<__hip_bfloat16>((size_t) n * E);
     launch_layernorm(dx, dw, db, dy, n, E, 1e-6f, 0);
-    CHECK(cudaDeviceSynchronize());
+    CHECK(hipDeviceSynchronize());
     const auto y = host(dy, (size_t) n * E);
     std::vector<double> got, ref;
     for (int t = 0; t < n; ++t) {
@@ -201,20 +203,20 @@ void test_layernorm() {
     }
     verdict("37 rows", rel_l2(got, ref), 4e-3);
     // a row alone gives the same bits as inside the batch
-    __nv_bfloat16* d1 = dev_empty<__nv_bfloat16>(E);
+    __hip_bfloat16* d1 = dev_empty<__hip_bfloat16>(E);
     launch_layernorm(dx + (size_t) 20 * E, dw, db, d1, 1, E, 1e-6f, 0);
-    CHECK(cudaDeviceSynchronize());
+    CHECK(hipDeviceSynchronize());
     const bool same = std::memcmp(host(d1, E).data(), &y[(size_t) 20 * E], E * 2) == 0;
     std::printf("  row 20 alone equals row 20 in the batch: %s\n", same ? "yes" : "NO");
     if (!same) ++g_fail;
     const int big = 16384;
     std::vector<float> xb((size_t) big * E, 1.f);
     float* dxb = dev(xb);
-    __nv_bfloat16* dyb = dev_empty<__nv_bfloat16>((size_t) big * E);
+    __hip_bfloat16* dyb = dev_empty<__hip_bfloat16>((size_t) big * E);
     const double ms = time_ms([&] { launch_layernorm(dxb, dw, db, dyb, big, E, 1e-6f, 0); });
     const double gb = (double) big * E * (4 + 2) / 1e9;
     std::printf("  bench layernorm n=%d %9.1f us/call  %6.0f GB/s\n", big, ms * 1e3, gb / (ms * 1e-3));
-    cudaFree(dxb); cudaFree(dyb); cudaFree(d1); cudaFree(dy); cudaFree(dx); cudaFree(dw); cudaFree(db);
+    hipFree(dxb); (void) hipFree(dyb); hipFree(d1); (void) hipFree(dy); hipFree(dx); (void) hipFree(dw); hipFree(db);
 }
 
 void test_embed_rope_qkv() {
@@ -226,7 +228,7 @@ void test_embed_rope_qkv() {
         launch_embed_finish(dx, db, dp, n, gx, gy, 0);
         float* tab = dev_empty<float>((size_t) n * 72);
         launch_rope_table(tab, n, gx, 0);
-        CHECK(cudaDeviceSynchronize());
+        CHECK(hipDeviceSynchronize());
         const auto x = host(dx, (size_t) n * E);
         const auto tb = host(tab, (size_t) n * 72);
         std::vector<double> got, ref, gt, rt;
@@ -270,7 +272,7 @@ void test_embed_rope_qkv() {
         float *dg = dev(gm), *dbq = dev(bq);
         __half *q = dev_empty<__half>((size_t) H * n * DP), *k = dev_empty<__half>((size_t) H * n * DP), *v = dev_empty<__half>((size_t) H * n * DP);
         launch_qkv_epilogue(dg, dbq, tab, q, k, v, n, 0);
-        CHECK(cudaDeviceSynchronize());
+        CHECK(hipDeviceSynchronize());
         const auto qh = host(q, (size_t) H * n * DP), kh = host(k, (size_t) H * n * DP), vh = host(v, (size_t) H * n * DP);
         std::vector<double> g2, r2;
         bool pad_zero = true;
@@ -299,7 +301,7 @@ void test_embed_rope_qkv() {
             const double ms = time_ms([&] { launch_qkv_epilogue(dg, dbq, tab, q, k, v, n, 0); });
             std::printf("  bench qkv epilogue n=%d %9.1f us/call  %6.0f GB/s\n", n, ms * 1e3, (double) n * 3 * E * (4 + 2) / 1e9 / (ms * 1e-3));
         }
-        cudaFree(dp); cudaFree(db); cudaFree(dx); cudaFree(tab); cudaFree(dg); cudaFree(dbq); cudaFree(q); cudaFree(k); cudaFree(v);
+        hipFree(dp); (void) hipFree(db); hipFree(dx); (void) hipFree(tab); hipFree(dg); (void) hipFree(dbq); hipFree(q); (void) hipFree(k); hipFree(v);
     }
 }
 
@@ -308,10 +310,10 @@ void test_elementwise() {
     const int n = 301, cols = 4304;
     std::vector<float> g = randn((size_t) n * cols, 2.f), b = randn(cols, 1.f), x0 = randn((size_t) n * cols, 1.f);
     float *dg = dev(g), *db = dev(b), *dx = dev(x0);
-    __nv_bfloat16* dy = dev_empty<__nv_bfloat16>((size_t) n * cols);
+    __hip_bfloat16* dy = dev_empty<__hip_bfloat16>((size_t) n * cols);
     launch_bias_residual(dx, dg, db, n, cols, 0);
     launch_bias_gelu(dg, db, dy, n, cols, 0);
-    CHECK(cudaDeviceSynchronize());
+    CHECK(hipDeviceSynchronize());
     const auto x = host(dx, (size_t) n * cols);
     const auto y = host(dy, (size_t) n * cols);
     std::vector<double> a1, r1, a2, r2;
@@ -326,7 +328,7 @@ void test_elementwise() {
     const int big = 16384;
     std::vector<float> gb((size_t) big * cols, 1.f);
     float* dgb = dev(gb);
-    __nv_bfloat16* dyb = dev_empty<__nv_bfloat16>((size_t) big * cols);
+    __hip_bfloat16* dyb = dev_empty<__hip_bfloat16>((size_t) big * cols);
     const double ms = time_ms([&] { launch_bias_gelu(dgb, db, dyb, big, cols, 0); });
     std::printf("  bench bias+gelu n=%d x %d %9.1f us/call  %6.0f GB/s\n", big, cols, ms * 1e3, (double) big * cols * 6 / 1e9 / (ms * 1e-3));
 }
@@ -351,8 +353,8 @@ int run_encoder(const char* mmproj, const char* image) {
     std::vector<std::pair<std::string, std::vector<float>>> ref;
     std::vector<float> ref_out;
     if (!cpu.encode(patches, sz, ref_out, [&](const std::string& n, const float* d, size_t c) { ref.push_back({n, std::vector<float>(d, d + c)}); })) return 2;
-    CudaEncoder gpu;
-    if (!gpu.init(mp, std::max(tokens, 8), err)) { std::printf("cuda init: %s\n", err.c_str()); return 2; }
+    HipEncoder gpu;
+    if (!gpu.init(mp, std::max(tokens, 8), err)) { std::printf("HIP init: %s\n", err.c_str()); return 2; }
     std::printf("  device memory: %.0f MiB\n", gpu.device_bytes() / 1048576.0);
     std::vector<float> out;
     size_t k = 0;
@@ -448,10 +450,10 @@ int run_video(const char* model, const char* clip) {
         const std::vector<float> a = embed_of(cpu, same, sz), b = embed_of(cpu, still, sz);
         verdict("equal frames vs the still path", rel_l2(std::vector<double>(a.begin(), a.end()), std::vector<double>(b.begin(), b.end())), 1e-6);
     }
-    // 3. the CUDA encoder against the CPU encoder, every group
-    CudaEncoder gpu;
-    if (!gpu.init(mp, std::max(tokens, 8), err)) { std::printf("cuda init: %s\n", err.c_str()); return 2; }
-    std::printf("CUDA encoder vs CPU encoder, per group\n");
+    // 3. the HIP encoder against the CPU encoder, every group
+    HipEncoder gpu;
+    if (!gpu.init(mp, std::max(tokens, 8), err)) { std::printf("HIP init: %s\n", err.c_str()); return 2; }
+    std::printf("HIP encoder vs CPU encoder, per group\n");
     double worst = 0, worst_embed = 0;
     for (int gi = 0; gi < v.groups(); ++gi) {
         const std::vector<float> p(all.begin() + (size_t) gi * n * 1536, all.begin() + (size_t) (gi + 1) * n * 1536);
@@ -472,32 +474,17 @@ int run_video(const char* model, const char* clip) {
     for (int i = 0; i < 5; ++i) gpu.encode(p0, sz, out);
     std::printf("  encode one group (warm) %.2f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 5);
     // 4. the patch product alone, at the encoder's largest picture: K = 1536 (a video group) against K = 768
-#if !defined(BASALT_HIP)
-    cublasHandle_t blas;
-    cublasCreate(&blas);
-#endif
     for (int K : {768, 1536}) {
         const int M = 16384, N = E1;
         float* X = dev(randn((size_t) M * K, 0.5f));
         float* W = dev(randn((size_t) N * K, 0.02f));
         float* Y = dev_empty<float>((size_t) M * N);
-#if defined(BASALT_HIP)
-        const double ms = time_ms([&] { launch_gemm_f32(X, W, Y, M, N, K, 0); });
-#else
-        const float one = 1.f, zero = 0.f;
-        const double ms = time_ms([&] {
-            cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_32F, K, X, CUDA_R_32F, K, &zero, Y, CUDA_R_32F, N,
-                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-        });
-#endif
+const double ms = time_ms([&] { launch_gemm_f32(X, W, Y, M, N, K, 0); });
         const double flop = 2.0 * M * N * K, bytes = 4.0 * ((double) M * K + (double) N * K + (double) M * N);
         std::printf("  bench patch product M=%d N=%d K=%d %9.1f us/call  %6.1f TFLOP/s  %6.0f GB/s\n", M, N, K, ms * 1e3,
                     flop / 1e12 / (ms * 1e-3), bytes / 1e9 / (ms * 1e-3));
-        cudaFree(X); cudaFree(W); cudaFree(Y);
+        hipFree(X); (void) hipFree(W); hipFree(Y);
     }
-#if !defined(BASALT_HIP)
-    cublasDestroy(blas);
-#endif
     return 0;
 }
 
@@ -514,7 +501,7 @@ int main(int argc, char** argv) {
     } else if (argc >= 4 && !std::strcmp(argv[1], "video")) {
         if (run_video(argv[2], argv[3]) != 0) return 2;
     } else {
-        std::fprintf(stderr, "usage: vision_cuda_parity kernels | encoder <mmproj.gguf> <image> | video <model.basalt | mmproj.gguf> <clip>\n");
+        std::fprintf(stderr, "usage: vision_hip_parity kernels | encoder <mmproj.gguf> <image> | video <model.basalt | mmproj.gguf> <clip>\n");
         return 2;
     }
     std::printf(g_fail ? "FAILED (%d)\n" : "all passed\n", g_fail);
