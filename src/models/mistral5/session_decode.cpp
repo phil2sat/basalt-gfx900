@@ -1,6 +1,7 @@
 // src/models/mistral5/session_decode.cpp - a Mistral 5 session's decode windows, the sampling calls on a window's rows, the
 // experts' reports and SLEEP.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/tier_reports.hpp"
@@ -33,15 +34,19 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         head_rows_ = head;
         if (!want) continue;
         const int32_t* p = draw(r, t0, head, err);
-        if (!p || core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the pick failed"};
+        if (!p) return {model::Status::Error, "mistral5: the pick failed"};
+        const hipError_t pick_sync = core::window_sync::host_sync(stream_);
+        if (pick_sync != hipSuccess)
+            return {model::Status::Error, std::string("mistral5: the pick failed: ") + hipGetErrorString(pick_sync)};
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
         if (last && r.next_token) *r.next_token = p[head - 1];
         if (last && r.logits &&
             core::device_copy(r.logits, logits_ + (size_t) (head - 1) * g_.n_vocab, (size_t) g_.n_vocab * 4,
-                              cudaMemcpyDeviceToHost) != cudaSuccess)
+                              hipMemcpyDeviceToHost) != hipSuccess)
             return {model::Status::Error, "mistral5: copying the logits failed"};
     }
-    if (core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window failed"};
+    if (const hipError_t status = core::window_sync::host_sync(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: the window failed: ") + hipGetErrorString(status)};
     stale_ = false;
     return {};
 }
@@ -74,8 +79,10 @@ model::Result Session::row_logprobs(int row0, int n, const int32_t* picks, int t
 
 model::Result Session::copy_logits(int row, float* out) {
     if (row < 0 || row >= head_rows_) return {model::Status::Error, "mistral5: no logits for that row"};
-    if (core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost) != cudaSuccess)
-        return {model::Status::Error, "mistral5: copying the logits failed"};
+    if (const hipError_t status =
+            core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4, hipMemcpyDeviceToHost);
+        status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: copying the logits failed: ") + hipGetErrorString(status)};
     return {};
 }
 
@@ -105,17 +112,20 @@ std::vector<Session::CardExperts> Session::experts_by_card() const {
 model::Result Session::set_low_memory(bool low, int64_t& expert_slots) {
     std::string e;
     core::ExpertTier* t = m_.tier();
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: the session stream failed: ") + hipGetErrorString(status)};
     if (!prompt_end(e)) return {model::Status::Error, "mistral5: " + e};
-    if (!m_.experts()->prompt_begin(stream_, e) || cudaStreamSynchronize(stream_) != cudaSuccess)
+    if (!m_.experts()->prompt_begin(stream_, e))
         return {model::Status::Error, "mistral5: " + e};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: ") + hipGetErrorString(status)};
     if (low) {
         t->lend_all();
     } else {
         if (!t->reclaim(e, true)) return {model::Status::Error, "mistral5: " + e};
         t->grow();
     }
-    if (!m_.experts()->prompt_begin(stream_, e) || cudaStreamSynchronize(stream_) != cudaSuccess)
+    if (!m_.experts()->prompt_begin(stream_, e) || hipStreamSynchronize(stream_) != hipSuccess)
         return {model::Status::Error, "mistral5: " + e};
     expert_slots = t->gpu_slots();
     return {};
