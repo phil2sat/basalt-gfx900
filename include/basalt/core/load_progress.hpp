@@ -4,12 +4,12 @@
 //   basalt load: planning                      the start is deciding where everything goes (nothing placed yet)
 //   basalt load: total <bytes>                 the bytes the whole start places, once, before any is placed
 //   basalt load: weights <done> <total>        every byte placed so far, wherever it went (a card, a second card, RAM)
-//   basalt load: stages <target>...            where the pass will place, in order: each card (`cuda<N>`, the main
+//   basalt load: stages <target>...            where the pass will place, in order: each card (`hip<N>`, the main
 //                                              card first, one card after the other), then `ram`; once, before the
 //                                              first `into`
 //   basalt load: into <target>                 where the pass places now, one of the stages: a label of the one bar,
 //                                              not a phase of its own
-//   basalt load: share <target> <done> <total> one destination's part of the total (`cuda<N>` or `ram`), from the plan:
+//   basalt load: share <target> <done> <total> one destination's part of the total (`hip<N>` or `ram`), from the plan:
 //                                              once per destination with done 0 before the first byte (a destination
 //                                              the plan writes is listed even when it counts nothing, and the totals
 //                                              sum to the start's total); again for the stage it places into whenever
@@ -18,7 +18,7 @@
 //   basalt load: ngram <done> <total>          the n-gram table locked in RAM: a phase of its own, outside the total
 //   basalt load: kv [slot|draft ]<target> <bytes> <tokens> <max_bytes>
 //                                              the session state (KV and recurrent state) allocated on a device
-//                                              (`cuda<N>`) for <tokens> of context; an allocation, not a load.
+//                                              (`hip<N>`) for <tokens> of context; an allocation, not a load.
 //                                              No kind: the solo session; `slot`: one batch slot's session; `draft`:
 //                                              the draft layer's K/V.  <bytes> is what is backed now, <max_bytes> what
 //                                              the state takes at <tokens> (larger only when the K/V is elastic).
@@ -105,7 +105,7 @@ public:
                 if (s.target == w.into && !s.finished) print_share_locked(s);
         }
     }
-    /// Where the pass will place, in order (`cuda<N>`..., `ram`): announced once, before the first `into`.
+    /// Where the pass will place, in order (`hip<N>`..., `ram`): announced once, before the first `into`.
     static void stages(const std::vector<std::string>& targets) {
         std::lock_guard<std::mutex> lk(weights_mu());
         if (!weights().announced || targets.empty()) return;
@@ -113,7 +113,7 @@ public:
         for (const std::string& t : targets) line += " " + t;
         basalt::log::info("basalt load", "stages%s", line.c_str());
     }
-    /// Where the pass places from now on (`cuda<N>` or `ram`), once per change; the bar keeps its one total.
+    /// Where the pass places from now on (`hip<N>` or `ram`), once per change; the bar keeps its one total.
     static void into(const std::string& target) {
         std::lock_guard<std::mutex> lk(weights_mu());
         W& w = weights();
@@ -146,8 +146,8 @@ public:
                      (unsigned long long) bytes, (long long) tokens,
                      (unsigned long long) (max_bytes > bytes ? max_bytes : bytes));
     }
-    /// The target of a device ordinal: "cuda<N>".
-    static std::string cuda(int device) { return "cuda" + std::to_string(device); }
+    /// The target of a device ordinal: "hip<N>".
+    static std::string hip(int device) { return "hip" + std::to_string(device); }
 
 private:
     using Clock = std::chrono::steady_clock;
