@@ -5,7 +5,7 @@
 // through a few pinned buffers taken in turn, so both links work at once.
 #pragma once
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -34,9 +34,9 @@ private:
     int src_dev_ = -1, dst_dev_ = -1;
     size_t piece_ = 0;
     uint8_t* buf_[kBufs] = {};
-    cudaEvent_t d2h_[kBufs] = {}, h2d_[kBufs] = {};   // d2h_ on the source card, h2d_ on the destination card
+    hipEvent_t d2h_[kBufs] = {}, h2d_[kBufs] = {};   // d2h_ on the source card, h2d_ on the destination card
     bool live_[kBufs] = {};
-    cudaStream_t src_stream_ = nullptr, dst_stream_ = nullptr;
+    hipStream_t src_stream_ = nullptr, dst_stream_ = nullptr;
     int next_ = 0;
 };
 
