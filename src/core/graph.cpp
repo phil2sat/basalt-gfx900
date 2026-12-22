@@ -39,9 +39,9 @@ void CapturedGraph::reset() {
     // destroying it before the event is harmless but destroying it after a spin that was supposed to observe
     // completion would silently become the thing that caused it.  A test that destroys the exec first can
     // wrongly conclude that captured graphs make a doorbell visible and direct launches do not.
-    if (exec_) { hipGraphExecDestroy(exec_); exec_ = nullptr; }
-    if (graph_) { hipGraphDestroy(graph_); graph_ = nullptr; }
-    if (done_) { hipEventDestroy(done_); done_ = nullptr; }
+    if (exec_) { (void) hipGraphExecDestroy(exec_); exec_ = nullptr; }
+    if (graph_) { (void) hipGraphDestroy(graph_); graph_ = nullptr; }
+    if (done_) { (void) hipEventDestroy(done_); done_ = nullptr; }
     nodes_ = 0;
 }
 

@@ -41,8 +41,32 @@ struct Meta {                           // one block, uploaded with one copy per
 /// Switches the calling thread to `dev` and back.  The engine's own thread lives on device 0.
 struct On {
     int prev = 0;
-    explicit On(int dev) { hipGetDevice(&prev); if (prev != dev) hipSetDevice(dev); }
-    ~On() { int cur = 0; hipGetDevice(&cur); if (cur != prev) hipSetDevice(prev); }
+    bool changed = false;
+
+    explicit On(int dev) {
+        hipError_t status = hipGetDevice(&prev);
+        if (status != hipSuccess) {
+            throw std::runtime_error(std::string("peer experts: hipGetDevice failed: ") + hipGetErrorString(status));
+        }
+        if (prev != dev) {
+            status = hipSetDevice(dev);
+            if (status != hipSuccess) {
+                throw std::runtime_error(std::string("peer experts: hipSetDevice failed: ") + hipGetErrorString(status));
+            }
+            changed = true;
+        }
+    }
+
+    ~On() {
+        if (changed) {
+            const hipError_t status = hipSetDevice(prev);
+            if (status != hipSuccess) {
+                basalt::log::error("basalt", "peer experts: restoring the HIP device failed: %s",
+                                   hipGetErrorString(status));
+                (void) hipGetLastError();
+            }
+        }
+    }
 };
 
 bool ck(hipError_t e, const char* what, std::string& err) {

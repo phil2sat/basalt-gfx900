@@ -24,7 +24,7 @@ void StagedCopy::release() {
     if (dst_dev_ >= 0) {
         const OnDevice on(dst_dev_);
         if (dst_stream_ != nullptr) { (void) hipStreamSynchronize(dst_stream_); (void) hipStreamDestroy(dst_stream_); }
-        for (hipEvent_t& e : h2d_) { if (e != nullptr) hipEventDestroy(e); e = nullptr; }
+        for (hipEvent_t& e : h2d_) { if (e != nullptr) (void) hipEventDestroy(e); e = nullptr; }
     }
     src_stream_ = dst_stream_ = nullptr;
     src_dev_ = dst_dev_ = -1;
