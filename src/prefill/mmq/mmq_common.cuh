@@ -26,6 +26,10 @@
 #define GGML_COMMON_IMPL_HIP
 #include "basalt/ggml/ggml_common.h"
 
+static __device__ __forceinline__ __half2 mmq_make_half2(float low, float high) {
+    return __halves2half2(__float2half(low), __float2half(high));
+}
+
 #if defined(__HIP_PLATFORM_AMD__)
 #define WARP_SIZE 64
 #else
