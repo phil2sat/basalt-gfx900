@@ -1,6 +1,7 @@
 // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
 // blocks' launches and the draw.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -22,20 +23,21 @@ namespace bk = basalt::kernels;
 // A call's tokens and positions (pos0..) to the card.
 void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
     const int slot = (int) (stage_n_++ % kStage);
-    core::window_sync::host_sync(stage_ev_[slot]);
+    runtime::require(core::window_sync::host_sync(stage_ev_[slot]), "waiting for reusable token staging");
     int32_t* io = io_h_ + (size_t) slot * 2 * kRows;
     for (int i = 0; i < rows; ++i) {
         io[i] = tokens ? tokens[i] : 0;
         io[w.R + i] = (int32_t) (pos0 + i);
     }
-    cudaMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, cudaMemcpyHostToDevice, stream_);
-    cudaEventRecord(stage_ev_[slot], stream_);
+    runtime::require(hipMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, hipMemcpyHostToDevice, stream_),
+                     "copying staged tokens and positions");
+    runtime::require(hipEventRecord(stage_ev_[slot], stream_), "recording token staging");
 }
 
 bool Session::check(std::string& err) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        err = std::string("CUDA: ") + cudaGetErrorString(e);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        err = std::string("HIP: ") + hipGetErrorString(e);
         return false;
     }
     return true;
@@ -46,11 +48,11 @@ bool Session::check(std::string& err) {
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err) {
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err)) return false;
-    stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     bool ok = true;
     try {
+        stage(w_, tokens, rows, pos0);
         if (embeds) {
             replicate_streams(embeds, rows, g_.n_embd, w_.streams, stream_);
             body(w_, rows, head, keys, true);
@@ -110,7 +112,9 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window) {
     if (window) {
         float* in = rec_in_ + (size_t) b.state * kRows * cc;
         float* conv = rec_conv_ + (size_t) b.state * kRows * cc;
-        cudaMemcpy2DAsync(in, (size_t) cc * 4, w.proj, (size_t) P * 4, (size_t) cc * 4, (size_t) rows, cudaMemcpyDeviceToDevice, stream_);
+        runtime::require(hipMemcpy2DAsync(in, (size_t) cc * 4, w.proj, (size_t) P * 4, (size_t) cc * 4,
+                                          (size_t) rows, hipMemcpyDeviceToDevice, stream_),
+                         "copying recurrent window inputs");
         gdp_conv(in, cc, b.gdp.conv, cst, rows, s, conv, stream_);
         gdp_scan(conv, ab, abw, b.gdp.a_log, b.gdp.dt_bias, st, gs_win_ + (size_t) b.state * sf, rows, s, w.go, stream_);
     } else {
@@ -226,7 +230,9 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
     }
     read_norm(w.streams, m_.readout(), m_.output_norm(), eps, rows, E, w.hn, stream_);
-    if (window) cudaMemcpyAsync(tap_, w.hn, (size_t) rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+    if (window)
+        runtime::require(hipMemcpyAsync(tap_, w.hn, (size_t) rows * E * 4, hipMemcpyDeviceToDevice, stream_),
+                         "saving window hidden states");
     if (head > 0) mx8(w, m_.head(), w.hn + (size_t) (rows - head) * E, head, logits_);
 }
 
@@ -244,21 +250,20 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
             bool ok = true;
             d_hist_ = (int32_t*) alloc(n * 4, ok);
             if (!ok) {
-                cudaGetLastError();
+                (void) hipGetLastError();
                 err = "out of device memory for the sampling history";
                 return nullptr;
             }
             d_hist_len_ = n;
         }
-        cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice,
-                        stream_);
+        if (!runtime::check(hipMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_,
+                                           (size_t) rows * history_len_ * 4, hipMemcpyHostToDevice, stream_),
+                            "copying sampling history", err)) return nullptr;
     }
     sampling_ = sp;
     bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, stream_);
-    if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, stream_) != cudaSuccess) {
-        err = "the pick failed";
-        return nullptr;
-    }
+    if (!runtime::check(hipMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, hipMemcpyDeviceToHost, stream_),
+                        "copying sampled tokens", err)) return nullptr;
     return pick_h_;
 }
 
