@@ -16,19 +16,19 @@ using namespace verify_detail;
 
 bool Verifier::capture_batch(int R, std::string& err) {
     const uint64_t key = bkey(R);
-    cudaGraphExec_t& ex = exec_bm_[key];
+    hipGraphExec_t& ex = exec_bm_[key];
     if (ex != nullptr) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
     auto retry_plain = [&](const std::string& why) {
         basalt::log::warn("basalt verify", "the %d-row batch window failed with programmatic dependent launch (%s): "
                              "capturing it without", R, why.c_str());
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         pdl_off_ = true;
         ex = nullptr;
         return capture_batch(R, err);
     };
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) {
         err = "verify: begin batch capture failed";
         return false;
     }
@@ -38,12 +38,16 @@ bool Verifier::capture_batch(int R, std::string& err) {
     const bool ok = record_window(R, cs_, rerr);
     batch_rec_ = false;
     pdl_rec_ = false;
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
-    if (!ok || ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) return retry_plain(!ok ? rerr : cudaGetErrorString(ce));
-        err = !ok ? rerr : std::string("verify: end batch capture: ") + cudaGetErrorString(ce);
+    hipGraph_t graph = nullptr;
+    const hipError_t ce = hipStreamEndCapture(cs_, &graph);
+    if (!ok || ce != hipSuccess) {
+        if (graph) {
+            const hipError_t cleanup_status = hipGraphDestroy(graph);
+            if (cleanup_status != hipSuccess && rerr.empty())
+                rerr = std::string("verify: destroying the failed batch graph: ") + hipGetErrorString(cleanup_status);
+        }
+        if (pdl_try) return retry_plain(!ok ? rerr : hipGetErrorString(ce));
+        err = !ok ? rerr : std::string("verify: end batch capture: ") + hipGetErrorString(ce);
         return false;
     }
     if (!instantiate_batch(ex, graph, err, true)) {
@@ -54,18 +58,50 @@ bool Verifier::capture_batch(int R, std::string& err) {
     return true;
 }
 
-bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority) {
-    const cudaError_t ie = priority ? cudaGraphInstantiateWithFlags(&ex, graph, cudaGraphInstantiateFlagUseNodePriority)
-                                    : cudaGraphInstantiate(&ex, graph, 0);
-    cudaGraphDestroy(graph);
-    if (ie != cudaSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + cudaGetErrorString(ie); return false; }
-    cudaGraphUpload(ex, cs_);
-    cudaStreamSynchronize(cs_);
+bool Verifier::instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::string& err, bool priority) {
+    // GFX900 uses stream scheduling; HIP graph instantiation does not provide a usable per-node priority mode here.
+    (void) priority;
+    const hipError_t instantiate_status = hipGraphInstantiate(&ex, graph, nullptr, nullptr, 0);
+    const hipError_t destroy_status = hipGraphDestroy(graph);
+
+    if (instantiate_status != hipSuccess) {
+        ex = nullptr;
+        err = std::string("verify: batch instantiate: ") + hipGetErrorString(instantiate_status);
+        if (destroy_status != hipSuccess)
+            err += std::string("; graph cleanup: ") + hipGetErrorString(destroy_status);
+        return false;
+    }
+    if (destroy_status != hipSuccess) {
+        (void) hipGraphExecDestroy(ex);
+        ex = nullptr;
+        err = std::string("verify: destroying the captured graph: ") + hipGetErrorString(destroy_status);
+        return false;
+    }
+
+    const hipError_t upload_status = hipGraphUpload(ex, cs_);
+    if (upload_status != hipSuccess) {
+        err = std::string("verify: batch graph upload: ") + hipGetErrorString(upload_status);
+        const hipError_t cleanup_status = hipGraphExecDestroy(ex);
+        ex = nullptr;
+        if (cleanup_status != hipSuccess)
+            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
+        return false;
+    }
+
+    const hipError_t sync_status = hipStreamSynchronize(cs_);
+    if (sync_status != hipSuccess) {
+        err = std::string("verify: batch graph synchronization: ") + hipGetErrorString(sync_status);
+        const hipError_t cleanup_status = hipGraphExecDestroy(ex);
+        ex = nullptr;
+        if (cleanup_status != hipSuccess)
+            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
+        return false;
+    }
     return true;
 }
 
 bool Verifier::capture_commit_batch(int R, std::string& err) {
-    cudaGraphExec_t& cex = commit_bm_[R];
+    hipGraphExec_t& cex = commit_bm_[R];
     if (cex != nullptr) return true;
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
@@ -75,7 +111,7 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const int64_t HS = (int64_t) NG_HIST * ple_hc_dim();
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) {
         err = "verify: begin batch commit capture failed";
         return false;
     }
@@ -117,15 +153,25 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
         err = std::string("verify batch commit: ") + e.what();
         ok = false;
     }
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+    hipGraph_t graph = nullptr;
+    const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) {
+            const hipError_t cleanup_status = hipGraphDestroy(graph);
+            if (cleanup_status != hipSuccess && err.empty())
+                err = std::string("verify: destroying the failed batch commit graph: ") + hipGetErrorString(cleanup_status);
+        }
         return false;
     }
-    if (ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
-        err = std::string("verify: batch commit capture: ") + cudaGetErrorString(ce);
+    if (ce != hipSuccess) {
+        if (graph) {
+            const hipError_t cleanup_status = hipGraphDestroy(graph);
+            err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
+            if (cleanup_status != hipSuccess)
+                err += std::string("; graph cleanup: ") + hipGetErrorString(cleanup_status);
+        } else {
+            err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
+        }
         return false;
     }
     return instantiate_batch(cex, graph, err);
