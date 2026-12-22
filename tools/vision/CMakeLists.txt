@@ -64,7 +64,7 @@ target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
 
 # Device side. The GFX900 build uses native HIP APIs and the HIP language.
 set(_vision_hip_sources
-  ${VISION_ROOT}/src/vision/encoder_cuda.cu
+  ${VISION_ROOT}/src/vision/encoder_hip.cu
   ${VISION_ROOT}/src/vision/vision_kernels.cu)
 set_source_files_properties(${_vision_hip_sources} PROPERTIES LANGUAGE HIP)
 add_library(vision_hip STATIC ${_vision_hip_sources})
