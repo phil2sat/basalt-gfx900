@@ -1,7 +1,7 @@
-// src/vision/encoder_cuda.cu - see basalt/vision/encoder_cuda.hpp.
+// src/vision/encoder_cuda.cu - see basalt/vision/encoder_hip.hpp.
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
