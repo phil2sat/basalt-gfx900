@@ -8,7 +8,7 @@
 #include "dense_tc.cu"
 #undef smem
 #define div_approx_ftz div_approx_ftz_rec
-#include "../../../kernels/cuda/gdn_window.cu"
+#include "../../../kernels/hip/gdn_window.cu"
 #undef div_approx_ftz
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"

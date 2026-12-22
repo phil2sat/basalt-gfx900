@@ -637,30 +637,30 @@ endif()
 # kernels link `artifact` for the scalar dequantizers, because using the VALIDATED scalar path as the
 # reference is the whole point - a kernel checked against another copy of itself proves nothing.
 set(_kernels_hip_sources
-  src/kernels/cuda/quantize_act.cu
-  src/kernels/cuda/sampler.cu
-  src/kernels/cuda/logprobs.cu
-  src/kernels/cuda/elementwise.cu
-  src/kernels/cuda/bf16_gemv.cu
-  src/kernels/cuda/native_mmvq.cu
-  src/kernels/cuda/expert_plan.cu
-  src/kernels/cuda/q80_screen.cu
-  src/kernels/cuda/native_bf16.cu
-  src/kernels/cuda/dequant_bf16.cu
-  src/kernels/cuda/wait_abort.cu
-  src/kernels/cuda/iq_kernels.cu
-  src/kernels/cuda/gdn_commit.cu
-  src/kernels/cuda/dense_ops.cu
-  src/kernels/cuda/gqa_attn.cu
-  src/kernels/cuda/nvfp4_planes.cu
-  src/kernels/cuda/mhc.cu
-  src/kernels/cuda/mhc_plain.cu
-  src/kernels/cuda/router.cu
-  src/kernels/cuda/route_tail_skip.cu
-  src/kernels/cuda/row_norm.cu)
+  src/kernels/hip/quantize_act.cu
+  src/kernels/hip/sampler.cu
+  src/kernels/hip/logprobs.cu
+  src/kernels/hip/elementwise.cu
+  src/kernels/hip/bf16_gemv.cu
+  src/kernels/hip/native_mmvq.cu
+  src/kernels/hip/expert_plan.cu
+  src/kernels/hip/q80_screen.cu
+  src/kernels/hip/native_bf16.cu
+  src/kernels/hip/dequant_bf16.cu
+  src/kernels/hip/wait_abort.cu
+  src/kernels/hip/iq_kernels.cu
+  src/kernels/hip/gdn_commit.cu
+  src/kernels/hip/dense_ops.cu
+  src/kernels/hip/gqa_attn.cu
+  src/kernels/hip/nvfp4_planes.cu
+  src/kernels/hip/mhc.cu
+  src/kernels/hip/mhc_plain.cu
+  src/kernels/hip/router.cu
+  src/kernels/hip/route_tail_skip.cu
+  src/kernels/hip/row_norm.cu)
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
   # Qwen4Exp uses its own QSA kernels; the legacy GQA path depends on RDNA4-only WMMA helpers.
-  list(REMOVE_ITEM _kernels_hip_sources src/kernels/cuda/gqa_attn.cu)
+  list(REMOVE_ITEM _kernels_hip_sources src/kernels/hip/gqa_attn.cu)
 endif()
 set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
 add_library(kernels STATIC ${_kernels_hip_sources}
