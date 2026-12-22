@@ -3,6 +3,7 @@
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include <hip/hip_runtime_api.h>
 #include <cmath>
 #include <mutex>
 #include <set>
@@ -34,9 +35,9 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
 // Memory bandwidth of a card from its attributes, bytes per second.
 double card_bandwidth(int dev) {
     int khz = 0, bits = 0;
-    if (cudaDeviceGetAttribute(&khz, cudaDevAttrMemoryClockRate, dev) != cudaSuccess ||
-        cudaDeviceGetAttribute(&bits, cudaDevAttrGlobalMemoryBusWidth, dev) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipDeviceGetAttribute(&khz, hipDeviceAttributeMemoryClockRate, dev) != hipSuccess ||
+        hipDeviceGetAttribute(&bits, hipDeviceAttributeMemoryBusWidth, dev) != hipSuccess) {
+        (void) hipGetLastError();
         return 0.0;
     }
     return 2.0 * khz * 1e3 * bits / 8.0;
