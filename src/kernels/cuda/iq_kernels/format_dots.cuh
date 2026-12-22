@@ -549,17 +549,11 @@ __device__ __forceinline__ float vec_dot_q3_K_q8_1(const void* __restrict__ vbq,
 // NVFP4's UE4M3 sub-block scale as ggml decodes it (half the value, kvalues_fp4 being doubled; 0 and 0x7F as 0, bit 7
 // ignored), built from its bits: exact, and the same float as the CPU tier's nvfp4_scale.
 __device__ __forceinline__ float nvfp4_scale_dev(uint32_t x) {
-#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
     const uint32_t v = x & 0x7Fu;
-    const float f = __builtin_amdgcn_cvt_f32_fp8(v, 0);
-    return (v == 0x7Fu) ? 0.0f : (f * 0.5f);
-#else
-    // Exact software UE4M3 conversion for GFX900 and CUDA targets without a packed FP8 conversion instruction.
-    const uint32_t v = x & 0x7F;
-    const uint32_t e = v >> 3, m = v & 7;
-    const float r = e == 0 ? (float) m * (1.0f / 1024.0f) : __uint_as_float(((e + 119) << 23) | (m << 20));
-    return v == 0x7F ? 0.0f : r;   // v == 0 gives 0 above
-#endif
+    if (v == 0u || v == 0x7Fu) return 0.0f;
+    const __hip_fp8_storage_t fp8 = static_cast<__hip_fp8_storage_t>(v);
+    const __half value = __half(__hip_cvt_fp8_to_halfraw(fp8, __HIP_E4M3));
+    return __half2float(value) * 0.5f;
 }
 // NVFP4: one call per 16-value sub-block (iqs 0..3).  Sub-block s meets q8_1 block s/2, half s&1; its byte j holds
 // value j (low nibble) and value j + 8 (high nibble), so the low nibbles of a word meet activation word w and the
