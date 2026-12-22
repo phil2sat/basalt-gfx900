@@ -64,7 +64,7 @@ bool hip_ok(hipError_t e, const char* what, std::string& err) {
     return false;
 }
 
-bool hiphipblas_ok(hipblasStatus_t s, const char* what, std::string& err) {
+bool hipblas_ok(hipblasStatus_t s, const char* what, std::string& err) {
     if (s == HIPBLAS_STATUS_SUCCESS) return true;
     err = std::string(what) + ": hipBLAS status " + std::to_string((int) s);
     return false;
@@ -420,15 +420,17 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
             // the 2x2 merge, then the adapter: gelu(x . in^T) . out^T
             v_rms_bf16(r.x, (const float*) (r.globals + m.g_pre_proj), n, W, m.text_eps, r.h, s);
             v_unfold2(r.h, gx, gy, W, r.q, s);
-            linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, HIP_R_16BF, HIP_R_16BF, false);
+            ok = linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, HIP_R_16BF, HIP_R_16BF, false);
             float* a = (float*) r.big;
-            linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, HIP_R_16BF, HIP_R_32F, false);
+            if (ok) ok = linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, HIP_R_16BF, HIP_R_32F, false);
             if (ok) v_gelu_bf16(a, (int64_t) nm * E, r.v, s);
             float* y = a + (size_t) nm * E;
-            linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, HIP_R_16BF, HIP_R_32F, false);
-            out.resize((size_t) nm * E);
-            ok = ok && hip_ok(hipMemcpyAsync(out.data(), y, out.size() * 4, hipMemcpyDeviceToHost, s), "the rows", err) &&
-                 hip_ok(hipStreamSynchronize(s), "the encoder", err);
+            if (ok) ok = linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, HIP_R_16BF, HIP_R_32F, false);
+            if (ok) {
+                out.resize((size_t) nm * E);
+                ok = hip_ok(hipMemcpyAsync(out.data(), y, out.size() * 4, hipMemcpyDeviceToHost, s), "the rows", err) &&
+                     hip_ok(hipStreamSynchronize(s), "the encoder", err);
+            }
         }
     } catch (const std::exception& e) {
         err = e.what();
