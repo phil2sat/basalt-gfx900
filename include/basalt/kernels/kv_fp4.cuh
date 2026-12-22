@@ -15,7 +15,7 @@ __device__ __forceinline__ uint32_t kv4_e4m3_code(float v) {
 }
 
 __device__ __forceinline__ float kv4_e4m3_value(uint32_t q) {
-    return __half2float(__half(__hip_cvt_fp8_to_halfraw((__hip_fp8_storage_t) q, __NV_E4M3)));
+    return __half2float(__half(__hip_cvt_fp8_to_halfraw((__hip_fp8_storage_t) q, __HIP_E4M3)));
 }
 
 // the nearest E2M1 code (magnitudes 0 .5 1 1.5 2 3 4 6 as 0..7, bit 3 the sign), ties to even
