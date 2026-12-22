@@ -1,6 +1,6 @@
 // include/basalt/prefill/moe_mmq.hpp - prompt-speed plan step 2b: the prompt path's experts through llama.cpp's MMQ
-// kernels (ggml-cuda mmq.cuh, MIT): the weights stay quantized and the activations are rounded to q8_1, the
-// GFX900 uses GCN5 packed int8 dot products (four lane-wise byte products with integer accumulation).  The dequantize-to-FP16 + cuBLAS path wrote ~10 MB of FP16 per expert and
+// kernels (GCN5 MMQ implementation, MIT): the weights stay quantized and the activations are rounded to q8_1, the
+// GFX900 uses GCN5 packed int8 dot products (four lane-wise byte products with integer accumulation).  The dequantize-to-FP16 + matrix multiplication path wrote ~10 MB of FP16 per expert and
 // multiplied in FP16; this reads the ~1.4-2 MB expert once.  A group of experts is gathered into one buffer
 // (`gather_*`, one launch per expert as its blob arrives) and multiplied in one launch per product.
 #pragma once
