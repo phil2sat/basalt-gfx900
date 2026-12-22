@@ -1,5 +1,6 @@
 // src/models/mistral5/session_prompt.cpp - a Mistral 5 session's prompt: its chunks, a picture's encoding and its rows.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/device_copy.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -15,11 +16,12 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int rows, int64_
     if (!prompt_->begin(stream_, err)) return false;
     Work& w = prompt_->work();
     const int E = g_.n_embd;
-    prompt_->stage(tokens, rows, pos0, stream_);
-    prompt_->start(stream_);
     try {
+        prompt_->stage(tokens, rows, pos0, stream_);
+        prompt_->start(stream_);
         if (embeds) {
-            cudaMemcpyAsync(w.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_);
+            runtime::require(hipMemcpyAsync(w.hn, embeds, (size_t) rows * E * 4, hipMemcpyHostToDevice, stream_),
+                             "copying image embeddings");
             replicate_streams(w.hn, rows, E, w.streams, stream_);
         } else {
             embed_streams(m_.embedding(), w.io, rows, E, w.streams, stream_);
@@ -29,11 +31,14 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int rows, int64_
             std::vector<int32_t> next((size_t) rows);
             for (int i = 0; i < rows; ++i) next[(size_t) i] = tokens ? tokens[i] : g_.img_token;
             if (pos0 > 0 && mtp_next_ == pos0 - 1) {   // the row before: its state is h_last_
-                cudaMemcpyAsync(ds_.w.hn, h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+                runtime::require(hipMemcpyAsync(ds_.w.hn, h_last_, (size_t) E * 4, hipMemcpyDeviceToDevice, stream_),
+                                 "restoring MTP hidden state");
                 if (!mtp_history(w_, pos0 - 1, 1, next.data(), ds_.w.hn, err)) return false;
             }
             if (rows > 1 && !mtp_history(w, pos0, rows - 1, next.data() + 1, w.hn, err)) return false;
-            cudaMemcpyAsync(h_last_, w.hn + (size_t) (rows - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+            runtime::require(hipMemcpyAsync(h_last_, w.hn + (size_t) (rows - 1) * E,
+                                            (size_t) E * 4, hipMemcpyDeviceToDevice, stream_),
+                             "saving MTP hidden state");
             mtp_next_ = pos0 + rows - 1;
         }
     } catch (const std::exception& e) {
@@ -70,12 +75,14 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         t0 += n;
         done = t0;
         if (r.progress && (n > kRows || t0 % (64 * kRows) == 0 || t0 == r.n_tokens)) {
-            cudaStreamSynchronize(stream_);
+            if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+                return {model::Status::Error, std::string("mistral5: prompt progress sync failed: ") + hipGetErrorString(status)};
             r.progress(t0);
         }
     }
     head_rows_ = 0;
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: the prompt failed: ") + hipGetErrorString(status)};
     if (done == r.n_tokens) stale_ = false;
     return {};
 }
@@ -93,9 +100,11 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
         const int64_t id = t == 0 ? g_.img_break : g_.img_end;
         if (const uint16_t* h = m_.embedding_host()) {
             std::copy(h + (size_t) id * E, h + (size_t) (id + 1) * E, raw.begin());
-        } else if (core::device_copy(raw.data(), m_.embedding() + (size_t) id * E, (size_t) E * 2, cudaMemcpyDeviceToHost) !=
-                   cudaSuccess) {
-            return {model::Status::Error, "mistral5: reading the image tokens' embeddings failed"};
+        } else if (const hipError_t status =
+                       core::device_copy(raw.data(), m_.embedding() + (size_t) id * E, (size_t) E * 2, hipMemcpyDeviceToHost);
+                   status != hipSuccess) {
+            return {model::Status::Error,
+                    std::string("mistral5: reading the image tokens' embeddings failed: ") + hipGetErrorString(status)};
         }
         float* o = t == 0 ? brk.data() : end.data();
         for (int i = 0; i < E; ++i) {
@@ -127,7 +136,9 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
         if (n > kRows) {
             ok = chunk(nullptr, rows + (size_t) t0 * E, n, pos + t0, err);
         } else {
-            ok = cudaMemcpyAsync(w_.hn, rows + (size_t) t0 * E, (size_t) n * E * 4, cudaMemcpyHostToDevice, stream_) == cudaSuccess &&
+            ok = runtime::check(hipMemcpyAsync(w_.hn, rows + (size_t) t0 * E, (size_t) n * E * 4,
+                                               hipMemcpyHostToDevice, stream_),
+                                "copying image embeddings", err) &&
                  forward(nullptr, n, pos + t0, 0, w_.hn, err);
         }
         if (!ok) return {model::Status::Error, "mistral5: " + (err.empty() ? std::string("the picture's rows failed") : err)};
@@ -135,7 +146,8 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
         t0 += n;
     }
     head_rows_ = 0;
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the picture failed"};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: the picture failed: ") + hipGetErrorString(status)};
     stale_ = false;
     return {};
 }
