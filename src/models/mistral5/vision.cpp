@@ -1,5 +1,5 @@
 // src/models/mistral5/vision.cpp - Mistral 5 image input: the release's preprocessing (mistral_common's image encoder)
-// and the image encoder on the card, its products on cuBLAS (BF16 in, fp32 out), its weights streamed a layer at a time
+// and the image encoder on the card, its products on hipBLAS (BF16 in, fp32 out), its weights streamed a layer at a time
 // from page-locked RAM.
 #include "models/mistral5/vision.hpp"
 
@@ -8,8 +8,8 @@
 #include "basalt/platform/file.hpp"
 #include "models/mistral5/pack.hpp"
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include <hipblas/hipblas.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +22,7 @@ namespace {
 constexpr int kTypeF32 = 0, kTypeBF16 = 30;
 constexpr int kCell = 28;                 // pixels a merged cell spans (14-pixel patches, 2x2)
 constexpr int kQueryBlock = 256;          // the attention's query rows a pass
-constexpr uint64_t kCublasWorkspace = 32ull << 20;
+constexpr uint64_t kHipblasWorkspace = 32ull << 20;
 // mistral_common's DATASET_MEAN and DATASET_STD
 constexpr float kMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
 constexpr float kStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
@@ -58,15 +58,15 @@ Taps taps(int src, int dst) {
     return t;
 }
 
-bool cuda_ok(cudaError_t e, const char* what, std::string& err) {
-    if (e == cudaSuccess) return true;
-    err = std::string(what) + ": " + cudaGetErrorString(e);
+bool hip_ok(hipError_t e, const char* what, std::string& err) {
+    if (e == hipSuccess) return true;
+    err = std::string(what) + ": " + hipGetErrorString(e);
     return false;
 }
 
-bool blas_ok(cublasStatus_t s, const char* what, std::string& err) {
-    if (s == CUBLAS_STATUS_SUCCESS) return true;
-    err = std::string(what) + ": cuBLAS status " + std::to_string((int) s);
+bool hiphipblas_ok(hipblasStatus_t s, const char* what, std::string& err) {
+    if (s == HIPBLAS_STATUS_SUCCESS) return true;
+    err = std::string(what) + ": hipBLAS status " + std::to_string((int) s);
     return false;
 }
 
@@ -136,7 +136,7 @@ struct ImageEncoder::Impl {
     uint64_t host_bytes = 0;
 
     ~Impl() {
-        if (host) cudaFreeHost(host);
+        if (host) (void) hipFreeHost(host);
     }
     int max_patches() const {
         const int side = (image - 1) / kCell + 1;
@@ -173,7 +173,7 @@ struct ImageEncoder::Impl {
         r.globals = take(g_bytes);
         r.layer[0] = take(ls.bytes);
         r.layer[1] = take(ls.bytes);
-        r.ws = take(kCublasWorkspace);
+        r.ws = take(kHipblasWorkspace);
         r.bytes = o;
         return r;
     }
@@ -240,7 +240,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
     ls.ffn_norm = slice((uint64_t) W * 4);
     ls.bytes = o;
     m->host_bytes = m->g_bytes + (uint64_t) m->layers * ls.bytes;
-    if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->host_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err))
+    if (!hip_ok(hipHostAlloc((void**) &m->host, m->host_bytes, hipHostAllocPortable), "pinning the encoder's weights", err))
         return false;
     auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst) {
         const TensorRef* t = pack.find(name);
@@ -327,62 +327,62 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
     }
     Impl::Region r = m.carve(nullptr, n);
     uint8_t* base = nullptr;
-    cudaStream_t s = nullptr, cs = nullptr;
-    cudaEvent_t ready[2] = {}, freed[2] = {};
-    cublasHandle_t blas = nullptr;
-    bool ok = cuda_ok(cudaMalloc((void**) &base, r.bytes), "the encoder's buffers", err) &&
-              cuda_ok(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream", err) &&
-              cuda_ok(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream", err);
+    hipStream_t s = nullptr, cs = nullptr;
+    hipEvent_t ready[2] = {}, freed[2] = {};
+    hipblasHandle_t blas = nullptr;
+    bool ok = hip_ok(hipMalloc((void**) &base, r.bytes), "the encoder's buffers", err) &&
+              hip_ok(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream", err) &&
+              hip_ok(hipStreamCreateWithFlags(&cs, hipStreamNonBlocking), "stream", err);
     for (int i = 0; ok && i < 2; ++i)
-        ok = cuda_ok(cudaEventCreateWithFlags(&ready[i], cudaEventDisableTiming), "event", err) &&
-             cuda_ok(cudaEventCreateWithFlags(&freed[i], cudaEventDisableTiming), "event", err);
-    ok = ok && blas_ok(cublasCreate(&blas), "cublasCreate", err);
+        ok = hip_ok(hipEventCreateWithFlags(&ready[i], hipEventDisableTiming), "event", err) &&
+             hip_ok(hipEventCreateWithFlags(&freed[i], hipEventDisableTiming), "event", err);
+    ok = ok && hipblas_ok(hipblasCreate(&blas), "hipblasCreate", err);
     if (ok) {
         r = m.carve(base, n);
-        cublasSetStream(blas, s);
-        cublasSetWorkspace(blas, r.ws, kCublasWorkspace);
-        cublasSetMathMode(blas, CUBLAS_DEFAULT_MATH);
+        ok = hipblas_ok(hipblasSetStream(blas, s), "hipblasSetStream", err) &&
+             hipblas_ok(hipblasSetWorkspace(blas, r.ws, kHipblasWorkspace), "hipblasSetWorkspace", err);
     }
     const float one = 1.f, zero = 0.f;
     // Y[rows][out] (+)= X[rows][in] . Wt[out][in]^T; X, Wt of type `in_t`, Y of type `out_t`
-    auto linear = [&](const void* X, const void* Wt, void* Y, int rows_, int in, int outn, cudaDataType in_t,
-                      cudaDataType out_t, bool accumulate) {
-        return ok && blas_ok(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, outn, rows_, in, &one, Wt, in_t, in, X, in_t, in,
-                                          accumulate ? &one : &zero, Y, out_t, outn, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+    auto linear = [&](const void* X, const void* Wt, void* Y, int rows_, int in, int outn, hipDataType in_t,
+                      hipDataType out_t, bool accumulate) {
+        return ok && hipblas_ok(hipblasGemmEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, outn, rows_, in, &one, Wt, in_t, in, X, in_t, in,
+                                          accumulate ? &one : &zero, Y, out_t, outn, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
                              "an encoder product", err);
     };
     const uint8_t* host_layers = m.host + m.g_bytes;
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int b = l & 1;
-        if (l >= 2) cudaStreamWaitEvent(cs, freed[b], 0);
-        ok = ok && cuda_ok(cudaMemcpyAsync(r.layer[b], host_layers + (uint64_t) l * m.ls.bytes, m.ls.bytes,
-                                           cudaMemcpyHostToDevice, cs), "streaming a layer", err);
-        cudaEventRecord(ready[b], cs);
+        if (l >= 2) ok = ok && hip_ok(hipStreamWaitEvent(cs, freed[b], 0), "waiting for a layer buffer", err);
+        ok = ok && hip_ok(hipMemcpyAsync(r.layer[b], host_layers + (uint64_t) l * m.ls.bytes, m.ls.bytes,
+                                         hipMemcpyHostToDevice, cs), "streaming a layer", err);
+        if (ok) ok = hip_ok(hipEventRecord(ready[b], cs), "recording a layer upload", err);
     };
     try {
         if (ok) {
-            ok = cuda_ok(cudaMemcpyAsync(r.globals, m.host, m.g_bytes, cudaMemcpyHostToDevice, s), "the encoder's weights", err);
+            ok = hip_ok(hipMemcpyAsync(r.globals, m.host, m.g_bytes, hipMemcpyHostToDevice, s), "the encoder's weights", err);
             if (m.layers > 0) fetch(0);
             if (m.layers > 1) fetch(1);
             // the patches: planar in the big buffer's second half, its rows in the first
             float* rowsf = (float*) r.big;
             float* pl = rowsf + (size_t) n * pp;
-            ok = ok && cuda_ok(cudaMemcpyAsync(pl, planar.data(), planar.size() * 4, cudaMemcpyHostToDevice, s), "the picture", err);
+            ok = ok && hip_ok(hipMemcpyAsync(pl, planar.data(), planar.size() * 4, hipMemcpyHostToDevice, s), "the picture", err);
             if (ok) v_patches(pl, gx, gy, m.patch, rowsf, s);
-            ok = ok && blas_ok(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, W, n, pp, &one, r.globals + m.g_patch, CUDA_R_32F, pp,
-                                            rowsf, CUDA_R_32F, pp, &zero, pl, CUDA_R_32F, W, CUBLAS_COMPUTE_32F,
-                                            CUBLAS_GEMM_DEFAULT),
+            ok = ok && hipblas_ok(hipblasGemmEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, W, n, pp, &one, r.globals + m.g_patch, HIP_R_32F, pp,
+                                            rowsf, HIP_R_32F, pp, &zero, pl, HIP_R_32F, W, HIPBLAS_COMPUTE_32F,
+                                            HIPBLAS_GEMM_DEFAULT),
                                "the patch embedding", err);
             if (ok) kernels::rms_norm_rows(pl, (const float*) (r.globals + m.g_ln_pre), r.x, n, W, m.eps, s);
         }
         for (int l = 0; ok && l < m.layers; ++l) {
             const int b = l & 1;
-            cudaStreamWaitEvent(s, ready[b], 0);
+            ok = hip_ok(hipStreamWaitEvent(s, ready[b], 0), "waiting for a layer upload", err);
+            if (!ok) break;
             const uint8_t* L = r.layer[b];
             const uint16_t* qkv_w = (const uint16_t*) (L + m.ls.qkv);
             float* qkv = (float*) r.big;
             v_rms_bf16(r.x, (const float*) (L + m.ls.attn_norm), n, W, m.eps, r.h, s);
-            if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, CUDA_R_16BF, CUDA_R_32F, false)) break;
+            if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, HIP_R_16BF, HIP_R_32F, false)) break;
             v_qkv_rope(qkv, n, gx, H, hd, m.theta, r.q, r.k, r.v, s);
             // attention a block of queries at a time: scores [H][qb][n] fp32, then probabilities BF16 after them
             for (int q0 = 0; ok && q0 < n; q0 += kQueryBlock) {
@@ -390,18 +390,18 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                 float* sc = (float*) r.big;
                 uint16_t* pr = (uint16_t*) (r.big + (uint64_t) H * qb * n * 4);
                 const float scale = 1.f / std::sqrt((float) hd);
-                ok = blas_ok(cublasGemmStridedBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n, qb, hd, &scale, r.k, CUDA_R_16BF, W,
-                                                        hd, r.q + (size_t) q0 * W, CUDA_R_16BF, W, hd, &zero, sc, CUDA_R_32F, n,
-                                                        (long long) qb * n, H, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, n, qb, hd, &scale, r.k, HIP_R_16BF, W,
+                                                        hd, r.q + (size_t) q0 * W, HIP_R_16BF, W, hd, &zero, sc, HIP_R_32F, n,
+                                                        (long long) qb * n, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
                              "the encoder's scores", err);
                 if (!ok) break;
                 v_softmax_bf16(sc, (int64_t) H * qb, n, pr, s);
-                ok = blas_ok(cublasGemmStridedBatchedEx(blas, CUBLAS_OP_N, CUBLAS_OP_N, hd, qb, n, &one, r.v, CUDA_R_16BF, W, hd,
-                                                        pr, CUDA_R_16BF, n, (long long) qb * n, &zero, r.h + (size_t) q0 * W,
-                                                        CUDA_R_16BF, W, hd, H, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_N, HIPBLAS_OP_N, hd, qb, n, &one, r.v, HIP_R_16BF, W, hd,
+                                                        pr, HIP_R_16BF, n, (long long) qb * n, &zero, r.h + (size_t) q0 * W,
+                                                        HIP_R_16BF, W, hd, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
                              "the encoder's attention", err);
             }
-            if (!linear(r.h, L + m.ls.out, r.x, n, W, W, CUDA_R_16BF, CUDA_R_32F, true)) break;
+            if (!linear(r.h, L + m.ls.out, r.x, n, W, W, HIP_R_16BF, HIP_R_32F, true)) break;
             v_rms_bf16(r.x, (const float*) (L + m.ls.ffn_norm), n, W, m.eps, r.h, s);
             // the MLP a chunk of rows at a time: gate|up fp32, then the gated product BF16 after it
             const int chunk = (int) std::max<uint64_t>(1, std::min<uint64_t>(n, r.big_bytes / ((uint64_t) F * 10)));
@@ -409,41 +409,41 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                 const int rc = std::min(chunk, n - r0);
                 float* gu = (float*) r.big;
                 uint16_t* act = (uint16_t*) (r.big + (uint64_t) rc * 2 * F * 4);
-                if (!linear(r.h + (size_t) r0 * W, L + m.ls.gate_up, gu, rc, W, 2 * F, CUDA_R_16BF, CUDA_R_32F, false)) break;
+                if (!linear(r.h + (size_t) r0 * W, L + m.ls.gate_up, gu, rc, W, 2 * F, HIP_R_16BF, HIP_R_32F, false)) break;
                 v_swiglu(gu, rc, F, act, s);
-                if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, CUDA_R_16BF, CUDA_R_32F, true)) break;
+                if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, HIP_R_16BF, HIP_R_32F, true)) break;
             }
-            cudaEventRecord(freed[b], s);
+            ok = hip_ok(hipEventRecord(freed[b], s), "recording a layer release", err);
             if (ok && l + 2 < m.layers) fetch(l + 2);
         }
         if (ok) {
             // the 2x2 merge, then the adapter: gelu(x . in^T) . out^T
             v_rms_bf16(r.x, (const float*) (r.globals + m.g_pre_proj), n, W, m.text_eps, r.h, s);
             v_unfold2(r.h, gx, gy, W, r.q, s);
-            linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, CUDA_R_16BF, CUDA_R_16BF, false);
+            linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, HIP_R_16BF, HIP_R_16BF, false);
             float* a = (float*) r.big;
-            linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, CUDA_R_16BF, CUDA_R_32F, false);
+            linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, HIP_R_16BF, HIP_R_32F, false);
             if (ok) v_gelu_bf16(a, (int64_t) nm * E, r.v, s);
             float* y = a + (size_t) nm * E;
-            linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, CUDA_R_16BF, CUDA_R_32F, false);
+            linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, HIP_R_16BF, HIP_R_32F, false);
             out.resize((size_t) nm * E);
-            ok = ok && cuda_ok(cudaMemcpyAsync(out.data(), y, out.size() * 4, cudaMemcpyDeviceToHost, s), "the rows", err) &&
-                 cuda_ok(cudaStreamSynchronize(s), "the encoder", err);
+            ok = ok && hip_ok(hipMemcpyAsync(out.data(), y, out.size() * 4, hipMemcpyDeviceToHost, s), "the rows", err) &&
+                 hip_ok(hipStreamSynchronize(s), "the encoder", err);
         }
     } catch (const std::exception& e) {
         err = e.what();
         ok = false;
     }
-    if (s) cudaStreamSynchronize(s);
-    if (cs) cudaStreamSynchronize(cs);
-    if (blas) cublasDestroy(blas);
+    if (s && !hip_ok(hipStreamSynchronize(s), "synchronizing the encoder stream", err)) ok = false;
+    if (cs && !hip_ok(hipStreamSynchronize(cs), "synchronizing the copy stream", err)) ok = false;
+    if (blas && !hipblas_ok(hipblasDestroy(blas), "hipblasDestroy", err)) ok = false;
     for (int i = 0; i < 2; ++i) {
-        if (ready[i]) cudaEventDestroy(ready[i]);
-        if (freed[i]) cudaEventDestroy(freed[i]);
+        if (ready[i] && !hip_ok(hipEventDestroy(ready[i]), "destroying a ready event", err)) ok = false;
+        if (freed[i] && !hip_ok(hipEventDestroy(freed[i]), "destroying a release event", err)) ok = false;
     }
-    if (s) cudaStreamDestroy(s);
-    if (cs) cudaStreamDestroy(cs);
-    if (base) cudaFree(base);
+    if (s && !hip_ok(hipStreamDestroy(s), "destroying the encoder stream", err)) ok = false;
+    if (cs && !hip_ok(hipStreamDestroy(cs), "destroying the copy stream", err)) ok = false;
+    if (base && !hip_ok(hipFree(base), "freeing encoder buffers", err)) ok = false;
     return ok;
 }
 
