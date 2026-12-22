@@ -1,6 +1,7 @@
 // src/models/mistral5/session_mtp.cpp - the MTP block: its caches over the conversation's rows (each position's entry
 // reads the next token's embedding and the model's final state there) and its chain of drafts after an anchor.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -20,15 +21,20 @@ bool Session::mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, 
     const MtpWeights& mt = *m_.mtp();
     const int E = g_.n_embd;
     const bool chunk = &w != &w_;
-    for (int r0 = 0; r0 < rows; r0 += w.R) {
-        const int n = std::min(w.R, rows - r0);
-        if (chunk) prompt_->stage(next + r0, n, pos0 + r0, stream_);
-        else stage(w, next + r0, n, pos0 + r0);
-        embed_rows(m_.embedding(), w.io, n, E, w.xr, stream_);
-        mtp_concat(w.xr, h + (size_t) r0 * E, mt.enorm, mt.hnorm, g_.rms_eps, n, E, w.ffh, stream_);
-        mx8(w, mt.eh, w.ffh, n, w.xf);
-        bk::rms_norm_rows(w.xf, mt.attn_norm, n, E, g_.rms_eps, w.xa, stream_);
-        sdsa_keys(w, mt.sdsa, mtp_cache_, w.xa, n, w.io + w.R, true);
+    try {
+        for (int r0 = 0; r0 < rows; r0 += w.R) {
+            const int n = std::min(w.R, rows - r0);
+            if (chunk) prompt_->stage(next + r0, n, pos0 + r0, stream_);
+            else stage(w, next + r0, n, pos0 + r0);
+            embed_rows(m_.embedding(), w.io, n, E, w.xr, stream_);
+            mtp_concat(w.xr, h + (size_t) r0 * E, mt.enorm, mt.hnorm, g_.rms_eps, n, E, w.ffh, stream_);
+            mx8(w, mt.eh, w.ffh, n, w.xf);
+            bk::rms_norm_rows(w.xf, mt.attn_norm, n, E, g_.rms_eps, w.xa, stream_);
+            sdsa_keys(w, mt.sdsa, mtp_cache_, w.xa, n, w.io + w.R, true);
+        }
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
     }
     return check(err);
 }
@@ -78,8 +84,13 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     if (mtp_next_ != pos - 1) return {};          // no state for the row before the anchor
     for (int j = 0; j < kMaxDrafts; ++j) ds_.io_h[j] = (int32_t) (pos - 1 + j);
     ds_.io_h[kMaxDrafts] = anchor;
-    cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_);
-    cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+    if (!runtime::check(hipMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4,
+                                       hipMemcpyHostToDevice, stream_),
+                        "copying draft positions and anchor", err) ||
+        !runtime::check(hipMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4,
+                                       hipMemcpyDeviceToDevice, stream_),
+                        "copying draft anchor state", err))
+        return {model::Status::Error, "mistral5: the drafter: " + err};
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     try {
         auto it = ds_.graphs.find(n);
@@ -97,8 +108,13 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("mistral5: the drafter: ") + e.what()};
     }
-    cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
-    cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+    if (!runtime::check(hipMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1,
+                                       (size_t) n * 4, hipMemcpyDeviceToHost, stream_),
+                        "copying draft token results", err) ||
+        !runtime::check(hipMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4,
+                                       hipMemcpyDeviceToHost, stream_),
+                        "copying draft log probabilities", err))
+        return {model::Status::Error, "mistral5: the drafter: " + err};
     ds_.pending = n;
     return {};
 }
@@ -107,7 +123,8 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
     n = 0;
     if (!m_.mtp()) return {model::Status::NotImplemented, "mistral5: drafting is off (--spec below 2)"};
     if (ds_.pending == 0) return {};
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the drafter failed"};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: the drafter failed: ") + hipGetErrorString(status)};
     std::string err;
     if (m_.experts()->failed(err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     n = std::min(ds_.pending, max_n);
