@@ -107,7 +107,7 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 /// 128 values), or BF16 (the MTP block's).
 enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2 };
 /// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless BF16.
-#ifdef __CUDACC__
+#if defined(__HIPCC__)
 __host__ __device__
 #endif
 constexpr size_t kv_row_bytes(KvFmt f) { return f == KvFmt::Bf16 ? 4 * (size_t) kSdsaHeadDim : 2 * (size_t) kSdsaHeadDim + 16; }
