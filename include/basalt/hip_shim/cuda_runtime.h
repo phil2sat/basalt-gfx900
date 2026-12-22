@@ -222,50 +222,22 @@ inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/, unsi
 }
 
 #if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
-// GFX900 has no native 4-byte dot instruction. Use the GCN5 byte-select multiply sequence
-// used by llama.cpp's HIP backend; RDNA4 uses sudot4 instead.
+// GFX900 implements the packed signed-byte dot product in V_DOT4_I32_I8.
 __device__ __forceinline__ int __dp4a(int a, int b, int c) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
-#elif defined(__gfx900__)
-    int tmp1;
-    int tmp2;
-    asm volatile(
-        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0 src1_sel:BYTE_0\n"
-        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1 src1_sel:BYTE_1\n"
-        "v_add3_u32 %0, %1, %2, %0\n"
-        "v_mul_i32_i24 %1, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_2 src1_sel:BYTE_2\n"
-        "v_mul_i32_i24 %2, sext(%3), sext(%4) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_3 src1_sel:BYTE_3\n"
-        "v_add3_u32 %0, %1, %2, %0\n"
-        : "+v"(c), "=&v"(tmp1), "=&v"(tmp2)
-        : "v"(a), "v"(b));
-    return c;
-#else
-    int res = c;
-    for (int i = 0; i < 4; ++i) {
-        const int8_t sa = static_cast<int8_t>((a >> (8 * i)) & 0xff);
-        const int8_t sb = static_cast<int8_t>((b >> (8 * i)) & 0xff);
-        res += static_cast<int>(sa) * static_cast<int>(sb);
-    }
-    return res;
-#endif
+    int result;
+    asm volatile("v_dot4_i32_i8 %0, %1, %2, %3"
+                 : "=v"(result)
+                 : "v"(a), "v"(b), "v"(c));
+    return result;
 }
 
-// The unsigned CUDA overload accumulates four unsigned byte products. Keep it
-// separate from the signed overload so byte magnitudes of 128 remain positive.
+// GFX900 implements the packed unsigned-byte dot product in V_DOT4_U32_U8.
 __device__ __forceinline__ unsigned int __dp4a(unsigned int a, unsigned int b, unsigned int c) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    return __builtin_amdgcn_sudot4(false, a, false, b, c, false);
-#else
-    unsigned int result = c;
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const unsigned int av = (a >> (8 * i)) & 0xffu;
-        const unsigned int bv = (b >> (8 * i)) & 0xffu;
-        result += av * bv;
-    }
+    unsigned int result;
+    asm volatile("v_dot4_u32_u8 %0, %1, %2, %3"
+                 : "=v"(result)
+                 : "v"(a), "v"(b), "v"(c));
     return result;
-#endif
 }
 
 // CUDA __vabs4 returns four unsigned byte magnitudes. In particular,
