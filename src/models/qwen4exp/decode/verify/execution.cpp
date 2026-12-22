@@ -1,5 +1,6 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/runtime.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
@@ -57,7 +58,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
 
 // One window through every stage: all of them launch first (a later stage's graph waits on the hand-off flag its
 // predecessor's graph raises), then the host serves each stage's rings in turn.  Stages that share a card (a split's
-// reference with both on CUDA0, --diag-gpu-same) launch each once the one before has ended: a later stage's wait for
+// reference with both on HIP device 0, --diag-gpu-same) launch each once the one before has ended: a later stage's wait for
 // the hand-off would hold the card its predecessor's layers need, and the window would never reach its first ring.
 bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out,
                    std::string& err) {
@@ -83,7 +84,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
 }
 
 // The window's staging and launch, and the flags that need no host service.
-bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after) {
+bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, hipEvent_t after) {
     using namespace basalt::kernels;
     const OnDevice on_device(device_);
     last_batch_ = false;
@@ -117,7 +118,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     gm.mark(12);
     gs_split_ = dm_ != nullptr && gs_mixl_ != nullptr;
     if (gs_split_ && !gs_live_ && !gs_move(true, err)) return false;
-    if (dm_ != nullptr) {   // this window's residency, then the peer window ahead of CUDA0's
+    if (dm_ != nullptr) {   // this window's residency, then the peer window ahead of HIP device 0's
         if (!dm_begin(err, &gm)) return false;
     }
     ms_host += ms_since(t0);
@@ -129,11 +130,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     // an async commit still running: the window's first node waits for it once the commit's begin kernel has run (the
     // device then knows the epoch); if that does not happen within moments, the window follows the commit on the device
-    if (!finisher_on() || (commit_pending_ && !commit_begun()))
-        order_after_commit(true);
-    if (after != nullptr) cudaStreamWaitEvent(cs_, after, 0);   // behind another verifier's work on the same state
+    if ((!finisher_on() || (commit_pending_ && !commit_begun())) && !order_after_commit(err, true)) return false;
+    if (after != nullptr &&
+        !runtime::check(hipStreamWaitEvent(cs_, after, 0), "ordering verifier streams", err)) return false;
     if (wait_ev_ != nullptr) {
-        cudaStreamWaitEvent(cs_, wait_ev_, 0);
+        if (!runtime::check(hipStreamWaitEvent(cs_, wait_ev_, 0), "waiting for verifier hand-off", err)) return false;
         wait_ev_ = nullptr;
     }
     *(volatile int32_t*) h_head_from_ = head_sampling_ ? std::clamp(head_from_, 0, T) : T;
@@ -141,10 +142,13 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     std::atomic_thread_fence(std::memory_order_seq_cst);
     set_head_keep(head_keep());
     if (!hs_launch(T, err)) return false;
-    const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+    const hipError_t launch_status = hipGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
-    if (le != cudaSuccess) { err = std::string("verify: launch: ") + cudaGetErrorString(le); return false; }
+    if (launch_status != hipSuccess) {
+        err = std::string("verify: launch: ") + hipGetErrorString(launch_status);
+        return false;
+    }
     lz_pending_ = false;   // the window applies the lazy layers (lazy_on) before their GDN kernels
     // a sampled or penalized request's head sampling queued behind the window now, not after a sync
     const bool sampled = !sampling_.greedy && sampling_.temperature > 0.0f;
@@ -166,7 +170,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_, probe ? m_q_ : nullptr,
                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
     }
-    (void) cudaStreamQuery(cs_);
+    const hipError_t query_status = hipStreamQuery(cs_);
+    if (query_status != hipSuccess && query_status != hipErrorNotReady) {
+        err = std::string("verify: querying the active stream: ") + hipGetErrorString(query_status);
+        return false;
+    }
     if (post_launch_) { auto f = std::move(post_launch_); post_launch_ = nullptr; f(); }
     gm.mark(15);
     fl_.T = T;
@@ -237,10 +245,13 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             const auto now = Clock::now();
             if (now - fl_.last_flush > std::chrono::microseconds(2000)) {
                 fl_.last_flush = now;
-                const cudaError_t q = cudaStreamQuery(cs_);
-                if (q != cudaErrorNotReady && *seq < want) {
-                    err = "verify: layer " + std::to_string(l) + " never rang (" +
-                          (q == cudaSuccess ? std::string("graph finished") : std::string(cudaGetErrorString(q))) + ")";
+                const hipError_t query_status = hipStreamQuery(cs_);
+                if (query_status != hipSuccess && query_status != hipErrorNotReady) {
+                    err = std::string("verify: querying the layer stream: ") + hipGetErrorString(query_status);
+                    return -1;
+                }
+                if (query_status == hipSuccess && *seq < want) {
+                    err = "verify: layer " + std::to_string(l) + " never rang (graph finished)";
                     return -1;
                 }
             }
@@ -379,8 +390,8 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // a window the GPU never finishes (a spin kernel that never sees its flag) holds the host here; the stall watchdog
     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
-    // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
-    const cudaError_t se = cudaStreamSynchronize(cs_);
+    // with hipStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
+    const hipError_t se = hipStreamSynchronize(cs_);
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
@@ -388,14 +399,22 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         err = "verify: the peer's share of the head did not answer; the window is discarded; restart the engine";
         return false;
     }
-    if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
+    if (stream_status != hipSuccess) {
+        err = std::string("verify: synchronizing the window: ") + hipGetErrorString(stream_status);
+        return false;
+    }
     if (!ar_plan_intact(err)) return false;
     constexpr int64_t wstat_every = 200;   // windows per report
     if (dm_ != nullptr && dm_->wstat != nullptr && (dm_->wstat_t += T, ++dm_->wstat_windows == wstat_every)) {
         // --wait-stats: the last wstat_every windows' counters
         std::vector<unsigned long long> w((size_t) kDmStatWords);
-        basalt::core::device_copy(w.data(), dm_->wstat, w.size() * 8, cudaMemcpyDeviceToHost);
-        cudaMemset(dm_->wstat, 0, w.size() * 8);
+        if (const hipError_t copy_status =
+                basalt::core::device_copy(w.data(), dm_->wstat, w.size() * 8, hipMemcpyDeviceToHost);
+            copy_status != hipSuccess) {
+            err = std::string("verify: reading wait statistics: ") + hipGetErrorString(copy_status);
+            return false;
+        }
+        if (!runtime::check(hipMemset(dm_->wstat, 0, w.size() * 8), "clearing wait statistics", err)) return false;
         const double nw = (double) dm_->wstat_windows;
         basalt::log::raw("basalt verify: dm_wait over %lld windows (avg T %.2f):\n%s", (long long) dm_->wstat_windows,
                      dm_->wstat_t / nw, basalt::kernels::dec_moe_stats_text(w.data(), nw).c_str());
@@ -404,7 +423,14 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     }
     // the window does not retire the commit: whoever reads the session from the host or another stream calls wait_commit(),
     // and a finished event is noticed here at no cost
-    if (commit_pending_ && cudaEventQuery(commit_done_) == cudaSuccess) commit_pending_ = false;
+    if (commit_pending_) {
+        const hipError_t event_status = hipEventQuery(commit_done_);
+        if (event_status == hipSuccess) commit_pending_ = false;
+        else if (event_status != hipErrorNotReady) {
+            err = std::string("verify: querying commit completion: ") + hipGetErrorString(event_status);
+            return false;
+        }
+    }
     progress_at("verify window: waiting for the expert copies", (int64_t) T);
     gm.mark(0);
     if (prof_on_) collect_profile();   // the window's GPU stage stamps
@@ -425,10 +451,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
             return false;
         sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_, probe ? m_q_ : nullptr,
                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
-        if (cudaStreamSynchronize(cs_) != cudaSuccess) {   // m_out_ is the mapped h_out_: synced, it is readable
-            err = "verify: the head sampling failed";
-            return false;
-        }
+        if (!runtime::check(hipStreamSynchronize(cs_), "synchronizing head sampling", err)) return false;
     }
     gm.mark(2);
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
