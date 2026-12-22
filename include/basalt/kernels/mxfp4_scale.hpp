@@ -1,13 +1,9 @@
-// include/basalt/kernels/mxfp4_scale.hpp - the MXFP4 E8M0 scale byte as the float the CUDA dots and dequantizers use.
+// include/basalt/kernels/mxfp4_scale.hpp - the MXFP4 E8M0 scale byte as the float the HIP dot products and dequantizers use.
 #pragma once
 
 #include <cstdint>
 
-#if defined(__HIP_PLATFORM_AMD__)
 #include <hip/hip_runtime.h>
-#else
-#include <cuda_runtime.h>
-#endif
 
 /// MXFP4's E8M0 scale as ggml decodes it (half the value, kvalues_mxfp4 being doubled; the byte is the fp32
 /// exponent): the same float as the CPU tier's GGML_E8M0_TO_FP32_HALF, built from its bits.

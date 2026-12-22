@@ -2,8 +2,8 @@
 // normalized 256-point Hadamard transform the keys are turned by.  Device inlines only.
 #pragma once
 
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
 
 #include <cstdint>
 
@@ -11,11 +11,11 @@ namespace basalt::kernels {
 
 // the nearest E4M3 code, ties to even, saturated at +-448
 __device__ __forceinline__ uint32_t kv4_e4m3_code(float v) {
-    return (uint32_t) __nv_cvt_float_to_fp8(v, __NV_SATFINITE, __NV_E4M3);
+    return (uint32_t) __hip_cvt_float_to_fp8(v, __HIP_SATFINITE, __HIP_E4M3);
 }
 
 __device__ __forceinline__ float kv4_e4m3_value(uint32_t q) {
-    return __half2float(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) q, __NV_E4M3)));
+    return __half2float(__half(__hip_cvt_fp8_to_halfraw((__hip_fp8_storage_t) q, __NV_E4M3)));
 }
 
 // the nearest E2M1 code (magnitudes 0 .5 1 1.5 2 3 4 6 as 0..7, bit 3 the sign), ties to even

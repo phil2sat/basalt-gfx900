@@ -2,7 +2,7 @@
 // Device code only (no kernel): include from a .cu.
 #pragma once
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 

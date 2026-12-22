@@ -32,7 +32,7 @@
 // Loads come first and conversions at use, so a lane's reads of several rows are in flight together.
 #pragma once
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstddef>

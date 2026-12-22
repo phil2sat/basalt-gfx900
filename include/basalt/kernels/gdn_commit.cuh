@@ -1,11 +1,11 @@
 // include/basalt/kernels/gdn_commit.cuh - the GDN commit's device code (no kernels): the conv history and the
 // recurrent state replayed over a window's accepted rows, from the rows dec_gdn_rec stored (gdn_window.hpp).
-// Shared by the plain commit (src/kernels/cuda/gdn_commit.cu) and the commit variants a model schedules itself.
+// Shared by the plain commit (src/kernels/hip/gdn_commit.cu) and the commit variants a model schedules itself.
 #pragma once
 
 #include "basalt/kernels/gdn_window.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstddef>
 #include <cstdint>
