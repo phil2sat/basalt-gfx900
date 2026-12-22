@@ -1,53 +1,53 @@
 // GFX900 baseline stub for the optional GPU image encoder.
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 
 #include <string>
 #include <utility>
 
 namespace basalt::vision {
 
-struct CudaEncoder::Impl {
+struct HipEncoder::Impl {
     std::string error = "GPU vision encoding is not implemented for GFX900";
 };
 
-CudaEncoder::CudaEncoder() : impl_(new Impl) {}
-CudaEncoder::~CudaEncoder() = default;
+HipEncoder::HipEncoder() : impl_(new Impl) {}
+HipEncoder::~HipEncoder() = default;
 
-bool CudaEncoder::init(const Mmproj&, int, std::string& err) {
+bool HipEncoder::init(const Mmproj&, int, std::string& err) {
     err = impl_->error;
     return false;
 }
 
-bool CudaEncoder::stage(const Mmproj&, bool, std::string& err) {
+bool HipEncoder::stage(const Mmproj&, bool, std::string& err) {
     err = impl_->error;
     return false;
 }
 
-bool CudaEncoder::create(std::string& err) {
+bool HipEncoder::create(std::string& err) {
     err = impl_->error;
     return false;
 }
 
-size_t CudaEncoder::weights_bytes() const { return 0; }
-size_t CudaEncoder::arena_bytes(int) const { return 0; }
+size_t HipEncoder::weights_bytes() const { return 0; }
+size_t HipEncoder::arena_bytes(int) const { return 0; }
 
-bool CudaEncoder::attach(void*, size_t, int, std::string& err) {
+bool HipEncoder::attach(void*, size_t, int, std::string& err) {
     err = impl_->error;
     return false;
 }
 
-void CudaEncoder::detach() {}
+void HipEncoder::detach() {}
 
-bool CudaEncoder::encode(const std::vector<float>&, Size, std::vector<float>&, const TapFn&) {
+bool HipEncoder::encode(const std::vector<float>&, Size, std::vector<float>&, const TapFn&) {
     return false;
 }
 
-bool CudaEncoder::encode_padded(const Image&, std::vector<float>&, const TapFn&) {
+bool HipEncoder::encode_padded(const Image&, std::vector<float>&, const TapFn&) {
     return false;
 }
 
-size_t CudaEncoder::device_bytes() const { return 0; }
-std::string CudaEncoder::last_error() const { return impl_->error; }
+size_t HipEncoder::device_bytes() const { return 0; }
+std::string HipEncoder::last_error() const { return impl_->error; }
 
 bool probe_device(std::string& err) {
     err = "GPU vision encoding is not implemented for GFX900";
