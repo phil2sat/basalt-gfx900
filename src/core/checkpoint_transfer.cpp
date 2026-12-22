@@ -14,17 +14,17 @@ bool lock_block(void* p, size_t bytes) {
     uint64_t allowance = 0;
     std::string why;
     if (host_pin_budget(allowance, why) && allowance < bytes) return false;
-    if (cudaHostRegister(p, bytes, cudaHostRegisterPortable) == cudaSuccess) return true;
-    cudaGetLastError();
+    if (hipHostRegister(p, bytes, hipHostRegisterPortable) == hipSuccess) return true;
+    hipGetLastError();
     return false;
 }
 
 void unlock_block(void* p) {
-    if (cudaHostUnregister(p) != cudaSuccess) cudaGetLastError();
+    if (hipHostUnregister(p) != hipSuccess) hipGetLastError();
 }
 
-bool fail(std::string& error, const char* what, cudaError_t status) {
-    error = std::string("checkpoint transfer ") + what + ": " + cudaGetErrorString(status);
+bool fail(std::string& error, const char* what, hipError_t status) {
+    error = std::string("checkpoint transfer ") + what + ": " + hipGetErrorString(status);
     return false;
 }
 
@@ -33,70 +33,70 @@ bool fail(std::string& error, const char* what, cudaError_t status) {
 const HostPin kCheckpointPin = {lock_block, unlock_block};
 
 bool host_range_pinned(const void* p) {
-    cudaPointerAttributes a{};
-    if (cudaPointerGetAttributes(&a, p) != cudaSuccess) {
-        cudaGetLastError();
+    hipPointerAttribute_t a{};
+    if (hipPointerGetAttributes(&a, p) != hipSuccess) {
+        hipGetLastError();
         return false;
     }
-    return a.type == cudaMemoryTypeHost;
+    return a.type == hipMemoryTypeHost;
 }
 
-bool checkpoint_copy_out(const std::vector<SaveSegment>& segments, cudaStream_t stream, std::string& error) {
+bool checkpoint_copy_out(const std::vector<SaveSegment>& segments, hipStream_t stream, std::string& error) {
     for (const SaveSegment& s : segments) {
         size_t at = 0;
         for (const DeviceRegion& r : s.regions) {
             if (r.bytes == 0) continue;
             if (!r.dev || !s.host) { error = "checkpoint transfer: a running-state region has no buffer"; return false; }
-            if (const cudaError_t e = cudaMemcpyAsync(s.host + at, r.dev, r.bytes, cudaMemcpyDeviceToHost, stream); e != cudaSuccess)
+            if (const hipError_t e = hipMemcpyAsync(s.host + at, r.dev, r.bytes, hipMemcpyDeviceToHost, stream); e != hipSuccess)
                 return fail(error, "copy out", e);
             at += r.bytes;
         }
     }
-    if (const cudaError_t e = cudaStreamSynchronize(stream); e != cudaSuccess) return fail(error, "synchronize", e);
+    if (const hipError_t e = hipStreamSynchronize(stream); e != hipSuccess) return fail(error, "synchronize", e);
     return true;
 }
 
-bool checkpoint_copy_in(const std::vector<RestoreSegment>& segments, cudaStream_t stream, std::string& error) {
+bool checkpoint_copy_in(const std::vector<RestoreSegment>& segments, hipStream_t stream, std::string& error) {
     for (const RestoreSegment& s : segments) {
         size_t at = 0;
         for (const DeviceRegion& r : s.regions) {
             if (r.bytes == 0) continue;
             if (!r.dev || !s.host) { error = "checkpoint transfer: a running-state region has no buffer"; return false; }
-            if (const cudaError_t e = cudaMemcpyAsync(r.dev, s.host + at, r.bytes, cudaMemcpyHostToDevice, stream); e != cudaSuccess)
+            if (const hipError_t e = hipMemcpyAsync(r.dev, s.host + at, r.bytes, hipMemcpyHostToDevice, stream); e != hipSuccess)
                 return fail(error, "copy in", e);
             at += r.bytes;
         }
     }
     // the host bytes are free to move once the last copy has left them
-    if (const cudaError_t e = cudaStreamSynchronize(stream); e != cudaSuccess) return fail(error, "synchronize", e);
+    if (const hipError_t e = hipStreamSynchronize(stream); e != hipSuccess) return fail(error, "synchronize", e);
     return true;
 }
 
 bool running_copy_out(const RunningState& rs, uint8_t* host, std::string& error) {
     uint8_t* at = host + rs.head.size();
-    if (!checkpoint_copy_out({{at, rs.regions}}, (cudaStream_t) rs.stream, error)) return false;
+    if (!checkpoint_copy_out({{at, rs.regions}}, (hipStream_t) rs.stream, error)) return false;
     if (rs.peer_regions.empty()) return true;
     const OnDevice on(rs.peer_device);
-    return checkpoint_copy_out({{at + rs.regions_bytes(), rs.peer_regions}}, (cudaStream_t) rs.peer_stream, error);
+    return checkpoint_copy_out({{at + rs.regions_bytes(), rs.peer_regions}}, (hipStream_t) rs.peer_stream, error);
 }
 
 bool running_copy_in(const RunningState& rs, const uint8_t* host, std::string& error) {
     const uint8_t* at = host + rs.head.size();
-    if (!checkpoint_copy_in({{at, rs.regions}}, (cudaStream_t) rs.stream, error)) return false;
+    if (!checkpoint_copy_in({{at, rs.regions}}, (hipStream_t) rs.stream, error)) return false;
     if (rs.peer_regions.empty()) return true;
     const OnDevice on(rs.peer_device);
-    return checkpoint_copy_in({{at + rs.regions_bytes(), rs.peer_regions}}, (cudaStream_t) rs.peer_stream, error);
+    return checkpoint_copy_in({{at + rs.regions_bytes(), rs.peer_regions}}, (hipStream_t) rs.peer_stream, error);
 }
 
 CheckpointDeferral::~CheckpointDeferral() { release(); }
 
 void CheckpointDeferral::release() {
-    if (landed_) cudaEventSynchronize(landed_);
-    if (landed_) cudaEventDestroy(landed_);
-    if (snapshot_) cudaEventDestroy(snapshot_);
-    if (stream_) cudaStreamDestroy(stream_);
-    if (spare_) cudaFree(spare_);
-    if (bounce_) cudaFreeHost(bounce_);
+    if (landed_) hipEventSynchronize(landed_);
+    if (landed_) hipEventDestroy(landed_);
+    if (snapshot_) hipEventDestroy(snapshot_);
+    if (stream_) hipStreamDestroy(stream_);
+    if (spare_) hipFree(spare_);
+    if (bounce_) hipHostFree(bounce_);
     spare_ = nullptr;
     bounce_ = nullptr;
     stream_ = nullptr;
@@ -110,16 +110,16 @@ bool CheckpointDeferral::reserve(size_t bytes, std::string& error) {
     if (bytes <= cap_ || !bytes) return true;
     if (dst_ && !finish(error)) return false;
     release();
-    if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess ||
-        cudaEventCreateWithFlags(&snapshot_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&landed_, cudaEventDisableTiming) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking) != hipSuccess ||
+        hipEventCreateWithFlags(&snapshot_, hipEventDisableTiming) != hipSuccess ||
+        hipEventCreateWithFlags(&landed_, hipEventDisableTiming) != hipSuccess) {
+        hipGetLastError();
         release();
         error = "cannot create the deferred checkpoint stream";
         return false;
     }
-    if (cudaMalloc((void**) &spare_, bytes) != cudaSuccess || cudaHostAlloc((void**) &bounce_, kBounceBytes, cudaHostAllocPortable) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipMalloc((void**) &spare_, bytes) != hipSuccess || hipHostMalloc((void**) &bounce_, kBounceBytes, hipHostMallocPortable) != hipSuccess) {
+        hipGetLastError();
         release();
         error = "cannot allocate the deferred checkpoint buffer";
         return false;
@@ -128,7 +128,7 @@ bool CheckpointDeferral::reserve(size_t bytes, std::string& error) {
     return true;
 }
 
-bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStream_t stream, const void* key, std::string& error) {
+bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, hipStream_t stream, const void* key, std::string& error) {
     if (dst_ && !finish(error)) return false;
     size_t total = 0, loose = 0;
     for (const SaveSegment& s : segments) {
@@ -145,12 +145,12 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
     for (const SaveSegment& s : segments) {
         for (const DeviceRegion& r : s.regions)
             if (r.bytes && (!r.dev || !s.host)) { error = "checkpoint transfer: a running-state region has no buffer"; return false; }
-        if (const cudaError_t e = regions_gather(s.regions, spare_ + at, stream); e != cudaSuccess) return fail(error, "snapshot", e);
+        if (const hipError_t e = regions_gather(s.regions, spare_ + at, stream); e != hipSuccess) return fail(error, "snapshot", e);
         at += s.bytes();
     }
-    cudaError_t e = cudaEventRecord(snapshot_, stream);
-    if (e == cudaSuccess) e = cudaStreamWaitEvent(stream_, snapshot_, 0);
-    if (e != cudaSuccess) return fail(error, "snapshot order", e);
+    hipError_t e = hipEventRecord(snapshot_, stream);
+    if (e == hipSuccess) e = hipStreamWaitEvent(stream_, snapshot_, 0);
+    if (e != hipSuccess) return fail(error, "snapshot order", e);
     // one host copy per segment; a segment on ordinary memory goes through the bounce buffer and is copied on at finish()
     size_t from = 0, bounced = 0;
     tail_.clear();
@@ -163,13 +163,13 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
             tail_.push_back({s.host, bounce_ + bounced, n});
             bounced += n;
         }
-        if (e = cudaMemcpyAsync(to, spare_ + from, n, cudaMemcpyDeviceToHost, stream_); e != cudaSuccess) {
+        if (e = hipMemcpyAsync(to, spare_ + from, n, hipMemcpyDeviceToHost, stream_); e != hipSuccess) {
             tail_.clear();
             return fail(error, "copy out", e);
         }
         from += n;
     }
-    if (e = cudaEventRecord(landed_, stream_); e != cudaSuccess) {
+    if (e = hipEventRecord(landed_, stream_); e != hipSuccess) {
         tail_.clear();
         return fail(error, "copy out", e);
     }
@@ -177,7 +177,7 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
     return true;
 }
 
-bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& segments, cudaStream_t stream, std::string& error) {
+bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& segments, hipStream_t stream, std::string& error) {
     if (!finish(error)) return false;
     size_t total = 0;
     for (const RestoreSegment& s : segments) {
@@ -191,25 +191,25 @@ bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& segments, cu
     for (const RestoreSegment& s : segments) {
         const size_t n = s.bytes();
         if (n == 0) continue;
-        if (const cudaError_t e = cudaMemcpyAsync(spare_ + at, s.host, n, cudaMemcpyHostToDevice, stream); e != cudaSuccess)
+        if (const hipError_t e = hipMemcpyAsync(spare_ + at, s.host, n, hipMemcpyHostToDevice, stream); e != hipSuccess)
             return fail(error, "copy in", e);
-        if (const cudaError_t e = regions_scatter(s.regions, spare_ + at, stream); e != cudaSuccess) return fail(error, "copy in", e);
+        if (const hipError_t e = regions_scatter(s.regions, spare_ + at, stream); e != hipSuccess) return fail(error, "copy in", e);
         at += n;
     }
     // the host bytes are free to move once the copy has left them
-    if (const cudaError_t e = cudaStreamSynchronize(stream); e != cudaSuccess) return fail(error, "synchronize", e);
+    if (const hipError_t e = hipStreamSynchronize(stream); e != hipSuccess) return fail(error, "synchronize", e);
     return true;
 }
 
 bool CheckpointDeferral::finish(std::string& error) {
     if (!dst_) return true;
-    const cudaError_t c = cudaEventSynchronize(landed_);
-    if (c == cudaSuccess)
+    const hipError_t c = hipEventSynchronize(landed_);
+    if (c == hipSuccess)
         for (const Bounced& b : tail_) std::memcpy(b.host, b.bounce, b.bytes);
     tail_.clear();
     dst_ = nullptr;
-    if (c == cudaSuccess) return true;
-    error = std::string("conversation checkpoint deferred copy: ") + cudaGetErrorString(c);
+    if (c == hipSuccess) return true;
+    error = std::string("conversation checkpoint deferred copy: ") + hipGetErrorString(c);
     return false;
 }
 
