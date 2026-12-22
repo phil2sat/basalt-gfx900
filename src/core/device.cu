@@ -22,6 +22,14 @@ void check(cudaError_t e, const char* what) {
     }
 }
 
+#if defined(BASALT_HIP)
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        throw CudaError(std::string(what) + ": " + hipGetErrorString(e), (int) e);
+    }
+}
+#endif
+
 // A NaN pattern, not zero.  Zeros read from uninitialised memory are indistinguishable from real zeros in a
 // dequantized weight or a masked attention score, which is exactly the kind of wrong-but-plausible value the
 // Phase 1 harnesses kept catching.
@@ -138,6 +146,13 @@ std::string device_fault(const char* call, cudaError_t e, int ordinal) {
            std::to_string(ordinal) + " of " + std::to_string(device_count());
 }
 
+#if defined(BASALT_HIP)
+std::string device_fault(const char* call, hipError_t e, int ordinal) {
+    return std::string(call) + ": " + hipGetErrorString(e) + " (code " + std::to_string((int) e) + "), device " +
+           std::to_string(ordinal) + " of " + std::to_string(device_count());
+}
+#endif
+
 }  // namespace
 
 bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std::string& why) {
@@ -152,8 +167,18 @@ bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std
     size_t f = 0, t = 0;
     if (e == cudaSuccess) {
         call = "cudaMemGetInfo";
+#if defined(BASALT_HIP)
+        const hipError_t mem_error = basalt::core::gpu_mem_info(&f, &t);
+        if (ordinal >= 0 && ordinal != prev) cudaSetDevice(prev);
+        if (mem_error != hipSuccess) {
+            why = device_fault(call, mem_error, at);
+            hipGetLastError();
+            return false;
+        }
+#else
         e = basalt::core::gpu_mem_info(&f, &t);
         if (ordinal >= 0 && ordinal != prev) cudaSetDevice(prev);
+#endif
     }
     if (e != cudaSuccess) {
         why = device_fault(call, e, at);
