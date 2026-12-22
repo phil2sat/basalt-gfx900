@@ -1,0 +1,246 @@
+// Mistral5 vision preprocessing and activation kernels for HIP/GFX900.
+#include "basalt/models/mistral5/kernels.hpp"
+
+#include <hip/hip_runtime.h>
+
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
+namespace basalt::models::mistral5 {
+namespace {
+
+constexpr int kThreads = 256;
+
+void check(const char* operation) {
+    const hipError_t status = hipGetLastError();
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string("mistral5 vision ") + operation + ": " + hipGetErrorString(status));
+    }
+}
+
+__device__ __forceinline__ uint16_t to_bf16(float value) {
+    const uint32_t bits = __float_as_uint(value);
+    const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);
+    return static_cast<uint16_t>((bits + rounding) >> 16);
+}
+
+__device__ float reduce_sum(float value, float* shared) {
+    shared[threadIdx.x] = value;
+    __syncthreads();
+    for (int stride = blockDim.x >> 1; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) shared[threadIdx.x] += shared[threadIdx.x + stride];
+        __syncthreads();
+    }
+    return shared[0];
+}
+
+__device__ float reduce_max(float value, float* shared) {
+    shared[threadIdx.x] = value;
+    __syncthreads();
+    for (int stride = blockDim.x >> 1; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) shared[threadIdx.x] = fmaxf(shared[threadIdx.x], shared[threadIdx.x + stride]);
+        __syncthreads();
+    }
+    return shared[0];
+}
+
+// Convert planar [3][gy * patch][gx * patch] pixels into row-major patch vectors.
+__global__ void patches_kernel(const float* planar, int gx, int patch, int patch_area, float* out) {
+    const int patch_row = blockIdx.x;
+    const int patch_x = patch_row % gx;
+    const int patch_y = patch_row / gx;
+    const int image_width = gx * patch;
+    const int image_height = gridDim.x / gx * patch;
+
+    for (int i = threadIdx.x; i < 3 * patch_area; i += blockDim.x) {
+        const int channel = i / patch_area;
+        const int offset = i - channel * patch_area;
+        const int dy = offset / patch;
+        const int dx = offset - dy * patch;
+        const size_t source = ((size_t) channel * image_height + (size_t) patch_y * patch + dy) * image_width +
+                              (size_t) patch_x * patch + dx;
+        out[(size_t) patch_row * 3 * patch_area + i] = planar[source];
+    }
+}
+
+// RMS-normalize one row and write BF16 values using round-to-nearest-even.
+__global__ void rms_bf16_kernel(const float* x, const float* w, int n, float eps, uint16_t* out) {
+    const int row = blockIdx.x;
+    const float* input = x + (size_t) row * n;
+    uint16_t* output = out + (size_t) row * n;
+    __shared__ float shared[kThreads];
+
+    float sum = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const float value = input[i];
+        sum = fmaf(value, value, sum);
+    }
+    const float square_sum = reduce_sum(sum, shared);
+    const float scale = rsqrtf(square_sum / static_cast<float>(n) + eps);
+
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        output[i] = to_bf16(input[i] * scale * w[i]);
+    }
+}
+
+// Apply the 2D rotary embedding to Q/K and convert Q/K/V to BF16.
+__global__ void qkv_rope_kernel(const float* qkv, int rows, int gx, int heads, int hd, float theta,
+                                uint16_t* q, uint16_t* k, uint16_t* v) {
+    const int row = blockIdx.x;
+    const int row_width = heads * hd;
+    const int grid_y = row / gx;
+    const int grid_x = row - grid_y * gx;
+    const float* input = qkv + (size_t) row * 3 * row_width;
+    uint16_t* q_row = q + (size_t) row * row_width;
+    uint16_t* k_row = k + (size_t) row * row_width;
+    uint16_t* v_row = v + (size_t) row * row_width;
+
+    for (int pair_index = threadIdx.x; pair_index < row_width / 2; pair_index += blockDim.x) {
+        const int head = pair_index / (hd / 2);
+        const int pair = pair_index - head * (hd / 2);
+        const int column = head * hd + pair * 2;
+        const int position = (pair & 1) == 0 ? grid_y : grid_x;
+        const float frequency = powf(theta, -2.0f * static_cast<float>(pair) / static_cast<float>(hd));
+        const float angle = static_cast<float>(position) * frequency;
+        float sine = 0.0f, cosine = 0.0f;
+        sincosf(angle, &sine, &cosine);
+
+        const float q0 = input[column];
+        const float q1 = input[column + 1];
+        const float k0 = input[row_width + column];
+        const float k1 = input[row_width + column + 1];
+
+        q_row[column] = to_bf16(q0 * cosine - q1 * sine);
+        q_row[column + 1] = to_bf16(q0 * sine + q1 * cosine);
+        k_row[column] = to_bf16(k0 * cosine - k1 * sine);
+        k_row[column + 1] = to_bf16(k0 * sine + k1 * cosine);
+    }
+
+    for (int i = threadIdx.x; i < row_width; i += blockDim.x) {
+        v_row[i] = to_bf16(input[2 * row_width + i]);
+    }
+}
+
+// Stable softmax for each row, with the reduction order fixed by one block.
+__global__ void softmax_bf16_kernel(const float* scores, int n, uint16_t* probabilities) {
+    const int64_t row = static_cast<int64_t>(blockIdx.x);
+    const float* input = scores + row * n;
+    uint16_t* output = probabilities + row * n;
+    __shared__ float shared[kThreads];
+
+    float local_max = -INFINITY;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) local_max = fmaxf(local_max, input[i]);
+    const float maximum = reduce_max(local_max, shared);
+
+    float local_sum = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) local_sum += expf(input[i] - maximum);
+    const float denominator = reduce_sum(local_sum, shared);
+
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        output[i] = to_bf16(expf(input[i] - maximum) / denominator);
+    }
+}
+
+__device__ __forceinline__ float silu(float value) {
+    return value / (1.0f + expf(-value));
+}
+
+__global__ void swiglu_kernel(const float* gu, int f, int64_t count, uint16_t* out) {
+    const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= count) return;
+    const float gate = gu[index];
+    const float up = gu[count + index];
+    out[index] = to_bf16(silu(gate) * up);
+}
+
+// Concatenate the 2x2 patch neighbourhood in the channel-major order used by F.unfold.
+__global__ void unfold2_kernel(const uint16_t* x, int gx, int gy, int width, uint16_t* out) {
+    const int merged_width = gx / 2;
+    const int merged_height = gy / 2;
+    const int merged_rows = merged_width * merged_height;
+    const int total = merged_rows * width * 4;
+    const int64_t start = static_cast<int64_t>(blockIdx.x) * blockDim.x;
+
+    for (int64_t index = start + threadIdx.x; index < total; index += static_cast<int64_t>(gridDim.x) * blockDim.x) {
+        const int merged_row = static_cast<int>(index / (width * 4));
+        const int merged_column = static_cast<int>(index % (width * 4));
+        const int channel = merged_column / 4;
+        const int position = merged_column & 3;
+        const int dy = position >> 1;
+        const int dx = position & 1;
+        const int merged_y = merged_row / merged_width;
+        const int merged_x = merged_row - merged_y * merged_width;
+        const int source_row = (2 * merged_y + dy) * gx + 2 * merged_x + dx;
+        out[index] = x[(size_t) source_row * width + channel];
+    }
+}
+
+__global__ void gelu_bf16_kernel(const float* x, int64_t count, uint16_t* out) {
+    const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= count) return;
+    const float value = x[index];
+    constexpr float kSqrtTwoOverPi = 0.79788456080286535588f;
+    const float inner = kSqrtTwoOverPi * (value + 0.044715f * value * value * value);
+    out[index] = to_bf16(0.5f * value * (1.0f + tanhf(inner)));
+}
+
+}  // namespace
+
+void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream) {
+    if (gx <= 0 || gy <= 0 || patch <= 0) throw std::runtime_error("mistral5 vision v_patches: invalid shape");
+    const int patch_area = patch * patch;
+    patches_kernel<<<gx * gy, kThreads, 0, static_cast<hipStream_t>(stream)>>>(planar, gx, patch, patch_area, out);
+    check("v_patches");
+}
+
+void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream) {
+    if (rows <= 0 || n <= 0) return;
+    rms_bf16_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, w, n, eps, out);
+    check("v_rms_bf16");
+}
+
+void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta,
+                uint16_t* q, uint16_t* k, uint16_t* v, void* stream) {
+    if (rows <= 0) return;
+    if (gx <= 0 || heads <= 0 || hd <= 0 || (hd & 1) != 0) {
+        throw std::runtime_error("mistral5 vision v_qkv_rope: invalid shape");
+    }
+    qkv_rope_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(qkv, rows, gx, heads, hd, theta, q, k, v);
+    check("v_qkv_rope");
+}
+
+void v_softmax_bf16(const float* scores, int64_t rows, int n, uint16_t* probabilities, void* stream) {
+    if (rows <= 0 || n <= 0) return;
+    softmax_bf16_kernel<<<static_cast<unsigned>(rows), kThreads, 0, static_cast<hipStream_t>(stream)>>>(scores, n,
+                                                                                                        probabilities);
+    check("v_softmax_bf16");
+}
+
+void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream) {
+    if (rows <= 0 || f <= 0) return;
+    const int64_t count = static_cast<int64_t>(rows) * f;
+    const unsigned blocks = static_cast<unsigned>((count + kThreads - 1) / kThreads);
+    swiglu_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(gu, f, count, out);
+    check("v_swiglu");
+}
+
+void v_unfold2(const uint16_t* x, int gx, int gy, int width, uint16_t* out, void* stream) {
+    if (gx <= 0 || gy <= 0 || width <= 0 || (gx & 1) != 0 || (gy & 1) != 0) {
+        throw std::runtime_error("mistral5 vision v_unfold2: invalid shape");
+    }
+    const int64_t total = static_cast<int64_t>(gx / 2) * (gy / 2) * width * 4;
+    const unsigned blocks = static_cast<unsigned>((total + kThreads - 1) / kThreads);
+    unfold2_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, gx, gy, width, out);
+    check("v_unfold2");
+}
+
+void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream) {
+    if (count <= 0) return;
+    const unsigned blocks = static_cast<unsigned>((count + kThreads - 1) / kThreads);
+    gelu_bf16_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, count, out);
+    check("v_gelu_bf16");
+}
+
+}  // namespace basalt::models::mistral5
