@@ -281,3 +281,114 @@ The rendered mistral5 prompt now matches llama.cpp:
   would be needed for a real 0.999 statement (the attempt was too slow and was reverted).
 - "start reply with" of the UI is ignored for mistral5 (as in llama.cpp).
 - The wide sampling path (top_k 0) is correct but serial in its scan and scatter (one thread per block).
+
+## Reproduce, and the raw lines each number came from
+
+Everything above was measured on this machine in the sessions of 12-21/12-22. The commands, the flags that produce the
+numbers, and the verbatim log lines follow, so nobody has to run the measurements again to check them.
+
+### Commands
+
+```sh
+# build
+make -C build-gfx900 -j 8 basalt mistral5_ref
+
+# logits of a prompt (greedy), and the CPU oracle's
+./bin/basalt --model /models/mistral5/NemoChonk-Nano-95B-A7B-IQ2_XXS.basalt --kv bf16 --max-context 4096 \
+    --spec 0 --ram-reserve-mib 1024 --tokens "$TOKENS" --max-new 1 --diag-logits /tmp/gpu.bin
+./build-gfx900/mistral5_ref /models/mistral5/NemoChonk-Nano-95B-A7B-IQ2_XXS.basalt "$TOKENS" --dump /tmp/ref.bin
+
+# timings: prefill chunk split, token sections, SDSA split, GEMV ledger
+MISTRAL5_PREFILL_TIME=1 ./bin/basalt ... --tokens "$TOK24" --max-new 8
+MISTRAL5_TOKEN_TIME=1   ./bin/basalt ... --tokens "$TOK24" --max-new 8
+MISTRAL5_SDSA_TIME=1    ./bin/basalt ... --tokens "$TOK24" --max-new 8
+MISTRAL5_GEMV_TIME=1    ./bin/basalt ... --tokens "$TOK24" --max-new 8      # per-tensor ledger (not captured here)
+
+# intermediate traces: block 0 for the GPU, the same block for the oracle
+MISTRAL5_REF_TRACE=0 MISTRAL5_REF_TRACE_BLOCKS=1 ./build-gfx900/mistral5_ref <pack> "1,36"
+```
+
+Token lists used: `$TOK24 = 1,36,3745,69242,1322,7435,1719,1449,1557,1418,34037,23665,37,3,79436,1044,44630,2109,
+10548,103945,1044,5986,2298,43321` (the first 24 ids of a 6000-id real prompt), `$LONG` its first 4600 ids, and a
+2051-id file. Parity metrics: Pearson on all 262144 logits and on the top-100 of the oracle, mean/max abs difference,
+argmax.
+
+### Verbatim engine log lines (quoted from the runs)
+
+```
+basalt mistral5: experts: 22.7 GiB in RAM (cudaHostRegister PORTABLE ok; MAP_HUGETLB unavailable (needed 11617 2 MiB pages, vm.nr_hugepages=0); transparent huge pages requested (MADV_HUGEPAGE))
+basalt mistral5: experts: 4994 VRAM slots of 1.92 MiB (9.4 GiB), 3 CPU pool workers
+basalt mistral5: experts: 1672 of 4994 VRAM slots placed from /home/phil2sat/basalt-gfx900/data/profiles/mistral5-40x512.prof (20480 pairs ranked)
+basalt mistral5: prefill chunk 2048 tokens (1.07 GiB workspace)
+basalt mistral5: routers: 28 MoE blocks as BF16 (84.0 MiB) for bf16_gemv_fp32_mmvf
+basalt load: weights 3828606976 3828606976
+basalt serve: 952 MiB of VRAM free with everything loaded
+basalt serve: checkpoint pool: 6 checkpoints of 54.2 MiB and one for a save, 380 MiB page-locked
+basalt serve: RAM at READY: 5.40 GiB MemFree, 5.99 GiB available, reserve 1.00 GiB, memory stalls 0% some / 0% full
+basalt serve: prompt 19 tokens = 0 reused + 19 read in 2022 ms (9.4 tok/s), 4 generated in 255 ms (15.7 tok/s), drafts accepted 0 of 0, 1 checkpoints
+basalt serve: decode expert cache hit rate: 91.9% (1029 hits / 1120 lookups)
+basalt serve: prompt 149 tokens = 147 reused + 2 read in 827 ms (2.4 tok/s), 109 generated in 6756 ms (16.1 tok/s), drafts accepted 0 of 0, 1 checkpoints
+basalt serve: decode expert cache hit rate: 70.2% (21435 hits / 30520 lookups)
+basalt serve: prompt 2115 tokens = 0 reused + 2115 read in 29595 ms (71.5 tok/s), 1347 generated in 243891 ms (5.5 tok/s), drafts accepted 0 of 0, 1 checkpoints
+basalt serve: decode expert cache hit rate: 73.7% (277992 hits / 377160 lookups)
+basalt mistral5: experts: 27962 of 48160 lookups in the VRAM cache (58.1%), 0 admitted, 0 over PCIe, 20198 on the CPU
+```
+
+CLI lines:
+
+```
+basalt generate: batched prefill 4599 tokens in 150194 ms      (400 tokens in 23845 ms; experts 63144 of 112000, 56.4%, 48856 CPU)
+mistral5 prefill time: T=2048: gemm 5.10 gdp 1.00 sdsa 0.42 moe_host 0.36 moe_dev 8.59 (copy stream 7.70)
+mistral5 prefill time: T=2048: gemm 5.00 gdp 0.98 sdsa 32.42 moe_host 0.35 moe_dev 8.64 (copy stream 7.35)
+mistral5 prefill time: T=503: gemm 1.55 gdp 0.24 sdsa 7.97 moe_host 0.09 moe_dev 3.01 (copy stream 2.11)
+basalt generate: batched prefill 4599 tokens in 76449 ms       (with the per-row MQA attention kernel)
+basalt generate: prompt 16254 ms, 1 tokens in 0 ms             (2051-token prompt, token 1032)
+basalt generate: prompt 139 ms, 1 tokens in 0 ms               (1-token prompt)
+basalt generate: batched prefill 23 tokens in 1495 ms          (bf16 GEMM) / 2227 ms (f32 GEMM)
+basalt mistral5: experts: 255 of 280 lookups in the VRAM cache (91.1%), 0 admitted, 0 over PCIe, 25 on the CPU
+```
+
+Traces (`TR` = block 0 intermediates, ref / GPU; `BL` = per-block streams rms, last position of a 24-token prompt):
+
+```
+TR attn_norm  rms=0.707973 ...      (ref)   TR attn_norm  rms=0.707973 ...      (GPU, 1 token)
+TR attn_norm  rms=0.625612 ...      (ref)   TR attn_norm  rms=0.625612 ...      (GPU, 2 tokens, position 1)
+TR wq         rms=2.379323 ...      (ref)   TR wq         rms=2.377624 ...      (GPU)
+TR wq         rms=1.084674 ...      (ref)   TR wq         rms=1.085272 ...      (GPU, position 1)
+TR ffn_down   rms=20.713616 ...     (ref)   TR ffn_down   rms=20.699639 ...     (GPU)
+TR ffn_down   rms=11.942615 ...     (ref)   TR ffn_down   rms=11.905760 ...     (GPU, position 1)
+BL 0 l_out rms=0.635398 ...   BL 25 l_out rms=1.470431 ...   BL 39 l_out rms=6.977840 ...   (ref)
+BL 0 l_out rms=0.555768 ...   BL 25 l_out rms=6.156278 ...   BL 39 l_out rms=7.696233 ...   (GPU)
+```
+
+Sampler (wide path, while hunting the out-of-vocabulary ids):
+
+```
+basalt: radix hist check: bins differing 0 (dev0 2308 true0 2308, dev1 687 true1 687, dev255 1733 true255 1733)
+basalt: radix scan check: bin0 block0 0 block1 9 block2 19 blocklast 2305 | bin255 block0 162379 bin255 blocklast 164109 | max 186299
+basalt: radix pass 0: dst nnz 147263 first c00a6600 c0067700 c004d100
+basalt: radix pass 1: dst nnz 71627  first 00000000 bb240000 00000000
+basalt: radix pass 2: dst nnz 39511  first 00000000 00000000 00000000
+basalt: radix pass 3: dst nnz 22596  first 00000000 00000000 00000000
+basalt: wide sort: in keys c0055a62 c0043954 40ddc22d in ids 0 1 2 | out keys 00000000 ... | keys nnz 22449 max c1414e1e | n_keep 262144 cut 262144 below 262144 pick 2147483647 total1 0
+```
+
+Errors seen (before their fix):
+
+```
+basalt crash: error: SIGSEGV at 0x55BA700AE6A0 in reading the prompt, from token (0)
+Memory access fault ... kernel: k_sdsa_attend_row_mqa<8> ... grid=[512, 1, 1], workgroup=[512, 1, 1]
+basalt: error: prefill mmq: quantize: invalid argument
+basalt: error: sample_tokens launch: invalid resource handle
+basalt serve: error: RAM at READY: 0.32 GiB MemFree is below the 1.00 GiB the plan keeps free
+basalt serve: error: no progress for 60 s during a request (reading the prompt, from token 0)
+warning: the engine ended (no exit status), last log line: ...
+mistral5: sampler returned id -1075097204 (bits 0xbfeb518c) at position 2376, temp 0.7 top_k 0
+mistral5: sampler returned id -1075477064 (bits 0xbfe585b8) at position 2325, temp 0.7 top_k 0
+IndexError: token id -1075784949 is outside the vocabulary (262144)
+```
+
+The rates in the kernel table (`GB/s`, `TFLOP/s`) are derived: work per token from the pack's tensor table (params ×
+bytes/param: Q5_K 0.6875, Q6_K 0.8203, Q8_0 1.0625, F32 4) or FLOPs (2 × MACs), divided by the measured section time.
+The section timings come from CUDA events around each section, so they read slightly high; the per-tensor GEMV ledger
+(`MISTRAL5_GEMV_TIME`, one line a tensor with ms, calls, MB, GB/s) was not captured in this chat.
