@@ -262,6 +262,7 @@ DeviceInfo device_info(int ordinal) {
                             "; this HIP build needs " + hip_arch_name(),
                         -1);
     }
+#endif
 
     return d;
 }

@@ -95,7 +95,7 @@ __global__ void layernorm_k(float* x, const float* w, const float* b, __hip_bflo
         const int c = i * 32 + lane;
         const float r = (v[i] - mean) * inv * w[c] + b[c];
         if constexpr (InPlace) xr[c] = r;
-        else y[(size_t) row * W + c] = __float2bfloat16_rn(r);
+        else y[(size_t) row * W + c] = __float2bfloat16(r);
     }
 }
 
@@ -275,7 +275,7 @@ __global__ void bias_residual_k(float* x, const float* g, const float* bias, siz
 }
 __global__ void bias_gelu_k(const float* g, const float* bias, __hip_bfloat16* y, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < total) y[i] = __float2bfloat16_rn(gelu_tanh(g[i] + bias[i % cols]));
+    if (i < total) y[i] = __float2bfloat16(gelu_tanh(g[i] + bias[i % cols]));
 }
 __global__ void bias_copy_k(const float* g, const float* bias, float* y, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -339,13 +339,13 @@ __global__ void rmsnorm_k(const float* x, const float* w, __hip_bfloat16* y, int
 #pragma unroll
     for (int i = 0; i < 36; ++i) {
         const int c = i * 32 + lane;
-        y[(size_t) row * E + c] = __float2bfloat16_rn(v[i] * inv * w[c]);
+        y[(size_t) row * E + c] = __float2bfloat16(v[i] * inv * w[c]);
     }
 }
 
 __global__ void bias_gelu_erf_k(const float* g, const float* bias, __hip_bfloat16* y, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < total) y[i] = __float2bfloat16_rn(gelu_erf(g[i] + bias[i % cols]));
+    if (i < total) y[i] = __float2bfloat16(gelu_erf(g[i] + bias[i % cols]));
 }
 
 // m merged rows g[m][cols] + bias as lines of `ow` rows, each followed by the newline row: y[m + m / ow][cols]
@@ -384,10 +384,10 @@ __global__ void patch_rows_k(const uint8_t* rgb, int w, int h, int gx, int patch
     for (int j = threadIdx.x; j < vals; j += blockDim.x) {
         const int c = j / pp, rem = j % pp, X = px * patch + rem % patch, Y = py * patch + rem / patch;
         const float v = X < w && Y < h ? (float) rgb[((size_t) Y * w + X) * 3 + c] : -1.0f;
-        const float x = __bfloat162float(__float2bfloat16_rn(
+        const float x = __bfloat162float(__float2bfloat16(
             BASALT_FDIV_RN(BASALT_FSUB_RN(BASALT_FDIV_RN(v, 255.0f), nm.clip_mean[c]), nm.clip_std[c])));
-        const float sd = __bfloat162float(__float2bfloat16_rn(nm.clip_std[c])), mn = __bfloat162float(__float2bfloat16_rn(nm.clip_mean[c]));
-        dst[j] = __float2bfloat16_rn(
+        const float sd = __bfloat162float(__float2bfloat16(nm.clip_std[c])), mn = __bfloat162float(__float2bfloat16(nm.clip_mean[c]));
+        dst[j] = __float2bfloat16(
             BASALT_FDIV_RN(BASALT_FSUB_RN(BASALT_FADD_RN(BASALT_FMUL_RN(x, sd), mn), nm.mean[c]), nm.std[c]));
     }
 }
@@ -467,7 +467,7 @@ __global__ void bias_scale_residual_k(float* x, const float* g, const float* bia
 
 __global__ void to_bf16_k(const float* x, __hip_bfloat16* y, size_t count) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) y[i] = __float2bfloat16_rn(x[i]);
+    if (i < count) y[i] = __float2bfloat16(x[i]);
 }
 
 #if defined(BASALT_HIP)
@@ -708,7 +708,7 @@ __global__ void __launch_bounds__(128) attention_simt_k(const __half* __restrict
         const float inv = 1.0f / l;
         __hip_bfloat16* orow = O + (size_t) (qr - q_begin) * OW + h * HD + c0;
 #pragma unroll
-        for (int i = 0; i < HALF; ++i) orow[i] = __float2bfloat16_rn(oreg[i] * inv);
+        for (int i = 0; i < HALF; ++i) orow[i] = __float2bfloat16(oreg[i] * inv);
     }
 }
 #endif
