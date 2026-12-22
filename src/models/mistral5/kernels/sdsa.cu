@@ -3,8 +3,8 @@
 // its bits do not depend on the rows beside it.
 #include "basalt/models/mistral5/kernels.hpp"
 
-#include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include "basalt/models/mistral5/kernels/fp8_e4m3.hpp"
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -14,8 +14,8 @@ namespace basalt::models::mistral5 {
 namespace {
 
 void check(const char* what) {
-    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
-        throw std::runtime_error(std::string("mistral5 ") + what + ": " + cudaGetErrorString(e));
+    if (const hipError_t e = hipGetLastError(); e != hipSuccess)
+        throw std::runtime_error(std::string("mistral5 ") + what + ": " + hipGetErrorString(e));
 }
 
 __device__ __forceinline__ float warp_max(float v) {
@@ -38,12 +38,10 @@ __device__ __forceinline__ float pow2_scale(float amax) {
 }
 
 __device__ __forceinline__ uint8_t to_e4m3(float x) {
-    return (uint8_t) __nv_cvt_float_to_fp8(x, __NV_SATFINITE, __NV_E4M3);
+    return (uint8_t) fp8::from_float(x);
 }
 __device__ __forceinline__ float from_e4m3(uint8_t c) {
-    __nv_fp8_e4m3 v;
-    v.__x = c;
-    return (float) v;
+    return fp8::to_float(c);
 }
 
 // A warp's 128 values (4 a lane, lane + 32 i) as E4M3 under a power-of-two scale; returns the scale.
@@ -399,7 +397,7 @@ int attn_chunks(int top_k, int64_t max_keys) {
 
 void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream) {
     if (rows <= 0) return;
-    kv_store_kernel<<<rows, 128, 0, (cudaStream_t) stream>>>(k, v, ld, pos, c.kv, (int) c.fmt);
+    kv_store_kernel<<<rows, 128, 0, (hipStream_t) stream>>>(k, v, ld, pos, c.kv, (int) c.fmt);
     check("kv_store");
 }
 
@@ -408,7 +406,7 @@ void idx_prepare(const float* q, const float* kw, int64_t ld_kw, const float* k_
                  void* stream) {
     if (rows <= 0) return;
     if (heads > kIdxMaxHeads) throw std::runtime_error("mistral5 idx_prepare: too many indexer heads");
-    idx_prepare_kernel<<<rows, 32 * (heads + 1), 0, (cudaStream_t) stream>>>(q, kw, ld_kw, k_norm, k_bias, eps, pos, heads,
+    idx_prepare_kernel<<<rows, 32 * (heads + 1), 0, (hipStream_t) stream>>>(q, kw, ld_kw, k_norm, k_bias, eps, pos, heads,
                                                                              head_scale, c.idx, qf, qw);
     check("idx_prepare");
 }
@@ -417,14 +415,14 @@ void idx_scores(const float* qf, const float* qw, const int32_t* pos, int rows, 
                 int64_t max_keys, float* scores, int64_t ld, void* stream) {
     if (rows <= 0 || max_keys <= top_k) return;
     const dim3 grid((unsigned) ((max_keys + kScoreKeys - 1) / kScoreKeys), (unsigned) rows);
-    idx_scores_kernel<<<grid, kScoreKeys, 0, (cudaStream_t) stream>>>(qf, qw, pos, heads, top_k, c.idx, scores, ld);
+    idx_scores_kernel<<<grid, kScoreKeys, 0, (hipStream_t) stream>>>(qf, qw, pos, heads, top_k, c.idx, scores, ld);
     check("idx_scores");
 }
 
 void idx_topk(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int64_t max_keys, int32_t* sel,
               void* stream) {
     if (rows <= 0 || max_keys <= top_k) return;
-    idx_topk_kernel<<<rows, kTopThreads, 0, (cudaStream_t) stream>>>(scores, ld, pos, top_k, sel);
+    idx_topk_kernel<<<rows, kTopThreads, 0, (hipStream_t) stream>>>(scores, ld, pos, top_k, sel);
     check("idx_topk");
 }
 
@@ -444,7 +442,7 @@ void sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const int32_t
     Part* parts = static_cast<Part*>(scratch);
     float* outs = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(scratch) +
                                            (((size_t) slice * chunks * kSdsaMaxHeads * sizeof(Part) + 255) & ~(size_t) 255));
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = (hipStream_t) stream;
     for (int r0 = 0; r0 < rows; r0 += slice) {
         const int n = std::min(slice, rows - r0);
         attend_kernel<<<dim3((unsigned) chunks, (unsigned) n), kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
