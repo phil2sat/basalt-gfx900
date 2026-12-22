@@ -1,4 +1,7 @@
 #pragma once
+
+#include "basalt/kernels/dp4a.hpp"
+#include "basalt/kernels/packed_byte.hpp"
 // Internal IQ device module. Include through iq_kernels.cu to preserve dependencies and order.
 namespace basalt::kernels {
 namespace {
@@ -33,10 +36,10 @@ template<> struct Split<16> {   // IQ2_XXS
         for (int k0 = 0; k0 < 8; k0 += 2) {
             const uint2 grid_pos = grid_lut[packed_byte(q2, k0 / 2)];
             const uint32_t signs = unpack_ksigns(aux32 >> (7 * k0 / 2));
-            const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-            r.g[k0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
-            const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-            r.g[k0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+            const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+            r.g[k0 + 0] = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
+            const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+            r.g[k0 + 1] = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         }
         r.ls = aux32 >> 27 | 1;
         r.dw = __half2float(bq2->d);
@@ -45,7 +48,7 @@ template<> struct Split<16> {   // IQ2_XXS
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
         int sumi = 0;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
+        for (int j = 0; j < 8; ++j) sumi = DP4A(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
         sumi = sumi * r.ls / 8;
         const float d = r.dw * __low2float(bq8_1[iqs / 2].ds);
         return d * sumi;
@@ -57,9 +60,9 @@ struct SplitLs2 {
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
         int sumi0 = 0, sumi1 = 0;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) sumi0 = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi0);
+        for (int j = 0; j < 4; ++j) sumi0 = DP4A(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi0);
 #pragma unroll
-        for (int j = 4; j < 8; ++j) sumi1 = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi1);
+        for (int j = 4; j < 8; ++j) sumi1 = DP4A(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi1);
         const int sumi = (sumi0 * r.ls0 + sumi1 * r.ls1 + (sumi0 + sumi1) / 2) / 4;
         const float d = r.dw * __low2float(bq8_1[iqs / 2].ds);
         return d * sumi;
@@ -82,10 +85,10 @@ template<> struct Split<17> : SplitLs2 {   // IQ2_XS
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const uint2 grid_pos = grid_lut[q2[l0 / 2] & 0x1FF];
             const uint32_t signs = unpack_ksigns(q2[l0 / 2] >> 9);
-            const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-            r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
-            const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-            r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+            const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+            r.g[l0 + 0] = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
+            const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+            r.g[l0 + 1] = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         }
         r.dw = __half2float(bq2->d);
         return r;
@@ -109,10 +112,10 @@ template<> struct Split<22> : SplitLs2 {   // IQ2_S
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const int* grid_pos = (const int*) (grid_lut + (packed_byte(qs_packed, l0 / 2) | ((qh << (8 - l0)) & 0x300)));
             const uint32_t sgn = packed_byte(signs_packed_32, l0 / 2);
-            const int signs0 = __vcmpne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
-            const int signs1 = __vcmpne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
-            r.g[l0 + 0] = __vsub4(grid_pos[0] ^ signs0, signs0);
-            r.g[l0 + 1] = __vsub4(grid_pos[1] ^ signs1, signs1);
+            const int signs0 = packed_byte_ne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
+            const int signs1 = packed_byte_ne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
+            r.g[l0 + 0] = packed_byte_sub4(grid_pos[0] ^ signs0, signs0);
+            r.g[l0 + 1] = packed_byte_sub4(grid_pos[1] ^ signs1, signs1);
         }
         r.dw = __half2float(bq2->d);
         return r;
@@ -134,10 +137,10 @@ template<> struct Split<18> {   // IQ3_XXS
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const int2 grid_pos = make_int2(grid_lut[packed_byte(q3_packed, l0 + 0)], grid_lut[packed_byte(q3_packed, l0 + 1)]);
             const uint32_t signs = unpack_ksigns(aux32 >> (7 * l0 / 2));
-            const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-            r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
-            const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-            r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+            const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+            r.g[l0 + 0] = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
+            const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+            r.g[l0 + 1] = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         }
         r.ls = aux32 >> 28;
         r.dw = __half2float(bq3->d);
@@ -146,7 +149,7 @@ template<> struct Split<18> {   // IQ3_XXS
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
         int sumi = 0;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
+        for (int j = 0; j < 8; ++j) sumi = DP4A(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
         sumi = (r.ls * sumi + sumi / 2) / 2;
         const float d = r.dw * __low2float(bq8_1[iqs / 2].ds);
         return d * sumi;
@@ -167,10 +170,10 @@ template<> struct Split<21> {   // IQ3_S
             const int2 grid_pos = make_int2(iq3s_grid[packed_byte(qs_packed, l0 + 0) | ((qh << (8 - l0)) & 0x100)],
                                             iq3s_grid[packed_byte(qs_packed, l0 + 1) | ((qh << (7 - l0)) & 0x100)]);
             const uint32_t sgn = packed_byte(signs_packed_32, l0 / 2);
-            const int signs0 = __vcmpne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
-            const int signs1 = __vcmpne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
-            r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
-            r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+            const int signs0 = packed_byte_ne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
+            const int signs1 = packed_byte_ne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
+            r.g[l0 + 0] = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
+            r.g[l0 + 1] = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         }
         r.ls = 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
         r.dw = __half2float(bq3->d);
@@ -179,7 +182,7 @@ template<> struct Split<21> {   // IQ3_S
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
         int sumi = 0;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
+        for (int j = 0; j < 8; ++j) sumi = DP4A(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
         sumi *= r.ls;
         const float d = r.dw * __low2float(bq8_1[iqs / 2].ds);
         return d * sumi;
@@ -220,11 +223,11 @@ template<> struct Split<29> {   // IQ1_M
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const int u0 = get_int_b4(bq8_1[iqs].qs, l0 + 0);
             const int u1 = get_int_b4(bq8_1[iqs].qs, l0 + 1);
-            sumi[l0 / 4] = ggml_cuda_dp4a(r.g[l0 + 0], u0, sumi[l0 / 4]);
-            sumi[l0 / 4] = ggml_cuda_dp4a(r.g[l0 + 1], u1, sumi[l0 / 4]);
+            sumi[l0 / 4] = DP4A(r.g[l0 + 0], u0, sumi[l0 / 4]);
+            sumi[l0 / 4] = DP4A(r.g[l0 + 1], u1, sumi[l0 / 4]);
             int sumy = 0;
-            sumy = ggml_cuda_dp4a(u0, 0x01010101, sumy);
-            sumy = ggml_cuda_dp4a(u1, 0x01010101, sumy);
+            sumy = DP4A(u0, 0x01010101, sumy);
+            sumy = DP4A(u1, 0x01010101, sumy);
             sumf[l0 / 4] += r.delta[l0 / 2] * sumy;
         }
         const float d = r.dw * __low2float(bq8_1[iqs].ds);
@@ -261,10 +264,10 @@ template<> struct Split<19> {   // IQ1_S
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const int u0 = get_int_b4(bq8_1[iqs].qs, l0 + 0);
             const int u1 = get_int_b4(bq8_1[iqs].qs, l0 + 1);
-            sumi = ggml_cuda_dp4a(r.g[l0 + 0], u0, sumi);
-            sumi = ggml_cuda_dp4a(r.g[l0 + 1], u1, sumi);
-            sumy = ggml_cuda_dp4a(u0, 0x01010101, sumy);
-            sumy = ggml_cuda_dp4a(u1, 0x01010101, sumy);
+            sumi = DP4A(r.g[l0 + 0], u0, sumi);
+            sumi = DP4A(r.g[l0 + 1], u1, sumi);
+            sumy = DP4A(u0, 0x01010101, sumy);
+            sumy = DP4A(u1, 0x01010101, sumy);
         }
         const float d1q = r.dw * r.ls;
         return d1q * __low2float(bq8_1[iqs].ds) * ((float) sumi + r.delta * (float) sumy);
@@ -287,8 +290,8 @@ template<> struct Split<20> {   // IQ4_NL
         int sumi = 0;
 #pragma unroll
         for (int l = 0; l < 2; ++l) {
-            sumi = ggml_cuda_dp4a(r.v[l].x, q8[l + 0], sumi);
-            sumi = ggml_cuda_dp4a(r.v[l].y, q8[l + 4], sumi);
+            sumi = DP4A(r.v[l].x, q8[l + 0], sumi);
+            sumi = DP4A(r.v[l].y, q8[l + 4], sumi);
         }
         const float d = r.dw * __low2float(bq8_1->ds);
         return d * sumi;
@@ -311,8 +314,8 @@ template<> struct Split<39> {   // MXFP4
         int sumi = 0;
 #pragma unroll
         for (int l = 0; l < 2; ++l) {
-            sumi = ggml_cuda_dp4a(r.v[l].x, q8[l + 0], sumi);
-            sumi = ggml_cuda_dp4a(r.v[l].y, q8[l + 4], sumi);
+            sumi = DP4A(r.v[l].x, q8[l + 0], sumi);
+            sumi = DP4A(r.v[l].y, q8[l + 4], sumi);
         }
         const float d = r.dw * __low2float(bq8_1->ds);
         return d * sumi;
@@ -337,8 +340,8 @@ template<> struct Split<23> {   // IQ4_XS
         for (int j = 0; j < 4; ++j) {
             const int u0 = get_int_b4(bq8_1[iqs / 4].qs, j + 0);
             const int u1 = get_int_b4(bq8_1[iqs / 4].qs, j + 4);
-            sumi = ggml_cuda_dp4a(r.v[j].x, u0, sumi);
-            sumi = ggml_cuda_dp4a(r.v[j].y, u1, sumi);
+            sumi = DP4A(r.v[j].x, u0, sumi);
+            sumi = DP4A(r.v[j].y, u1, sumi);
         }
         sumi *= r.ls - 32;
         const float d = r.dw * __low2float(bq8_1[iqs / 4].ds);
@@ -357,10 +360,10 @@ template<> struct Split<42> {   // Q2_0
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int q = qs[j];
-            const int qe = __byte_perm(0x020100FF, 0x020100FF, q >> 0);
-            const int qo = __byte_perm(0x020100FF, 0x020100FF, q >> 2);
-            r.qx[j] = __byte_perm(qe, qo, 0x5140);
-            r.qy[j] = __byte_perm(qe, qo, 0x7362);
+            const int qe = packed_byte_permute(0x020100FF, 0x020100FF, q >> 0);
+            const int qo = packed_byte_permute(0x020100FF, 0x020100FF, q >> 2);
+            r.qx[j] = packed_byte_permute(qe, qo, 0x5140);
+            r.qy[j] = packed_byte_permute(qe, qo, 0x7362);
         }
         return r;
     }
@@ -371,8 +374,8 @@ template<> struct Split<42> {   // Q2_0
         for (int j = 0; j < 4; ++j) {
             const int u = get_int_b4(bq8_1_chunk->qs, j * 2 + 0);
             const int v = get_int_b4(bq8_1_chunk->qs, j * 2 + 1);
-            sumi = ggml_cuda_dp4a(u, r.qx[j], sumi);
-            sumi = ggml_cuda_dp4a(v, r.qy[j], sumi);
+            sumi = DP4A(u, r.qx[j], sumi);
+            sumi = DP4A(v, r.qy[j], sumi);
         }
         const float d8 = __low2float(bq8_1_chunk->ds);
         return r.d2 * d8 * sumi;
@@ -510,8 +513,8 @@ template<> struct Split<14> {   // Q6_K: vec_dot_q6_K_q8_1 with the weight side 
             const float d8 = __low2float(bq8_1[bq8_offset + 2 * i].ds);
             const int vil = (r.vl >> (4 * i)) & 0x0F0F0F0F;
             const int vih = ((r.vh >> (4 * i)) << 4) & 0x30303030;
-            const int vi = __vsubss4((vil | vih), 0x20202020);
-            sumf += d8 * (ggml_cuda_dp4a(vi, u, 0) * r.sc[i]);
+            const int vi = packed_s8_sub_sat4((vil | vih), 0x20202020);
+            sumf += d8 * (DP4A(vi, u, 0) * r.sc[i]);
         }
         return r.d * sumf;
     }
@@ -548,9 +551,9 @@ template<> struct Split<7> {   // Q5_1
 #pragma unroll
         for (int i = 0; i < VDR_Q5_1; ++i) {
             const int u0 = get_int_b4(bq8_1->qs, iqs + i), u1 = get_int_b4(bq8_1->qs, iqs + i + QI5_1);
-            sumi = ggml_cuda_dp4a(r.lo[i], u0, sumi);
-            sumi = ggml_cuda_dp4a(r.hi[i], u1, sumi);
-            sumu = ggml_cuda_dp4a(0x01010101, u1, ggml_cuda_dp4a(0x01010101, u0, sumu));
+            sumi = DP4A(r.lo[i], u0, sumi);
+            sumi = DP4A(r.hi[i], u1, sumi);
+            sumu = DP4A(0x01010101, u1, DP4A(0x01010101, u0, sumu));
         }
         const float d8 = __low2float(bq8_1->ds);
         return fmaf((float) sumi, r.dm.x * d8, (float) sumu * (r.dm.y * d8));
@@ -588,8 +591,8 @@ template<> struct Split<6> {   // Q5_0: vec_dot_q5_0_q8_1 with the 5-bit codes u
 #pragma unroll
         for (int i = 0; i < VDR_Q5_0; ++i) {
             const int u0 = get_int_b4(bq8_1->qs, iqs + i), u1 = get_int_b4(bq8_1->qs, iqs + i + QI5_0);
-            sumi = ggml_cuda_dp4a(r.lo[i], u0, sumi);
-            sumi = ggml_cuda_dp4a(r.hi[i], u1, sumi);
+            sumi = DP4A(r.lo[i], u0, sumi);
+            sumi = DP4A(r.hi[i], u1, sumi);
         }
         const float d8 = __low2float(bq8_1->ds);
         const float s8 = __high2float(bq8_1->ds);
@@ -619,7 +622,7 @@ template<> struct Split<8> {   // Q8_0
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
         int sumi = 0;
 #pragma unroll
-        for (int i = 0; i < VDR_Q8_0; ++i) sumi = ggml_cuda_dp4a(r.q[i], get_int_b4(bq8_1->qs, iqs + i), sumi);
+        for (int i = 0; i < VDR_Q8_0; ++i) sumi = DP4A(r.q[i], get_int_b4(bq8_1->qs, iqs + i), sumi);
         const float d8_1 = __low2float(bq8_1->ds);
         return r.d * d8_1 * ((float) sumi);
     }
@@ -666,8 +669,8 @@ template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expe
         int sumi = 0;
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            sumi = ggml_cuda_dp4a(r.v[i].x, get_int_b4(y->qs, a0 + i), sumi);
-            sumi = ggml_cuda_dp4a(r.v[i].y, get_int_b4(y->qs, a0 + i + 2), sumi);
+            sumi = DP4A(r.v[i].x, get_int_b4(y->qs, a0 + i), sumi);
+            sumi = DP4A(r.v[i].y, get_int_b4(y->qs, a0 + i + 2), sumi);
         }
         return __low2float(y->ds) * r.d4 * (float) sumi;
     }

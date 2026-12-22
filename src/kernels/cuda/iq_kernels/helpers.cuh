@@ -1,4 +1,6 @@
 #pragma once
+
+#include "basalt/kernels/dp4a.hpp"
 // Internal IQ device module. Include through iq_kernels.cu to preserve dependencies and order.
 namespace basalt::kernels {
 namespace {
@@ -59,7 +61,6 @@ __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_
     const uint32_t vy = (hi_0 & ~hi_m) | (hi_1 & hi_m);
     return make_int2(static_cast<int>(vx), static_cast<int>(vy));
 }
-#define ggml_cuda_dp4a(a, b, c) DP4A((a), (b), (c))
 
 }  // namespace
 }  // namespace basalt::kernels

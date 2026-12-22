@@ -59,6 +59,52 @@ __device__ __forceinline__ uint32_t packed_abs_s8x4(uint32_t value) {
     return result;
 }
 
+/// Four packed byte comparisons: each unequal byte becomes 0xff, each equal byte becomes 0.
+__device__ __forceinline__ uint32_t packed_byte_ne4(uint32_t a, uint32_t b) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t av = (a >> (8 * i)) & 0xffu;
+        const uint32_t bv = (b >> (8 * i)) & 0xffu;
+        if (av != bv) result |= 0xffu << (8 * i);
+    }
+    return result;
+}
+
+/// Four independent unsigned byte subtractions modulo 256.
+__device__ __forceinline__ uint32_t packed_byte_sub4(uint32_t a, uint32_t b) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+        result |= ((((a >> (8 * i)) & 0xffu) - ((b >> (8 * i)) & 0xffu)) & 0xffu) << (8 * i);
+    return result;
+}
+
+/// Four independent unsigned byte additions modulo 256.
+__device__ __forceinline__ uint32_t packed_byte_add4(uint32_t a, uint32_t b) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+        result |= (((a >> (8 * i)) + (b >> (8 * i))) & 0xffu) << (8 * i);
+    return result;
+}
+
+/// Four independent signed-byte subtractions with saturation to [-128, 127].
+__device__ __forceinline__ uint32_t packed_s8_sub_sat4(uint32_t a, uint32_t b) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        int av = static_cast<int>((a >> (8 * i)) & 0xffu);
+        int bv = static_cast<int>((b >> (8 * i)) & 0xffu);
+        if (av & 0x80) av -= 0x100;
+        if (bv & 0x80) bv -= 0x100;
+        const int difference = av - bv;
+        const int saturated = difference > 127 ? 127 : (difference < -128 ? -128 : difference);
+        result |= (static_cast<uint32_t>(saturated) & 0xffu) << (8 * i);
+    }
+    return result;
+}
+
 /// The Q4_K / Q5_K scales (bytes 0..1) and mins (bytes 2..3) the two aux halves hold, as one word.
 __device__ __forceinline__ uint32_t pack_scale_min(const uint16_t aux[2]) {
     return static_cast<uint32_t>(aux[0]) | (static_cast<uint32_t>(aux[1]) << 16);

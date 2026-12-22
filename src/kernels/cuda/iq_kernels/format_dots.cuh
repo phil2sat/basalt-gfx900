@@ -1,4 +1,7 @@
 #pragma once
+
+#include "basalt/kernels/dp4a.hpp"
+#include "basalt/kernels/packed_byte.hpp"
 // Internal IQ device module. Include through iq_kernels.cu to preserve dependencies and order.
 namespace basalt::kernels {
 namespace {
@@ -15,12 +18,12 @@ __device__ __forceinline__ float vec_dot_q2_0_q8_1(const void* __restrict__ vbq,
         const int q = qs[j];
         const int u = get_int_b4(bq8_1_chunk->qs, j * 2 + 0);
         const int v = get_int_b4(bq8_1_chunk->qs, j * 2 + 1);
-        const int qe = __byte_perm(0x020100FF, 0x020100FF, q >> 0);
-        const int qo = __byte_perm(0x020100FF, 0x020100FF, q >> 2);
-        const int qx = __byte_perm(qe, qo, 0x5140);
-        const int qy = __byte_perm(qe, qo, 0x7362);
-        sumi = ggml_cuda_dp4a(u, qx, sumi);
-        sumi = ggml_cuda_dp4a(v, qy, sumi);
+        const int qe = packed_byte_permute(0x020100FF, 0x020100FF, q >> 0);
+        const int qo = packed_byte_permute(0x020100FF, 0x020100FF, q >> 2);
+        const int qx = packed_byte_permute(qe, qo, 0x5140);
+        const int qy = packed_byte_permute(qe, qo, 0x7362);
+        sumi = DP4A(u, qx, sumi);
+        sumi = DP4A(v, qy, sumi);
     }
     const float d8 = __low2float(bq8_1_chunk->ds);
     return d2 * d8 * sumi;
@@ -36,14 +39,14 @@ __device__ __forceinline__ float vec_dot_iq2_xxs_q8_1(const void* __restrict__ v
     for (int k0 = 0; k0 < 8; k0 += 2) {
         const uint2 grid_pos = ((const uint2*) iq2xxs_grid)[packed_byte(q2, k0 / 2)];
         const uint32_t signs = unpack_ksigns(aux32 >> (7 * k0 / 2));
-        const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-        const int grid0 = __vsub4(grid_pos.x ^ signs0, signs0);
+        const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+        const int grid0 = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, k0 + 0);
-        sumi = ggml_cuda_dp4a(grid0, u0, sumi);
-        const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-        const int grid1 = __vsub4(grid_pos.y ^ signs1, signs1);
+        sumi = DP4A(grid0, u0, sumi);
+        const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+        const int grid1 = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         const int u1 = get_int_b4(bq8_1[iqs / 2].qs, k0 + 1);
-        sumi = ggml_cuda_dp4a(grid1, u1, sumi);
+        sumi = DP4A(grid1, u1, sumi);
     }
     const int ls = aux32 >> 27 | 1;
     sumi = sumi * ls / 8;
@@ -63,18 +66,18 @@ __device__ __forceinline__ float vec_dot_iq2_xs_q8_1(const void* __restrict__ vb
     for (int l0 = 0; l0 < 8; l0 += 2) {
         const uint2 grid_pos = ((const uint2*) iq2xs_grid)[q2[l0 / 2] & 0x1FF];
         const uint32_t signs = unpack_ksigns(q2[l0 / 2] >> 9);
-        const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-        const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+        const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+        const int grid_l = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
-        const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-        const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+        const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+        const int grid_h = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         const int u1 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 1);
         if (l0 < 4) {
-            sumi0 = ggml_cuda_dp4a(grid_l, u0, sumi0);
-            sumi0 = ggml_cuda_dp4a(grid_h, u1, sumi0);
+            sumi0 = DP4A(grid_l, u0, sumi0);
+            sumi0 = DP4A(grid_h, u1, sumi0);
         } else {
-            sumi1 = ggml_cuda_dp4a(grid_l, u0, sumi1);
-            sumi1 = ggml_cuda_dp4a(grid_h, u1, sumi1);
+            sumi1 = DP4A(grid_l, u0, sumi1);
+            sumi1 = DP4A(grid_h, u1, sumi1);
         }
     }
     const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
@@ -95,18 +98,18 @@ __device__ __forceinline__ float vec_dot_iq2_s_q8_1(const void* __restrict__ vbq
     for (int l0 = 0; l0 < 8; l0 += 2) {
         const int* grid_pos = (const int*) (iq2s_grid + (packed_byte(qs_packed, l0 / 2) | ((qh << (8 - l0)) & 0x300)));
         const uint32_t sgn = packed_byte(signs_packed_32, l0 / 2);
-        const int signs0 = __vcmpne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
-        const int signs1 = __vcmpne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
-        const int grid_l = __vsub4(grid_pos[0] ^ signs0, signs0);
-        const int grid_h = __vsub4(grid_pos[1] ^ signs1, signs1);
+        const int signs0 = packed_byte_ne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
+        const int signs1 = packed_byte_ne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
+        const int grid_l = packed_byte_sub4(grid_pos[0] ^ signs0, signs0);
+        const int grid_h = packed_byte_sub4(grid_pos[1] ^ signs1, signs1);
         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
         const int u1 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 1);
         if (l0 < 4) {
-            sumi0 = ggml_cuda_dp4a(grid_l, u0, sumi0);
-            sumi0 = ggml_cuda_dp4a(grid_h, u1, sumi0);
+            sumi0 = DP4A(grid_l, u0, sumi0);
+            sumi0 = DP4A(grid_h, u1, sumi0);
         } else {
-            sumi1 = ggml_cuda_dp4a(grid_l, u0, sumi1);
-            sumi1 = ggml_cuda_dp4a(grid_h, u1, sumi1);
+            sumi1 = DP4A(grid_l, u0, sumi1);
+            sumi1 = DP4A(grid_h, u1, sumi1);
         }
     }
     const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
@@ -124,14 +127,14 @@ __device__ __forceinline__ float vec_dot_iq3_xxs_q8_1(const void* __restrict__ v
     for (int l0 = 0; l0 < 8; l0 += 2) {
         const int2 grid_pos = make_int2(iq3xxs_grid[packed_byte(q3_packed, l0 + 0)], iq3xxs_grid[packed_byte(q3_packed, l0 + 1)]);
         const uint32_t signs = unpack_ksigns(aux32 >> (7 * l0 / 2));
-        const int signs0 = __vcmpne4(signs & 0x08040201, 0);
-        const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+        const int signs0 = packed_byte_ne4(signs & 0x08040201, 0);
+        const int grid_l = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
-        const int signs1 = __vcmpne4(signs & 0x80402010, 0);
-        const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+        const int signs1 = packed_byte_ne4(signs & 0x80402010, 0);
+        const int grid_h = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         const int u1 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 1);
-        sumi = ggml_cuda_dp4a(grid_l, u0, sumi);
-        sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
+        sumi = DP4A(grid_l, u0, sumi);
+        sumi = DP4A(grid_h, u1, sumi);
     }
     const int ls = aux32 >> 28;
     sumi = (ls * sumi + sumi / 2) / 2;
@@ -151,14 +154,14 @@ __device__ __forceinline__ float vec_dot_iq3_s_q8_1(const void* __restrict__ vbq
         const int2 grid_pos = make_int2(iq3s_grid[packed_byte(qs_packed, l0 + 0) | ((qh << (8 - l0)) & 0x100)],
                                         iq3s_grid[packed_byte(qs_packed, l0 + 1) | ((qh << (7 - l0)) & 0x100)]);
         const uint32_t sgn = packed_byte(signs_packed_32, l0 / 2);
-        const int signs0 = __vcmpne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
-        const int signs1 = __vcmpne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
-        const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
-        const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+        const int signs0 = packed_byte_ne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
+        const int signs1 = packed_byte_ne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
+        const int grid_l = packed_byte_sub4(grid_pos.x ^ signs0, signs0);
+        const int grid_h = packed_byte_sub4(grid_pos.y ^ signs1, signs1);
         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
         const int u1 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 1);
-        sumi = ggml_cuda_dp4a(grid_l, u0, sumi);
-        sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
+        sumi = DP4A(grid_l, u0, sumi);
+        sumi = DP4A(grid_h, u1, sumi);
     }
     sumi *= 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
     const float d = __half2float(bq3->d) * __low2float(bq8_1[iqs / 2].ds);
@@ -179,12 +182,12 @@ __device__ __forceinline__ float vec_dot_iq1_m_q8_1(const void* __restrict__ vbq
         const int grid1 = (grid >> 4) & 0x0F0F0F0F;
         const int u0 = get_int_b4(bq8_1[iqs].qs, l0 + 0);
         const int u1 = get_int_b4(bq8_1[iqs].qs, l0 + 1);
-        sumi[l0 / 4] = ggml_cuda_dp4a(grid0, u0, sumi[l0 / 4]);
-        sumi[l0 / 4] = ggml_cuda_dp4a(grid1, u1, sumi[l0 / 4]);
+        sumi[l0 / 4] = DP4A(grid0, u0, sumi[l0 / 4]);
+        sumi[l0 / 4] = DP4A(grid1, u1, sumi[l0 / 4]);
         const float delta = -1.0f + IQ1M_DELTA - (qhl & 0x08) * (2.0f * IQ1M_DELTA / 0x08);
         int sumy = 0;
-        sumy = ggml_cuda_dp4a(u0, 0x01010101, sumy);
-        sumy = ggml_cuda_dp4a(u1, 0x01010101, sumy);
+        sumy = DP4A(u0, 0x01010101, sumy);
+        sumy = DP4A(u1, 0x01010101, sumy);
         sumf[l0 / 4] += delta * sumy;
     }
     const uint16_t* sc = (const uint16_t*) bq1->scales;
@@ -213,10 +216,10 @@ __device__ __forceinline__ float vec_dot_iq1_s_q8_1(const void* __restrict__ vbq
         const int grid1 = (grid >> 4) & 0x0F0F0F0F;
         const int u0 = get_int_b4(bq8_1[iqs].qs, l0 + 0);
         const int u1 = get_int_b4(bq8_1[iqs].qs, l0 + 1);
-        sumi = ggml_cuda_dp4a(grid0, u0, sumi);
-        sumi = ggml_cuda_dp4a(grid1, u1, sumi);
-        sumy = ggml_cuda_dp4a(u0, 0x01010101, sumy);
-        sumy = ggml_cuda_dp4a(u1, 0x01010101, sumy);
+        sumi = DP4A(grid0, u0, sumi);
+        sumi = DP4A(grid1, u1, sumi);
+        sumy = DP4A(u0, 0x01010101, sumy);
+        sumy = DP4A(u1, 0x01010101, sumy);
     }
     const float d1q = __half2float(bq1->d) * (((qh >> 11) & 0x0E) + 1);
     const float delta = -1.0f + IQ1S_DELTA - (qh & 0x8000) * (2.0f * IQ1S_DELTA / 0x8000);
@@ -232,8 +235,8 @@ __device__ __forceinline__ float vec_dot_iq4_nl_q8_1(const void* __restrict__ vb
     for (int l = 0; l < 2; ++l) {
         const int aux_q4 = get_int_b2(bq4->qs, iqs + l);
         const int2 v = get_int_from_table_16(aux_q4, kvalues_iq4nl);
-        sumi = ggml_cuda_dp4a(v.x, q8[l + 0], sumi);
-        sumi = ggml_cuda_dp4a(v.y, q8[l + 4], sumi);
+        sumi = DP4A(v.x, q8[l + 0], sumi);
+        sumi = DP4A(v.y, q8[l + 4], sumi);
     }
     const float d = __half2float(bq4->d) * __low2float(bq8_1->ds);
     return d * sumi;
@@ -251,8 +254,8 @@ __device__ __forceinline__ float vec_dot_mxfp4_q8_1(const void* __restrict__ vbq
     for (int l = 0; l < 2; ++l) {
         const int aux_q4 = get_int_b1(bq4->qs, iqs + l);
         const int2 v = get_int_from_table_16(aux_q4, kvalues_mxfp4);
-        sumi = ggml_cuda_dp4a(v.x, q8[l + 0], sumi);
-        sumi = ggml_cuda_dp4a(v.y, q8[l + 4], sumi);
+        sumi = DP4A(v.x, q8[l + 0], sumi);
+        sumi = DP4A(v.y, q8[l + 4], sumi);
     }
     const float d = mxfp4_scale(bq4->e) * __low2float(bq8_1->ds);
     return d * sumi;
@@ -271,8 +274,8 @@ __device__ __forceinline__ float vec_dot_iq4_xs_q8_1(const void* __restrict__ vb
         const int2 v = get_int_from_table_16(aux_q4, kvalues_iq4nl);
         const int u0 = get_int_b4(bq8_1[iqs / 4].qs, j + 0);
         const int u1 = get_int_b4(bq8_1[iqs / 4].qs, j + 4);
-        sumi = ggml_cuda_dp4a(v.x, u0, sumi);
-        sumi = ggml_cuda_dp4a(v.y, u1, sumi);
+        sumi = DP4A(v.x, u0, sumi);
+        sumi = DP4A(v.y, u1, sumi);
     }
     const int ls = ((bq4->scales_l[iqs / 8] >> (iqs & 0x04)) & 0x0F) | (((bq4->scales_h >> (iqs / 2)) & 0x03) << 4);
     sumi *= ls - 32;
@@ -294,8 +297,8 @@ __device__ __forceinline__ float vec_dot_q4_K_q8_1_impl_vmmq(const int* __restri
     for (int i = 0; i < QR4_K; ++i) {
         const int v0i = (v[0] >> (4 * i)) & 0x0F0F0F0F;
         const int v1i = (v[1] >> (4 * i)) & 0x0F0F0F0F;
-        const int dot1 = ggml_cuda_dp4a(v1i, u[2 * i + 1], ggml_cuda_dp4a(v0i, u[2 * i + 0], 0));
-        const int dot2 = ggml_cuda_dp4a(0x01010101, u[2 * i + 1], ggml_cuda_dp4a(0x01010101, u[2 * i + 0], 0));
+        const int dot1 = DP4A(v1i, u[2 * i + 1], DP4A(v0i, u[2 * i + 0], 0));
+        const int dot2 = DP4A(0x01010101, u[2 * i + 1], DP4A(0x01010101, u[2 * i + 0], 0));
         sumf_d += d8[i] * (dot1 * (int) packed_byte(scm, i));
         sumf_m += d8[i] * (dot2 * (int) packed_byte(scm, 2 + i));   // the min times the sum of the QUANTIZED activations
     }
@@ -316,8 +319,8 @@ __device__ __forceinline__ float vec_dot_q5_K_q8_1_impl_vmmq(const int* __restri
         const int vh1i = ((vh[1] >> i) << 4) & 0x10101010;
         const int v0i = vl0i | vh0i;
         const int v1i = vl1i | vh1i;
-        const int dot1 = ggml_cuda_dp4a(v0i, u[2 * i + 0], ggml_cuda_dp4a(v1i, u[2 * i + 1], 0));
-        const int dot2 = ggml_cuda_dp4a(0x01010101, u[2 * i + 0], ggml_cuda_dp4a(0x01010101, u[2 * i + 1], 0));
+        const int dot1 = DP4A(v0i, u[2 * i + 0], DP4A(v1i, u[2 * i + 1], 0));
+        const int dot2 = DP4A(0x01010101, u[2 * i + 0], DP4A(0x01010101, u[2 * i + 1], 0));
         sumf_d += d8[i] * (dot1 * (int) packed_byte(scm, i));
         sumf_m += d8[i] * (dot2 * (int) packed_byte(scm, 2 + i));
     }
@@ -408,13 +411,13 @@ __device__ __forceinline__ float vec_dot_q5_0_q8_1(const void* __restrict__ vbq,
         vi0 |= (vh << 11) & 0x00001000;
         vi0 |= (vh << 18) & 0x00100000;
         vi0 |= (vh << 25) & 0x10000000;
-        sumi = ggml_cuda_dp4a(vi0, u0, sumi);
+        sumi = DP4A(vi0, u0, sumi);
         int vi1 = (vl >> 4) & 0x0F0F0F0F;
         vi1 |= (vh >> 12) & 0x00000010;
         vi1 |= (vh >> 5) & 0x00001000;
         vi1 |= (vh << 2) & 0x00100000;
         vi1 |= (vh << 9) & 0x10000000;
-        sumi = ggml_cuda_dp4a(vi1, u1, sumi);
+        sumi = DP4A(vi1, u1, sumi);
     }
     const float d5 = __half2float(bq5_0->d);
     const float d8 = __low2float(bq8_1->ds);
@@ -435,14 +438,14 @@ __device__ __forceinline__ float vec_dot_q5_1_q8_1(const void* __restrict__ vbq,
         vi0 |= (vh << 11) & 0x00001000;
         vi0 |= (vh << 18) & 0x00100000;
         vi0 |= (vh << 25) & 0x10000000;
-        sumi = ggml_cuda_dp4a(vi0, u0, sumi);
+        sumi = DP4A(vi0, u0, sumi);
         int vi1 = (vl >> 4) & 0x0F0F0F0F;
         vi1 |= (vh >> 12) & 0x00000010;
         vi1 |= (vh >> 5) & 0x00001000;
         vi1 |= (vh << 2) & 0x00100000;
         vi1 |= (vh << 9) & 0x10000000;
-        sumi = ggml_cuda_dp4a(vi1, u1, sumi);
-        sumu = ggml_cuda_dp4a(0x01010101, u1, ggml_cuda_dp4a(0x01010101, u0, sumu));
+        sumi = DP4A(vi1, u1, sumi);
+        sumu = DP4A(0x01010101, u1, DP4A(0x01010101, u0, sumu));
     }
     const float2 dm5 = __half22float2(bq5_1->dm);
     const float d8 = __low2float(bq8_1->ds);
@@ -454,7 +457,7 @@ __device__ __forceinline__ float vec_dot_q8_0_q8_1(const void* __restrict__ vbq,
     int sumi = 0;
 #pragma unroll
     for (int i = 0; i < VDR_Q8_0; ++i)
-        sumi = ggml_cuda_dp4a(get_int_b2(bq8_0->qs, iqs + i), get_int_b4(bq8_1->qs, iqs + i), sumi);
+        sumi = DP4A(get_int_b2(bq8_0->qs, iqs + i), get_int_b4(bq8_1->qs, iqs + i), sumi);
     const float d8_0 = __half2float(bq8_0->d), d8_1 = __low2float(bq8_1->ds);
     return d8_0 * d8_1 * ((float) sumi);
 }
@@ -470,11 +473,11 @@ __device__ __forceinline__ float q2_K_dot(const int v, const int* __restrict__ u
 #pragma unroll
     for (int i = 0; i < QR2_K; ++i) {
         const int vi = (v >> (2 * i)) & 0x03030303;
-        sumf_d += d8[i] * (ggml_cuda_dp4a(vi, u[i], 0) * (sc[i] & 0xF));
+        sumf_d += d8[i] * (DP4A(vi, u[i], 0) * (sc[i] & 0xF));
         int m = sc[i] >> 4;   // the min, in every byte
         m |= m << 8;
         m |= m << 16;
-        sumf_m += d8[i] * ggml_cuda_dp4a(m, u[i], 0);
+        sumf_m += d8[i] * DP4A(m, u[i], 0);
     }
     const float2 dm2f = __half22float2(dm2);
     return dm2f.x * sumf_d - dm2f.y * sumf_m;
@@ -492,8 +495,8 @@ __device__ __forceinline__ float q3_K_dot(const int vl, const int vh, const int*
     for (int i = 0; i < QR3_K; ++i) {
         const int vil = (vl >> (2 * i)) & 0x03030303;
         const int vih = ((vh >> i) << 2) & 0x04040404;
-        const int vi = __vsubss4(vil, vih);
-        sumf += d8[i] * (ggml_cuda_dp4a(vi, u[i], 0) * sc[i]);
+        const int vi = packed_s8_sub_sat4(vil, vih);
+        sumf += d8[i] * (DP4A(vi, u[i], 0) * sc[i]);
     }
     return d3 * sumf;
 }
@@ -568,8 +571,8 @@ __device__ __forceinline__ float vec_dot_nvfp4_q8_1(const void* __restrict__ vbq
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
         const int2 v = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        sumi = ggml_cuda_dp4a(v.x, get_int_b4(y->qs, a0 + i), sumi);
-        sumi = ggml_cuda_dp4a(v.y, get_int_b4(y->qs, a0 + i + 2), sumi);
+        sumi = DP4A(v.x, get_int_b4(y->qs, a0 + i), sumi);
+        sumi = DP4A(v.y, get_int_b4(y->qs, a0 + i + 2), sumi);
     }
     return __low2float(y->ds) * nvfp4_scale_dev(b->d[iqs]) * (float) sumi;
 }
@@ -619,8 +622,8 @@ __device__ __forceinline__ float vec_dot_q6_K_q8_1(const void* __restrict__ vbq,
         const int sc = scales[4 * i];
         const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
         const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
-        const int vi = __vsubss4((vil | vih), 0x20202020);
-        sumf += d8 * (ggml_cuda_dp4a(vi, u, 0) * sc);
+        const int vi = packed_s8_sub_sat4((vil | vih), 0x20202020);
+        sumf += d8 * (DP4A(vi, u, 0) * sc);
     }
     return __half2float(bq6->d) * sumf;
 }
