@@ -9,6 +9,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
+#include <hip/hip_runtime_api.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -29,7 +30,10 @@ const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows
     const void* key = basalt::kernels::hc8_register(w, rows, cols, &q, &s);
     if (key == nullptr || q == nullptr) return key;
     int dev = 0;
-    cudaGetDevice(&dev);
+    if (const hipError_t status = hipGetDevice(&dev); status != hipSuccess) {
+        (void) hipGetLastError();
+        return nullptr;
+    }
     const uint64_t nq = (uint64_t) rows * cols, ns = (uint64_t) rows * c->srow * 2;
     for (const auto& [from, to, n] : {std::make_tuple((const uint8_t*) c->q(), (void*) q, nq),
                                       std::make_tuple((const uint8_t*) c->s(), (void*) s, ns)}) {
