@@ -24,3 +24,10 @@ target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(model_mistral5 PUBLIC
   model tokenizer engine_session mistral5_kernels expert_tier tiers session_core kernels kernels_cpu mmq
   prefill_mxfp8 core vision_core ${_gpu_blas_target} ${_gpu_runtime_target})
+
+if(BUILD_TESTING)
+  add_executable(mistral5_fp8_e4m3_test tests/models/mistral5/fp8_e4m3_test.cpp)
+  target_include_directories(mistral5_fp8_e4m3_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(mistral5_fp8_e4m3_test PRIVATE warnings)
+  basalt_cpu_test(NAME mistral5_fp8_e4m3_test COMMAND mistral5_fp8_e4m3_test)
+endif()
