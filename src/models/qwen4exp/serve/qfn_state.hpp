@@ -66,7 +66,7 @@ namespace basalt::models::qwen4exp { std::shared_ptr<basalt::program::ProbePeerP
 #include <cerrno>
 #include <cstddef>   // std::ptrdiff_t
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <chrono>
@@ -174,7 +174,7 @@ protected:
     const char* batch_name() const override { return "qwen4exp"; }
     int64_t batch_context() const override;
     basalt::model::BatchShared& batch_shared() override;
-    cudaStream_t batch_stream() const override;
+    hipStream_t batch_stream() const override;
     bool batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) override;
     bool batch_stage(const basalt::model::BatchView&, basalt::model::GraphLru<basalt::core::CapturedGraph>::Key&, std::string&) override {
         return true;
@@ -209,7 +209,7 @@ private:
 struct RefillBounce {
     static constexpr int kRing = 2;
     uint8_t* buf[kRing]{};
-    cudaEvent_t ev[kRing]{};
+    hipEvent_t ev[kRing]{};
     size_t cap{};
     unsigned next{};
     int dev{-1};
@@ -221,7 +221,7 @@ struct RefillBounce {
     ~RefillBounce() { free(); }
     void free();
     /// Makes room for `bytes` (page-rounded) with its events on device `dev`; keeps what is there when it fits.
-    /// False when no room was granted; the CUDA error is consumed here so the caller can fail softly.
+    /// False when no room was granted; the HIP error is consumed here so the caller can fail softly.
     bool fit(size_t bytes, int dev, std::string& e);
 };
 
@@ -263,18 +263,18 @@ private:
     void* borrow{};
     uint64_t borrow_bytes{};
     int32_t lend_first{};
-    // ---- who borrows, and from whose cache.  One entry per prompt path: CUDA0's (layers [0, split_at[0]), which is
-    // the whole model without a split) borrowing the tail of CUDA0's cache, then one per stage borrowing the tail
+    // ---- who borrows, and from whose cache.  One entry per prompt path: GPU0's (layers [0, split_at[0]), which is
+    // the whole model without a split) borrowing the tail of GPU0's cache, then one per stage borrowing the tail
     // of its own cache.  A loan is sized by the exact `Prefill::bytes_needed` for the chunk, is laid out by
     // `Prefill::relayout`, and is refilled before any window reads - so outside the prompt the whole cache is
     // expert cache.  A stage may only lend the rows for its own layers: `host_res` is one table whose slot values
     // are indices into whichever cache owns the layer, so a loan that marked rows by slot number alone would hand
-    // CUDA0 a slot belonging to another stage's cache.
+    // GPU0 a slot belonging to another stage's cache.
     struct PfPart {
         basalt::core::ExpertCache* cache = nullptr;
         const basalt::core::SessionState* ses = nullptr;
         basalt::prefill::Prefill* sp = nullptr;
-        int dev = -1;                  // -1: leave the device alone (CUDA0)
+        int dev = -1;                  // -1: leave the device alone (GPU0)
         int64_t lb = 0, le = 0;        // the layers whose rows this cache holds - the only rows it may lend
         int32_t first = -1;            // the first slot it may lend, for the chunk that was chosen
         int32_t first_now = -1;        // where its buffers are laid out now
@@ -285,7 +285,7 @@ private:
     struct RefillBounce refill_bounce{};       // the prompt path's refill (refill_lent) bounce buffers
     struct RefillBounce refill_vis_bounce{};   // the image encoder's, its own so no two landings share a buffer
     /// Allocates both bounce sets at start-up, out of the request path: taken while the request is being read, an
-    /// allocation that finds no room would end the request (and, with the CUDA error left standing, the engine).
+    /// allocation that finds no room would end the request (and, with the HIP error left standing, the engine).
     void prepare_refill_bounces();
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
@@ -343,18 +343,18 @@ private:
     // and nothing below runs).  It needs the adaptive tier's counts and the residency table.
     std::vector<double> heat{};
     Clock::time_point profile_saved_at{};
-    cudaStream_t adapt_stream{};
+    hipStream_t adapt_stream{};
     // swaps in flight - (residency index, slot) admitted when adapt_ev has completed
     std::vector<std::pair<int32_t, int32_t>> pending{};
     std::vector<std::array<int32_t, 3>> promoted{};   // (layer, in, out) of swaps from the peer
-    cudaEvent_t adapt_ev{};
+    hipEvent_t adapt_ev{};
     bool peer_landing{};
     std::vector<uint8_t> xlanding{};
     std::vector<std::pair<int32_t, int32_t>> pending_spare{};   // the RAM places the incoming experts free once resident
     // the VRAM tier follows the conversation
     // the peer's experts are candidates too, so the ones a workload routes most move to
-    // CUDA0 (from their RAM copy, as any other swap) and its coldest go to the CPU
-    // routings a peer expert needs above CUDA0's victim before it moves
+    // GPU0 (from their RAM copy, as any other swap) and its coldest go to the CPU
+    // routings a peer expert needs above GPU0's victim before it moves
     static constexpr float promote_margin = 10.0f;
     // the count at which a CPU-tier expert routed about once lately takes a slot the round leaves unused
     static constexpr float once_bar = 1.0f;
@@ -386,7 +386,7 @@ private:
     uint32_t xq_no{};
     bool xq_words{};
     uint32_t* xq_pin{};
-    cudaEvent_t p2p_ev{};
+    hipEvent_t p2p_ev{};
     bool xq_unsettled{};
     std::vector<std::pair<int32_t, int32_t>> xq_released{};
     int S{};

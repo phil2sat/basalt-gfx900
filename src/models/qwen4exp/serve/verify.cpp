@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/verify.cpp - verify operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -23,8 +24,8 @@ bool QfnRuntime::fixed_experts(basalt::core::VerifyHits& h, int dev) {
         if (d == dev) { h.d_res = p; return true; }
     const basalt::core::OnDevice on(dev);
     int32_t* p = nullptr;
-    if (cudaMalloc((void**) &p, le * 4) != cudaSuccess || cudaMemset(p, 0xff, le * 4) != cudaSuccess) {
-        basalt::log::error("basalt serve", "--diag-fixed-experts: the residency table on CUDA%d", dev);
+    if (hipMalloc((void**) &p, le * 4) != hipSuccess || hipMemset(p, 0xff, le * 4) != hipSuccess) {
+        basalt::log::error("basalt serve", "--diag-fixed-experts: the residency table on HIP%d", dev);
         return false;
     }
     fixed_res_d.emplace_back(dev, p);
@@ -39,7 +40,7 @@ int QfnRuntime::init_verify() {
     d_hist = nullptr;
     hist_stage = std::vector<int32_t>(kHistSlots, -1);
     hist_dev = last_st ? last_st->dev : -1;   // with the head: the last stage's device
-    if (const basalt::core::OnDevice on_h(hist_dev); cudaMalloc(&d_hist, kHistSlots * sizeof(int32_t)) != cudaSuccess) {
+    if (const basalt::core::OnDevice on_h(hist_dev); hipMalloc(&d_hist, kHistSlots * sizeof(int32_t)) != hipSuccess) {
         basalt::log::error("basalt serve", "the penalty-history allocation failed");
         return 1;
     }
@@ -64,8 +65,8 @@ int QfnRuntime::init_verify() {
         std::vector<float*> hand((size_t) n_stages - 1, nullptr);
         for (float*& h : hand) {
             float* hh = nullptr;
-            if (cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostGetDevicePointer((void**) &h, hh, 0) != cudaSuccess) {
+            if (hipHostMalloc((void**) &hh, hb, hipHostMallocMapped | hipHostMallocPortable) != hipSuccess ||
+                hipHostGetDevicePointer((void**) &h, hh, 0) != hipSuccess) {
                 basalt::log::error("basalt serve", "the layer-split hand-off allocation failed");
                 return 1;
             }
@@ -113,9 +114,9 @@ int QfnRuntime::init_verify() {
             GpuStage& gs = *stages[0];
             float* hb_host = nullptr;
             float* hand_b = nullptr;
-            if (cudaHostAlloc((void**) &hb_host, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostGetDevicePointer((void**) &hand_b, hb_host, 0) != cudaSuccess ||
-                cudaMalloc(&pair_snap, basalt::core::Verifier::pair_snapshot_bytes(g, ss, 0, split_at[0])) != cudaSuccess) {
+            if (hipHostMalloc((void**) &hb_host, hb, hipHostMallocMapped | hipHostMallocPortable) != hipSuccess ||
+                hipHostGetDevicePointer((void**) &hand_b, hb_host, 0) != hipSuccess ||
+                hipMalloc(&pair_snap, basalt::core::Verifier::pair_snapshot_bytes(g, ss, 0, split_at[0])) != hipSuccess) {
                 basalt::log::error("basalt serve", "the pipelined windows' buffers failed");
                 return 1;
             }
@@ -145,10 +146,10 @@ int QfnRuntime::init_verify() {
             split_drive_b = split_drive;
             basalt::log::info("basalt serve", "pipelined windows: on");
         }
-        std::string plan_s = "0-" + std::to_string(split_at[0] - 1) + " (CUDA0)";
+        std::string plan_s = "0-" + std::to_string(split_at[0] - 1) + " (GPU0)";
         for (int st = 1; st < n_stages; ++st)
             plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
-                      " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
+                      " (HIP" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
         basalt::log::info("basalt serve", "layer split: layers %s, one hand-off per window", plan_s.c_str());
     }
     ver.set_route_tail_skip(o.route.tail_skip);

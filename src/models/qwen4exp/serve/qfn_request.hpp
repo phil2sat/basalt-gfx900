@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_request.hpp - a Flash-Next request: its state and its phases.
 #pragma once
 
@@ -27,7 +28,7 @@ public:
     void upload_history(int T) {
         const basalt::core::OnDevice on_h(runtime_.hist_dev);
         basalt::core::device_copy(runtime_.d_hist, runtime_.hist_stage.data(), (size_t) T * (size_t) hist_n * sizeof(int32_t),
-                   cudaMemcpyHostToDevice);
+                   hipMemcpyHostToDevice);
     }
     void mark_before_run() {
         basalt::core::decode_gaps().mark(19);
