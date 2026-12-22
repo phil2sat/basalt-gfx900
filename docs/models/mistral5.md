@@ -104,6 +104,67 @@ Sampler (wide path, top_k 0, 262144 entries, 4 radix passes of 8 bits, one row):
 (27,491 with a stable scatter and the wrong offsets); both replaced by the serial scan/scatter, since when the wide path
 returns sensible ids again.
 
+### Every run recorded (chronological)
+
+Serve runs (llama-swap, port 12434), engine log lines as written:
+
+| when | request | prompt | decode | cache | note |
+|---|---|---|---|---|---|
+| 12-21 21:03 | 149-token prompt, 70.2 % run | 147 reused + 2 read in 827 ms (2.4 tok/s) | 109 in 6756 ms = **16.1 tok/s** | 70.2 % (21435 / 30520) | 0 drafts, 1 checkpoint, coherent |
+| 12-21 21:10 | 2115-token prompt | 0 reused + 2115 read in 29595 ms (71.5 tok/s) | 1347 in 243891 ms = 5.5 tok/s | 73.7 % (277992 / 377160) | long run with the 8-worker pool, pre-indexer-fix |
+| 12-22 06:37 | 6169-token prompt, temp 0.7, top_k 0 | read (no timing line, killed) | 172 tokens, then `IndexError: token id -1075784949` | 58.1 % (27962 / 48160, 20198 on CPU, 0 PCIe) | the "best run" whose log was sent |
+| 12-22 08:47 | warm request, greedy | 19 tokens in 2022 ms (9.4 tok/s) | 4 in 255 ms = **15.7 tok/s** | 91.9 % (1029 / 1120) | after the wave64 sampler fixes, router F32 |
+| 12-22 09:08 | warm request, greedy | 19 in 2188 ms (8.7 tok/s) | 4 in 344 ms = **11.6 tok/s** | 91.9 % (1029 / 1120) | |
+
+Decode rates seen in the CLI: 16.8 tok/s (400 tokens in 23845 ms, 56.4 % hits, 48856 CPU), 20.4 tok/s (32 tokens in
+1566 ms at temp 0.7 top_k 20 seed 1), 22.6 tok/s (6 tokens in 266 ms greedy). With `--pcie-frac 0.55`: 20.1 tok/s at
+78.1 % hits and 13.7 % over PCIe.
+
+Prefill rates: 23 tokens in 1495 ms (bf16 GEMM) / 2227 ms (f32 GEMM); 24 tokens 1573 ms; 2051 tokens 16254 ms = 126 tok/s;
+4599 tokens in 150.19 s = 30.6 tok/s before the per-row MQA kernel, in 76.45 s = 60 tok/s with it (chunk table above);
+2113 tokens ~27.6 s = ~76 tok/s and a 65-token second chunk ~13 s before the device indexer; 2115 tokens 29.6 s = 71.5 tok/s
+in the serve run of 21:10.
+
+CPU reference (`mistral5_ref`): 1 token 8.48 s, 25 tokens 30.42 s, 24 tokens 31.22 s, 25 tokens 31.45 s (whole forward).
+The exact f32 oracle (dequantised weights, f32 dots) took > 4 min for 24 tokens and was aborted.
+
+Accuracy runs:
+
+| run | value |
+|---|---|
+| 1-token prompt, GPU vs CPU ref | mean abs Δ 0.062, max 0.465, top-100 corr **0.998**, argmax 1035 both |
+| 24-token prompt, bf16 dense GEMM | 0.169 / 1.817 / **0.9923** / argmax 1295 |
+| 25-token prompt | 0.229 / 1.847 / **0.9847** / argmax 1381 |
+| 25-token prompt, after the router F32 change | 0.9847, top-5 identical |
+| 24-token prompt, dense GEMM in f32 | 0.188 / 1.912 / 0.9762 / argmax 1295 (no gain) |
+| 2051 tokens, `--prefill 4096` vs `--prefill 2048` | corr **0.99541**, argmax 1032 both |
+| block 0 trace, 1 token | attn_norm 0.707973 / 0.707973; wq 2.379323 / 2.377624; wv 3.894868 / 3.892927; mixed 0.049368 / 0.049350; beta 0.707220 / 0.706932; g 853.183 / 852.624; gdp_wo 0.430885 / 0.430535; streams_attn 0.026130 / 0.026127; ffn_norm 1.300423 / 1.299971; ffn_up 1.521869 / 1.520440; relu² 5.759027 / 5.754816; ffn_down 20.713616 / 20.699639 |
+| block 0 trace, 2 tokens (position 1) | attn_norm 0.625612 / 0.625612; wq 1.084674 / 1.085272; wv 1.510648 / 1.511214; beta 0.619013 / 0.618927; g 1322.939 / 1325.697; gdp_wo 0.553189 / 0.554361; streams_attn 0.028418 / 0.028451; ffn_norm 1.330344 / 1.332334; ffn_up 1.635949 / 1.638410; relu² 3.659497 / 3.645319; ffn_down 11.942615 / 11.905760 |
+| 24-token block table, `l_out` rms per block (ref / GPU) | b0 0.635 / 0.556, b5 0.849 / 0.735, b19 0.620 / 1.130, b25 1.470 / 6.156, b36 4.637 / 3.828, b39 6.978 / 7.696 (last position; the pre-indexer build) |
+| `blk.0.attn_q` row 0, token 1 | exact float64 -0.27907, GPU f32 -0.27907, CPU ref -0.27858 |
+| 24-token prompt greedy sequence | 1295, 1381, 1044, 43321, 1295, 1381 (a 4-cycle after 6 tokens) |
+
+Reasoning effort A/B (29-token prompt, greedy, max 600, `MISTRAL5_*_TRACE` off): `[THINK]` + "Denk Prozess: 1." prefill:
+600 tokens and **no `[/THINK]`**; literal `<think>` + list: `[/THINK]` (token 35) at line 389 (~378 tokens); no prefill
+(prompt ends `[/INST]`): `[/THINK]` at line 374 (~363). Separate run at low effort, 29-token prompt: `[/THINK]` at ~420;
+high effort: no `[/THINK]` within 512.
+
+Sampler debugging runs (wide path): histogram total 262144 (bins 0, 1, 255: 2308, 687, 1733 - zero bins differing from a
+host count); scan bin 0 block chain 0, 9, 19, … 2305 (+3 = 2308), bin 255 block 0 = 162379 (expected 260411), max offset
+186299; scatter output non-zero entries 147263 (warp-ballot version, pass 0) and 27491 (stable scatter with the wrong
+offsets); after the fix the wide path samples 7583, 2594, 1258, 5886, 10793, 224948, 11143.
+
+Crashes and errors seen on the way: `SIGSEGV at 0x55BA700AE6A0 in reading the prompt, from token (0)` (the long prompt,
+before the device indexer); GPU memory fault in `k_sdsa_attend_row_mqa<8>` (grid 512, block 512); `prefill mmq: quantize:
+invalid argument`; `sample_tokens launch: invalid resource handle` (events created with `DisableTiming`); `RAM at READY:
+0.32 GiB MemFree … reserve 1.00 GiB`; `no progress for 60 s during a request (reading the prompt, from token 0)` (61 s
+stall report); `sampler returned id -1075097204 (bits 0xbfeb518c) at position 2376, temp 0.7 top_k 0` and
+`-1075477064 (bits 0xbfe585b8) at position 2325`; `IndexError: token id -1075784949 is outside the vocabulary`.
+
+Memory at RUN: 952 MiB VRAM free with everything loaded; checkpoint pool 6 × 54.2 MiB + one save, 380 MiB page-locked;
+experts 22.7 GiB in RAM pinned (`cudaHostRegister PORTABLE`, no HUGETLB); 4994–4995 VRAM slots of 1.92 MiB (9.4 GiB),
+1672–1679 placed from the profile; 3 CPU pool workers + host thread; session state 134 MiB at 4096 context.
+
 ## Accuracy against the CPU reference
 
 `build-gfx900/mistral5_ref` (fp32 oracle, matches llama.cpp) vs the GPU logits:
