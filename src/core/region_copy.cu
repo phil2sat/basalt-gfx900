@@ -39,7 +39,7 @@ __global__ void __launch_bounds__(kThreads) region_copy_kernel(Batch b, uint8_t*
 }
 
 template<bool GATHER>
-cudaError_t region_copy(const std::vector<DeviceRegion>& regions, uint8_t* packed, cudaStream_t stream) {
+hipError_t region_copy(const std::vector<DeviceRegion>& regions, uint8_t* packed, hipStream_t stream) {
     uint64_t at = 0;
     size_t i = 0;
     while (i < regions.size()) {
@@ -59,18 +59,18 @@ cudaError_t region_copy(const std::vector<DeviceRegion>& regions, uint8_t* packe
         const uint64_t want = (most / 16 + kThreads - 1) / kThreads;
         const unsigned gx = (unsigned) std::max<uint64_t>(1, std::min<uint64_t>(want, kBlocksPerRegion));
         region_copy_kernel<GATHER><<<dim3(gx, (unsigned) b.n), kThreads, 0, stream>>>(b, packed);
-        if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) return e;
+        if (const hipError_t e = hipGetLastError(); e != hipSuccess) return e;
     }
-    return cudaSuccess;
+    return hipSuccess;
 }
 
 }  // namespace
 
-cudaError_t regions_gather(const std::vector<DeviceRegion>& regions, uint8_t* dst, cudaStream_t stream) {
+hipError_t regions_gather(const std::vector<DeviceRegion>& regions, uint8_t* dst, hipStream_t stream) {
     return region_copy<true>(regions, dst, stream);
 }
 
-cudaError_t regions_scatter(const std::vector<DeviceRegion>& regions, const uint8_t* src, cudaStream_t stream) {
+hipError_t regions_scatter(const std::vector<DeviceRegion>& regions, const uint8_t* src, hipStream_t stream) {
     return region_copy<false>(regions, const_cast<uint8_t*>(src), stream);
 }
 
