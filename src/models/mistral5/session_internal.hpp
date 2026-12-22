@@ -1,5 +1,5 @@
 // src/models/mistral5/session_internal.hpp - one conversation of Mistral 5: its caches (each sparse attention layer's rows
-// by position, the MTP block's), the DeltaProduct layers' states, and the forward of a decode window replayed from a CUDA
+// by position, the MTP block's), the DeltaProduct layers' states, and the forward of a decode window replayed from a HIP
 // graph per window shape.
 //
 // A row's result does not depend on the other rows of its call: the products take a fixed reduction order per column, the
@@ -16,7 +16,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/model.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <map>
 #include <set>
@@ -134,7 +134,7 @@ private:
 
     Mistral5Model& m_;
     const Geometry& g_;
-    cudaStream_t stream_ = nullptr;
+    hipStream_t stream_ = nullptr;
     std::vector<void*> bufs_;
     std::vector<void*> pinned_;
     Work w_;                                  // a window's
@@ -157,7 +157,7 @@ private:
     int64_t mtp_next_ = 0;                   // the MTP's caches hold the positions before it; h_last_ is the row before it
     Drafts ds_;
     int32_t *pick_ = nullptr, *pick_h_ = nullptr, *io_h_ = nullptr;
-    cudaEvent_t stage_ev_[kStage] = {};
+    hipEvent_t stage_ev_[kStage] = {};
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
