@@ -26,17 +26,49 @@ int cur_device() {
     if (hipGetDevice(&d) != hipSuccess || d < 0 || d >= kDevices) d = 0;
     return d;
 }
+bool free_tables(DevTables& tables, std::string& err) {
+    bool ok = true;
+    const auto release = [&](auto*& pointer, const char* name) {
+        if (pointer == nullptr) return;
+        const hipError_t status = hipFree(pointer);
+        if (status == hipSuccess) {
+            pointer = nullptr;
+        } else {
+            if (!err.empty()) err += "; ";
+            err += std::string(name) + ": " + hipGetErrorString(status);
+            ok = false;
+        }
+    };
+    release(tables.dir, "hipFree control-vector direction");
+    release(tables.s, "hipFree control-vector scale");
+    release(tables.on, "hipFree control-vector flag");
+    return ok;
+}
+
 bool upload_here(std::string& err) {
-    DevTables& t = g_dev[cur_device()];
-    if (t.dir != nullptr) return true;
+    DevTables& tables = g_dev[cur_device()];
+    if (tables.dir != nullptr) return true;
+
     const int flag = g_on_host ? 1 : 0;
-    if (hipMalloc(&t.dir, g_dir_host.size() * sizeof(float)) != hipSuccess ||
-        hipMalloc(&t.s, g_s_host.size() * sizeof(float)) != hipSuccess || hipMalloc(&t.on, sizeof(int)) != hipSuccess ||
-        basalt::core::device_copy(t.dir, g_dir_host.data(), g_dir_host.size() * sizeof(float), hipMemcpyHostToDevice) != hipSuccess ||
-        basalt::core::device_copy(t.s, g_s_host.data(), g_s_host.size() * sizeof(float), hipMemcpyHostToDevice) != hipSuccess ||
-        basalt::core::device_copy(t.on, &flag, sizeof(int), hipMemcpyHostToDevice) != hipSuccess) {
-        err = "control vector: device allocation failed";
-        t = DevTables{};
+    hipError_t status = hipMalloc(&tables.dir, g_dir_host.size() * sizeof(float));
+    if (status == hipSuccess) status = hipMalloc(&tables.s, g_s_host.size() * sizeof(float));
+    if (status == hipSuccess) status = hipMalloc(&tables.on, sizeof(int));
+    if (status == hipSuccess) {
+        status = basalt::core::device_copy(tables.dir, g_dir_host.data(), g_dir_host.size() * sizeof(float),
+                                           hipMemcpyHostToDevice);
+    }
+    if (status == hipSuccess) {
+        status = basalt::core::device_copy(tables.s, g_s_host.data(), g_s_host.size() * sizeof(float),
+                                           hipMemcpyHostToDevice);
+    }
+    if (status == hipSuccess) {
+        status = basalt::core::device_copy(tables.on, &flag, sizeof(int), hipMemcpyHostToDevice);
+    }
+    if (status != hipSuccess) {
+        err = std::string("control vector upload failed: ") + hipGetErrorString(status);
+        std::string cleanup_error;
+        if (!free_tables(tables, cleanup_error)) err += "; cleanup failed: " + cleanup_error;
+        (void) hipGetLastError();
         return false;
     }
     return true;
@@ -105,35 +137,66 @@ const Cvec& cvec() { return g_cvec; }
 
 bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int mode, int first, int last,
                  int64_t n_embd, int64_t hc, std::string& err) {
-    if (n_embd < 1 || n_embd > (int64_t) THREADS * MAXK) { err = "control vector: unsupported n_embd"; return false; }
-    if (s.empty() || dir.size() != s.size() * (size_t) n_embd) { err = "control vector: bad table sizes"; return false; }
-    int prev = 0;   // a new vector replaces the old one on every device
-    hipGetDevice(&prev);
-    for (int d = 0; d < kDevices; ++d) {
-        if (g_dev[d].dir == nullptr) continue;
-        hipSetDevice(d);
-        hipDeviceSynchronize();
-        hipFree(g_dev[d].dir);
-        hipFree(g_dev[d].s);
-        hipFree(g_dev[d].on);
-        g_dev[d] = DevTables{};
+    if (n_embd < 1 || n_embd > (int64_t) THREADS * MAXK) {
+        err = "control vector: unsupported n_embd";
+        return false;
     }
-    hipSetDevice(prev);
+    if (s.empty() || dir.size() != s.size() * (size_t) n_embd) {
+        err = "control vector: bad table sizes";
+        return false;
+    }
+
+    int previous = 0;
+    hipError_t status = hipGetDevice(&previous);
+    if (status != hipSuccess) {
+        err = std::string("control vector: hipGetDevice failed: ") + hipGetErrorString(status);
+        (void) hipGetLastError();
+        return false;
+    }
+
+    for (int device = 0; device < kDevices; ++device) {
+        DevTables& tables = g_dev[device];
+        if (tables.dir == nullptr && tables.s == nullptr && tables.on == nullptr) continue;
+
+        status = hipSetDevice(device);
+        if (status != hipSuccess) {
+            err = std::string("control vector: hipSetDevice failed: ") + hipGetErrorString(status);
+            (void) hipGetLastError();
+            break;
+        }
+        status = hipDeviceSynchronize();
+        if (status != hipSuccess) {
+            err = std::string("control vector: device synchronization failed: ") + hipGetErrorString(status);
+            (void) hipGetLastError();
+            break;
+        }
+        if (!free_tables(tables, err)) break;
+    }
+
+    const hipError_t restore_status = hipSetDevice(previous);
+    if (restore_status != hipSuccess) {
+        if (!err.empty()) err += "; ";
+        err += std::string("control vector: restoring device failed: ") + hipGetErrorString(restore_status);
+        (void) hipGetLastError();
+    }
+    if (!err.empty()) return false;
+
     g_dir_host = dir;
     g_s_host = s;
     g_on_host = true;
     if (!upload_here(err)) return false;
-    const DevTables& t = g_dev[cur_device()];
-    g_cvec.dir = t.dir;
-    g_cvec.s = t.s;
-    g_cvec.on = t.on;
+
+    const DevTables& tables = g_dev[cur_device()];
+    g_cvec.dir = tables.dir;
+    g_cvec.s = tables.s;
+    g_cvec.on = tables.on;
     g_cvec.mode = mode;
     g_cvec.first = first;
     g_cvec.last = last;
     g_cvec.n_embd = n_embd;
     g_cvec.hc = hc;
     g_cvec.steered.assign(s.size(), false);
-    for (size_t l = 0; l < s.size(); ++l) g_cvec.steered[l] = s[l] != 0.0f;
+    for (size_t layer = 0; layer < s.size(); ++layer) g_cvec.steered[layer] = s[layer] != 0.0f;
     return true;
 }
 
@@ -141,16 +204,58 @@ bool cvec_replicate(std::string& err) { return !g_cvec.loaded() || upload_here(e
 
 void cvec_set_enabled(bool on) {
     if (!g_cvec.loaded() || on == g_on_host) return;
-    int prev = 0;
-    hipGetDevice(&prev);
-    const int v = on ? 1 : 0;
-    for (int d = 0; d < kDevices; ++d) {
-        if (g_dev[d].on == nullptr) continue;
-        hipSetDevice(d);
-        hipDeviceSynchronize();   // nothing in flight may still read the flag
-        basalt::core::device_copy(g_dev[d].on, &v, sizeof(int), hipMemcpyHostToDevice);
+
+    int previous = 0;
+    hipError_t status = hipGetDevice(&previous);
+    if (status != hipSuccess) {
+        (void) hipGetLastError();
+        throw std::runtime_error(std::string("control vector: hipGetDevice failed: ") + hipGetErrorString(status));
     }
-    hipSetDevice(prev);
+
+    const int value = on ? 1 : 0;
+    const int old_value = g_on_host ? 1 : 0;
+    std::vector<int> updated_devices;
+    std::string failure;
+
+    for (int device = 0; device < kDevices; ++device) {
+        if (g_dev[device].on == nullptr) continue;
+
+        status = hipSetDevice(device);
+        if (status == hipSuccess) status = hipDeviceSynchronize();
+        if (status == hipSuccess) {
+            status = basalt::core::device_copy(g_dev[device].on, &value, sizeof(int), hipMemcpyHostToDevice);
+        }
+        if (status != hipSuccess) {
+            failure = std::string("control vector: updating device ") + std::to_string(device) + ": " +
+                      hipGetErrorString(status);
+            (void) hipGetLastError();
+            break;
+        }
+        updated_devices.push_back(device);
+    }
+
+    if (!failure.empty()) {
+        for (int device : updated_devices) {
+            hipError_t rollback = hipSetDevice(device);
+            if (rollback == hipSuccess) rollback = hipDeviceSynchronize();
+            if (rollback == hipSuccess) {
+                rollback = basalt::core::device_copy(g_dev[device].on, &old_value, sizeof(int), hipMemcpyHostToDevice);
+            }
+            if (rollback != hipSuccess) {
+                failure += std::string("; rollback on device ") + std::to_string(device) + " failed: " +
+                           hipGetErrorString(rollback);
+                (void) hipGetLastError();
+            }
+        }
+    }
+
+    const hipError_t restore_status = hipSetDevice(previous);
+    if (restore_status != hipSuccess) {
+        if (!failure.empty()) failure += "; ";
+        failure += std::string("control vector: restoring device failed: ") + hipGetErrorString(restore_status);
+        (void) hipGetLastError();
+    }
+    if (!failure.empty()) throw std::runtime_error(failure);
     g_on_host = on;
 }
 
