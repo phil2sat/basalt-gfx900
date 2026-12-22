@@ -7,8 +7,8 @@
 #include "q80p.cuh"
 #include "smem_opt_in.cuh"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -49,34 +49,23 @@ struct VScratch {   // the screen's last block clears the histogram and the coun
 // The split's link (host memory both cards map, q80p_vhead_link_words words): the window's number (written by the
 // host), then each card's words, a 64-byte line each, carrying the number of the window they belong to.
 constexpr int kLinkSeq = 0;             // the host: this window
-constexpr int kLinkIn = 16;             // CUDA0: the window whose input is in the input block
-constexpr int kLinkPub = 32;            // CUDA0: the window whose thresholds follow (words 33..40)
+constexpr int kLinkIn = 16;             // primary device: the window whose input is in the input block
+constexpr int kLinkPub = 32;            // primary device: the window whose thresholds follow (words 33..40)
 constexpr int kLinkDone = 48;           // the peer: the window whose list is in the list block (bit 31: it gave up)
-constexpr int kLinkErr = 56;            // CUDA0: the window whose share did not answer
+constexpr int kLinkErr = 56;            // primary device: the window whose share did not answer
 constexpr int kLinkWords = 64;
 constexpr unsigned kLinkFail = 0x80000000u;
-constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for CUDA0's thresholds
+constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for primary device's thresholds
 constexpr unsigned long long kLinkWaitNs = 200000000ull;  // either card waits this long for the other's input or list
 __device__ __forceinline__ unsigned long long dm_timer_ticks() {
-#if defined(__HIP_PLATFORM_AMD__)
     return wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
-__device__ __forceinline__ unsigned long long dm_elapsed_ns(unsigned long long begin, unsigned long long end,
-                                                            int wall_clock_rate_khz) {
-#if defined(__HIP_PLATFORM_AMD__)
+__device__ __forceinline__ unsigned long long dm_elapsed_ns(unsigned long long begin,
+                                                            unsigned long long end, int wall_clock_rate_khz) {
     if (wall_clock_rate_khz <= 0) return ~0ull;
     const unsigned long long ticks = end - begin;
     const unsigned long long rate = (unsigned) wall_clock_rate_khz;
     return (ticks / rate) * 1000000ull + ((ticks % rate) * 1000000ull) / rate;
-#else
-    (void) wall_clock_rate_khz;
-    return end - begin;
-#endif
 }
 
 // q80p_vhead_list's host block: the columns' counts, then per column n_out (row, logit bits) pairs
@@ -484,7 +473,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         for (int i = lane; i < VHIST; i += WARP) vs->hist[c][i] = 0u;
     }
     if (tid == 0) vs->done = 0u;
-    if (pub != nullptr) {   // CUDA0: the thresholds, then the window they belong to
+    if (pub != nullptr) {   // primary device: the thresholds, then the window they belong to
         __syncthreads();
         if (tid == 0) {
             __threadfence();
@@ -495,7 +484,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
             __threadfence_system();
         }
     }
-    if (sub != nullptr && tid == 0) {   // the share: CUDA0's thresholds of this window, when they come in time
+    if (sub != nullptr && tid == 0) {   // the share: primary device's thresholds of this window, when they come in time
         __threadfence();
         const volatile unsigned* l = sub;
         const unsigned want = l[kLinkSeq];
@@ -526,7 +515,7 @@ __host__ __device__ inline size_t input_k_offset(int n_in, int ncols) {
     return ((size_t) ncols * (n_in / 32) * sizeof(Q81Block) + 15) / 16 * 16;
 }
 
-// CUDA0: the head's input and its list length into the input block, then the window they belong to.
+// primary device: the head's input and its list length into the input block, then the window they belong to.
 __global__ void __launch_bounds__(256) q80p_post_kernel(const uint4* __restrict__ x, int n16, const int* __restrict__ k,
                                                         uint4* in, int ko, unsigned* link) {
     for (int i = threadIdx.x; i < n16; i += blockDim.x) in[i] = __ldg(x + i);
@@ -540,7 +529,7 @@ __global__ void __launch_bounds__(256) q80p_post_kernel(const uint4* __restrict_
     }
 }
 
-// The share: this window's input from the input block into x and k (its own memory), once CUDA0 posted it; an input
+// The share: this window's input from the input block into x and k (its own memory), once primary device posted it; an input
 // that does not come in kLinkWaitNs leaves the share's list empty and marked (k 0, fail).
 __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n16, int ko, const unsigned* link,
                                                          uint4* __restrict__ x, int* __restrict__ k,
@@ -656,6 +645,14 @@ __global__ void __launch_bounds__(512) q80p_merge_kernel(float* __restrict__ y, 
     }
 }
 
+void check_status(hipError_t status, const char* what) {
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(status));
+        (void) hipGetLastError();
+        std::exit(1);
+    }
+}
+
 // ---- launches
 
 // One resident wave of each kernel: the screen's for eight columns at every column count (its blocks, so its thresholds,
@@ -669,14 +666,14 @@ void grids(int& screen, int& rows) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, a = 0, b = 0;
-            cudaError_t e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            if (e == cudaSuccess)
-                e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<8>, WPB * WARP, 0);
-            if (e == cudaSuccess)
-                e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NC>, WPB * WARP,
+            hipError_t e = hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            if (e == hipSuccess)
+                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<8>, WPB * WARP, 0);
+            if (e == hipSuccess)
+                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NC>, WPB * WARP,
                                                                    (size_t) NC * kBlocks * 4 * sizeof(int4));
-            if (e != cudaSuccess || sms <= 0 || a <= 0 || b <= 0) {
-                basalt::log::error("basalt", "q80p: occupancy query failed on device %d: %s", dev, cudaGetErrorString(e));
+            if (e != hipSuccess || sms <= 0 || a <= 0 || b <= 0) {
+                basalt::log::error("basalt", "q80p: occupancy query failed on device %d: %s", dev, hipGetErrorString(e));
                 std::exit(1);
             }
             g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
@@ -689,7 +686,7 @@ void grids(int& screen, int& rows) {
 }
 
 template <int NC>
-void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const int* k, VScratch* vs, cudaStream_t s,
+void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const int* k, VScratch* vs, hipStream_t s,
             unsigned* pub, const unsigned* sub, int wall_clock_rate_khz) {
     int screen = 0, grid = 0;
     grids<NC>(screen, grid);
@@ -704,37 +701,25 @@ void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const 
 }
 
 template <int NC>
-void launch_list(const float* y, int n_out, const int* k, VScratch* vs, unsigned* list, unsigned* link, cudaStream_t s) {
+void launch_list(const float* y, int n_out, const int* k, VScratch* vs, unsigned* list, unsigned* link, hipStream_t s) {
     int sms = 0, dev = 0;
-    cudaError_t e = cudaGetDevice(&dev);
-    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-    if (e != cudaSuccess || sms <= 0) {
-        basalt::log::error("basalt", "q80p list: device query failed: %s", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    hipError_t e = hipGetDevice(&dev);
+    if (e == hipSuccess) e = hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+    if (e != hipSuccess || sms <= 0) check_status(e != hipSuccess ? e : hipErrorInvalidValue, "q80p list device query");
     q80p_list_kernel<NC><<<(unsigned) sms, 256, 0, s>>>(y, n_out, k, vs, list, link);
 }
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_status(hipGetLastError(), what);
 }
 int q80p_wall_clock_rate_khz() {
-#if defined(__HIPCC__)
     int device = 0, rate = 0;
-    cudaError_t e = cudaGetDevice(&device);
-    if (e == cudaSuccess) e = cudaDeviceGetAttribute(&rate, cudaDevAttrWallClockRate, device);
-    if (e != cudaSuccess || rate <= 0) {
-        basalt::log::error("basalt", "q80p: cannot query HIP wall-clock rate: %s", cudaGetErrorString(e));
-        std::exit(1);
+    hipError_t status = hipGetDevice(&device);
+    if (status == hipSuccess) status = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
+    if (status != hipSuccess || rate <= 0) {
+        check_status(status != hipSuccess ? status : hipErrorInvalidValue, "q80p wall-clock rate query");
     }
     return rate;
-#else
-    return 0;
-#endif
 }
 
 void dispatch(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, const int* k, void* scratch,
@@ -744,7 +729,7 @@ void dispatch(const void* w, const void* x, float* y, int n_in, int n_out, int n
         basalt::log::error("basalt", "%s: unsupported shape (n_in %d, n_out %d, ncols %d)", who, n_in, n_out, ncols);
         std::exit(1);
     }
-    const auto s = (cudaStream_t) stream;
+    const auto s = (hipStream_t) stream;
     VScratch* vs = (VScratch*) scratch;
     const int wall_clock_rate_khz = sub != nullptr ? q80p_wall_clock_rate_khz() : 0;
     switch (ncols) {
@@ -766,13 +751,13 @@ bool q80p_supported(int n_in, int ncols) { return n_in == kBlocks * 32 && ncols 
 
 void q80p_pack(void* rows, int64_t n, void* stream) {
     if (n <= 0) return;
-    q80p_pack_kernel<<<(unsigned) n, kBlocks, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
+    q80p_pack_kernel<<<(unsigned) n, kBlocks, 0, (hipStream_t) stream>>>((uint8_t*) rows);
     check("q80p_pack");
 }
 
 void q80p_unpack(void* rows, int64_t n, void* stream) {
     if (n <= 0) return;
-    q80p_unpack_kernel<<<(unsigned) n, kBlocks, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
+    q80p_unpack_kernel<<<(unsigned) n, kBlocks, 0, (hipStream_t) stream>>>((uint8_t*) rows);
     check("q80p_unpack");
 }
 
@@ -802,7 +787,7 @@ void q80p_vhead_post(const void* x_q8_1, int n_in, int ncols, const int* k, void
         std::exit(1);
     }
     const int n16 = (int) ((size_t) ncols * (n_in / 32) * sizeof(Q81Block) / 16);
-    q80p_post_kernel<<<1, 256, 0, (cudaStream_t) stream>>>((const uint4*) x_q8_1, n16, k, (uint4*) input,
+    q80p_post_kernel<<<1, 256, 0, (hipStream_t) stream>>>((const uint4*) x_q8_1, n16, k, (uint4*) input,
                                                           (int) input_k_offset(n_in, ncols), (unsigned*) link);
     check("q80p_vhead_post");
 }
@@ -814,7 +799,7 @@ void q80p_vhead_fetch(const void* input, const void* link, void* x_q8_1, int* k,
         std::exit(1);
     }
     const int n16 = (int) ((size_t) ncols * (n_in / 32) * sizeof(Q81Block) / 16);
-    q80p_fetch_kernel<<<1, 256, 0, (cudaStream_t) stream>>>((const uint4*) input, n16, (int) input_k_offset(n_in, ncols),
+    q80p_fetch_kernel<<<1, 256, 0, (hipStream_t) stream>>>((const uint4*) input, n16, (int) input_k_offset(n_in, ncols),
                                                            (const unsigned*) link, (uint4*) x_q8_1, k,
                                                            (VScratch*) scratch, q80p_wall_clock_rate_khz());
     check("q80p_vhead_fetch");
@@ -824,19 +809,25 @@ template <int NC>
 static void prepare_cols() {
     int screen = 0, rows = 0;
     grids<NC>(screen, rows);
-    cudaFuncAttributes fa;
-    cudaFuncGetAttributes(&fa, q80p_screen_kernel<NC>);
-    cudaFuncGetAttributes(&fa, q80p_rows_kernel<NC>);
-    cudaFuncGetAttributes(&fa, q80p_list_kernel<NC>);
+    hipFuncAttributes attributes{};
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_screen_kernel<NC>)),
+                 "q80p screen function attributes");
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_rows_kernel<NC>)),
+                 "q80p rows function attributes");
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_list_kernel<NC>)),
+                 "q80p list function attributes");
 }
 
 void q80p_vhead_prepare() {
     prepare_cols<1>(); prepare_cols<2>(); prepare_cols<3>(); prepare_cols<4>();
     prepare_cols<5>(); prepare_cols<6>(); prepare_cols<7>(); prepare_cols<8>();
-    cudaFuncAttributes fa;
-    cudaFuncGetAttributes(&fa, q80p_post_kernel);
-    cudaFuncGetAttributes(&fa, q80p_fetch_kernel);
-    cudaFuncGetAttributes(&fa, q80p_merge_kernel);
+    hipFuncAttributes attributes{};
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_post_kernel)),
+                 "q80p post function attributes");
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_fetch_kernel)),
+                 "q80p fetch function attributes");
+    check_status(hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(q80p_merge_kernel)),
+                 "q80p merge function attributes");
     check("q80p_vhead_prepare");
 }
 
@@ -851,7 +842,7 @@ void q80p_vhead_list(const float* y, int n_out, int ncols, const int* k, void* s
         basalt::log::error("basalt", "q80p_vhead_list: unsupported shape (n_out %d, ncols %d)", n_out, ncols);
         std::exit(1);
     }
-    const auto s = (cudaStream_t) stream;
+    const auto s = (hipStream_t) stream;
     VScratch* vs = (VScratch*) scratch;
     unsigned* l = (unsigned*) list;
     switch (ncols) {
@@ -874,7 +865,7 @@ void q80p_vhead_merge(float* y, int n_out, int first, int ncols, int list_rows, 
                            first, list_rows, ncols);
         std::exit(1);
     }
-    q80p_merge_kernel<<<1, 512, 0, (cudaStream_t) stream>>>(y, n_out, first, ncols, list_rows, k, (const unsigned*) list,
+    q80p_merge_kernel<<<1, 512, 0, (hipStream_t) stream>>>(y, n_out, first, ncols, list_rows, k, (const unsigned*) list,
                                                          (unsigned*) link, q80p_wall_clock_rate_khz());
     check("q80p_vhead_merge");
 }
