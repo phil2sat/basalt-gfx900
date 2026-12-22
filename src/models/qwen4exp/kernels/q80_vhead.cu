@@ -3,6 +3,7 @@
 // Built with --use_fast_math like native_mmvq.cu, whose Q8_0 x q8_1 dot the exact rows repeat.
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/kernels/packed_byte.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "q80p.cuh"
 #include "smem_opt_in.cuh"
@@ -350,7 +351,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         for (int t = 0; t < 8; ++t) {
             v[t] = __ldg(q + t);
             sum = DP4A(v[t], 0x01010101, sum);
-            sabs = __dp4a((unsigned) __vabs4((unsigned) v[t]), 0x01010101u, sabs);   // |-128| counts 128
+            sabs = DP4A(packed_abs_s8x4(static_cast<uint32_t>(v[t])), 0x01010101u, sabs);   // |-128| counts 128
         }
         const unsigned dsb = __ldg(reinterpret_cast<const unsigned*>(&blk->ds));
         const float d = __low2float(*reinterpret_cast<const half2*>(&dsb));

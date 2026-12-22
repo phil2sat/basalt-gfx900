@@ -1,4 +1,6 @@
 #pragma once
+
+#include "basalt/kernels/dp4a.hpp"
 // Internal decode-MoE fragment. Include through dec_moe.cuh to preserve dependencies and ordering.
 namespace basalt::kernels {
 namespace {
@@ -299,8 +301,8 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
                 for (int t = 0; t < kDmWarmTok; ++t) {
                     if (t < pt) {
                         const int4 xv = ((const int4*) (sx + (size_t) t * a.n_embd))[c];
-                        int si = __dp4a(w.x, xv.x, 0);
-                        si = __dp4a(w.y, xv.y, si); si = __dp4a(w.z, xv.z, si); si = __dp4a(w.w, xv.w, si);
+                        int si = DP4A(w.x, xv.x, 0);
+                        si = DP4A(w.y, xv.y, si); si = DP4A(w.z, xv.z, si); si = DP4A(w.w, xv.w, si);
                         acc[t] += sw * sd[t * nblk + c / 2] * (float) si;
                     }
                 }

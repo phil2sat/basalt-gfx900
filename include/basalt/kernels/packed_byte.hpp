@@ -46,6 +46,19 @@ __device__ __forceinline__ uint32_t packed_byte_permute(uint32_t x, uint32_t y, 
     return result;
 }
 
+/// Absolute values of four packed signed bytes. The -128 magnitude remains 128.
+__device__ __forceinline__ uint32_t packed_abs_s8x4(uint32_t value) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        int lane = static_cast<int>((value >> (8 * i)) & 0xffu);
+        if ((lane & 0x80) != 0) lane -= 0x100;
+        const uint32_t magnitude = static_cast<uint32_t>(lane < 0 ? -lane : lane);
+        result |= (magnitude & 0xffu) << (8 * i);
+    }
+    return result;
+}
+
 /// The Q4_K / Q5_K scales (bytes 0..1) and mins (bytes 2..3) the two aux halves hold, as one word.
 __device__ __forceinline__ uint32_t pack_scale_min(const uint16_t aux[2]) {
     return static_cast<uint32_t>(aux[0]) | (static_cast<uint32_t>(aux[1]) << 16);
