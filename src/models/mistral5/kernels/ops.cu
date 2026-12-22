@@ -12,9 +12,15 @@ namespace {
 
 constexpr int kMaxStreams = 8;
 
+// Every warp primitive in this file names its width in lanes.  gfx900 is a wave64 card and HIP's default width is
+// warpSize = 64: without the 32 a `__shfl_up`/`__shfl_sync` makes lane >= 16 of a 32-lane group read the OTHER group's
+// lanes, and `total = __shfl_sync(..., 31)` then takes the other group's last lane.  What that cost here: the indexer
+// top-k selector (warp_scan_incl below) emitted garbage cell ids for every second group, so every prompt beyond the
+// 2048 dense-window (prefill indexer path) and every decode step past position 2048 attended to junk cells, and the
+// decode router (k_router below) picked wrong / duplicated experts in its top-10.
 __device__ __forceinline__ float warp_sum_f32(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
     return v;
 }
 
@@ -81,9 +87,11 @@ __global__ void k_router(const float* logits, const float* bias, int32_t* ids, f
                 bi = i;
             }
         }
+        // width 32: a wave64 shuffle with the default width would reduce across the two 32-lane groups of a wave,
+        // so the first half reported the second half's expert (duplicates and wrong experts in the top-10)
         for (int o = 16; o > 0; o >>= 1) {
-            const float ov = __shfl_down_sync(0xffffffffu, bv, o);
-            const int oi = __shfl_down_sync(0xffffffffu, bi, o);
+            const float ov = __shfl_down_sync(0xffffffffu, bv, o, 32);
+            const int oi = __shfl_down_sync(0xffffffffu, bi, o, 32);
             if (ov > bv || (ov == bv && oi < bi)) {
                 bv = ov;
                 bi = oi;
@@ -293,13 +301,16 @@ __device__ __forceinline__ uint32_t f32_order_key(float v) {
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
 
+// width 32 in every step and in the total: with HIP's default width (64) the prefix sums of the second 32-lane
+// group started from the first group's lanes and `total` read lane 31 of the whole wave instead of the group's, so
+// the top-k selector below wrote duplicate and missing ids (junk attention for context > 2048)
 __device__ __forceinline__ uint32_t warp_scan_incl(uint32_t v, int lane, uint32_t& total) {
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
-        const uint32_t u = __shfl_up_sync(0xffffffffu, v, o);
+        const uint32_t u = __shfl_up_sync(0xffffffffu, v, o, 32);
         if (lane >= o) v += u;
     }
-    total = __shfl_sync(0xffffffffu, v, 31);
+    total = __shfl_sync(0xffffffffu, v, 31, 32);
     return v;
 }
 

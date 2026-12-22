@@ -13,9 +13,11 @@ namespace {
 
 constexpr int kMaxStreams = 8;
 
+// width 32: gfx900 is wave64 and HIP's default shuffle width is warpSize = 64 (see kernels/ops.cu for what the
+// missing width did to the top-k selector and the router)
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
     return v;
 }
 

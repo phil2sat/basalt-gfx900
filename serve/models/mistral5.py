@@ -24,6 +24,7 @@ class Mistral5Parser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True):
         self.state = "reasoning" if thinking else "content"
+        self.started = False
         self.buf = ""
         self.stream_tools = stream_tools
         self.tools = tools or []
@@ -57,6 +58,18 @@ class Mistral5Parser:
     # ------------------------------------------------------------------ the states
     def _advance(self, out: list) -> bool:
         """One step; True when the buffer may still hold more to parse."""
+        if not self.started:
+            # the template has no generation prompt: the model writes its thinking block's opening itself, and the
+            # tag is not part of the reasoning (a reply that opens with something else keeps the state it was given)
+            if THINK_OPEN.startswith(self.buf):
+                if self.buf != THINK_OPEN:
+                    return False
+                self.buf = ""
+                self.state = "reasoning"
+            elif self.buf.startswith(THINK_OPEN):
+                self.buf = self.buf[len(THINK_OPEN):]
+                self.state = "reasoning"
+            self.started = True
         if self.state == "reasoning":
             i = self.buf.find(THINK_CLOSE)
             if i >= 0:
@@ -154,6 +167,7 @@ class Mistral5Parser:
 class Mistral5(Dialect):
     name = "mistral5"
     stop_texts = ("</s>",)
+    think_open = THINK_OPEN
     reasoning_close = THINK_CLOSE
     image_pad = "[IMG]"
     # chat_template.jinja: tools, several calls per turn, reasoning effort low/high/max, a system turn

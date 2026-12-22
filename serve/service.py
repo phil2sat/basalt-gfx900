@@ -114,6 +114,9 @@ class Service:
         self.grammar = grammar                        # the `grammar` option: every tool or JSON request gets one
         self.grammar_engine = grammar_engine          # the engine understands the request key
         self.sampling_defaults = dict(sampling_defaults or {})   # the model file's sampling defaults
+        # the template's bos_token / eos_token texts (the model file's vocabulary), passed to every render: a template
+        # that writes {{ bos_token }} / {{ eos_token }} would otherwise render nothing there
+        self.special_tokens: dict = {}
         self.fifo = threading.Lock()
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
@@ -1118,16 +1121,34 @@ class Service:
         history = self._render(head, tools, kwargs, False)
         with_gen = self._render(head, tools, kwargs, True)
         gen = with_gen[len(history):] if with_gen.startswith(history) else ""
+        if not gen:
+            # the template has no generation prompt (mistral5): there is nothing a partial turn continues from.
+            # llama.cpp's chat_mark_continuation does exactly this - its `generation_prompt` is empty for such a
+            # template, so it returns without appending the message: the prompt ends at the turn before it and the
+            # model writes its own [THINK].  Continuing the client's text instead put the model into extending the
+            # client's list ("Denk Prozess: 1. ...") for thousands of tokens, where llama.cpp answers short at
+            # reasoning_effort low.  "" with opens False: render_prompt then leaves the message out.
+            return "", False
         # the template's generation prompt may have opened the thinking itself (`<think>`, or `<think>\n` with the
         # newline of its header): a prefill that starts with its own `<think>` (as written, or marked as literal text
         # by mark_think_literals) would open it a second time
         opens = gen.endswith("<think>") or gen.endswith("<think>\n")
+        mark = self.literals.get("<think>")
         if opens:
             sep = "\n" if gen.endswith("<think>\n") else ""
-            mark = self.literals.get("<think>")
             for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
                 if cont.startswith(tag):
                     cont = cont[len(tag):]
+                    break
+        elif self.dialect.think_open:
+            # a template without a generation prompt whose model writes its thinking's opening itself (mistral5:
+            # [THINK]): a prefill that opens a thinking - the model's tag, or a <think> as a client writes it for
+            # other models - continues inside the thinking, opened with the model's own tag (render_prompt adds it)
+            for tag in [t for t in (self.dialect.think_open, self.dialect.think_open + "\n", mark,
+                                    mark + "\n" if mark else None, "<think>\n", "<think>") if t]:
+                if cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    opens = True
                     break
         return cont, opens
 
@@ -1165,10 +1186,14 @@ class Service:
         history = self._render(head, tools, kwargs, False)
         with_gen = self._render(head, tools, kwargs, True)
         gen = with_gen[len(history):] if with_gen.startswith(history) else ""
-        return history + gen + lead[0]
+        opened = gen.endswith("<think>") or gen.endswith("<think>\n")
+        tag = self.dialect.think_open if (lead[1] and not opened) else ""
+        return history + gen + tag + lead[0]
 
     def _render(self, messages, tools, kwargs, add_generation_prompt=True) -> str:
         """The template rendered as asked; with `effort_end`, the effort turn is split off (`render_prompt`)."""
+        if self.special_tokens:                     # bos_token / eos_token for {{ bos_token }} / {{ eos_token }}
+            kwargs = {**self.special_tokens, **kwargs}
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
         if not self.effort_end or not self.dialect.effort_turn or (not off and effort in (None, "", "xhigh", "high")):

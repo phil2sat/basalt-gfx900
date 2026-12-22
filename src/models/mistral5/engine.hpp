@@ -127,6 +127,7 @@ private:
     /// The MoE routers' F32 weights as BF16 in VRAM, for qwen4exp's router GEMV (bf16_gemv_fp32_mmvf): the F32
     /// dot read 6.3 MiB per block at 14 GB/s, the BF16 GEMV reads half of that at full rate.
     bool convert_routers(std::string& err);
+    bool convert_routers_bf16_unused(std::string& err);
     uint16_t* router_bf16_ = nullptr;        ///< all MoE blocks' routers, one buffer
     std::vector<int64_t> router_off_;        ///< [block] the block's router's element offset, -1: none
     /// The adaptive tier: the layer's hottest non-resident experts take the slots of its coldest residents (up to

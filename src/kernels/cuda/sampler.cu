@@ -128,8 +128,8 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
         if (s > bv) { bv = s; best = v; }
     }
     for (int off = 16; off > 0; off >>= 1) {
-        const float ov = __shfl_down_sync(0xFFFFFFFFu, bv, off);
-        const int oi = __shfl_down_sync(0xFFFFFFFFu, best, off);
+        const float ov = __shfl_down_sync(0xFFFFFFFFu, bv, off, 32);
+        const int oi = __shfl_down_sync(0xFFFFFFFFu, best, off, 32);
         if (ov > bv || (ov == bv && oi < best)) { bv = ov; best = oi; }
     }
     __shared__ float sv[32];
@@ -142,8 +142,8 @@ __global__ void sampler_greedy_kernel(const float* __restrict__ logits, int n_vo
         float wv = lane < nw ? sv[lane] : __int_as_float(0xff800000);
         int wi = lane < nw ? si[lane] : n_vocab;
         for (int off = 16; off > 0; off >>= 1) {
-            const float ov = __shfl_down_sync(0xFFFFFFFFu, wv, off);
-            const int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off);
+            const float ov = __shfl_down_sync(0xFFFFFFFFu, wv, off, 32);
+            const int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off, 32);
             if (ov > wv || (ov == wv && oi < wi)) { wv = ov; wi = oi; }
         }
         // A tie between two `-inf` candidates leaves `wi == n_vocab`, and the serial version answered 0.
@@ -204,7 +204,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
     }
     for (; v < n_vocab; v += S) am_take(l[v], v, bv, best);
     for (int off = 16; off > 0; off >>= 1)
-        am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+        am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
     const int warp = (int) (threadIdx.x >> 5), lane = (int) (threadIdx.x & 31);
     if (lane == 0) { sv[warp] = bv; si[warp] = best; }
     __syncthreads();
@@ -212,7 +212,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
         bv = sv[lane];
         best = si[lane];
         for (int off = 16; off > 0; off >>= 1)
-            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
     }
     asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");   // CTA 0 runs
     if (threadIdx.x == 0) {
@@ -229,7 +229,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
         bv = lane < kAmCtas ? cv[lane] : __int_as_float(0xff800000);
         best = lane < kAmCtas ? ci[lane] : n_vocab;
         for (int off = 16; off > 0; off >>= 1)
-            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
         if (lane == 0) out[blockIdx.y] = (best < n_vocab) ? best : 0;
     }
 #else
@@ -270,7 +270,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
     }
     for (; v < n_vocab; v += S) am_take(l[v], v, bv, best);
     for (int off = 16; off > 0; off >>= 1)
-        am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+        am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
     const int warp = (int) (threadIdx.x >> 5), lane = (int) (threadIdx.x & 31);
     if (lane == 0) { sv[warp] = bv; si[warp] = best; }
     __syncthreads();
@@ -278,7 +278,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
         bv = sv[lane];
         best = si[lane];
         for (int off = 16; off > 0; off >>= 1)
-            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
     }
     asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
     if (threadIdx.x == 0) {
@@ -295,7 +295,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
         bv = lane < kAmCtas ? cv[lane] : __int_as_float(0xff800000);
         best = lane < kAmCtas ? ci[lane] : n_vocab;
         for (int off = 16; off > 0; off >>= 1)
-            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
+            am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off, 32), __shfl_down_sync(0xFFFFFFFFu, best, off, 32), bv, best);
         if (lane == 0) pick = (best < n_vocab) ? best : 0;
     }
     __syncthreads();
@@ -304,7 +304,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
     const float m = l[id];
     float s = 0.0f;
     for (int i = threadIdx.x; i < n_vocab; i += blockDim.x) s += __expf(l[i] - m);
-    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o, 32);
     if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = s;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -330,6 +330,19 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
 constexpr int kSelMax = kSamplerNarrowMax;   // the widest list the top_k kernels keep; a longer one takes the wide path
 constexpr unsigned kFullMask = 0xFFFFFFFFu;
 
+// A 32-lane group on both architectures: a wave64 card (gfx900) runs two of them per hardware wave, so the shuffles
+// pass the width 32 (the default width is the card's warpSize = 64, which crosses the halves: `__shfl_down_sync`
+// without a width makes lane 16 read lane 32 of the OTHER group, `__shfl_sync(.., 0)` reads the first group's lane 0
+// from the second group) and a ballot is cut to the caller's half (`__ballot` spans all 64 lanes; a 32-bit
+// `__ballot_sync(0xffffffff, ...)` therefore handed every second group the first group's mask).  Symptoms on gfx900
+// without it: garbage greedy picks (`sampler_greedy_kernel`), wrong/duplicated top_k lists (`sampler_sort_kernel`),
+// and wrong prefix sums in the wide path (`sampler_wide_scan_kernel`) - nonsense text at temperature > 0.
+#if defined(__HIP_PLATFORM_AMD__)
+__device__ __forceinline__ unsigned ballot32(bool pred) { return (unsigned) (__ballot(pred) >> (threadIdx.x & 32)); }
+#else
+__device__ __forceinline__ unsigned ballot32(bool pred) { return __ballot_sync(kFullMask, pred); }
+#endif
+
 // the list length: top_k as given, 0 (off) the whole vocabulary, never more than the vocabulary
 __host__ __device__ __forceinline__ int sampled_k(int top_k, int n_vocab) {
     return (top_k > 0 && top_k < n_vocab) ? top_k : n_vocab;
@@ -346,8 +359,8 @@ __device__ __forceinline__ void take_first(float& bv, int& bi, float ov, int oi)
 __device__ __forceinline__ void warp_first(float& bv, int& bi) {
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        const float ov = __shfl_xor_sync(kFullMask, bv, off);
-        const int oi = __shfl_xor_sync(kFullMask, bi, off);
+        const float ov = __shfl_xor_sync(kFullMask, bv, off, 32);
+        const int oi = __shfl_xor_sync(kFullMask, bi, off, 32);
         take_first(bv, bi, ov, oi);
     }
 }
@@ -411,7 +424,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
         double sum = 0.0;
         if (lane == 0)
             for (int i = 0; i < k; ++i) sum += ex[i];
-        sum = __shfl_sync(kFullMask, sum, 0);
+        sum = __shfl_sync(kFullMask, sum, 0, 32);
         __syncwarp();                            // lane 0 has read every `ex` before it is overwritten
         for (int i = lane; i < k; i += 32) ex[i] = ex[i] / sum;
         __syncwarp();
@@ -423,7 +436,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
                 if (cum >= (double) p.top_p) { cut = i + 1; break; }
             }
         }
-        cut = __shfl_sync(kFullMask, cut, 0);
+        cut = __shfl_sync(kFullMask, cut, 0, 32);
         if (cut < p.min_keep) cut = p.min_keep < k ? p.min_keep : k;
         n_keep = cut;
         __syncwarp();                            // `ex` is written again below
@@ -444,7 +457,7 @@ __device__ void sampled_tail_warp(const int* sel_ids, const float* sel_logit, in
     double sum = 0.0;
     if (lane == 0)
         for (int i = 0; i < n_keep; ++i) sum += ex[i];
-    sum = __shfl_sync(kFullMask, sum, 0);
+    sum = __shfl_sync(kFullMask, sum, 0, 32);
     __syncwarp();
     for (int i = lane; i < n_keep; i += 32) ex[i] = ex[i] / sum;
     __syncwarp();
@@ -529,8 +542,8 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
             if ((s < prev_v || (s == prev_v && v > prev_i)) && s > bv) { bv = s; best = v; }
         }
         for (int off = 16; off > 0; off >>= 1) {
-            const float ov = __shfl_down_sync(0xFFFFFFFFu, bv, off);
-            const int oi = __shfl_down_sync(0xFFFFFFFFu, best, off);
+            const float ov = __shfl_down_sync(0xFFFFFFFFu, bv, off, 32);
+            const int oi = __shfl_down_sync(0xFFFFFFFFu, best, off, 32);
             if (ov > bv || (ov == bv && oi < best)) { bv = ov; best = oi; }
         }
         if (lane == 0) { sv[warp] = bv; si[warp] = best; }
@@ -540,8 +553,8 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
             float wv = lane < nw ? sv[lane] : __int_as_float(0xff800000);
             int wi = lane < nw ? si[lane] : n_vocab;
             for (int off = 16; off > 0; off >>= 1) {
-                const float ov = __shfl_down_sync(0xFFFFFFFFu, wv, off);
-                const int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off);
+                const float ov = __shfl_down_sync(0xFFFFFFFFu, wv, off, 32);
+                const int oi = __shfl_down_sync(0xFFFFFFFFu, wi, off, 32);
                 if (ov > wv || (ov == wv && oi < wi)) { wv = ov; wi = oi; }
             }
             if (lane == 0) { sel_ids[i] = (wi < n_vocab) ? wi : 0; sel_logit[i] = wv; }
@@ -849,7 +862,7 @@ __device__ __forceinline__ bool cand_first(const Cand& a, const Cand& b) {
 }
 
 __device__ __forceinline__ Cand cand_shfl_xor(const Cand& c, int m) {
-    return {__shfl_xor_sync(kFullMask, c.v, m), __shfl_xor_sync(kFullMask, c.id, m)};
+    return {__shfl_xor_sync(kFullMask, c.v, m, 32), __shfl_xor_sync(kFullMask, c.id, m, 32)};
 }
 
 // one compare-exchange step against the lane `stride` away: the lane keeps the first of the pair when `keep_first`
@@ -877,7 +890,7 @@ __device__ __forceinline__ Cand warp_sort32(Cand c) {
 // sequence, which the half-cleaners then sort
 __device__ __forceinline__ Cand warp_merge32(const Cand& a, const Cand& b) {
     const int lane = (int) (threadIdx.x & 31);
-    const Cand rb = {__shfl_sync(kFullMask, b.v, 31 - lane), __shfl_sync(kFullMask, b.id, 31 - lane)};
+    const Cand rb = {__shfl_sync(kFullMask, b.v, 31 - lane, 32), __shfl_sync(kFullMask, b.id, 31 - lane, 32)};
     Cand c = cand_first(rb, a) ? rb : a;
 #pragma unroll
     for (int stride = 16; stride > 0; stride >>= 1) c = cand_exchange(c, stride, (lane & stride) == 0);
@@ -916,7 +929,7 @@ __device__ __forceinline__ float warp_sort32_values(float v) {
     for (int size = 2; size <= 32; size <<= 1) {
 #pragma unroll
         for (int stride = size >> 1; stride > 0; stride >>= 1) {
-            const float o = __shfl_xor_sync(kFullMask, v, stride);
+            const float o = __shfl_xor_sync(kFullMask, v, stride, 32);
             const bool keep_max = ((lane & stride) == 0) == (size == 32 || (lane & size) == 0);
             v = keep_max ? fmaxf(v, o) : fminf(v, o);
         }
@@ -942,21 +955,21 @@ __device__ __forceinline__ Cand warp_first_k(Cand (&c)[kSortPer], int k, int n_v
     auto live_count = [&](float tau) {
         int n = 0;
 #pragma unroll
-        for (int j = 0; j < kSortPer; ++j) n += __popc(__ballot_sync(kFullMask, cand_live(c[j], tau)));
+        for (int j = 0; j < kSortPer; ++j) n += __popc(ballot32(cand_live(c[j], tau)));
         return n;
     };
     int lo = 0, hi = k - 1;
     while (lo < hi) {
         const int mid = (lo + hi) >> 1;
-        if (live_count(__shfl_sync(kFullMask, sm, mid)) >= k) hi = mid;
+        if (live_count(__shfl_sync(kFullMask, sm, mid, 32)) >= k) hi = mid;
         else lo = mid + 1;
     }
-    const float tau = __shfl_sync(kFullMask, sm, lo);
+    const float tau = __shfl_sync(kFullMask, sm, lo, 32);
     unsigned bal[kSortPer];
     int total = 0;
 #pragma unroll
     for (int j = 0; j < kSortPer; ++j) {
-        bal[j] = __ballot_sync(kFullMask, cand_live(c[j], tau));
+        bal[j] = ballot32(cand_live(c[j], tau));
         total += __popc(bal[j]);
     }
     if (total <= kSortSpan) {
@@ -1032,7 +1045,7 @@ __device__ void sampled_tail_pair(TailShared& ts, int k, const SamplerParams& p,
         __syncwarp();
         double sum = 0.0;
         if (lane == 0) ordered_scan(ts.e1, k, [&](int, double acc) { sum = acc; return false; });
-        sum = __shfl_sync(kFullMask, sum, 0);
+        sum = __shfl_sync(kFullMask, sum, 0, 32);
         if (mine) ts.e1[lane] = ts.e1[lane] / sum;
         __syncwarp();
         int cut = k;
@@ -1041,13 +1054,13 @@ __device__ void sampled_tail_pair(TailShared& ts, int k, const SamplerParams& p,
                 if (cut == k && cum >= (double) p.top_p) cut = i + 1;
                 return cut != k;
             });
-        cut = __shfl_sync(kFullMask, cut, 0);
+        cut = __shfl_sync(kFullMask, cut, 0, 32);
         if (cut < p.min_keep) cut = p.min_keep < k ? p.min_keep : k;
         n_keep = cut;
     }
     if (p.min_p > 0.0f) {
         const float thresh = x0 + logf(p.min_p);
-        const unsigned below = __ballot_sync(kFullMask, mine && ts.x[lane] < thresh);
+        const unsigned below = ballot32(mine && ts.x[lane] < thresh);
         const int first = below ? __ffs(below) - 1 : k;
         if (first < n_keep) n_keep = first;
     }
@@ -1440,17 +1453,17 @@ sampler_wide_scan_kernel(const double* __restrict__ part, double* __restrict__ p
     double incl = v;
 #pragma unroll
     for (int off = 1; off < 32; off <<= 1) {
-        const double o = __shfl_up_sync(kFullMask, incl, off);
+        const double o = __shfl_up_sync(kFullMask, incl, off, 32);
         if (lane >= off) incl = incl + o;
     }
-    const double lane_excl = __shfl_up_sync(kFullMask, incl, 1);
+    const double lane_excl = __shfl_up_sync(kFullMask, incl, 1, 32);
     if (lane == 31) warp_incl[w] = incl;
     __syncthreads();
     if (w == 0) {
         double x = warp_incl[lane];
 #pragma unroll
         for (int off = 1; off < 32; off <<= 1) {
-            const double o = __shfl_up_sync(kFullMask, x, off);
+            const double o = __shfl_up_sync(kFullMask, x, off, 32);
             if (lane >= off) x = x + o;
         }
         warp_incl[lane] = x;
@@ -1692,13 +1705,13 @@ sampler_wide_nosort_stats_kernel(const float* __restrict__ logits, int n_vocab, 
     __shared__ float sm[8];
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) lm = fmaxf(lm, __shfl_xor_sync(kFullMask, lm, o));
+    for (int o = 16; o > 0; o >>= 1) lm = fmaxf(lm, __shfl_xor_sync(kFullMask, lm, o, 32));
     if (lane == 0) sm[warp] = lm;
     __syncthreads();
     if (warp == 0) {
         float bm = lane < 8 ? sm[lane] : ninf;
 #pragma unroll
-        for (int o = 4; o > 0; o >>= 1) bm = fmaxf(bm, __shfl_xor_sync(kFullMask, bm, o));
+        for (int o = 4; o > 0; o >>= 1) bm = fmaxf(bm, __shfl_xor_sync(kFullMask, bm, o, 32));
         if (lane == 0) sm[0] = bm;
     }
     __syncthreads();
@@ -1713,7 +1726,7 @@ sampler_wide_nosort_stats_kernel(const float* __restrict__ logits, int n_vocab, 
     }
     __shared__ double sd[8];
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o);
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o, 32);
     if (lane == 0) sd[warp] = sum;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -1739,7 +1752,7 @@ sampler_wide_nosort_accept_kernel(int nb, int n_vocab, const SamplerParams p, co
     __shared__ float sm[4];
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(kFullMask, mx, o));
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(kFullMask, mx, o, 32));
     if (lane == 0) sm[warp] = mx;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -1759,7 +1772,7 @@ sampler_wide_nosort_accept_kernel(int nb, int n_vocab, const SamplerParams p, co
     }
     __shared__ double sd[4];
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) tot += __shfl_xor_sync(kFullMask, tot, o);
+    for (int o = 16; o > 0; o >>= 1) tot += __shfl_xor_sync(kFullMask, tot, o, 32);
     if (lane == 0) sd[warp] = tot;
     __syncthreads();
     if (threadIdx.x != 0) return;
@@ -1836,7 +1849,7 @@ sampler_wide_nosort_res_sum_kernel(const float* __restrict__ logits, int n_vocab
     __shared__ double sd[8];
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o);
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(kFullMask, sum, o, 32);
     if (lane == 0) sd[warp] = sum;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -2031,7 +2044,11 @@ hip_radix_hist_batched_kernel(const unsigned* __restrict__ keys, unsigned* __res
                 peer &= (b ? bm : ~bm);
             }
             if (valid && (peer & below_mask) == 0ULL) {
-                s_wave_hist[wave][d] += (unsigned) __popcll(peer);
+                // atomic: the four items of a wave write the same bin from different lanes, and there is no barrier
+                // between them (a non-atomic += there loses counts, which scrambles the sort's output).  The 64-bit
+                // __ballot / __popcll and __lane_id() (0..63) are the wave64 form; counts were checked against a host
+                // histogram of the same keys: all 256 bins equal.
+                atomicAdd(&s_wave_hist[wave][d], (unsigned) __popcll(peer));
             }
         }
     }
@@ -2042,155 +2059,73 @@ hip_radix_hist_batched_kernel(const unsigned* __restrict__ keys, unsigned* __res
     block_hist[((size_t) row * blocks_per_row + blk) * kHipRadixBins + tid] = sum;
 }
 
+/// The bins' offsets: each bin's exclusive prefix over its row's blocks, then shifted by the totals of the bins before
+/// it (one thread; 256 bins).  `block_hist` in: per-block bin counts; out: where each block's bin starts in the row.
+///
+/// WHY THE BIN PREFIX IS SERIAL.  It used to be a two-stage wave scan (`__shfl_up(incl, o, 64)` per 64-lane wave plus
+/// `s_wave_totals`, mathematically the same scan on a wave64 card), and on this card it produced bin offsets that were
+/// too small: measured on a 262,144-element row with 256 bins, bin 255 started at 162,379 where the counts before it
+/// sum to 260,411 (max offset 186,299 instead of ~262k).  The scatter then wrote past the row's end into the next
+/// buffer (`w.ids` received key bits) and left the rest of the row zero: `sample_wide` returned id 0 (`T 0`) or an
+/// id that was a float's bit pattern - "sampler returned id -1075477064 (bits 0xbfe585b8) at position 2325,
+/// temp 0.7 top_k 0", and `sample_tokens: no memory`-style garbage on the wide path in general.  The two per-bin
+/// prefix loops over the blocks were right (bin 0: 0, 9, 19, ... 2305 + 3 = 2308 = its total) - only the scan across
+/// the 256 bins was wrong, so it is 256 sequential adds now: a few hundred cycles, and nothing about it can depend on
+/// the wave width.
 __global__ void __launch_bounds__(kHipRadixThreads)
 hip_radix_scan_batched_kernel(unsigned* __restrict__ block_hist, int n_rows, int blocks_per_row) {
-    __shared__ unsigned s_wave_totals[8];
+    __shared__ unsigned s_tot[kHipRadixBins];
+    __shared__ unsigned s_off[kHipRadixBins];
+    static_assert(kHipRadixThreads == kHipRadixBins, "one thread a bin");
     const int tid = (int) threadIdx.x;
     const int row = (int) blockIdx.x;
     if (row >= n_rows) return;
-    const int ws = (int) warpSize;
-    const int lane = (int) __lane_id();
-    const int wave = (ws == 32) ? (tid >> 5) : (tid >> 6);
-    const int n_waves = (ws == 32) ? 8 : 4;
-
     const size_t base = (size_t) row * blocks_per_row * kHipRadixBins + tid;
     unsigned run = 0u;
-    int b = 0;
-    for (; b + 3 < blocks_per_row; b += 4) {
-        const size_t i0 = base + (size_t) b * kHipRadixBins;
-        const unsigned c0 = block_hist[i0];
-        const unsigned c1 = block_hist[i0 + kHipRadixBins];
-        const unsigned c2 = block_hist[i0 + 2 * kHipRadixBins];
-        const unsigned c3 = block_hist[i0 + 3 * kHipRadixBins];
-        block_hist[i0] = run;
-        block_hist[i0 + kHipRadixBins] = run + c0;
-        block_hist[i0 + 2 * kHipRadixBins] = run + c0 + c1;
-        block_hist[i0 + 3 * kHipRadixBins] = run + c0 + c1 + c2;
-        run += c0 + c1 + c2 + c3;
-    }
-    for (; b < blocks_per_row; ++b) {
+    for (int b = 0; b < blocks_per_row; ++b) {
         const size_t idx = base + (size_t) b * kHipRadixBins;
         const unsigned c = block_hist[idx];
         block_hist[idx] = run;
         run += c;
     }
-
-    unsigned incl = run;
-    for (int off = 1; off < ws; off <<= 1) {
-        const unsigned o = __shfl_up(incl, (unsigned) off, ws);
-        if (lane >= off) incl += o;
-    }
-    if (lane == ws - 1) s_wave_totals[wave] = incl;
+    s_tot[tid] = run;
     __syncthreads();
-    if (wave == 0) {
-        unsigned wt = (lane < n_waves) ? s_wave_totals[lane] : 0u;
-        for (int off = 1; off < 8; off <<= 1) {
-            const unsigned o = __shfl_up(wt, (unsigned) off, ws);
-            if (lane >= off) wt += o;
+    if (tid == 0) {
+        unsigned acc = 0u;
+        for (int d = 0; d < kHipRadixBins; ++d) {
+            s_off[d] = acc;
+            acc += s_tot[d];
         }
-        if (lane < n_waves) s_wave_totals[lane] = wt;
     }
     __syncthreads();
-    const unsigned wave_excl = (wave > 0) ? s_wave_totals[wave - 1] : 0u;
-    const unsigned bin_offset = wave_excl + (incl - run);
-
-    if (bin_offset != 0u) {
-        b = 0;
-        for (; b + 3 < blocks_per_row; b += 4) {
-            const size_t i0 = base + (size_t) b * kHipRadixBins;
-            block_hist[i0] += bin_offset;
-            block_hist[i0 + kHipRadixBins] += bin_offset;
-            block_hist[i0 + 2 * kHipRadixBins] += bin_offset;
-            block_hist[i0 + 3 * kHipRadixBins] += bin_offset;
-        }
-        for (; b < blocks_per_row; ++b) {
-            block_hist[base + (size_t) b * kHipRadixBins] += bin_offset;
-        }
-    }
+    const unsigned off = s_off[tid];
+    if (off != 0u)
+        for (int b = 0; b < blocks_per_row; ++b) block_hist[base + (size_t) b * kHipRadixBins] += off;
 }
 
+/// The block's elements scattered into their bin slots, in index order (a stable pass: the LSD radix sort needs it).
+/// One thread a block: the block's 1,024 elements at a few microseconds, and the ordering is plain to see.  The
+/// warp-ballot reactor that stood here (per-lane `wave_rank` from `peer` masks, `s_wave_hist[wave][d]`,
+/// `s_wave_base[wave][d]`) wrote only ~8.6 % of the row's slots on gfx900 - the same class of wave-width bug as the
+/// scans - which is what put key bits into the sampled id.
 __global__ void __launch_bounds__(kHipRadixThreads)
 hip_radix_scatter_batched_kernel(const unsigned* __restrict__ keys_in, const int* __restrict__ vals_in,
                                  unsigned* __restrict__ keys_out, int* __restrict__ vals_out,
                                  const unsigned* __restrict__ block_offsets, int n, int blocks_per_row, int shift) {
-    __shared__ unsigned s_wave_hist[8][kHipRadixBins];
-    __shared__ unsigned s_wave_base[8][kHipRadixBins];
-    const int tid = (int) threadIdx.x;
-    const int row = (int) blockIdx.y;
-    const int blk = (int) blockIdx.x;
-    const int ws = (int) warpSize;
-    const int lane = (int) __lane_id();
-    const int wave = (ws == 32) ? (tid >> 5) : (tid >> 6);
-    const int n_waves = (ws == 32) ? 8 : 4;
-
-    for (int w = 0; w < n_waves; ++w) s_wave_hist[w][tid] = 0u;
-    unsigned my_bin_base = block_offsets[((size_t) row * blocks_per_row + blk) * kHipRadixBins + tid];
-
-    const size_t row_off = (size_t) row * n;
-    const unsigned* rk_in = keys_in + row_off;
-    const int* rv_in = vals_in + row_off;
-    unsigned* rk_out = keys_out + row_off;
-    int* rv_out = vals_out + row_off;
-
-    const int blk_base = blk * kHipRadixBlockSpan;
-    unsigned kk[kHipRadixItems];
-    int vv[kHipRadixItems];
-#pragma unroll
-    for (int item = 0; item < kHipRadixItems; ++item) {
-        const int idx = blk_base + item * kHipRadixThreads + tid;
-        if (idx < n) {
-            kk[item] = rk_in[idx];
-            vv[item] = rv_in[idx];
-        } else {
-            kk[item] = 0u;
-            vv[item] = 0;
-        }
-    }
+    __shared__ unsigned base[kHipRadixBins];
+    const int row = (int) blockIdx.y, blk = (int) blockIdx.x;
+    const unsigned* off = block_offsets + ((size_t) row * blocks_per_row + blk) * kHipRadixBins;
+    for (int b = (int) threadIdx.x; b < kHipRadixBins; b += (int) blockDim.x) base[b] = off[b];
     __syncthreads();
-
-    const unsigned long long below_mask = (1ULL << lane) - 1ULL;
-#pragma unroll
-    for (int item = 0; item < kHipRadixItems; ++item) {
-        const int item_base = blk_base + item * kHipRadixThreads;
-        if (item_base < n) {
-            const int idx = item_base + tid;
-            const bool valid = idx < n;
-            const unsigned k = kk[item];
-            const int v = vv[item];
-            const unsigned d = valid ? ((k >> shift) & 255u) : 0u;
-
-            unsigned long long peer = __ballot(valid);
-#pragma unroll
-            for (int bit = 0; bit < kHipRadixBits; ++bit) {
-                const bool b = (d >> bit) & 1u;
-                const unsigned long long bm = __ballot(b);
-                peer &= (b ? bm : ~bm);
-            }
-            unsigned wave_rank = 0u;
-            if (valid) {
-                wave_rank = (unsigned) __popcll(peer & below_mask);
-                if (wave_rank == 0u) {
-                    s_wave_hist[wave][d] = (unsigned) __popcll(peer);
-                }
-            }
-            __syncthreads();
-
-            unsigned run = my_bin_base;
-            for (int w = 0; w < n_waves; ++w) {
-                const unsigned c = s_wave_hist[w][tid];
-                s_wave_hist[w][tid] = 0u;
-                s_wave_base[w][tid] = run;
-                run += c;
-            }
-            my_bin_base = run;
-            __syncthreads();
-
-            if (valid) {
-                const unsigned dst = s_wave_base[wave][d] + wave_rank;
-                rk_out[dst] = k;
-                rv_out[dst] = v;
-            }
-        }
+    if (threadIdx.x != 0) return;
+    const size_t ro = (size_t) row * n;
+    const int lo = blk * kHipRadixBlockSpan;
+    const int hi = lo + kHipRadixBlockSpan < n ? lo + kHipRadixBlockSpan : n;
+    for (int i = lo; i < hi; ++i) {
+        const unsigned k = keys_in[ro + i];
+        const unsigned dst = base[(k >> shift) & 255u]++;
+        keys_out[ro + dst] = k;
+        vals_out[ro + dst] = vals_in[ro + i];
     }
 }
 

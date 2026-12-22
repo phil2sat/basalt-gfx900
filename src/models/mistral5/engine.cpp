@@ -328,6 +328,14 @@ bool Engine::upload(core::LoadPlan& reads, std::string& err) {
 }
 
 bool Engine::convert_routers(std::string& err) {
+    // the router's dot runs in F32 on its pack weights: a BF16 copy (84 MiB, 1.7 ms vs 3 ms a token) rounds every
+    // router logit where llama.cpp multiplies the F32 rows, and a flipped expert is a wrong token
+    (void) err;
+    router_off_.assign((size_t) g_->n_block, -1);
+    return true;
+}
+
+bool Engine::convert_routers_bf16_unused(std::string& err) {
     const Geometry& g = *g_;
     router_off_.assign((size_t) g.n_block, -1);
     int64_t total = 0;

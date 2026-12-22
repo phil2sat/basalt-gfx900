@@ -53,6 +53,20 @@ def _short(v):
     return v
 
 
+def special_tokens(meta: dict) -> dict:
+    """The template's `bos_token` / `eos_token` texts (llama.cpp passes the same two from the vocabulary): a template
+    that writes `{{ bos_token }}` at its start and `{{ eos_token }}` after a turn renders them, instead of Jinja's
+    Undefined leaving both out - no <s> at the prompt's start and no </s> closing an assistant turn."""
+    kv = meta.get("gguf_kv") or {}
+    toks = kv.get("tokenizer.ggml.tokens") or []
+    out = {}
+    for name, key in (("bos_token", "tokenizer.ggml.bos_token_id"), ("eos_token", "tokenizer.ggml.eos_token_id")):
+        i = kv.get(key)
+        if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(toks):
+            out[name] = toks[i]
+    return out
+
+
 def sampling_defaults(meta: dict) -> dict:
     """The model's sampling defaults: the general.sampling.* keys of meta.gguf_kv, by request field."""
     kv = meta.get("gguf_kv") or {}
@@ -108,7 +122,7 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
     cfg = {"engine_bin": os.path.abspath(engine_bin), "args": args, "model_name": spec.alias or meta.get("name") or "basalt",
            "sampling": sampling_defaults(meta),
            "arch": (meta.get("gguf_kv") or {}).get("general.architecture"), "log": str(cdir / "engine.log"),
-           "tokenizer": tokenizer_files(mf)}
+           "tokenizer": tokenizer_files(mf), "special_tokens": special_tokens(meta)}
     if vision and dialect_for(cfg["arch"]).in_engine_vision:
         if vision != "dynamic":
             raise ValueError(f"this model's images are encoded in the engine: --vision dynamic, not {vision}")
