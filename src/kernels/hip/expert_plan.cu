@@ -1,4 +1,4 @@
-// src/kernels/cuda/expert_plan.cu - moe_plan and moe_sort (basalt/kernels/expert_plan.hpp).
+// src/kernels/hip/expert_plan.cu - moe_plan and moe_sort (basalt/kernels/expert_plan.hpp).
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/expert_plan.cuh"
 #include "basalt/kernels/pdl.hpp"

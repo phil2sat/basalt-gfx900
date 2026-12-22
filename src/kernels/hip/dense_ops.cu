@@ -1,4 +1,4 @@
-// src/kernels/cuda/dense_ops.cu - see include/basalt/kernels/dense_ops.hpp.
+// src/kernels/hip/dense_ops.cu - see include/basalt/kernels/dense_ops.hpp.
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/gqa_attn.hpp"

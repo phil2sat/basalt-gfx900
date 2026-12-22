@@ -1,4 +1,4 @@
-// src/kernels/cuda/elementwise.cu - the glue kernels.  See the header for why each exists.
+// src/kernels/hip/elementwise.cu - the glue kernels.  See the header for why each exists.
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/doorbell.cuh"

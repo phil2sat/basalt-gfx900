@@ -1,4 +1,4 @@
-// src/kernels/cuda/gdn_commit.cu - the plain GDN commit: see include/basalt/kernels/gdn_window.hpp.
+// src/kernels/hip/gdn_commit.cu - the plain GDN commit: see include/basalt/kernels/gdn_window.hpp.
 #include "basalt/kernels/gdn_commit.cuh"
 
 #include <hip/hip_runtime.h>

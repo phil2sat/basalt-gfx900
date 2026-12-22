@@ -1,4 +1,4 @@
-// src/kernels/cuda/bf16_gemv.cu - the BF16 GEMV.  See the header for why it is not `s_gemv`.
+// src/kernels/hip/bf16_gemv.cu - the BF16 GEMV.  See the header for why it is not `s_gemv`.
 #include "basalt/kernels/bf16_gemv.hpp"
 
 #include "basalt/kernels/bf16_bits.hpp"

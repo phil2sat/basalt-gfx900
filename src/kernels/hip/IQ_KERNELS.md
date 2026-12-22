@@ -20,7 +20,7 @@
 - Preserve the module order. Format traits and row-dot templates are consumed by later expert kernels and host launch dispatch.
 - Keep the original `IQ_DEV_ONLY` behavior: device-only inclusion must not emit host entry points.
 - The host fragment is located one directory below the original source. Its relative include of `nvfp4_grouped_mma.cuh` is adjusted accordingly.
-- The historical `src/kernels/cuda/` directory name does not determine the compiler language; GFX900 builds compile the selected source as HIP.
+- The historical `src/kernels/hip/` directory name does not determine the compiler language; GFX900 builds compile the selected source as HIP.
 
 ## Wave contract
 
