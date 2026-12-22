@@ -25,7 +25,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <cstdint>
@@ -99,7 +99,7 @@ public:
     void set_host_th(float th) { host_th_ = th; }
     /// An event behind everything queued on the drafter's stream so far (a window on this card waits for it: the chain's
     /// kernels and a window's co-resident kernels must not share the card's SMs).
-    cudaEvent_t done_event();
+    hipEvent_t done_event();
     /// After draft(): the chain's later drafts (indices from `have`) that have arrived, and how many there are in all.
     /// It never waits: the host may be holding up a window on the same card.
     int draft_more(int have, int32_t* drafts, float* probs);
@@ -195,14 +195,14 @@ public:
     int64_t first_needed() const { return (window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0; }
     int device() const { return device_; }
     bool idle(std::string& err) {
-        if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
+        if (cs_ && hipStreamSynchronize(cs_) != hipSuccess) { err = "mtp: its stream failed"; return false; }
         return true;
     }
 
 private:
     /// reuse_row: the full layer's row 0 from the catch-up's row *row_ (full, T == 1)
-    bool record_forward(int T, int step_row0, cudaStream_t cs, std::string& err, bool reuse_row = false);
-    void record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t cs);
+    bool record_forward(int T, int step_row0, hipStream_t cs, std::string& err, bool reuse_row = false);
+    void record_hidden(const float* R, int T, uint8_t* xq, hipStream_t cs);
     void end_branches();
     bool capture_prefill(int T, std::string& err);
     bool capture_prefill_dev(int T, std::string& err);   ///< without the mapped staging (inputs copied on device)
@@ -212,11 +212,11 @@ private:
     bool record_step(int j, bool copy_records, std::string& err);
     bool capture_round(int T, std::string& err);
     bool capture_step(int j, std::string& err);
-    cudaGraphExec_t step_exec_[2][kMtpChainMax + 1] = {};   ///< [tier_][chain step]
+    hipGraphExec_t step_exec_[2][kMtpChainMax + 1] = {};   ///< [tier_][chain step]
     /// The round and `steps - 1` chain steps in one graph, step j an IF node on draft j-1's
     /// probability passing the cumulative rule; false (with the per-step path from then on) where it cannot be built
     bool capture_cond(int T, int steps);
-    cudaGraphExec_t cond_exec_[2][9] = {};   ///< [tier_]
+    hipGraphExec_t cond_exec_[2][9] = {};   ///< [tier_]
     int cond_steps_[2][9] = {};
     bool cond_off_ = false;
     int chain_j_ = 0;   ///< record_forward: the chain step being recorded (the diagnostic logits' slot)
@@ -237,36 +237,36 @@ private:
     int max_drafts_ = 1 << 30;
     int64_t n_vocab_ = 0;
     uint64_t vram_ = 0;
-    cudaStream_t cs_ = nullptr;
-    cudaEvent_t ev_done_ = nullptr;
+    hipStream_t cs_ = nullptr;
+    hipEvent_t ev_done_ = nullptr;
     // the branch stream of the round and chain graphs, its fork / join events, its Q8_1 input;
     // par_ while those graphs are recorded, pre_next_ / have_pre_ for the next step's hidden input computed beside the
     // head, fork_open_ while that branch is not joined yet
-    cudaStream_t cs2_ = nullptr;
-    cudaEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
+    hipStream_t cs2_ = nullptr;
+    hipEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
     uint8_t* xq2_ = nullptr;
     bool par_ = false, pre_next_ = false, have_pre_ = false, fork_open_ = false;
     struct CondTail { unsigned long long h[kMtpChainMax]; int n; };
     const CondTail* ctail_ = nullptr;   ///< the conditional handles the step being recorded ends with
     bool ctail_done_ = false;           ///< that step's end already set them
     bool step_end(int j);
-    cudaStream_t cs3_ = nullptr;          ///< the weight prefetch stream of the round and chain graphs
-    cudaEvent_t ev_pf_ = nullptr, ev_pfj_ = nullptr;
+    hipStream_t cs3_ = nullptr;          ///< the weight prefetch stream of the round and chain graphs
+    hipEvent_t ev_pf_ = nullptr, ev_pfj_ = nullptr;
     bool pf_open_ = false;
-    void pf_fork(cudaStream_t from);
-    void prefetch_end(cudaStream_t cs);
-    void fork(cudaStream_t cs) { cudaEventRecord(ev_fork_, cs); cudaStreamWaitEvent(cs2_, ev_fork_, 0); }
-    void join(cudaStream_t cs) { cudaEventRecord(ev_join_, cs2_); cudaStreamWaitEvent(cs, ev_join_, 0); }
+    void pf_fork(hipStream_t from);
+    void prefetch_end(hipStream_t cs);
+    void fork(hipStream_t cs) { hipEventRecord(ev_fork_, cs); hipStreamWaitEvent(cs2_, ev_fork_, 0); }
+    void join(hipStream_t cs) { hipEventRecord(ev_join_, cs2_); hipStreamWaitEvent(cs, ev_join_, 0); }
     /// the round: the catch-up's K/V append runs on the second stream while the draft row's query projection runs (its
     /// q8_1 row in xqr_); joined before the draft row's attention
     bool kv_defer_ = false, kv_open_ = false;
     uint8_t* xqr_ = nullptr;
-    cudaGraphExec_t prefill_exec_[9] = {};
-    cudaGraphExec_t prefill_dev_exec_[9] = {};
+    hipGraphExec_t prefill_exec_[9] = {};
+    hipGraphExec_t prefill_dev_exec_[9] = {};
     bool prefill_dev_graphless_[9] = {};   ///< its graph found no device memory: the recording runs directly
     int32_t* pf_dev_ = nullptr;   ///< a prompt's rows' token / step / position records, uploaded at once
     int64_t pf_cap_ = 0;          ///< its capacity in ints
-    cudaGraphExec_t round_exec_[2][9] = {};   ///< [tier_]
+    hipGraphExec_t round_exec_[2][9] = {};   ///< [tier_]
 
     struct Tensor {
         std::string name, kind;
@@ -359,7 +359,7 @@ private:
     std::vector<int32_t> xlist_;    ///< the tokens of the used context rows
     int32_t* dxids_ = nullptr;      ///< staging for a fill (n_xcap_ ids)
     void ctx_note(int64_t t);
-    void ctx_flush(cudaStream_t cs);
+    void ctx_flush(hipStream_t cs);
     void* top_scratch_ = nullptr;   ///< the head's fused argmax partials
     uint8_t* proxy_ = nullptr;      ///< a 2-bit copy of the draft head's leading rows (n_tier1_), for the two-stage argmax
     void* proxy_scratch_ = nullptr;

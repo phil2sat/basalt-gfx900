@@ -19,7 +19,7 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <string>
@@ -89,7 +89,7 @@ struct SessionState {
 };
 
 /// Bytes for a whole session at `max_cells` of context.  Every layer's state is sized at once, because the token path
-/// allocates NOTHING - a `cudaMalloc` that happened on the first token of a longer sequence would satisfy every test
+/// allocates NOTHING - a `hipMalloc` that happened on the first token of a longer sequence would satisfy every test
 /// here and fail that one.
 ///
 /// [layer_lo, layer_hi) carves only that range's per-layer state (a split stage runs a slice of the model); the
@@ -158,7 +158,7 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
 /// fixed time whatever it processes, and a block makes dozens of launches; replaying one graph per block removes
 /// most of that overhead.
 struct SessionGraphs {
-    cudaGraphExec_t* execs = nullptr;   ///< one per layer, in layer order
+    hipGraphExec_t* execs = nullptr;   ///< one per layer, in layer order
     int64_t n = 0;
     /// **THE SECOND GRAPH PER LAYER: `moe_finish` + `gr_write`, launched AFTER the host has run the pool.**
     ///
@@ -170,7 +170,7 @@ struct SessionGraphs {
     /// inside `pre[l]` - the shared expert, and nothing else, because everything after the combine depends on
     /// `parts`.  **A per-layer CPU pool cannot be hidden behind a strictly serial residual chain**, which is
     /// why the CPU term is answered by Phase 3's VRAM cache and not by this pipeline.
-    cudaGraphExec_t* posts = nullptr;
+    hipGraphExec_t* posts = nullptr;
     bool captured = false;
     /// THE DEVICE ADDRESS THE GRAPHS WERE CAPTURED WITH.  The host loop copies each layer's expert outputs
     /// here before launching the next layer, and a graph bakes the POINTER, so it has to be this one.
@@ -180,7 +180,7 @@ struct SessionGraphs {
     ///
     /// Counts the layers where the ring was observed while the graph was STILL RUNNING - i.e. the layers where
     /// the pool actually had a window to work in.  A nonzero `h_seq` read at the same moment
-    /// `cudaEventQuery` returns `cudaSuccess` means the layer was already over, and the pool then runs with the
+    /// `hipEventQuery` returns `hipSuccess` means the layer was already over, and the pool then runs with the
     /// GPU IDLE, which makes the whole pipeline equivalent to a serialised one.
     ///
     /// That distinction is invisible in the loop's RETURN VALUE - both paths produce a correct token - and it
@@ -188,7 +188,7 @@ struct SessionGraphs {
     /// only as "the overlap hides nothing", which is why it is counted here.
     int64_t rings_mid_graph = 0;
 
-    /// **THE WINDOW, MEASURED RATHER THAN ASSUMED.**  Milliseconds from `cudaGraphLaunch` to the moment the
+    /// **THE WINDOW, MEASURED RATHER THAN ASSUMED.**  Milliseconds from `hipGraphLaunch` to the moment the
     /// ring was observed, summed over the loop.  The pool's window is `layer period - this`, and that is the
     /// entire budget the overlap has: if the CPU's per-layer work exceeds it, the GPU goes idle for the
     /// difference on every layer and a "pipelined" loop measures the same as a serialised one.
@@ -203,7 +203,7 @@ struct SessionGraphs {
     // **THE CAPTURED PER-STAGE TABLE.**  The `--no-capture` table over-counts host gaps, so per-stage times come
     // from the captured graph.
     //
-    // An event recorded BETWEEN two `cudaGraphLaunch` calls is not inside a capture and is therefore valid,
+    // An event recorded BETWEEN two `hipGraphLaunch` calls is not inside a capture and is therefore valid,
     // so the layer is captured at its own documented seam (`block_layer_pre`'s `half`) and timed from outside.
     /// **FIVE PREFIX GRAPHS, BESIDE `preA`/`preB`.**
     /// `preP[k]` (k = 1..5) runs stages `0..k-1`. Consecutive differences are the per-stage times, which is
@@ -213,9 +213,9 @@ struct SessionGraphs {
     ///
     /// Prefix 5 is captured the same way as the others, so that the difference between prefixes 4 and 5 is
     /// stage 4's execution only and carries no difference in launch setup.
-    cudaGraphExec_t* preP[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-    cudaGraphExec_t* preA = nullptr;   ///< `half == 1`: gr_read -> attention -> gr_write   (the MIXER)
-    cudaGraphExec_t* preB = nullptr;   ///< `half == 2`: gr_read -> moe_route              (FFN front + ROUTER)
+    hipGraphExec_t* preP[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    hipGraphExec_t* preA = nullptr;   ///< `half == 1`: gr_read -> attention -> gr_write   (the MIXER)
+    hipGraphExec_t* preB = nullptr;   ///< `half == 2`: gr_read -> moe_route              (FFN front + ROUTER)
     bool split_captured = false;
 
     /// How many times `session_loop` has run.  `rings_mid_graph` and `ms_to_ring` are CUMULATIVE and the loop
@@ -234,8 +234,8 @@ struct SessionGraphs {
     ///
     ///   * `ms_to_ring` - launch -> ring observed. The GPU is working (or already finished) here.
     ///   * `ms_host`    - ring observed -> `pre[l+1]` launched. **The GPU has nothing queued and is IDLE for all of
-    ///                    this unless `pre[l]`'s tail still covers it.** This is `cudaMemcpyAsync(parts)` +
-    ///                    `cudaGraphLaunch(post[l])` + `cudaGraphLaunch(pre[l+1])` + `cudaEventRecord`, and if it is
+    ///                    this unless `pre[l]`'s tail still covers it.** This is `hipMemcpyAsync(parts)` +
+    ///                    `hipGraphLaunch(post[l])` + `hipGraphLaunch(pre[l+1])` + `hipEventRecord`, and if it is
     ///                    the large half then the fix is fewer driver calls, not a faster kernel.
     ///
     /// Cumulative, like `ms_to_ring`; divide by `calls_total * n_layers`.
@@ -341,7 +341,7 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 ///     launch G[l] -> poll the doorbell -> read the miss list -> dispatch the pool -> wait for it ->
 ///     write y_miss -> launch G[l+1]
 ///
-/// **NO `cudaStreamSynchronize` IN THE LOOP.**  Waiting is `cudaEventQuery` on an event recorded right after the
+/// **NO `hipStreamSynchronize` IN THE LOOP.**  Waiting is `hipEventQuery` on an event recorded right after the
 /// launch - a QUERY, and it is not optional: a host spin that only reads memory may never see the kernel run.
 ///
 /// **THE OVERLAP IS THE ONE-LAYER DELAY.**  A layer publishes `x_f` well before its own end, so the pool has the
@@ -353,7 +353,7 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 /// **`dump_layers`, WHEN NOT NULL, IS THE ORACLE AND IT IS A HOST BUFFER OF `(n_layers + 1) * hc * n_embd` FLOATS.**
 /// Slot 0 is the residual the function was ENTERED with - the token's embedding broadcast to every stream, which is
 /// the reference's `hc_init` node - and slot `l + 1` is `s.R` after layer `l`, which is the reference's `l_last-<l>`.
-/// Each is enqueued as a device-to-host copy, and the final `cudaStreamSynchronize` at the end of the loop is what
+/// Each is enqueued as a device-to-host copy, and the final `hipStreamSynchronize` at the end of the loop is what
 /// makes every one of them complete.  **NO EXTRA SYNCHRONISATION IS INSERTED**: `pre[l+1]` does not write `R` and
 /// `post[l+1]` is launched after the copy on the same stream, so FIFO order alone makes slot `l + 1` a true snapshot.
 /// It is the way to bisect the engine against the reference layer by layer instead of against one end-to-end
@@ -364,9 +364,9 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 /// **`session_loop` IS CALLED ONCE PER TOKEN, SO ANYTHING IT ALLOCATES IS A PER-TOKEN ALLOCATION**, and these two
 /// must not be:
 ///
-///   * `cudaHostAlloc` for the pool's pinned staging, freed by an RAII destructor at the end of the call - and
-///     `cudaFreeHost` IMPLICITLY SYNCHRONISES THE DEVICE, so every token would end with a device sync;
-///   * `cudaEventCreate` / `cudaEventDestroy` for the doorbell probe.
+///   * `hipHostAlloc` for the pool's pinned staging, freed by an RAII destructor at the end of the call - and
+///     `hipFreeHost` IMPLICITLY SYNCHRONISES THE DEVICE, so every token would end with a device sync;
+///   * `hipEventCreate` / `hipEventDestroy` for the doorbell probe.
 ///
 /// Own one of these at session setup and pass it in.  **Passing `nullptr` makes the loop allocate and free locally**,
 /// so every existing caller and test is unaffected, but the allocation is then visible at the call site instead of
@@ -374,7 +374,7 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 struct SessionLoopScratch {
     float* y_miss = nullptr;        ///< pinned host staging for the pool's answer, `parts_bytes` long
     size_t parts_bytes = 0;
-    cudaEvent_t probe = nullptr;
+    hipEvent_t probe = nullptr;
 
     /// Allocates the buffers.  Call ONCE, at session setup.
     bool init(size_t parts_bytes_in, std::string& err);
@@ -399,7 +399,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 // Same kernels, same order per layer as `session_loop`, so the token is bitwise the same.  Without a VRAM expert
 // tier (the hit decision is a host step between ring and post) the caller falls back to `session_loop`.
 struct TokenGraph {
-    cudaGraphExec_t exec = nullptr;
+    hipGraphExec_t exec = nullptr;
     bool captured = false;
     int64_t n_layers = 0;
     const float* y_src = nullptr;    ///< the pinned host staging the graph's H2D copies read (baked in)
@@ -407,7 +407,7 @@ struct TokenGraph {
     int64_t calls = 0;
     double ms_wait = 0;              ///< host waiting for rings (the GPU is running)
     double ms_pool = 0;              ///< host inside the pool
-    int64_t flushes = 0;             ///< cudaStreamQuery calls made because a ring was slow to appear
+    int64_t flushes = 0;             ///< hipStreamQuery calls made because a ring was slow to appear
 };
 
 /// The VRAM expert tier inside the token graph.  Residency is STATIC during a token (a `n_layers x n_expert` table,
