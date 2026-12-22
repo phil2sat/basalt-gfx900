@@ -118,7 +118,7 @@ __global__ void qkv_epilogue_k(const float* g, const float* bias, const float* r
     }
 }
 
-#if !defined(BASALT_HIP_GFX900)
+#if !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
 #if defined(BASALT_HIP)
     basalt::kernels::hip_wmma::mma_m16n8k16_f16(c, a[0], a[1], a[2], a[3], b0, b1);
@@ -131,7 +131,7 @@ __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b
 
 #endif  // !BASALT_HIP_GFX900
 
-#if !defined(BASALT_HIP_GFX900)
+#if !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
 __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
     const __half2 h = __floats2half2_rn(lo, hi);
 #if defined(BASALT_HIP)
@@ -485,7 +485,7 @@ __device__ __forceinline__ void load_bf16_tile_row8(uint16_t* dst, const __nv_bf
     }
 }
 
-#if !defined(BASALT_HIP_GFX900)
+#if !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
 __global__ void __launch_bounds__(128) gemm_bf16_k(const __nv_bfloat16* __restrict__ X,
                                                    const __nv_bfloat16* __restrict__ W,
                                                    float* __restrict__ Y, int M, int N, int K) {
@@ -601,7 +601,7 @@ __global__ void __launch_bounds__(256) gemm_f32_k(const float* __restrict__ X, c
 }
 #endif
 
-#if defined(BASALT_HIP_GFX900)
+#if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
 // GFX900 (wave64, no WMMA): the two kernels above that lean on matrix cores have plain shared-memory forms here.  The
 // same tiling and the same arithmetic, a thread per output element in register blocks.
 __global__ void __launch_bounds__(256) gemm_bf16_simt_k(const __nv_bfloat16* __restrict__ X,
@@ -734,7 +734,7 @@ void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, _
 void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
                       int head_dim, float scale_log2, cudaStream_t s) {
     const dim3 grid(blocks((size_t) (q_end - q_begin), BQ), H);
-#if defined(BASALT_HIP_GFX900)
+#if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
     if (head_dim == 64) attention_simt_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
     else attention_simt_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
 #else
@@ -800,7 +800,7 @@ void launch_to_bf16(const float* x, __nv_bfloat16* y, size_t count, cudaStream_t
 void launch_gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K, cudaStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));
-#if defined(BASALT_HIP_GFX900)
+#if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
     const dim3 block(16, 16);
     gemm_bf16_simt_k<<<grid, block, 0, s>>>(X, W, Y, M, N, K);
 #else

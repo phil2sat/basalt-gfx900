@@ -22,10 +22,13 @@
 
 namespace basalt::vision {
 
-#define CK(x)                                                                                    \
-    do {                                                                                         \
-        cudaError_t e_ = (x);                                                                    \
-        if (e_ != cudaSuccess) { fail(std::string(#x) + ": " + cudaGetErrorString(e_)); return false; } \
+#define CK(x)                                                                                              \
+    do {                                                                                                   \
+        const int status_ = static_cast<int>(x);                                                            \
+        if (status_ != static_cast<int>(cudaSuccess)) {                                                     \
+            fail(std::string(#x) + ": " + cudaGetErrorString(static_cast<cudaError_t>(status_)));          \
+            return false;                                                                                   \
+        }                                                                                                   \
     } while (0)
 #if !defined(BASALT_HIP)
 #define CB(x)                                                                                    \

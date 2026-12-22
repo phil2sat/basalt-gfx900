@@ -76,6 +76,9 @@ if(BASALT_BACKEND STREQUAL "HIP")
   add_library(vision_cuda STATIC ${_vision_cuda_sources})
   target_include_directories(vision_cuda PUBLIC ${VISION_ROOT}/include ${VISION_ROOT}/src/vision ${_gpu_include_directories})
   target_link_libraries(vision_cuda PUBLIC vision_core ${_gpu_runtime_target})
+  if(BASALT_HIP_ARCH STREQUAL "gfx900")
+    target_compile_definitions(vision_cuda PRIVATE BASALT_HIP_GFX900=1)
+  endif()
 else()
   add_library(vision_cuda STATIC
     ${VISION_ROOT}/src/vision/encoder_cuda.cu
