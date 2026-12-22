@@ -619,9 +619,8 @@ if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(src/core/device.cu src/core/pinned.cu src/core/region_copy.cu PROPERTIES LANGUAGE HIP)
 endif()
 target_include_directories(core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# The selected runtime is PUBLIC because graph.cpp is a HOST translation unit that calls cudaGraphLaunch and
-# cudaEventQuery: the .cu sources get cudart through the CUDA language rules, a .cpp does not, and the
-# linker error ("unresolved external symbol cudaGraphInstantiate") names the function rather than the cause.
+# The selected HIP runtime is PUBLIC because graph.cpp is a HOST translation unit that calls graph APIs through
+# the HIP compatibility layer. Host C++ files do not inherit device-language runtime linkage, so core must expose hip::host.
 target_link_libraries(core PUBLIC model_file artifact platform warnings ${_gpu_runtime_target})
 
 add_executable(basalt-device src/models/qwen4exp/plan/device_main.cpp)
@@ -663,40 +662,10 @@ if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
   # Qwen4Exp uses its own QSA kernels; the legacy GQA path depends on RDNA4-only WMMA helpers.
   list(REMOVE_ITEM _kernels_hip_sources src/kernels/cuda/gqa_attn.cu)
 endif()
-if(BASALT_BACKEND STREQUAL "HIP")
-  set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
-  add_library(kernels STATIC ${_kernels_hip_sources}
-                             src/ngram/ple_reader.cpp)
-else()
-  add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
-                          src/kernels/cuda/sampler.cu
-                          src/kernels/cuda/logprobs.cu
-                          src/kernels/cuda/elementwise.cu
-                          src/kernels/cuda/bf16_gemv.cu
-                          src/kernels/cuda/native_mmvq.cu
-                          src/kernels/cuda/expert_plan.cu
-                          src/kernels/cuda/q80_screen.cu
-                          src/kernels/cuda/native_bf16.cu
-                          src/kernels/cuda/dequant_bf16.cu
-                          src/kernels/cuda/wait_abort.cu
-                          src/kernels/cuda/iq_kernels.cu
-                          src/kernels/cuda/gdn_window.cu
-                          src/kernels/cuda/gdn_commit.cu
-                          src/kernels/cuda/gdn_prompt.cu
-                          src/kernels/cuda/dense_ops.cu
-                          src/kernels/cuda/gqa_attn.cu
-                          src/kernels/cuda/nvfp4_planes.cu
-                          src/kernels/cuda/mhc.cu
-                          src/kernels/cuda/mhc_plain.cu
-                          src/kernels/cuda/router.cu
-                          src/kernels/cuda/route_tail_skip.cu
-                          src/kernels/cuda/row_norm.cu
-                          src/ngram/ple_reader.cpp)
-endif()
+set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
+add_library(kernels STATIC ${_kernels_hip_sources}
+                           src/ngram/ple_reader.cpp)
 target_link_libraries(kernels PUBLIC core artifact)
-if(BASALT_MODEL_QWEN4EXP)
-endif()
-
 # ---- engine -----------------------------------------------------
 # The COMPOSED layer lives here and not in `core`, because it calls kernels and `kernels`
 # already links `core` - putting `gdn_layer` in core would make the two mutually dependent.  A third
@@ -1919,7 +1888,7 @@ if(BUILD_TESTING)
   target_link_libraries(router_dot_parity PRIVATE kernels_cpu)
   basalt_gpu_test(NAME router_dot_parity COMMAND router_dot_parity)
 endif()
-# MMQ (ggml-cuda) for the prompt path's experts: the kernel, one instance per format the packs use, and the
+# MMQ (ggml HIP path) for the prompt path's experts: the kernel, one instance per format the packs use, and the
 # activation quantizer; mmq_host.cu holds its few host symbols
 set(_mmq_types q2_0 iq1_s iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs mxfp4 q8_0 q5_0 q5_1 q2_k q3_k q4_k q5_k q6_k nvfp4)
 set(_mmq_sources src/prefill/moe_mmq.cu src/prefill/mmq/mmq_host.cu src/prefill/mmq/quantize.cu)
@@ -1933,9 +1902,6 @@ if(BASALT_BACKEND STREQUAL "HIP")
 endif()
 add_library(mmq STATIC ${_mmq_sources})
 target_include_directories(mmq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# MSVC's COFF object holds 65536 sections; the instantiated MMQ formats exceed that in one TU without /bigobj.
-if(MSVC)
-endif()
 target_link_libraries(mmq PUBLIC ggml_quants core ${_gpu_runtime_target})
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
   # GFX900 first-pass mode is single-device; keep the API linkable but disable peer work explicitly.
@@ -1950,55 +1916,16 @@ endif()
 endif()
 # a prompt chunk's products against FP8 E4M3 weights on the FP8 tensor cores (W8A8)
 # Decode-window GEMMs. The GFX900 Qwen4 baseline does not use this RDNA4/NVFP4 accelerator library.
-if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  add_library(window_gemm STATIC src/kernels/hip_stubs/hip_empty.cpp)
-else()
-  set(_window_gemm_sources src/kernels/cuda/window_gemm.cu src/kernels/cuda/window_gemm_f8.cu
-                           src/kernels/cuda/window_gemm_nvfp4.cu)
-  if(BASALT_BACKEND STREQUAL "HIP")
-    set_source_files_properties(${_window_gemm_sources} PROPERTIES LANGUAGE HIP)
-  endif()
-  add_library(window_gemm STATIC ${_window_gemm_sources})
-endif()
+add_library(window_gemm STATIC src/kernels/hip_stubs/hip_empty.cpp)
 target_include_directories(window_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(window_gemm PUBLIC core ${_gpu_runtime_target})
-if(BASALT_BACKEND STREQUAL "HIP")
-  if(BASALT_HIP_ARCH STREQUAL "gfx900")
-    # GFX900 uses GCN5/Wave64 MMQ for quantized experts; RDNA4 FP4/MXFP8 accelerators remain unavailable.
-    add_library(prefill_fp4 STATIC src/kernels/hip_stubs/prefill_fp4_stub.cpp)
-    add_library(prefill_mxfp8 STATIC src/kernels/hip_stubs/hip_empty.cpp)
-  else()
-    set_source_files_properties(src/prefill/moe_fp4_hip.cu src/prefill/q8_0_hip.cu src/prefill/moe_mxfp8_hip.cu PROPERTIES LANGUAGE HIP)
-    add_library(prefill_fp4 STATIC src/kernels/hip_stubs/prefill_fp4_stub.cpp src/prefill/moe_fp4_hip.cu src/prefill/q8_0_hip.cu)
-    add_library(prefill_mxfp8 STATIC src/prefill/moe_mxfp8_hip.cu)
-  endif()
-  target_include_directories(prefill_fp4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(prefill_fp4 PUBLIC mmq ${_gpu_runtime_target})
-  target_include_directories(prefill_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(prefill_mxfp8 PUBLIC core ${_gpu_runtime_target})
-else()
-  add_library(prefill_fp4 STATIC src/prefill/moe_fp4.cu src/prefill/fp4_dense.cu)
-  target_include_directories(prefill_fp4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(prefill_fp4 PUBLIC mmq ${_gpu_runtime_target})
-  add_library(prefill_mxfp8 STATIC src/prefill/moe_mxfp8.cu)
-  target_include_directories(prefill_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(prefill_mxfp8 PUBLIC core ${_gpu_runtime_target})
-  add_library(prefill_q8 STATIC src/prefill/q8_gemm.cu)
-  target_include_directories(prefill_q8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(prefill_q8 PUBLIC core ${_gpu_runtime_target})
-  if(BUILD_TESTING)
-    add_executable(q8_gemm_test tests/kernels/q8_gemm_test.cpp)
-    target_link_libraries(q8_gemm_test PRIVATE prefill_q8 window_gemm kernels mmq ${_gpu_runtime_target})
-    basalt_gpu_test(NAME q8_gemm_test COMMAND q8_gemm_test)
-    set_tests_properties(q8_gemm_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-  endif()
-endif()
-if(BUILD_TESTING AND NOT (BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900"))
-  add_executable(moe_mxfp8_test tests/kernels/moe_mxfp8_test.cpp)
-  target_link_libraries(moe_mxfp8_test PRIVATE prefill_mxfp8 ${_gpu_runtime_target})
-  basalt_gpu_test(NAME moe_mxfp8_test COMMAND moe_mxfp8_test)
-  set_tests_properties(moe_mxfp8_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-endif()
+# GFX900 uses GCN5/Wave64 MMQ for quantized experts; RDNA4 FP4/MXFP8 accelerators are not part of this target.
+add_library(prefill_fp4 STATIC src/kernels/hip_stubs/prefill_fp4_stub.cpp)
+target_include_directories(prefill_fp4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(prefill_fp4 PUBLIC mmq ${_gpu_runtime_target})
+add_library(prefill_mxfp8 STATIC src/kernels/hip_stubs/hip_empty.cpp)
+target_include_directories(prefill_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(prefill_mxfp8 PUBLIC core ${_gpu_runtime_target})
 if(BASALT_MODEL_QWEN4EXP)
   target_link_libraries(model_qwen4exp_prefill PUBLIC prefill_fp4)
 endif()
