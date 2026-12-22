@@ -2,7 +2,7 @@
 #include "vision_kernels.cuh"
 
 #include <cstdint>
-#if defined(BASALT_HIP)
+#if defined(BASALT_HIP) && !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
 #include "basalt/kernels/hip_wmma.cuh"
 #endif
 
