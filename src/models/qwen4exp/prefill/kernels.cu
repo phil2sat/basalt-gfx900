@@ -272,7 +272,7 @@ __global__ void h_to_f_kernel(const uint16_t* __restrict__ x, float* __restrict_
         *reinterpret_cast<float4*>(y + i) = make_float4(f[0], f[1], f[2], f[3]);
         *reinterpret_cast<float4*>(y + i + 4) = make_float4(f[4], f[5], f[6], f[7]);
     } else {
-        for (int64_t j = i; j < n; ++j) y[j] = __half2float(__ushort_as_half(x[j]));
+        for (int64_t j = i; j < n; ++j) y[j] = __half2float(hip_half_from_bits(x[j]));
     }
 }
 }  // namespace

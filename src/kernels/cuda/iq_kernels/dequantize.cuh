@@ -436,61 +436,6 @@ int g_gu2 = 2;
 // the most block rows a grouped call launches when its caller leaves grid_groups to it (more groups take the stride;
 // the same bits)
 constexpr int g_dec_gy = 24;
-// IQ3_XXS gate/up on int8 tensor cores (1), or only for the calls whose caller asks (2): off (0)
-constexpr int g_gu_mma = 0;
-thread_local int t_gu_mma_hint = 0;
-// Whether native_gu_mma_kernel runs on the current device at L's shapes: int8 MMA with device code for it in this
-// build, n_embd in whole chunks (rows 4-byte aligned), the shared memory without opt-in
-bool gu_mma_usable(const NativeExpertLayout& L) {
-#if defined(__HIP_PLATFORM_AMD__)
-    (void) L;
-    return false;
-#else
-    if (L.n_embd <= 0 || L.n_embd % 512 != 0 || L.n_ff % kGmRows != 0 || gu_mma_smem(L.n_embd) > 48 * 1024)
-        return false;
-    static int ok[64] = {};   // per device: 0 unknown, 1 yes, 2 no
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
-    if (ok[dev] == 0) {
-        int major = 0;
-        cudaFuncAttributes fa{};
-        const bool q1 = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess;
-        const bool q2 = q1 && cudaFuncGetAttributes(&fa, native_gu_mma_kernel) == cudaSuccess;
-        if (!q1 || !q2) cudaGetLastError();
-        ok[dev] = q2 && major >= 8 && fa.ptxVersion >= 80 ? 1 : 2;
-    }
-    return ok[dev] == 1;
-#endif
-}
-// iq_mmvq's IQ3_S calls of 2..8 columns with n_in % 512 == 0 on mmvq_iq3s_mma_kernel where the device runs it (the
-// same bits); iq_set_mmvq_mma turns it on for tests.
-bool g_mmvq_mma = false;
-// the fewest columns that take it
-int g_mmvq_mma_min_t = 4;
-std::atomic<long> g_mmvq_mma_launches{0};
-// The current device's SM count if it runs mmvq_iq3s_mma_kernel (int8 MMA with device code for it in this build),
-// else 0; per device
-int mmvq_mma_sms() {
-#if defined(__HIP_PLATFORM_AMD__)
-    return 0;
-#else
-    static int known[64] = {};   // 0 unknown, -1 no, else the SM count
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
-    if (known[dev] == 0) {
-        int major = 0, sms = 0;
-        cudaFuncAttributes f1{}, f2{};
-        const bool q = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
-                       cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
-                       cudaFuncGetAttributes(&f1, mmvq_iq3s_mma_kernel<1>) == cudaSuccess &&
-                       cudaFuncGetAttributes(&f2, mmvq_iq3s_mma_kernel<2>) == cudaSuccess;
-        if (!q) cudaGetLastError();
-        known[dev] = q && major >= 8 && f1.ptxVersion >= 80 && f2.ptxVersion >= 80 && sms > 0
-                         ? sms : -1;
-    }
-    return known[dev] > 0 ? known[dev] : 0;
-#endif
-}
 // The single-matrix mmvq (128-thread blocks, one per 4 rows) does not stage the tables: the 2-8 KB per block cost
 // more than it saved there, while the grouped expert kernels gain (bitwise the same either way).
 constexpr bool g_stage_grid_mmvq = false;
@@ -498,21 +443,7 @@ constexpr bool g_stage_grid_mmvq = false;
 template<int TY>
 void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int n_in, int n_out, int ncols,
                  hipStream_t s) {
-    if constexpr (TY == 21) {
-        if (g_mmvq_mma && !g_old_kernels && ncols >= std::max(2, g_mmvq_mma_min_t + (n_in > n_out ? 1 : 0)) && ncols <= kGmCols &&
-            n_in % 512 == 0) {
-            if (const int sms = mmvq_mma_sms()) {   // 32 rows per block while that gives every SM one, else 16
-                if ((n_out + 31) / 32 >= sms)
-                    launch_pdl(mmvq_iq3s_mma_kernel<2>, dim3((unsigned) ((n_out + 31) / 32)), dim3(256), 0, s, W, rb, X,
-                               y, n_in, n_out, ncols);
-                else
-                    launch_pdl(mmvq_iq3s_mma_kernel<1>, dim3((unsigned) ((n_out + 15) / 16)), dim3(256), 0, s, W, rb, X,
-                               y, n_in, n_out, ncols);
-                g_mmvq_mma_launches.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-        }
-    }
+    
     const dim3 grid((unsigned) ((n_out + kIqRowsPerBlock - 1) / kIqRowsPerBlock)), block(kIqWave, kIqRowsPerBlock);
     auto go = [&](auto kernel) { launch_pdl(kernel, grid, block, 0, s, W, rb, X, y, n_in, n_out, ncols); };
     if constexpr (!kSplit<TY>) go(mmvq_kernel<TY>);
@@ -548,14 +479,7 @@ void launch_gu(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, cons
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
                float* gate, float* up, bool allow_mma, [[maybe_unused]] int64_t cap_groups = 0,
                [[maybe_unused]] int64_t cap_entries = 0) {
-    if constexpr (TG == 18) {
-        if (allow_mma && (g_gu_mma == 1 || (g_gu_mma == 2 && t_gu_mma_hint)) && !g_old_kernels && gu_mma_usable(L)) {
-            const dim3 gm((unsigned) (2 * L.n_ff / kGmRows), grid.y);
-            native_gu_mma_kernel<<<gm, 256, gu_mma_smem(L.n_embd), s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L,
-                                                                         gate, up);
-            return;
-        }
-    }
+    
     if constexpr (kGu2Q2<TG>) {
         if (allow_mma && g_gu2 && !g_old_kernels && (gu2_usable(L) || gu2_usable(L, 160))) {
             const dim3 g2((unsigned) ((2 * L.n_ff + GU2_ROWS - 1) / GU2_ROWS), grid.y);

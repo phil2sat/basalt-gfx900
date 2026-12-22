@@ -20,6 +20,12 @@
 namespace basalt::kernels {
 namespace {
 
+__device__ __forceinline__ uint16_t dense_half_to_bits(__half value) {
+    uint16_t bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
 constexpr int HD = 256;   // attention head width
 // This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kDenseWave = 64;
@@ -494,8 +500,8 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
     q8.k[at] = (int8_t) fmaxf(-127.0f, fminf(127.0f, qk));
     q8.v[at] = (int8_t) fmaxf(-127.0f, fminf(127.0f, qv));
     if ((d & 63) == 0) {
-        q8.ks[(cell * n_kv + head) * (HDW / 64) + d / 64] = __half_as_ushort(hk);
-        q8.vs[(cell * n_kv + head) * (HDW / 64) + d / 64] = __half_as_ushort(hv);
+        q8.ks[(cell * n_kv + head) * (HDW / 64) + d / 64] = dense_half_to_bits(hk);
+        q8.vs[(cell * n_kv + head) * (HDW / 64) + d / 64] = dense_half_to_bits(hv);
     }
 }
 
