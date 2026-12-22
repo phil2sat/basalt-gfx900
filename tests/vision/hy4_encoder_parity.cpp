@@ -4,7 +4,7 @@
 //
 // Writes a projector GGUF of the hy_v4_flash layout (two layers, a 24 x 24 position table, llama.cpp's tensor names and types:
 // F32 convolutions, BF16 products) and checks: the position-table resampling kernel against torch's
-// interpolate(scale_factor=(size + 0.1) / table, bilinear, align_corners=False) on a table of 8 x 8; the CUDA encoder against the
+// interpolate(scale_factor=(size + 0.1) / table, bilinear, align_corners=False) on a table of 8 x 8; the HIP encoder against the
 // CPU encoder per stage on a grid smaller and a grid larger than the table; the block of rows (a newline row after each line of
 // merged rows, the newline equal to the file's); and the encoder as a whole against an independent double-precision
 // reference of the merge and projection. Exit status 1 when a gate fails.
@@ -18,11 +18,11 @@
 #include <string>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include <hip_runtime.h>
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/vision/encoder_cpu.hpp"
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 #include "vision_kernels.cuh"
 
 using namespace basalt::vision;
@@ -173,18 +173,18 @@ void check_interp() {
         {2, 2, {3.53853154f,5.27940416f,2.35916686f,6.34249926f}},
     };
     float* d_tab = nullptr;
-    cudaMalloc(&d_tab, table.size() * 4);
-    cudaMemcpy(d_tab, table.data(), table.size() * 4, cudaMemcpyHostToDevice);
+    hipMalloc(&d_tab, table.size() * 4);
+    hipMemcpy(d_tab, table.data(), table.size() * 4, hipMemcpyHostToDevice);
     for (const Ref& r : refs) {
         const int n = r.gx * r.gy;
         float *d_x = nullptr, *d_b = nullptr;
-        cudaMalloc(&d_x, (size_t) n * E * 4);
-        cudaMalloc(&d_b, E * 4);
-        cudaMemset(d_x, 0, (size_t) n * E * 4);
-        cudaMemset(d_b, 0, E * 4);
+        hipMalloc(&d_x, (size_t) n * E * 4);
+        hipMalloc(&d_b, E * 4);
+        hipMemset(d_x, 0, (size_t) n * E * 4);
+        hipMemset(d_b, 0, E * 4);
         launch_embed_finish_interp(d_x, d_b, d_tab, n, r.gx, r.gy, T, nullptr);
         std::vector<float> x((size_t) n * E);
-        cudaMemcpy(x.data(), d_x, x.size() * 4, cudaMemcpyDeviceToHost);
+        hipMemcpy(x.data(), d_x, x.size() * 4, hipMemcpyDeviceToHost);
         // row t is merge order; channel 0 and channel 7 (an offset of 3.5 added by the table)
         double worst = 0;
         for (int t = 0; t < n; ++t) {
@@ -194,10 +194,10 @@ void check_interp() {
                               (double) std::fabs(x[(size_t) t * E + 7] - 3.5f - r.v[(size_t) py * r.gx + px])});
         }
         verdict("position table " + std::to_string(r.gy) + "x" + std::to_string(r.gx) + " against torch", worst, 2e-5);
-        cudaFree(d_x);
-        cudaFree(d_b);
+        hipFree(d_x);
+        hipFree(d_b);
     }
-    cudaFree(d_tab);
+    hipFree(d_tab);
 }
 
 // double precision merge, projection and newline of post-encoder rows, to check the end of the pipeline independently
@@ -207,8 +207,8 @@ void check_encoder(const basalt::core::FileRange& fr, int gx, int gy) {
     if (!mp.open(fr, err, "hy_v4_flash")) { std::printf("open: %s\n", err.c_str()); g_fail++; return; }
     CpuEncoder cpu;
     if (!cpu.init(mp, 0, true, false, err)) { std::printf("cpu init: %s\n", err.c_str()); g_fail++; return; }
-    CudaEncoder gpu;
-    if (!gpu.init(mp, 1024, err)) { std::printf("cuda init: %s\n", err.c_str()); g_fail++; return; }
+    HipEncoder gpu;
+    if (!gpu.init(mp, 1024, err)) { std::printf("hip init: %s\n", err.c_str()); g_fail++; return; }
     const std::vector<float> patches = random_patches(gx, gy);
     const Size canvas{gx * 16, gy * 16};
     std::map<std::string, std::vector<float>> c, d;
@@ -267,7 +267,7 @@ void check_encoder(const basalt::core::FileRange& fr, int gx, int gy) {
 }  // namespace
 
 int main() {
-    if (cudaFree(nullptr) != cudaSuccess) { std::printf("no CUDA device\n"); return 77; }
+    if (hipFree(nullptr) != hipSuccess) { std::printf("no HIP device\n"); return 77; }
     check_interp();
     const std::string path = "hy4_encoder_parity.gguf";
     write_gguf(path.c_str());
