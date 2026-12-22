@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_restore.cpp - what restoring a conversation does to Flash-Next's sessions.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
@@ -166,19 +167,19 @@ Flow QfnRequest::restore_image() {
                 failed_stage = runtime_.stages[i]->dev;
                 break;
             }
-            if (const cudaError_t se = cudaDeviceSynchronize(); se != cudaSuccess) {
-                std::printf("ERR stage sync (%s)\n", cudaGetErrorString(se));
+            if (const hipError_t se = hipDeviceSynchronize(); se != hipSuccess) {
+                std::printf("ERR stage sync (%s)\n", hipGetErrorString(se));
                 return Flow::error;
             }
         }
         if (!restored) {
             basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed%s "
                          "(%s); reading the prompt from the start",
-                         failed_stage >= 0 ? (" on CUDA" + std::to_string(failed_stage)).c_str() : "",
+                         failed_stage >= 0 ? (" on HIP" + std::to_string(failed_stage)).c_str() : "",
                          runtime_.err.c_str());
-            (void) cudaGetLastError();
-            if (const cudaError_t se = cudaDeviceSynchronize(); se != cudaSuccess) {
-                std::printf("ERR restore sync (%s)\n", cudaGetErrorString(se));
+            (void) hipGetLastError();
+            if (const hipError_t se = hipDeviceSynchronize(); se != hipSuccess) {
+                std::printf("ERR restore sync (%s)\n", hipGetErrorString(se));
                 return Flow::error;
             }
             runtime_.err.clear();
@@ -211,11 +212,11 @@ void QfnRequest::retain_image() {
 
 bool QfnRequest::session_reset() {
         basalt::core::session_zero(*runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs);
-        cudaStreamSynchronize(runtime_.main_stream);
+        hipStreamSynchronize(runtime_.main_stream);
         for (auto& st : runtime_.stages) {
             const basalt::core::OnDevice on(st->dev);
             basalt::core::session_zero(st->ss, runtime_.g, nullptr, (void*) st->stream);
-            cudaStreamSynchronize(st->stream);
+            hipStreamSynchronize(st->stream);
         }
     return true;
 }

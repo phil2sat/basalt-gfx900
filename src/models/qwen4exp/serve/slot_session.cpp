@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/slot_session.cpp - a batch slot as a session of the shared batch driver: its windows on the
 // verifier, its kept rows committed at once, its drafts from the drafter's store of the slot.
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -32,7 +33,7 @@ int QfnSlotSession::batch_rows() const { return std::min(basalt::kernels::kVerif
 int QfnSlotSession::max_window() const { return rt_.batch_spec ? rt_.S : 1; }
 int64_t QfnSlotSession::batch_context() const { return rt_.slot_cap[(size_t) b_]; }
 basalt::model::BatchShared& QfnSlotSession::batch_shared() { return rt_.slot_shared; }
-cudaStream_t QfnSlotSession::batch_stream() const { return rt_.ver.stream(); }
+hipStream_t QfnSlotSession::batch_stream() const { return rt_.ver.stream(); }
 
 // the last window's commit lands before this window's rows are staged
 bool QfnSlotSession::batch_reserve(const basalt::model::DecodeRequest&, std::string& err) { return rt_.commit_settle(err); }

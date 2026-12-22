@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_decode.cpp - Flash-Next's side of the window loop: verify windows, drafts, adaptive rounds.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
@@ -440,7 +441,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
             drafted = runtime_.mtp.draft_from(cv->final_R_all(), T, outv.data(), p, a, drafts.data(), runtime_.err, dprob.data(), &n_chain);
             runtime_.mtp.set_launch_hook(nullptr);
             if (drafted && runtime_.pipe_on) {   // the next window's first stage starts after the chain's kernels
-                const cudaEvent_t ev = runtime_.mtp.done_event();
+                const hipEvent_t ev = runtime_.mtp.done_event();
                 runtime_.ver.set_wait_event(ev);
                 runtime_.ver_b.set_wait_event(ev);
             }

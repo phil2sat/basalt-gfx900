@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_image.cpp - a request's image positions and the quality gate's chunk.
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -68,16 +69,16 @@ Flow QfnRequest::prepare_image() {
                     runtime_.row_ptr[(size_t) (i + j)] = runtime_.img_rows.data() + im.off + (size_t) j * (size_t) runtime_.g.n_embd;
             }
         }
-        cudaDeviceSynchronize();
-        // CUDA0's table and, with a layer split, every later stage's (each device reads its own)
+        hipDeviceSynchronize();
+        // GPU0's table and, with a layer split, every later stage's (each device reads its own)
         auto upload_mrope = [&]() -> bool {
             bool ok = basalt::core::device_copy(runtime_.d_mrope, runtime_.mrope_host.data(), runtime_.mrope_host.size() * sizeof(int32_t),
-                                 cudaMemcpyHostToDevice) == cudaSuccess;
+                                 hipMemcpyHostToDevice) == hipSuccess;
             for (auto& st : runtime_.stages) {
                 const basalt::core::OnDevice on(st->dev);
-                cudaDeviceSynchronize();
+                hipDeviceSynchronize();
                 ok = ok && basalt::core::device_copy(st->mrope, runtime_.mrope_host.data(), runtime_.mrope_host.size() * sizeof(int32_t),
-                                      cudaMemcpyHostToDevice) == cudaSuccess;
+                                      hipMemcpyHostToDevice) == hipSuccess;
             }
             return ok;
         };

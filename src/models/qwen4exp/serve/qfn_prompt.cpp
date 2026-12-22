@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_prompt.cpp - how Flash-Next reads a prompt's parts: sampling setup, windows, loans, the split.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
@@ -36,7 +37,7 @@ Flow QfnRequest::set_sampling() {
         if (ids[i] == runtime_.o.relax_call_open || ids[i] == runtime_.o.relax_call_close) { in_call = ids[i] == runtime_.o.relax_call_open; break; }
     relaxed_kept = 0;
     runtime_.drive.d.pcie_num = std::max(0, std::min(256, (int) (runtime_.o.pcie_frac * 256.0 + 0.5)));
-    // a layer split: CUDA0's share; a later GPU keeps its own (its link)
+    // a layer split: GPU0's share; a later GPU keeps its own (its link)
     for (int st = 0; st < runtime_.split_drive.n; ++st)
         runtime_.split_drive.pcie_num[st] = (st == 0 || runtime_.split_same)
                                        ? runtime_.drive.d.pcie_num : runtime_.pcie_num_of(runtime_.stages[(size_t) st - 1]->pcie_frac);
@@ -128,7 +129,7 @@ Flow QfnRequest::read_to(int64_t to) {
                : split_c > 0 ? read_split(at, to, split, split_ran, runtime_.err)
                              : read_part(at, to, runtime_.err);
     if (!sp_ok && !split_ran) {   // the split could not start: the main card reads the part
-        basalt::log::warn("basalt serve", "%s; read on CUDA0", runtime_.err.c_str());
+        basalt::log::warn("basalt serve", "%s; read on GPU0", runtime_.err.c_str());
         runtime_.err.clear();
         sp_ok = read_part(at, to, runtime_.err);
     }
@@ -138,9 +139,9 @@ Flow QfnRequest::read_to(int64_t to) {
         if (yielded_at < 0 && (batch_fatal || !(runtime_.stop_req.load() || runtime_.stdin_lost.load() || runtime_.ram_stop.load()))) {
             basalt::log::error("basalt serve", "%s", runtime_.err.c_str());
             std::printf("ERR %s\n", runtime_.err.c_str());
-            // a CUDA fault (an illegal address) poisons the context for the whole process, and unwinding
+            // a HIP fault (an illegal address) poisons the context for the whole process, and unwinding
             // the destructors on it could hang until the watchdog: leave at once
-            if (cudaPeekAtLastError() != cudaSuccess) {
+            if (hipPeekAtLastError() != hipSuccess) {
                 std::fflush(stdout);
                 std::_Exit(1);
             }

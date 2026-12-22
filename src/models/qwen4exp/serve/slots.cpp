@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/slots.cpp - slots operations.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
@@ -6,9 +7,9 @@ namespace basalt::models::qwen4exp::serve {
 
 namespace {
 bool sync_device(const char* what, std::string& e) {
-    const cudaError_t ce = cudaDeviceSynchronize();
-    if (ce != cudaSuccess) {
-        e = std::string(what) + ": " + cudaGetErrorString(ce);
+    const hipError_t ce = hipDeviceSynchronize();
+    if (ce != hipSuccess) {
+        e = std::string(what) + ": " + hipGetErrorString(ce);
         return false;
     }
     return true;
