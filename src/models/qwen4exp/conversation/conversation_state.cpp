@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
@@ -24,18 +25,18 @@ bool fail(std::string& error, const char* message) {
 }
 
 bool sync(std::string& error) {
-    const auto status = cudaDeviceSynchronize();
-    if (status == cudaSuccess) return true;
-    error = std::string("conversation snapshot synchronize: ") + cudaGetErrorString(status);
+    const auto status = hipDeviceSynchronize();
+    if (status == hipSuccess) return true;
+    error = std::string("conversation snapshot synchronize: ") + hipGetErrorString(status);
     return false;
 }
 
 bool copy(void* dst, const void* src, size_t bytes, std::string& error) {
     if (!bytes) return true;
     if (!dst || !src) return fail(error, "missing running-state buffer");
-    const auto status = basalt::core::device_copy(dst, src, bytes, cudaMemcpyDefault);
-    if (status == cudaSuccess) return true;
-    error = std::string("conversation snapshot running-state copy: ") + cudaGetErrorString(status);
+    const auto status = basalt::core::device_copy(dst, src, bytes, hipMemcpyDefault);
+    if (status == hipSuccess) return true;
+    error = std::string("conversation snapshot running-state copy: ") + hipGetErrorString(status);
     return false;
 }
 
@@ -241,9 +242,9 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
         for (size_t j = 0; j < owned_qsa(ss); ++j) {
             const auto& st = owned(ss, j);
             if (!z.dead) continue;
-            if (const auto status = cudaMemcpyAsync(st.idx_pooled + row * g.idx_key_dim, st.idx_dead, z.dead,
-                                                    cudaMemcpyDeviceToDevice, nullptr); status != cudaSuccess) {
-                error = std::string("conversation snapshot running-state copy: ") + cudaGetErrorString(status);
+            if (const auto status = hipMemcpyAsync(st.idx_pooled + row * g.idx_key_dim, st.idx_dead, z.dead,
+                                                    hipMemcpyDeviceToDevice, nullptr); status != hipSuccess) {
+                error = std::string("conversation snapshot running-state copy: ") + hipGetErrorString(status);
                 return false;
             }
         }

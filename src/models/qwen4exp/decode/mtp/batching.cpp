@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 
 namespace basalt::core {
@@ -7,8 +8,8 @@ using namespace mtp_detail;
 const float* MtpDrafter::keep_rows(const float* R_rows, int rows, std::string& err) {
     if (rkeep_ == nullptr || rows > kKeepRows) { err = "mtp: no room to keep the window rows"; return nullptr; }
     const OnDevice on_device(device_);
-    if (cudaMemcpyAsync(rkeep_, R_rows, (size_t) rows * (size_t) (g_->hc * g_->n_embd) * sizeof(float),
-                        cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+    if (hipMemcpyAsync(rkeep_, R_rows, (size_t) rows * (size_t) (g_->hc * g_->n_embd) * sizeof(float),
+                        hipMemcpyDeviceToDevice, cs_) != hipSuccess) {
         err = "mtp: keeping the window rows failed";
         return nullptr;
     }
@@ -22,8 +23,8 @@ bool MtpDrafter::draft_seq(int id, const float* R_rows, int T, const int32_t* to
     const size_t bytes = (size_t) T * (size_t) (g_->hc * g_->n_embd) * sizeof(float);
     if (R_rows != window_R_) {   // through a copy: the rows may overlap the ones the graphs read
         if (rstage_ == nullptr) { err = "mtp: no row staging"; return false; }
-        if (cudaMemcpyAsync(rstage_, R_rows, bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-            cudaMemcpyAsync((void*) window_R_, rstage_, bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+        if (hipMemcpyAsync(rstage_, R_rows, bytes, hipMemcpyDeviceToDevice, cs_) != hipSuccess ||
+            hipMemcpyAsync((void*) window_R_, rstage_, bytes, hipMemcpyDeviceToDevice, cs_) != hipSuccess) {
             err = "mtp: staging the window rows failed";
             return false;
         }
@@ -49,8 +50,8 @@ bool MtpDrafter::defer_rows(int id, const float* R_rows, const int32_t* next_tok
     const OnDevice on_device(device_);
     const size_t HCN = (size_t) (g_->hc * g_->n_embd);
     if (tk.empty()) pend_cell0_[(size_t) id] = cell0;
-    if (cudaMemcpyAsync(pend_R_[(size_t) id] + tk.size() * HCN, R_rows, (size_t) n * HCN * sizeof(float),
-                        cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+    if (hipMemcpyAsync(pend_R_[(size_t) id] + tk.size() * HCN, R_rows, (size_t) n * HCN * sizeof(float),
+                        hipMemcpyDeviceToDevice, cs_) != hipSuccess) {
         err = "mtp: keeping the window rows failed";
         return false;
     }

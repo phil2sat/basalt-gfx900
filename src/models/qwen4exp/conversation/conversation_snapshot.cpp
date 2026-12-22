@@ -3,7 +3,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "conversation_checked.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <cstring>
@@ -120,9 +120,9 @@ bool transfer(void* dst, const void* src, size_t n, std::string& error) {
     if (!n) return true;
     if (!src || !dst) { error = "conversation snapshot: missing state buffer"; return false; }
     // Default handles both device allocations and device-mapped host pool aliases.
-    const cudaError_t e = basalt::core::device_copy(dst, src, n, cudaMemcpyDefault);
-    if (e == cudaSuccess) return true;
-    error = std::string("conversation snapshot copy: ") + cudaGetErrorString(e);
+    const hipError_t e = basalt::core::device_copy(dst, src, n, hipMemcpyDefault);
+    if (e == hipSuccess) return true;
+    error = std::string("conversation snapshot copy: ") + hipGetErrorString(e);
     return false;
 }
 } // namespace
@@ -220,9 +220,9 @@ bool settle_resident(const QsaState& st, const ModelGeometry& g, int64_t upto, s
         basalt::kernels::kv_ring_restore(qsa_attn_pools(st), st.host, qsa_kv_format(st),
                                         std::max<int64_t>(0, end - st.n_slots), end, st.n_slots, shapes, nullptr);
     }
-    const auto status = cudaGetLastError();
-    if (status == cudaSuccess) return true;
-    error = std::string("conversation snapshot residency restore: ") + cudaGetErrorString(status);
+    const auto status = hipGetLastError();
+    if (status == hipSuccess) return true;
+    error = std::string("conversation snapshot residency restore: ") + hipGetErrorString(status);
     return false;
 }
 }  // namespace

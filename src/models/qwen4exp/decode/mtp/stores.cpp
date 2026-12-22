@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 
@@ -58,8 +59,8 @@ void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     for (int64_t p = a; p < b;) {
         const int64_t n = std::min({b - p, run(to, to_work, p), run(from, from_work, p)});
         for (int i = 0; i < na; ++i)
-            cudaMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p), (size_t) ((uint64_t) n * lay[i].page_bytes),
-                            cudaMemcpyDeviceToDevice, cs_);
+            hipMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p), (size_t) ((uint64_t) n * lay[i].page_bytes),
+                            hipMemcpyDeviceToDevice, cs_);
         p += n;
     }
 }
@@ -81,7 +82,7 @@ bool MtpDrafter::use_store(int id, std::string& err) {
     copy_pages(id, true, id, false, std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na);
     cur_ = id;
     dirty_lo_ = dirty_hi_ = 0;
-    if (cudaGetLastError() != cudaSuccess) { err = "mtp: swapping the K/V failed"; return false; }
+    if (hipGetLastError() != hipSuccess) { err = "mtp: swapping the K/V failed"; return false; }
     return true;
 }
 
@@ -100,7 +101,7 @@ bool MtpDrafter::copy_store(int from, int to, int64_t cells, std::string& err) {
     copy_pages(to, to == cur_, from, from == cur_, std::max<int64_t>(0, n1 - keep), n1, lay, na);
     if (to == cur_) note_cells(0, cells);
     store_hi_[(size_t) to] = std::min<int64_t>({cells, st_.max_cells, store_pages_[(size_t) to] * ps});
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: copying the K/V failed"; return false; }
+    if (hipStreamSynchronize(cs_) != hipSuccess) { err = "mtp: copying the K/V failed"; return false; }
     return true;
 }
 
@@ -131,7 +132,7 @@ bool MtpDrafter::save_store(int id, int64_t cells, ConversationKv& out, std::str
                                      (uint64_t) (p % ring) * lay[i].page_bytes;
                 const size_t off = (size_t) ((uint64_t) p * lay[i].page_bytes);
                 if (!dst[i]->visit(off, (size_t) ((uint64_t) n * lay[i].page_bytes), [&](uint8_t* q, size_t m, size_t at) {
-                        return basalt::core::device_copy(q, src + (at - off), m, cudaMemcpyDeviceToHost) == cudaSuccess;
+                        return basalt::core::device_copy(q, src + (at - off), m, hipMemcpyDeviceToHost) == hipSuccess;
                     })) {
                     err = "mtp: saving the K/V failed";
                     return false;
@@ -151,7 +152,7 @@ bool MtpDrafter::ring_to_host(std::string& err) {
     const int64_t n1 = std::min<int64_t>(store_pages_[c], (store_hi_[c] + s.page_size - 1) / s.page_size);
     basalt::kernels::kv_ring_save(qsa_attn_pools(st_), st_.host, qsa_kv_format(st_),
                                   std::max<int64_t>(0, n1 - store_ring_[c]), n1, st_.n_slots, s, cs_);
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: saving the draft ring failed"; return false; }
+    if (hipStreamSynchronize(cs_) != hipSuccess) { err = "mtp: saving the draft ring failed"; return false; }
     return true;
 }
 
