@@ -131,6 +131,13 @@ constexpr int kSamplerBlockWaves = 1024 / kSamplerWave;
 namespace basalt::kernels {
 namespace {
 
+void sampler_check_status(sampler_error_t status, const char* operation) {
+    if (status != sampler_success) {
+        basalt::log::error("basalt", "%s: %s", operation, sampler_error_string(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
 // `count_in_history` and the penalty application, transcribed from `llama_sampler_penalties_apply`.
 // The repeat penalty MULTIPLIES for non-positive logits and DIVIDES for positive ones - dividing
 // unconditionally is the natural reading of the source paper and it INVERTS the penalty on half the
@@ -1285,6 +1292,7 @@ int2* split_scratch(void* stream, size_t entries, unsigned** done) {
     static std::mutex mu;
     static std::vector<Slot> slots;
     static std::vector<int2*> retired;
+    static std::vector<unsigned*> retired_done;
     int device = 0;
     if (sampler_get_device(&device) != sampler_success) {
         (void) sampler_get_last_error();
@@ -1300,11 +1308,27 @@ int2* split_scratch(void* stream, size_t entries, unsigned** done) {
     }
     if (slot->done == nullptr) {
         unsigned* d = nullptr;
-        // zeroed in the stream's own order: a non-blocking stream does not wait for the legacy stream
-        if (sampler_malloc(&d, kSplitMaxRows * sizeof(unsigned)) != sampler_success ||
-            sampler_memset_async(d, 0, kSplitMaxRows * sizeof(unsigned), (sampler_stream_t) stream) != sampler_success) {
-            (void) sampler_get_last_error();
-            if (d != nullptr) sampler_free(d);
+        // Zero in the stream's own order: a non-blocking stream does not wait for the legacy stream.
+        sampler_error_t init_status = sampler_malloc(&d, kSplitMaxRows * sizeof(unsigned));
+        if (init_status == sampler_success) {
+            init_status = sampler_memset_async(d, 0, kSplitMaxRows * sizeof(unsigned), (sampler_stream_t) stream);
+        }
+        if (init_status != sampler_success) {
+            sampler_error_t cleanup_status = sampler_success;
+            if (d != nullptr) {
+                cleanup_status = sampler_free(d);
+                if (cleanup_status != sampler_success) {
+                    // Preserve the pointer: a failed free must not turn into an unreachable live allocation.
+                    retired_done.push_back(d);
+                    basalt::log::error("basalt", "sampler scratch cleanup after initialization failure: %s",
+                                       sampler_error_string(cleanup_status));
+                }
+            }
+            const sampler_error_t pending_status = sampler_get_last_error();
+            if (pending_status != sampler_success && pending_status != init_status && pending_status != cleanup_status) {
+                basalt::log::error("basalt", "sampler scratch initialization left a runtime error: %s",
+                                   sampler_error_string(pending_status));
+            }
             return nullptr;
         }
         slot->done = d;
@@ -2763,7 +2787,7 @@ void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_voca
         basalt::log::error("basalt", "sample_tokens launch: %s", sampler_error_string(e));
         std::exit(1);
     }
-    if (stream == nullptr) sampler_device_synchronize();
+    if (stream == nullptr) sampler_check_status(sampler_device_synchronize(), "sample_tokens default-stream synchronization");
 }
 
 }  // namespace

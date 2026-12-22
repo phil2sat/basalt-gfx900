@@ -5,7 +5,11 @@
 
 #include <cstdint>
 
-#if !defined(__gfx900__)
+#if !defined(__HIP_PLATFORM_AMD__)
+#error "basalt::kernels::dp4a.hpp requires the AMD HIP backend"
+#endif
+
+#if !defined(__gfx900__) && !defined(BASALT_HIP_GFX900)
 #error "basalt::kernels::dp4a.hpp is supported only by the GFX900 HIP target"
 #endif
 

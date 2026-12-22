@@ -32,6 +32,13 @@
 namespace basalt::kernels {
 namespace {
 
+void check_hip_status(hipError_t status, const char* operation) {
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", operation, hipGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
 constexpr int QK8_0 = 32;
 
 // THE fp16 CONVERSION LIVES IN `basalt/kernels/f16_bits.hpp`, one copy for every kernel: a private copy that
@@ -210,12 +217,8 @@ void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     const int threads = 128;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
     quantize_q8_0_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, nb);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "quantize_q8_0 launch: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
-    if (stream == nullptr) hipDeviceSynchronize();
+    check_hip_status(hipGetLastError(), "quantize_q8_0 launch");
+    if (stream == nullptr) check_hip_status(hipDeviceSynchronize(), "quantize_q8_0 default-stream synchronization");
 }
 
 /// Writes the same 34-byte `block_q8_0` layout as `quantize_q8_0`, plus
@@ -234,12 +237,8 @@ void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_
     const long long nb = n / QK8_0;
     const unsigned grid = (unsigned) ((nb * 32 + 255) / 256);   // a warp per block
     quantize_q8_0_scaled_warp_kernel<<<grid, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, scales, nb);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "quantize_q8_0_scaled launch: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
-    if (stream == nullptr) hipDeviceSynchronize();
+    check_hip_status(hipGetLastError(), "quantize_q8_0_scaled launch");
+    if (stream == nullptr) check_hip_status(hipDeviceSynchronize(), "quantize_q8_0_scaled default-stream synchronization");
 }
 
 void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -248,12 +247,8 @@ void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     const int threads = 128;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
     dequant_q8_0_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(blocks, x, nb);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "dequant_q8_0 launch: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
-    if (stream == nullptr) hipDeviceSynchronize();
+    check_hip_status(hipGetLastError(), "dequant_q8_0 launch");
+    if (stream == nullptr) check_hip_status(hipDeviceSynchronize(), "dequant_q8_0 default-stream synchronization");
 }
 
 void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
@@ -266,12 +261,8 @@ void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     const int threads = 64;                       // one block per thread, and a block is 256 elements
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
     quantize_q8_K_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, blocks, nb);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "quantize_q8_K launch: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
-    if (stream == nullptr) hipDeviceSynchronize();
+    check_hip_status(hipGetLastError(), "quantize_q8_K launch");
+    if (stream == nullptr) check_hip_status(hipDeviceSynchronize(), "quantize_q8_K default-stream synchronization");
 }
 
 void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -280,12 +271,8 @@ void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     const int threads = 64;
     const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
     dequant_q8_K_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(blocks, x, nb);
-    const hipError_t e = hipGetLastError();
-    if (e != hipSuccess) {
-        basalt::log::error("basalt", "dequant_q8_K launch: %s", hipGetErrorString(e));
-        std::exit(1);
-    }
-    if (stream == nullptr) hipDeviceSynchronize();
+    check_hip_status(hipGetLastError(), "dequant_q8_K launch");
+    if (stream == nullptr) check_hip_status(hipDeviceSynchronize(), "dequant_q8_K default-stream synchronization");
 }
 
 }  // namespace basalt::kernels
