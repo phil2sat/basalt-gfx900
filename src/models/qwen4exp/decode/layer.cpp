@@ -34,7 +34,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -83,7 +83,7 @@ constexpr int TPR = 32;
 void project_bf16(const float* x, const uint16_t* weights, float* out, int64_t n_in, int64_t n_out, void* stream) {
     basalt::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, stream);
 }
-// The doorbell ring kernel lives in src/kernels/cuda/elementwise.cu; this file is HOST code.
+// The doorbell ring kernel lives in src/kernels/hip/elementwise.cu; this file is HOST code.
 //
 // WHICH ACTIVATION A QUANTIZED WEIGHT WANTS is a property of the **TENSOR**, not of its role: the same name is
 // quantized per LAYER (attn_qkv: IQ4_XS, Q3_K, Q2_0, Q4_K; attn_gate: Q3_K, IQ4_XS, Q4_K, Q2_0; attn_q: Q3_K,
@@ -611,10 +611,10 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     st.step = c.take<int32_t>((uint64_t) basalt::kernels::kStepCount);
     st.pos_dev = c.take<int32_t>((uint64_t) s.n_head);
     // the pinned staging the uploads copy FROM - see the note on `host_step` in the header
-    if (cudaHostAlloc((void**) &st.host_step, basalt::kernels::qsa_step_bytes(),
-                      cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-        cudaHostAlloc((void**) &st.host_pos, (size_t) s.n_head * 4, cudaHostAllocMapped | cudaHostAllocPortable) !=
-            cudaSuccess) {
+    if (hipHostMalloc((void**) &st.host_step, basalt::kernels::qsa_step_bytes(),
+                      hipHostMallocMapped | hipHostMallocPortable) != hipSuccess ||
+        hipHostMalloc((void**) &st.host_pos, (size_t) s.n_head * 4, hipHostMallocMapped | hipHostMallocPortable) !=
+            hipSuccess) {
         return 0;   // the caller sees a zero byte count; a half-built state is worse than none
     }
     // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
@@ -624,8 +624,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         const uint64_t bytes = (uint64_t) pages * basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
         uint8_t* h = nullptr;
         uint8_t* d = nullptr;
-        if (cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-            cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess) {
+        if (hipHostMalloc((void**) &h, bytes, hipHostMallocMapped | hipHostMallocPortable) != hipSuccess ||
+            hipHostGetDevicePointer((void**) &d, h, 0) != hipSuccess) {
             // the driver may pin only a small amount of host memory in all, which is less than a long context of
             // 8-bit KV needs
             if (p.mode == 1) basalt::log::error("basalt", "KV streaming: cannot pin %.2f GiB of RAM for a layer's KV copy "
@@ -657,8 +657,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             std::vector<float> hc((size_t) max_cells * (s.n_rot / 2)), hs((size_t) max_cells * (s.n_rot / 2));
             basalt::kernels::build_rope_table((int) s.n_rot, basalt::kernels::rope_scaling(), (int) max_cells,
                                               hc.data(), hs.data());
-            basalt::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, cudaMemcpyHostToDevice);
-            basalt::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, cudaMemcpyHostToDevice);
+            basalt::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, hipMemcpyHostToDevice);
+            basalt::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, hipMemcpyHostToDevice);
         }
         st.owns_rope = true;
         if (s.n_rot == 64)   // the native and prompt-path rope kernels read it (mrope.hpp)
@@ -669,13 +669,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     if (p.mode == 0) {
         std::vector<int32_t> tab((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) tab[(size_t) i] = (int32_t) i;
-        basalt::core::device_copy(st.page_table, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
+        basalt::core::device_copy(st.page_table, tab.data(), tab.size() * 4, hipMemcpyHostToDevice);
     } else if (p.mode == 1) {
         basalt::kernels::kv_stream_reset(st.map, nullptr);
     } else {
         basalt::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
     }
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     return c.used;
 }
 
@@ -689,36 +689,36 @@ void qsa_state_release(QsaState& st) {
 
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     const QsaShapes s = qsa_shapes(g);
-    cudaStream_t cs = (cudaStream_t) stream;
+    hipStream_t cs = (hipStream_t) stream;
     // elastic: only the backed pages (the rest has no memory; mapping more zeroes it)
     const int64_t pages = st.kv_arena != nullptr ? st.kv_arena->cells() / s.page_size : st.n_slots;
     const size_t rows = (size_t) pages * s.n_head_kv * s.page_size;
     if (st.kv_hybrid) {
-        cudaMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
-        cudaMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
-        cudaMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
+        hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
+        hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
+        hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
     } else if (st.kv_q4) {
-        cudaMemsetAsync(st.k_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
-        cudaMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
+        hipMemsetAsync(st.k_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
+        hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
     } else if (st.kv_int8) {
-        cudaMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
-        cudaMemsetAsync(st.v_q, 0, rows * s.head_dim, cs);
-        cudaMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
-        cudaMemsetAsync(st.v_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
+        hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
+        hipMemsetAsync(st.v_q, 0, rows * s.head_dim, cs);
+        hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
+        hipMemsetAsync(st.v_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
     } else {
-        cudaMemsetAsync(st.k_pool, 0, rows * s.head_dim * 2, cs);
-        cudaMemsetAsync(st.v_pool, 0, rows * s.head_dim * 2, cs);
+        hipMemsetAsync(st.k_pool, 0, rows * s.head_dim * 2, cs);
+        hipMemsetAsync(st.v_pool, 0, rows * s.head_dim * 2, cs);
     }
     // A streamed state starts over with nothing resident. Its host copy is not cleared (GBs over PCIe per new
     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
     // carries the unwritten cells past the end, which nothing reads.
     if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
-    cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
-    cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+    hipMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
+    hipMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
     const int64_t pooled_rows =
         st.kv_arena != nullptr ? std::min(st.idx_pooled_rows, st.kv_arena->cells() / s.idx_block + 2) : st.idx_pooled_rows;
-    cudaMemsetAsync(st.idx_pooled, 0, (size_t) pooled_rows * s.idx_dim * 4, cs);
+    hipMemsetAsync(st.idx_pooled, 0, (size_t) pooled_rows * s.idx_dim * 4, cs);
 }
 
 namespace {
@@ -871,7 +871,7 @@ uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base,
 // ================================ PER-STAGE TIMING, DEBUG ONLY ================================
 //
 // Event pairs are recorded per (layer, stage) and read once at the end, so **NOTHING IS SYNCHRONISED DURING THE
-// RUN** and the measurement does not perturb what it measures: a per-stage `cudaEventSynchronize` would serialise
+// RUN** and the measurement does not perturb what it measures: a per-stage `hipEventSynchronize` would serialise
 // the pipeline and report the serialised time.
 //
 // **IT CANNOT BE USED WITH CAPTURED GRAPHS.**  An event record inside a stream capture is silently dropped, so this
@@ -880,8 +880,8 @@ constexpr int STAGE_SLOTS = 20;
 
 struct StageTimer {
     bool on = false;
-    cudaEvent_t a[64][STAGE_SLOTS] = {};
-    cudaEvent_t b[64][STAGE_SLOTS] = {};
+    hipEvent_t a[64][STAGE_SLOTS] = {};
+    hipEvent_t b[64][STAGE_SLOTS] = {};
     const char* names[STAGE_SLOTS] = {};
     int nslots = 0;
 };
@@ -892,8 +892,8 @@ bool stage_timing_enable() {
     if (g_st.on) return true;
     for (int l = 0; l < 64; ++l) {
         for (int s = 0; s < STAGE_SLOTS; ++s) {
-            if (cudaEventCreate(&g_st.a[l][s]) != cudaSuccess) return false;
-            if (cudaEventCreate(&g_st.b[l][s]) != cudaSuccess) return false;
+            if (hipEventCreate(&g_st.a[l][s]) != hipSuccess) return false;
+            if (hipEventCreate(&g_st.b[l][s]) != hipSuccess) return false;
         }
     }
     g_st.on = true;
@@ -908,21 +908,21 @@ void stage_timing_name(int slot, const char* name) {
 }
 
 static void st_begin(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) cudaEventRecord(g_st.a[layer][slot], (cudaStream_t) stream);
+    if (g_st.on && layer < 64) hipEventRecord(g_st.a[layer][slot], (hipStream_t) stream);
 }
 
 static void st_end(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) cudaEventRecord(g_st.b[layer][slot], (cudaStream_t) stream);
+    if (g_st.on && layer < 64) hipEventRecord(g_st.b[layer][slot], (hipStream_t) stream);
 }
 
 void stage_timing_report(int64_t n_layers) {
     if (!g_st.on) return;
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     double tot[STAGE_SLOTS] = {};
     for (int s = 0; s < g_st.nslots; ++s) {
         for (int64_t l = 0; l < n_layers && l < 64; ++l) {
             float ms = 0.0f;
-            if (cudaEventElapsedTime(&ms, g_st.a[l][s], g_st.b[l][s]) == cudaSuccess) tot[s] += (double) ms;
+            if (hipEventElapsedTime(&ms, g_st.a[l][s], g_st.b[l][s]) == hipSuccess) tot[s] += (double) ms;
         }
     }
     double sum = 0;
@@ -943,7 +943,7 @@ void stage_timing_report(int64_t n_layers) {
     int ng = 0, nq = 0;
     for (int64_t l = 0; l < n_layers && l < 64; ++l) {
         float ms = 0.0f;
-        if (cudaEventElapsedTime(&ms, g_st.a[l][1], g_st.b[l][1]) != cudaSuccess) continue;
+        if (hipEventElapsedTime(&ms, g_st.a[l][1], g_st.b[l][1]) != hipSuccess) continue;
         const bool is_qsa = (l % 4) == 3;
         if (is_qsa) { qsa += ms; ++nq; } else { gdn += ms; ++ng; }
         basalt::log::raw("  %s%2lld %7.3f%s", is_qsa ? "*" : " ", (long long) l, (double) ms,
@@ -990,12 +990,12 @@ if (!w_attnk->native_data || !w_attnv->native_data || !w_attnq->native_data) {
 {        qsa_step_fill(st.host_step, pos, s);        for (int64_t h = 0; h < g.n_head; ++h) st.host_pos[h] = (int32_t) (pos_base + pos);
         int32_t* m_step = nullptr;
         int32_t* m_pos = nullptr;
-        if (cudaHostGetDevicePointer((void**) &m_step, st.host_step, 0) == cudaSuccess &&
-            cudaHostGetDevicePointer((void**) &m_pos, st.host_pos, 0) == cudaSuccess) {
+        if (hipHostGetDevicePointer((void**) &m_step, st.host_step, 0) == hipSuccess &&
+            hipHostGetDevicePointer((void**) &m_pos, st.host_pos, 0) == hipSuccess) {
             basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, stream);
             basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, stream);
         } else
-        if (cudaMemcpyAsync(st.step, st.host_step, qsa_step_bytes(), cudaMemcpyHostToDevice,                            (cudaStream_t) stream) != cudaSuccess ||            cudaMemcpyAsync(st.pos_dev, st.host_pos, (size_t) g.n_head * 4, cudaMemcpyHostToDevice,                            (cudaStream_t) stream) != cudaSuccess) {            err = "qsa_layer: the step-state upload failed";            return false;        }    }
+        if (hipMemcpyAsync(st.step, st.host_step, qsa_step_bytes(), hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess ||            hipMemcpyAsync(st.pos_dev, st.host_pos, (size_t) g.n_head * 4, hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess) {            err = "qsa_layer: the step-state upload failed";            return false;        }    }
 // ---- 3. the indexer's RAW key: appended before any norm, pooled later once per block
 project_bf16(x, (const uint16_t*) w_idxk->data, b.idx_raw, g.n_embd, g.idx_key_dim, stream);
 // ---- 4. K and V, in Q8_K, then norm and rotate K only
@@ -1039,7 +1039,7 @@ if (!gemv_quantized(*w_attnq, p_q, f_q, b.x_q8_0, b.x_q8k, b.q_full, g.n_embd, g
 // `per_head[:, :head_dim]` - the FIRST half of each head's 2*head_dim block, copied out contiguously so
 // the norm and the rotation see whole rows.  A 2-D copy is a memcpy node, which captures (`pinned_capture`
 // case A) and needs no kernel.
-if (cudaMemcpy2DAsync(b.qcur, (size_t) g.head_dim * 4, b.q_full, (size_t) g.head_dim * 2 * 4,                          (size_t) g.head_dim * 4, (size_t) g.n_head, cudaMemcpyDeviceToDevice,                          (cudaStream_t) stream) != cudaSuccess) {        err = "qsa_layer: the q/gate split failed";        return false;    }    if (!normalize_rotate(b.qcur, w_qn, (int) g.n_head, (int) g.head_dim)) return false;
+if (hipMemcpy2DAsync(b.qcur, (size_t) g.head_dim * 4, b.q_full, (size_t) g.head_dim * 2 * 4,                          (size_t) g.head_dim * 4, (size_t) g.n_head, hipMemcpyDeviceToDevice,                          (hipStream_t) stream) != hipSuccess) {        err = "qsa_layer: the q/gate split failed";        return false;    }    if (!normalize_rotate(b.qcur, w_qn, (int) g.n_head, (int) g.head_dim)) return false;
 // ---- 7. the indexer's query: BF16, then norm and rotate
 project_bf16(x, (const uint16_t*) w_idxq->data, b.q_idx, g.n_embd, g.idx_q_heads * g.idx_key_dim, stream);
 if (!normalize_rotate(b.q_idx, w_iqn, (int) g.idx_q_heads, (int) g.idx_key_dim)) return false;
@@ -1070,7 +1070,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
     }
     if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(b.attn, g.n_head, stream);   // the output back: H is self-inverse
     dump_slot(dump, g, layer, b.attn, (uint64_t) 2 * g.n_embd + 2 * g.hc,                            (uint64_t) g.n_head * g.head_dim, stream);    {        const uint64_t vs = (uint64_t) 2 * g.n_embd + 2 * g.hc + (uint64_t) g.n_head * g.head_dim +                            (uint64_t) 2 * g.n_head_kv * g.head_dim;        dump_slot(dump, g, layer, (const float*) b.v_scratch, vs,                            (uint64_t) g.n_head_kv * g.head_dim / 2, stream);        dump_slot(dump, g, layer, (const float*) b.ids, vs + (uint64_t) g.n_head_kv * g.head_dim / 2, 4, stream);        dump_slot(dump, g, layer, (const float*) st.step,                            vs + (uint64_t) g.n_head_kv * g.head_dim / 2 + 4, 4, stream);    }
-// ---- 9. Gate the attention output before its projection. Native CUDA keeps F32
+// ---- 9. Gate the attention output before its projection. Native HIP keeps F32
 // sigmoid/multiply arithmetic and uses Q8_1 for the native quantized projection.
 // The canonical fallback retains its prior FP64 gate and Q8_K projection.
 try {
@@ -1090,8 +1090,8 @@ namespace {}
 uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.n_embd = g.n_embd;    db.k = k;    uint64_t bytes = 0;
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
-auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostAlloc(%s) failed", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
-void doorbell_free(Doorbell& db) {    if (db.h_x_f) cudaFreeHost(db.h_x_f);    if (db.h_ids) cudaFreeHost(db.h_ids);    if (db.h_weights) cudaFreeHost(db.h_weights);    if (db.h_seq) cudaFreeHost(db.h_seq);    if (db.h_flag) cudaFreeHost(db.h_flag);    db = Doorbell{};}
+auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (hipHostMalloc(h, n, hipHostMallocMapped) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostMalloc(%s) failed", what);            return false;        }        if (hipHostGetDevicePointer(d, *h, 0) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
+void doorbell_free(Doorbell& db) {    if (db.h_x_f) hipHostFree(db.h_x_f);    if (db.h_ids) hipHostFree(db.h_ids);    if (db.h_weights) hipHostFree(db.h_weights);    if (db.h_seq) hipHostFree(db.h_seq);    if (db.h_flag) hipHostFree(db.h_flag);    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;
     if (db.h_flag) *(volatile uint32_t*) db.h_flag = 0;
@@ -1227,8 +1227,8 @@ uint64_t dump_stride_floats(const ModelGeometry& g) {
 static void dump_slot(float* dump, const ModelGeometry& g, int64_t layer, const float* src, uint64_t off,
                       uint64_t n, void* stream) {
     if (dump == nullptr || src == nullptr || n == 0) return;
-    cudaMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
-                    cudaMemcpyDeviceToHost, (cudaStream_t) stream);
+    hipMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
+                    hipMemcpyDeviceToHost, (hipStream_t) stream);
 }
 static void dump_half(const BlockBuffers& bb, const ModelGeometry& g, int64_t layer, const float* src,
                       uint64_t off, uint64_t n, void* stream) {
@@ -1282,7 +1282,7 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
         // is a STRIDED copy of NG_HIST-1 elements per channel and an append is a strided copy of one - not a flat
         // memmove, which would be the natural reading and would scramble the channels.
         basalt::kernels::ple_history_advance(ple->hist, po.normalized, stream);
-        if (cudaPeekAtLastError() != cudaSuccess) {
+        if (hipPeekAtLastError() != hipSuccess) {
             err = "block_layer_pre: the PLE history shift failed";
             return false;
         }
@@ -1359,8 +1359,8 @@ bool ple_issue_token(const PleRun& p, std::string& err) {
 bool ple_finish_token(const PleRun& p, void* stream, std::string& err) {
     if (!p.ready()) { err = "ple_finish_token: the PLE run is not ready"; return false; }
     if (!p.table->collect(p.emb_host, err)) { err = "ple_finish_token: " + err; return false; }
-    if (cudaMemcpyAsync(p.emb_dev, p.emb_host, (size_t) basalt::kernels::ple_n_embd() * sizeof(float),
-                        cudaMemcpyHostToDevice, (cudaStream_t) stream) != cudaSuccess) {
+    if (hipMemcpyAsync(p.emb_dev, p.emb_host, (size_t) basalt::kernels::ple_n_embd() * sizeof(float),
+                        hipMemcpyHostToDevice, (hipStream_t) stream) != hipSuccess) {
         err = "ple_finish_token: the row upload failed";
         return false;
     }

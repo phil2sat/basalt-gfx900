@@ -13,7 +13,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -220,7 +220,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (kind[i] < 0) { any_cpu = true; break; }
     const auto c1 = std::chrono::steady_clock::now();
     if (any_cpu) {
-        // a token whose experts all run on a GPU (CUDA0 or the peer) needs no CPU activation
+        // a token whose experts all run on a GPU (HIP device 0 or the peer) needs no CPU activation
         for (int64_t t = 0; t < n_tok; ++t) {
             bool cpu = false;   // an id of -1 (dropped by the route tail skip) needs no activation
             for (int64_t j = t * k; j < (t + 1) * k; ++j) cpu |= kind[j] < 0 && ids[j] >= 0;
@@ -252,7 +252,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 return;
             }
             d.map.note((int) d.layers, (int) e);
-            if (kind[i] >= 0) {             // CUDA0, PCIe, or a peer result staged into this row below
+            if (kind[i] >= 0) {             // HIP device 0, PCIe, or a peer result staged into this row below
                 if (kind[i] == 0) ++d.cache_hits;
                 else ++d.offload_entries;   // PCIe or another GPU
                 if (kind[i] == 2 && d.peer != nullptr) ++d.peer_entries;
@@ -320,7 +320,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
 void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids, int64_t k) {
     ExpertDispatch& d = *(ExpertDispatch*) user;
     if (d.failed) return;
-    cudaStream_t cs = (cudaStream_t) stream;
+    hipStream_t cs = (hipStream_t) stream;
 
     if (phase == HitPhase::Launch) {
         d.decided = false;
@@ -373,9 +373,9 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
         // `hit_out` is ZEROED rather than overwritten: the kernel writes only the rows this layer's hits own,
         // so a row that was a hit last layer and a miss this one would still hold last layer's expert and
         // `add_inplace` would sum it in.  Finite, plausible, wrong.
-        if (cudaMemsetAsync(d.hit_out, 0, (size_t) d.parts_elems * sizeof(float), cs) != cudaSuccess ||
-            cudaMemcpyAsync(d.d_slot, d.h_slot.data(), list_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess ||
-            cudaMemcpyAsync(d.d_dst, d.h_dst.data(), list_bytes, cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+        if (hipMemsetAsync(d.hit_out, 0, (size_t) d.parts_elems * sizeof(float), cs) != hipSuccess ||
+            hipMemcpyAsync(d.d_slot, d.h_slot.data(), list_bytes, hipMemcpyHostToDevice, cs) != hipSuccess ||
+            hipMemcpyAsync(d.d_dst, d.h_dst.data(), list_bytes, hipMemcpyHostToDevice, cs) != hipSuccess) {
             d.hit_fail = "the hit list could not be staged";
             d.failed = true;
             d.fail = d.hit_fail;
@@ -400,10 +400,10 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
-            cudaEventRecord((cudaEvent_t) d.hit_done, cs);
+            hipEventRecord((hipEvent_t) d.hit_done, cs);
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
-            (void) cudaEventQuery((cudaEvent_t) d.hit_done);
+            (void) hipEventQuery((hipEvent_t) d.hit_done);
         }
         return;
     }
@@ -415,7 +415,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
     // so it is the LAST chance to observe a late start: a NOT-READY here means the work had not finished by the
     // time the pool returned, and with no poke in front of it that can only be because it began after.
     if (d.hit_done != nullptr) {
-        if (cudaEventQuery((cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
+        if (hipEventQuery((hipEvent_t) d.hit_done) == hipSuccess) ++d.hit_ready;
         else ++d.hit_late;
     }
     basalt::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);

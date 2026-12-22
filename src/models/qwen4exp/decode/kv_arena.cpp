@@ -3,7 +3,7 @@
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <utility>
@@ -48,7 +48,7 @@ void KvArena::set_contents(size_t i, std::vector<uint8_t> bytes) {
 }
 
 void KvArena::close() {
-    if (!arrays_.empty()) cudaDeviceSynchronize();
+    if (!arrays_.empty()) hipDeviceSynchronize();
     for (Array& a : arrays_) {
         for (const Extent& x : a.extents) vmm::unmap(a.base + x.off, x.bytes, x.handle);
         vmm::release_range(a.base, a.reserved);
@@ -101,17 +101,17 @@ bool KvArena::map(int64_t cells, std::string& err) {
                 if (need(a, c) > at) { end = std::min(end, need(a, c)); break; }
             const unsigned long long h = vmm::map(a.base + at, end - at);
             if (h == 0) {
-                (void) cudaGetLastError();
+                (void) hipGetLastError();
                 recount();
                 err = "the driver has no VRAM for the KV pools";
                 return false;
             }
             a.extents.push_back({at, end - at, h});
             const uint64_t have = at < a.contents.size() ? std::min<uint64_t>(end - at, a.contents.size() - at) : 0;
-            if (cudaMemset(a.base + at, 0, (size_t) (end - at)) != cudaSuccess ||
-                (have > 0 && basalt::core::device_copy(a.base + at, a.contents.data() + at, (size_t) have, cudaMemcpyHostToDevice) != cudaSuccess)) {
+            if (hipMemset(a.base + at, 0, (size_t) (end - at)) != hipSuccess ||
+                (have > 0 && basalt::core::device_copy(a.base + at, a.contents.data() + at, (size_t) have, hipMemcpyHostToDevice) != hipSuccess)) {
                 recount();
-                err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
+                err = std::string("zeroing new KV pages failed: ") + hipGetErrorString(hipGetLastError());
                 return false;
             }
             any = true;
@@ -119,8 +119,8 @@ bool KvArena::map(int64_t cells, std::string& err) {
     }
     recount();
     // the zeroing is ordered before work on any stream that follows
-    if (any && cudaDeviceSynchronize() != cudaSuccess) {
-        err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
+    if (any && hipDeviceSynchronize() != hipSuccess) {
+        err = std::string("zeroing new KV pages failed: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
     return true;
@@ -132,9 +132,9 @@ bool KvArena::unmap(int64_t cells, std::string& err) {
         const uint64_t want = need(a, cells);
         while (!a.extents.empty() && a.extents.back().off >= want) {
             if (!synced) {
-                if (cudaDeviceSynchronize() != cudaSuccess) {
+                if (hipDeviceSynchronize() != hipSuccess) {
                     err = std::string("the device failed before the KV pools shrank: ") +
-                          cudaGetErrorString(cudaGetLastError());
+                          hipGetErrorString(hipGetLastError());
                     return false;
                 }
                 synced = true;
