@@ -1,26 +1,30 @@
-// include/basalt/kernels/packed_byte.hpp - byte reads out of register values by shift.
+// include/basalt/kernels/packed_byte.hpp - GFX900 byte extraction and permutation helpers.
 #pragma once
 
-#include <cstdint>
-#if defined(__HIP_PLATFORM_AMD__)
 #include <hip/hip_runtime.h>
-#else
-#include <cuda_runtime.h>
-#endif
 
-/// Byte `index` of a packed word by shift: bytes of a register value are taken this way, not through a byte pointer.
-__device__ __forceinline__ uint32_t packed_byte(uint32_t word, int index) { return (word >> (8 * index)) & 0xffu; }
-__device__ __forceinline__ uint32_t packed_byte(int2 words, int index) {
-    return packed_byte(index < 4 ? (uint32_t) words.x : (uint32_t) words.y, index & 3);
+#include <cstdint>
+
+/// Byte `index` of a packed word, extracted by shifts rather than a byte pointer.
+__device__ __forceinline__ uint32_t packed_byte(uint32_t word, int index) {
+    return (word >> (8 * index)) & 0xffu;
 }
+
+__device__ __forceinline__ uint32_t packed_byte(int2 words, int index) {
+    return packed_byte(index < 4 ? static_cast<uint32_t>(words.x) : static_cast<uint32_t>(words.y), index & 3);
+}
+
 __device__ __forceinline__ uint32_t packed_byte(uint2 words, int index) {
     return packed_byte(index < 4 ? words.x : words.y, index & 3);
 }
+
 /// Byte `index` of a packed word as a signed 8-bit value.
-__device__ __forceinline__ int packed_s8(uint32_t word, int index) { return (int) (int8_t) packed_byte(word, index); }
-/// CUDA-compatible byte permutation with native GFX900 selection for non-sign-extending selectors.
+__device__ __forceinline__ int packed_s8(uint32_t word, int index) {
+    return static_cast<int>(static_cast<int8_t>(packed_byte(word, index)));
+}
+
+/// Select bytes using GFX900's v_perm_b32 for non-sign-extending selectors and scalar shifts otherwise.
 __device__ __forceinline__ uint32_t packed_byte_permute(uint32_t x, uint32_t y, uint32_t selector) {
-#if defined(__HIP_PLATFORM_AMD__)
     if ((selector & 0x8888u) == 0u) {
         const uint32_t control = (selector & 0x0007u) |
                                  ((selector & 0x0070u) << 4) |
@@ -28,9 +32,7 @@ __device__ __forceinline__ uint32_t packed_byte_permute(uint32_t x, uint32_t y, 
                                  ((selector & 0x7000u) << 12);
         return __builtin_amdgcn_perm(y, x, control);
     }
-#else
-    return __byte_perm(x, y, selector);
-#endif
+
     uint32_t result = 0;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
@@ -45,4 +47,6 @@ __device__ __forceinline__ uint32_t packed_byte_permute(uint32_t x, uint32_t y, 
 }
 
 /// The Q4_K / Q5_K scales (bytes 0..1) and mins (bytes 2..3) the two aux halves hold, as one word.
-__device__ __forceinline__ uint32_t pack_scale_min(const uint16_t aux[2]) { return (uint32_t) aux[0] | ((uint32_t) aux[1] << 16); }
+__device__ __forceinline__ uint32_t pack_scale_min(const uint16_t aux[2]) {
+    return static_cast<uint32_t>(aux[0]) | (static_cast<uint32_t>(aux[1]) << 16);
+}
