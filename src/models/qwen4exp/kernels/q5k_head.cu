@@ -8,8 +8,8 @@
 #include "basalt/kernels/head_proxy.cuh"
 #include "smem_opt_in.cuh"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdint>
@@ -19,6 +19,14 @@
 
 namespace basalt::kernels {
 namespace {
+
+void check_hip(const char* what) {
+    const hipError_t status = hipGetLastError();
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(status));
+        std::exit(1);
+    }
+}
 
 constexpr int QK = 256, Q8K = 32, WARP = 64;
 constexpr int VT = 4;      // per-lane Q5_K block accumulators within one native Wave64
@@ -346,7 +354,7 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
 }
 
 template <int NC, int BPR>
-void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, cudaStream_t s) {
+void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hipStream_t s) {
     // one resident wave: every wave walks rows with the grid's stride
     static std::atomic<int> grid_max[64];
     static std::atomic<size_t> smem_set[64];   // the opt-in size applied (0: none yet); grows with the row length
@@ -356,10 +364,12 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, cud
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (smem > smem_set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, per_sm = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            opt_in_check(cudaFuncSetAttribute(q5k_head_kernel<NC, BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
-                         "q5k_head");
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>, WPB * WARP, smem);
+            opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "q5k_head device query");
+            opt_in_check(hipFuncSetAttribute(q5k_head_kernel<NC, BPR>, hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
+                         "q5k_head shared memory");
+            opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>,
+                                                                      WPB * WARP, smem),
+                         "q5k_head occupancy");
             grid_max[dev].store((sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1), std::memory_order_relaxed);
             smem_set[dev].store(smem, std::memory_order_release);
         }
@@ -370,7 +380,7 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, cud
     q5k_head_kernel<NC, BPR><<<grid, WPB * WARP, smem, s>>>((const Q5KBlock*) w, (const Q81Block*) x, y, n_in, n_out);
 }
 template <int NC>
-void launch_nc(const void* w, const void* x, float* y, int n_in, int n_out, cudaStream_t s) {
+void launch_nc(const void* w, const void* x, float* y, int n_in, int n_out, hipStream_t s) {
     if (n_in == 2560) launch_bpr<NC, 10>(w, x, y, n_in, n_out, s);
     else launch_bpr<NC, 0>(w, x, y, n_in, n_out, s);
 }
@@ -389,11 +399,17 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     if (n_in != 2560 || n_out <= 0 || !weights || !x_q8_1 || !y || !out_id || !out_prob || !scratch) return false;
     static int grid_max[64] = {};
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) dev = 0;
+    opt_in_check(hipGetDevice(&dev), "q5k_head_top1 device query");
+    if (dev < 0 || dev >= 64) {
+        basalt::log::error("basalt", "q5k_head_top1: invalid HIP device ordinal %d", dev);
+        std::exit(1);
+    }
     if (grid_max[dev] == 0) {
         int sms = 0, per_sm = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_top1_kernel, WPB * WARP, 0);
+        opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev),
+                     "q5k_head_top1 multiprocessor query");
+        opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_top1_kernel, WPB * WARP, 0),
+                     "q5k_head_top1 occupancy");
         grid_max[dev] = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (grid_max[dev] > 4096) grid_max[dev] = 4096;
     }
@@ -401,13 +417,9 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     const unsigned grid = (unsigned) (want < grid_max[dev] ? want : grid_max[dev]);
     float* part = (float*) scratch;
     unsigned* count = (unsigned*) ((char*) scratch + 4096 * 3 * sizeof(float));
-    launch_pdl(q5k_head_top1_kernel, dim3(grid), dim3(WPB * WARP), 0, (cudaStream_t) stream, (const Q5KBlock*) weights,
+    launch_pdl(q5k_head_top1_kernel, dim3(grid), dim3(WPB * WARP), 0, (hipStream_t) stream, (const Q5KBlock*) weights,
                (const Q81Block*) x_q8_1, y, n_out, map, out_id, out_prob, part, count);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q5k_head_top1: %s", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_hip("q5k_head_top1");
     return true;
 }
 
@@ -420,7 +432,8 @@ __global__ void mask_unmapped_kernel(float* __restrict__ y, const int32_t* __res
 
 void q5k_head_mask_unmapped(float* y, const int32_t* map, int n, void* stream) {
     if (n <= 0) return;
-    mask_unmapped_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(y, map, n);
+    mask_unmapped_kernel<<<(n + 255) / 256, 256, 0, (hipStream_t) stream>>>(y, map, n);
+    check_hip("q5k_head_mask_unmapped");
 }
 
 void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
@@ -428,7 +441,7 @@ void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, 
         basalt::log::error("basalt", "q5k_head_mmvq: unsupported shape (n_in %d, ncols %d)", n_in, ncols);
         std::exit(1);
     }
-    const auto s = (cudaStream_t) stream;
+    const auto s = (hipStream_t) stream;
     switch (ncols) {
         case 1: launch_nc<1>(weights, x_q8_1, y, n_in, n_out, s); break;
         case 2: launch_nc<2>(weights, x_q8_1, y, n_in, n_out, s); break;
@@ -439,11 +452,7 @@ void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, 
         case 7: launch_nc<7>(weights, x_q8_1, y, n_in, n_out, s); break;
         default: launch_nc<8>(weights, x_q8_1, y, n_in, n_out, s); break;
     }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q5k_head_mmvq: %s", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_hip("q5k_head_mmvq");
 }
 
 // ---- the 2-bit copy and the two-stage argmax
@@ -530,13 +539,9 @@ size_t q5k_proxy_scratch_bytes(int64_t n_cap) { return px::scratch_bytes(n_cap);
 void q5k_proxy_pack(const void* q5k_rows, int64_t row0, int64_t n, void* proxy, int64_t n_cap, void* stream) {
     if (n <= 0) return;
     const int64_t total = n * 80;
-    q5k_proxy_pack_kernel<<<(unsigned) ((total + 127) / 128), 128, 0, (cudaStream_t) stream>>>(
+    q5k_proxy_pack_kernel<<<(unsigned) ((total + 127) / 128), 128, 0, (hipStream_t) stream>>>(
         (const uint8_t*) q5k_rows, row0, n, (uint4*) proxy, px::scales(proxy, n_cap, kProxyIn));
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q5k_proxy_pack: %s", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_hip("q5k_proxy_pack");
 }
 
 bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1, int n_rows, int64_t n_cap,
@@ -548,15 +553,11 @@ bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1,
     const uint32_t* sc = (const uint32_t*) px::scales(const_cast<void*>(proxy), n_cap, kProxyIn);
     float2* cand = (float2*) scratch;
     float2* part = cand + (size_t) px::tiles(n_cap) * px::kPer;
-    launch_pdl(proxy_score_kernel, dim3((unsigned) tiles), dim3(128), 0, (cudaStream_t) stream, wq, sc,
+    launch_pdl(proxy_score_kernel, dim3((unsigned) tiles), dim3(128), 0, (hipStream_t) stream, wq, sc,
                (const px::X81*) x_q8_1, n_rows, map, cand, part);
-    launch_pdl(q5k_proxy_final_kernel, dim3(1), dim3(512), 0, (cudaStream_t) stream, (const Q5KBlock*) q5k_rows,
+    launch_pdl(q5k_proxy_final_kernel, dim3(1), dim3(512), 0, (hipStream_t) stream, (const Q5KBlock*) q5k_rows,
                (const Q81Block*) x_q8_1, tiles, map, (const float2*) cand, (const float2*) part, out_id, out_prob);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "q5k_proxy_top1: %s", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    check_hip("q5k_proxy_top1");
     return true;
 }
 

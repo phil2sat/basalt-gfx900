@@ -7,8 +7,8 @@
 #include "basalt/kernels/head_proxy.cuh"
 #include "q80p.cuh"
 
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -166,9 +166,9 @@ __global__ void __launch_bounds__(kRowWaves * WARP) q80_rows_kernel(const uint8_
 }
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -179,7 +179,7 @@ void q80_proxy_pack(const void* q80_rows, int64_t row0, int64_t n, void* proxy, 
                     const int32_t* rows) {
     if (n <= 0) return;
     const int64_t total = n * BPR;
-    q80_proxy_pack_kernel<<<(unsigned) ((total + 127) / 128), 128, 0, (cudaStream_t) stream>>>(
+    q80_proxy_pack_kernel<<<(unsigned) ((total + 127) / 128), 128, 0, (hipStream_t) stream>>>(
         (const uint8_t*) q80_rows, row0, n, (uint4*) proxy, px::scales(proxy, n_cap, kProxyIn), rows);
     check("q80_proxy_pack");
 }
@@ -193,9 +193,9 @@ bool q80_proxy_top1(const void* proxy, const void* q80_rows, const void* x_q8_1,
     const uint32_t* sc = (const uint32_t*) px::scales(const_cast<void*>(proxy), n_cap, kProxyIn);
     float2* cand = (float2*) scratch;
     float2* part = cand + (size_t) px::tiles(n_cap) * px::kPer;
-    launch_pdl(proxy_score_kernel, dim3((unsigned) tiles), dim3(128), 0, (cudaStream_t) stream, wq, sc,
+    launch_pdl(proxy_score_kernel, dim3((unsigned) tiles), dim3(128), 0, (hipStream_t) stream, wq, sc,
                (const px::X81*) x_q8_1, n_rows, map, cand, part);
-    launch_pdl(q80_proxy_final_kernel, dim3(1), dim3(512), 0, (cudaStream_t) stream, (const uint8_t*) q80_rows,
+    launch_pdl(q80_proxy_final_kernel, dim3(1), dim3(512), 0, (hipStream_t) stream, (const uint8_t*) q80_rows,
                (const Q81Block*) x_q8_1, tiles, map, (const float2*) cand, (const float2*) part, out_id, out_prob,
                rows_by_map ? 1 : 0);
     check("q80_proxy_top1");
@@ -209,7 +209,7 @@ void q80_mmvq_rows(const void* weights, const int32_t* rows, const void* x_q8_1,
         std::exit(1);
     }
     launch_pdl(q80_rows_kernel, dim3((unsigned) ((n_out + kRowWaves - 1) / kRowWaves)), dim3(kRowWaves * WARP), 0,
-               (cudaStream_t) stream, (const uint8_t*) weights, rows, (const Q81Block*) x_q8_1, y, n_out);
+               (hipStream_t) stream, (const uint8_t*) weights, rows, (const Q81Block*) x_q8_1, y, n_out);
     check("q80_mmvq_rows");
 }
 
