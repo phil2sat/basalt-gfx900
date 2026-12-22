@@ -222,23 +222,7 @@ inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/, unsi
 }
 
 #if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
-// GFX900 implements the packed signed-byte dot product in V_DOT4_I32_I8.
-__device__ __forceinline__ int __dp4a(int a, int b, int c) {
-    int result;
-    asm volatile("v_dot4_i32_i8 %0, %1, %2, %3"
-                 : "=v"(result)
-                 : "v"(a), "v"(b), "v"(c));
-    return result;
-}
-
-// GFX900 implements the packed unsigned-byte dot product in V_DOT4_U32_U8.
-__device__ __forceinline__ unsigned int __dp4a(unsigned int a, unsigned int b, unsigned int c) {
-    unsigned int result;
-    asm volatile("v_dot4_u32_u8 %0, %1, %2, %3"
-                 : "=v"(result)
-                 : "v"(a), "v"(b), "v"(c));
-    return result;
-}
+// Packed-byte dot products are implemented in basalt/kernels/dp4a.hpp for GFX900.
 
 // CUDA __vabs4 returns four unsigned byte magnitudes. In particular,
 // abs(-128) is 128 (0x80), not the saturated signed value 127.
