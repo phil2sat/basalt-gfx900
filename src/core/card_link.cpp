@@ -7,31 +7,31 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 namespace basalt::core {
 
 int enable_peer_access(int n, int& tried) {
     int pairs = 0, prev = 0;
     tried = 0;
-    cudaGetDevice(&prev);
+    hipGetDevice(&prev);
     for (int a = 0; a < n; ++a)
         for (int b = 0; b < n; ++b) {
             int can = 0;
-            if (a == b || cudaDeviceCanAccessPeer(&can, a, b) != cudaSuccess || !can) {
-                (void) cudaGetLastError();
+            if (a == b || hipDeviceCanAccessPeer(&can, a, b) != hipSuccess || !can) {
+                (void) hipGetLastError();
                 continue;
             }
             ++tried;
-            if (cudaSetDevice(a) != cudaSuccess) {
-                (void) cudaGetLastError();
+            if (hipSetDevice(a) != hipSuccess) {
+                (void) hipGetLastError();
                 continue;
             }
-            const cudaError_t e = cudaDeviceEnablePeerAccess(b, 0);
-            if (e == cudaSuccess || e == cudaErrorPeerAccessAlreadyEnabled) ++pairs;
-            (void) cudaGetLastError();
+            const hipError_t e = hipDeviceEnablePeerAccess(b, 0);
+            if (e == hipSuccess || e == hipErrorPeerAccessAlreadyEnabled) ++pairs;
+            (void) hipGetLastError();
         }
-    (void) cudaSetDevice(prev);
+    (void) hipSetDevice(prev);
     return pairs;
 }
 
@@ -43,29 +43,29 @@ double probe_h2d_gbps(std::string* samples) {
     constexpr int kBursts = 4;
     void* h = nullptr;
     void* d = nullptr;
-    if (cudaMallocHost(&h, kBytes) != cudaSuccess) return -1.0;
-    if (cudaMalloc(&d, kBytes) != cudaSuccess) {
-        cudaFreeHost(h);
+    if (hipHostMalloc(&h, kBytes) != hipSuccess) return -1.0;
+    if (hipMalloc(&d, kBytes) != hipSuccess) {
+        hipHostFree(h);
         return -1.0;
     }
     std::memset(h, 0, kBytes);   // fault the pages in before timing
-    cudaMemcpyAsync(d, h, kBytes, cudaMemcpyHostToDevice);   // warmup: context up, copy engine primed
+    hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice);   // warmup: context up, copy engine primed
     float ms[kBursts] = {};
     // the bursts run back to back on the stream, an event between each two
     cudaEvent_t ev[kBursts + 1];
     int n_ev = 0;
-    while (n_ev <= kBursts && cudaEventCreate(&ev[n_ev]) == cudaSuccess) ++n_ev;
+    while (n_ev <= kBursts && hipEventCreate(&ev[n_ev]) == hipSuccess) ++n_ev;
     bool ok = n_ev == kBursts + 1;
     if (ok) {
-        cudaEventRecord(ev[0]);
+        hipEventRecord(ev[0]);
         for (int b = 0; b < kBursts; ++b) {
-            cudaMemcpyAsync(d, h, kBytes, cudaMemcpyHostToDevice);
-            cudaEventRecord(ev[b + 1]);
+            hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice);
+            hipEventRecord(ev[b + 1]);
         }
-        ok = cudaEventSynchronize(ev[kBursts]) == cudaSuccess;
-        for (int b = 0; b < kBursts && ok; ++b) ok = cudaEventElapsedTime(&ms[b], ev[b], ev[b + 1]) == cudaSuccess;
+        ok = hipEventSynchronize(ev[kBursts]) == hipSuccess;
+        for (int b = 0; b < kBursts && ok; ++b) ok = hipEventElapsedTime(&ms[b], ev[b], ev[b + 1]) == hipSuccess;
     }
-    for (int i = 0; i < n_ev; ++i) cudaEventDestroy(ev[i]);
+    for (int i = 0; i < n_ev; ++i) hipEventDestroy(ev[i]);
     double bw = -1.0;
     if (samples != nullptr) samples->clear();
     for (int b = 0; b < kBursts && ok; ++b) {
@@ -77,17 +77,17 @@ double probe_h2d_gbps(std::string* samples) {
             *samples += buf;
         }
     }
-    if (!ok) (void) cudaGetLastError();
-    cudaFree(d);
-    cudaFreeHost(h);
+    if (!ok) (void) hipGetLastError();
+    hipFree(d);
+    hipHostFree(h);
     return bw;
 }
 
 uint64_t card_free_bytes(int device) {
     const OnDevice on(device);
     size_t free_b = 0, total_b = 0;
-    if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (basalt::core::gpu_mem_info(&free_b, &total_b) != hipSuccess) {
+        (void) hipGetLastError();
         return 0;
     }
     return free_b;
