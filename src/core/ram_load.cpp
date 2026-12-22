@@ -5,7 +5,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 #include <atomic>
@@ -22,21 +22,27 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
     limit = 0;
     why.clear();
     int count = 0;
-    if (cudaGetDeviceCount(&count) != cudaSuccess) { (void) cudaGetLastError(); return false; }
-    std::vector<cudaDeviceProp> props((size_t) count);
+    if (hipGetDeviceCount(&count) != hipSuccess) { (void) hipGetLastError(); return false; }
+    std::vector<hipDeviceProp_t> props((size_t) count);
     std::vector<bool> valid((size_t) count, false);
     for (int d = 0; d < count; ++d) {
-        if (cudaGetDeviceProperties(&props[(size_t) d], d) != cudaSuccess) { (void) cudaGetLastError(); continue; }
+        if (hipGetDeviceProperties(&props[(size_t) d], d) != hipSuccess) { (void) hipGetLastError(); continue; }
         uint64_t unused = 0;
         std::string note;
         const auto& prop = props[(size_t) d];
         if (!platform::pin_budget(unused, note, prop.luid, prop.luidDeviceNodeMask)) continue;
         valid[(size_t) d] = true;
         // Create mapping consumers before registering portable pages, without changing the caller's device.
-        const cudaError_t initialized = cudaInitDevice(d, 0, 0);
-        if (initialized != cudaSuccess) {
-            why = "CUDA" + std::to_string(d) + " context initialization refused: " + cudaGetErrorString(initialized);
-            (void) cudaGetLastError();
+        int previous_device = 0;
+        const hipError_t previous_status = hipGetDevice(&previous_device);
+        hipError_t initialized = hipSetDevice(d);
+        if (initialized == hipSuccess) {
+            initialized = hipFree(nullptr);
+            if (previous_status == hipSuccess && previous_device != d) (void) hipSetDevice(previous_device);
+        }
+        if (initialized != hipSuccess) {
+            why = "HIP" + std::to_string(d) + " context initialization refused: " + hipGetErrorString(initialized);
+            (void) hipGetLastError();
             return true;
         }
     }
@@ -49,7 +55,7 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
         if (!platform::pin_budget(allowance, note, prop.luid, prop.luidDeviceNodeMask, count > 1)) continue;
         if (!known || allowance < limit) {
             limit = allowance;
-            why = "CUDA" + std::to_string(d) + " " + note;
+            why = "HIP" + std::to_string(d) + " " + note;
         }
         known = true;
     }
@@ -90,25 +96,25 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
         p.cap = remaining;
         p.refused = "over the pin budget";
     }
-    const unsigned flags = cudaHostRegisterPortable | (mapped ? cudaHostRegisterMapped : 0u);
+    const unsigned flags = hipHostRegisterPortable | (mapped ? hipHostRegisterMapped : 0u);
     const auto register_range = [&](uint64_t off, uint64_t n, const uint8_t*& alias) {
         void* at = (uint8_t*) base + off;
-        const char* operation = "cudaHostRegister";
-        cudaError_t e = cudaHostRegister(at, (size_t) n, flags);
-        if (e == cudaSuccess && device) {
-            operation = "cudaHostGetDevicePointer";
+        const char* operation = "hipHostRegister";
+        hipError_t e = hipHostRegister(at, (size_t) n, flags);
+        if (e == hipSuccess && device) {
+            operation = "hipHostGetDevicePointer";
             void* d = nullptr;
-            e = cudaHostGetDevicePointer(&d, at, 0);
-            if (e == cudaSuccess && d == nullptr) e = cudaErrorInvalidValue;
-            if (e == cudaSuccess) alias = (const uint8_t*) d;
-            else (void) cudaHostUnregister(at);
+            e = hipHostGetDevicePointer(&d, at, 0);
+            if (e == hipSuccess && d == nullptr) e = hipErrorInvalidValue;
+            if (e == hipSuccess) alias = (const uint8_t*) d;
+            else (void) hipHostUnregister(at);
         }
-        if (e == cudaSuccess) return true;
-        p.refused = cudaGetErrorString(e);
+        if (e == hipSuccess) return true;
+        p.refused = hipGetErrorString(e);
         if (off != 0 || n != bytes)
             basalt::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
                 (unsigned long long) (off >> 20), (unsigned long long) (n >> 20), (int) e, p.refused.c_str());
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         return false;
     };
     const uint8_t* alias = nullptr;
@@ -148,7 +154,7 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
     if (platform::kBoundHostRegistration || bounds.size() >= 2)
         return pin_ram_bounded(base, register_bytes, lock_bytes, bounds, mapped, device);
     RamPin p;
-    const unsigned flags = cudaHostRegisterPortable | (mapped ? cudaHostRegisterMapped : 0u);
+    const unsigned flags = hipHostRegisterPortable | (mapped ? hipHostRegisterMapped : 0u);
     const auto lock_rest = [&](uint64_t from) {
         const platform::LockResult lr = platform::lock_resident((uint8_t*) base + from, lock_bytes - from);
         p.locked_bytes = lr.locked_bytes;
@@ -160,23 +166,23 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
         lock_rest(0);
         return p;
     }
-    const cudaError_t e = cudaHostRegister(base, (size_t) register_bytes, flags);
-    if (e == cudaSuccess) {
+    const hipError_t e = hipHostRegister(base, (size_t) register_bytes, flags);
+    if (e == hipSuccess) {
         if (device == nullptr) {
             p.registered_bytes = register_bytes;
             return p;
         }
         void* alias = nullptr;
-        if (cudaHostGetDevicePointer(&alias, base, 0) == cudaSuccess && alias != nullptr) {
+        if (hipHostGetDevicePointer(&alias, base, 0) == hipSuccess && alias != nullptr) {
             *device = (const uint8_t*) alias;
             p.registered_bytes = register_bytes;
             return p;
         }
-        (void) cudaHostUnregister(base);
+        (void) hipHostUnregister(base);
     }
-    p.refused = cudaGetErrorString(e);
+    p.refused = hipGetErrorString(e);
     // read here: an error left set would be reported by the next unrelated call that checks
-    (void) cudaGetLastError();
+    (void) hipGetLastError();
     lock_rest(0);
     return p;
 }
@@ -185,9 +191,9 @@ void unpin_ram(void* base, const RamPin& p) {
     if (p.allocation_backed) return;
     if (p.locked_bytes > 0) platform::unlock_resident((uint8_t*) base + p.lock_off, p.locked_bytes);
     if (p.sliced) {
-        for (uint64_t off : p.slice_starts) (void) cudaHostUnregister((uint8_t*) base + off);
+        for (uint64_t off : p.slice_starts) (void) hipHostUnregister((uint8_t*) base + off);
     } else if (p.registered_bytes > 0) {
-        (void) cudaHostUnregister(base);
+        (void) hipHostUnregister(base);
     }
 }
 
