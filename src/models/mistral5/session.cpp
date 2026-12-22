@@ -1,6 +1,7 @@
 // src/models/mistral5/session.cpp - a Mistral 5 session's buffers, the settling of a window's kept rows, make_session and
 // session_bytes.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/device_take.hpp"
@@ -122,7 +123,7 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
         return core::device_take(*bufs, b, ok);
     });
     if (bytes) *bytes = sum;
-    if (!ok) cudaGetLastError();
+    if (!ok) (void) hipGetLastError();
     return ok;
 }
 
@@ -145,16 +146,16 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
 }
 
 Session::~Session() {
-    if (stream_) cudaStreamSynchronize(stream_);
+    if (stream_) (void) hipStreamSynchronize(stream_);
     delete prompt_;
     m_.set_prompt(nullptr);
-    for (cudaEvent_t& e : stage_ev_)
-        if (e) cudaEventDestroy(e);
+    for (hipEvent_t& e : stage_ev_)
+        if (e) (void) hipEventDestroy(e);
     graphs_.clear();
     ds_.graphs.clear();
-    for (void* p : bufs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
-    if (stream_) cudaStreamDestroy(stream_);
+    for (void* p : bufs_) (void) hipFree(p);
+    for (void* p : pinned_) (void) hipHostFree(p);
+    if (stream_) (void) hipStreamDestroy(stream_);
 }
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
@@ -163,22 +164,18 @@ bool Session::work_init(Work& w, int R, std::string& err) {
     bool ok = true;
     lay_work(w, g_, R, m_.context(), [&](size_t b) { return alloc(b, ok); });
     if (!ok) {
-        cudaGetLastError();
+        (void) hipGetLastError();
         err = "out of device memory for the forward's scratch";
     }
     return ok;
 }
 
 bool Session::init(std::string& err) {
-    if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess) {
-        err = "cannot create a stream";
+    if (!runtime::check(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "creating the session stream", err))
         return false;
-    }
-    for (cudaEvent_t& e : stage_ev_)
-        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
-            err = "cannot create an event";
+    for (hipEvent_t& e : stage_ev_)
+        if (!runtime::check(hipEventCreateWithFlags(&e, hipEventDisableTiming), "creating a staging event", err))
             return false;
-        }
     if (!work_init(w_, kRows, err)) return false;
     bool ok = true;
     const auto a = [&](size_t b) { return alloc(b, ok); };
@@ -186,7 +183,7 @@ bool Session::init(std::string& err) {
     lay_own(o, g_, m_.context(), m_.kv_fmt(), m_.mtp() != nullptr, a);
     if (m_.mtp()) lay_drafts(ds_, g_, m_.context(), a);
     if (!ok) {
-        cudaGetLastError();
+        (void) hipGetLastError();
         err = "out of device memory for the session's caches";
         return false;
     }
@@ -198,28 +195,28 @@ bool Session::init(std::string& err) {
     // every cache zeroed once: a key the indexer scores is always written before it is read, the zeros keep a stray read
     // finite
     for (const SdsaCache& c : caches_) {
-        cudaMemsetAsync(c.kv, 0, (size_t) m_.context() * kv_row_bytes(c.fmt), stream_);
-        cudaMemsetAsync(c.idx, 0, (size_t) m_.context() * kIdxRowBytes, stream_);
+        if (!runtime::check(hipMemsetAsync(c.kv, 0, (size_t) m_.context() * kv_row_bytes(c.fmt), stream_),
+                            "clearing an attention cache", err) ||
+            !runtime::check(hipMemsetAsync(c.idx, 0, (size_t) m_.context() * kIdxRowBytes, stream_),
+                            "clearing an index cache", err)) return false;
     }
-    if (mtp_cache_.kv) {
-        cudaMemsetAsync(mtp_cache_.kv, 0, (size_t) m_.context() * kv_row_bytes(KvFmt::Bf16), stream_);
-        cudaMemsetAsync(mtp_cache_.idx, 0, (size_t) m_.context() * kIdxRowBytes, stream_);
-    }
-    cudaMemsetAsync(gs_, 0, gs_floats_ * 4, stream_);
-    cudaMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_);
+    if (mtp_cache_.kv &&
+        (!runtime::check(hipMemsetAsync(mtp_cache_.kv, 0, (size_t) m_.context() * kv_row_bytes(KvFmt::Bf16), stream_),
+                         "clearing the MTP attention cache", err) ||
+         !runtime::check(hipMemsetAsync(mtp_cache_.idx, 0, (size_t) m_.context() * kIdxRowBytes, stream_),
+                         "clearing the MTP index cache", err))) return false;
+    if (!runtime::check(hipMemsetAsync(gs_, 0, gs_floats_ * 4, stream_), "clearing recurrent state", err) ||
+        !runtime::check(hipMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_),
+                        "clearing convolution state", err)) return false;
     void* h = nullptr;
-    if (cudaHostAlloc(&h, (size_t) kStage * 2 * kRows * 4 + 32 * 4, cudaHostAllocDefault) != cudaSuccess) {
-        err = "cannot pin the staging";
-        return false;
-    }
+    if (!runtime::check(hipHostAlloc(&h, (size_t) kStage * 2 * kRows * 4 + 32 * 4, hipHostAllocDefault),
+                        "allocating pinned session staging", err)) return false;
     pinned_.push_back(h);
     io_h_ = (int32_t*) h;
     pick_h_ = io_h_ + (size_t) kStage * 2 * kRows;
     if (m_.mtp()) {
-        if (cudaHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, cudaHostAllocDefault) != cudaSuccess) {
-            err = "cannot pin the drafter's staging";
-            return false;
-        }
+        if (!runtime::check(hipHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, hipHostAllocDefault),
+                            "allocating pinned MTP staging", err)) return false;
         pinned_.push_back(h);
         ds_.io_h = (int32_t*) h;
         ds_.lp_h = (float*) h + 64;
@@ -231,10 +228,7 @@ bool Session::init(std::string& err) {
     prompt_ = new PromptPath(m_, *this);
     if (!prompt_->init(err)) return false;
     m_.set_prompt(prompt_);
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) {
-        err = "the session's setup failed";
-        return false;
-    }
+    if (!runtime::check(hipStreamSynchronize(stream_), "synchronizing session setup", err)) return false;
     return true;
 }
 
@@ -250,8 +244,9 @@ bool Session::settle(int64_t pos, std::string& err) {
     if (pos == 0) {   // a new conversation
         win_rows_ = 0;
         mtp_next_ = 0;
-        cudaMemsetAsync(gs_, 0, gs_floats_ * 4, stream_);
-        cudaMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_);
+        if (!runtime::check(hipMemsetAsync(gs_, 0, gs_floats_ * 4, stream_), "resetting recurrent state", err) ||
+            !runtime::check(hipMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_),
+                            "resetting convolution state", err)) return false;
         return true;
     }
     if (win_rows_ == 0) {
@@ -272,7 +267,8 @@ bool Session::settle(int64_t pos, std::string& err) {
     const int64_t cc = gs.conv_cols(), abw = (int64_t) gs.heads * (1 + gs.n);
     const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
     if (n == win_rows_) {
-        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
+        if (!runtime::check(hipMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, hipMemcpyDeviceToDevice, stream_),
+                            "restoring recurrent state", err)) return false;
     } else {
         for (const BlockWeights& b : m_.blocks())
             if (b.b.kind == Kind::Gdp)
@@ -288,14 +284,18 @@ bool Session::settle(int64_t pos, std::string& err) {
             for (int64_t i = from; i < to; ++i) next.push_back(win_tok_[(size_t) (i + 1 - win_pos_)]);
             const float* h = tap_ + (size_t) (from - win_pos_) * g_.n_embd;
             if (from == win_pos_ - 1) {   // the row before the window first: its state is h_last_
-                cudaMemcpyAsync(ds_.w.hn, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+                if (!runtime::check(hipMemcpyAsync(ds_.w.hn, h_last_, (size_t) g_.n_embd * 4,
+                                                   hipMemcpyDeviceToDevice, stream_),
+                                    "restoring MTP hidden state", err)) return false;
                 if (!mtp_history(w_, from, 1, next.data(), ds_.w.hn, err)) return false;
                 if (to - from > 1 && !mtp_history(w_, from + 1, (int) (to - from - 1), next.data() + 1, tap_, err)) return false;
             } else if (!mtp_history(w_, from, (int) (to - from), next.data(), h, err)) {
                 return false;
             }
         }
-        cudaMemcpyAsync(h_last_, tap_ + (size_t) (n - 1) * g_.n_embd, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+        if (!runtime::check(hipMemcpyAsync(h_last_, tap_ + (size_t) (n - 1) * g_.n_embd,
+                                           (size_t) g_.n_embd * 4, hipMemcpyDeviceToDevice, stream_),
+                            "saving MTP hidden state", err)) return false;
         mtp_next_ = to;
     }
     win_pos_ = pos;
