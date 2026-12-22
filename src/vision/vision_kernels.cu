@@ -72,7 +72,7 @@ __global__ void rope_table_k(float* tab, int n, int gx) {
 
 // one warp a row: W / 32 values a lane; bf16 out, or fp32 back into x
 template <int W, bool InPlace>
-__global__ void layernorm_k(float* x, const float* w, const float* b, __nv_bfloat16* y, int n, float eps) {
+__global__ void layernorm_k(float* x, const float* w, const float* b, __hip_bfloat16* y, int n, float eps) {
     constexpr int V = W / 32;
     const int row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
     if (row >= n) return;
@@ -146,7 +146,7 @@ __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
 // keys.  QK^T over the HDP (zero-padded) columns in HDP / 16 k-steps; P.V over the HD real columns in HD / 8 n-tiles.
 template <int HD, int HDP>
 __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q, const __half* __restrict__ K,
-                                                    const __half* __restrict__ V, __nv_bfloat16* __restrict__ O, int n,
+                                                    const __half* __restrict__ V, __hip_bfloat16* __restrict__ O, int n,
                                                     int q_begin, int q_end, float scale_log2) {
     constexpr int DS = HDP + 8;              // shared-memory row stride (halves), conflict-free
     constexpr int KS = HDP / 16, NT = HD / 8, CH = HDP / 8, OW = H * HD;
@@ -262,8 +262,8 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
 #pragma unroll
     for (int dt = 0; dt < NT; ++dt) {
         const int col = h * HD + dt * 8 + tg * 2;
-        if (ra < q_end) *reinterpret_cast<__nv_bfloat162*>(&O[(size_t) (ra - q_begin) * OW + col]) = __floats2bfloat162_rn(o[dt][0] * i0, o[dt][1] * i0);
-        if (rb < q_end) *reinterpret_cast<__nv_bfloat162*>(&O[(size_t) (rb - q_begin) * OW + col]) = __floats2bfloat162_rn(o[dt][2] * i1, o[dt][3] * i1);
+        if (ra < q_end) *reinterpret_cast<__hip_bfloat162*>(&O[(size_t) (ra - q_begin) * OW + col]) = __floats2bfloat162_rn(o[dt][0] * i0, o[dt][1] * i0);
+        if (rb < q_end) *reinterpret_cast<__hip_bfloat162*>(&O[(size_t) (rb - q_begin) * OW + col]) = __floats2bfloat162_rn(o[dt][2] * i1, o[dt][3] * i1);
     }
 }
 
@@ -273,7 +273,7 @@ __global__ void bias_residual_k(float* x, const float* g, const float* bias, siz
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < total) x[i] += g[i] + bias[i % cols];
 }
-__global__ void bias_gelu_k(const float* g, const float* bias, __nv_bfloat16* y, size_t total, int cols) {
+__global__ void bias_gelu_k(const float* g, const float* bias, __hip_bfloat16* y, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < total) y[i] = __float2bfloat16_rn(gelu_tanh(g[i] + bias[i % cols]));
 }
@@ -325,7 +325,7 @@ __global__ void qkv_plain_k(const float* g, const float* bias, __half* q, __half
 }
 
 // one warp a row: y = x / sqrt(mean(x^2) + eps) * w, as bf16
-__global__ void rmsnorm_k(const float* x, const float* w, __nv_bfloat16* y, int n, float eps) {
+__global__ void rmsnorm_k(const float* x, const float* w, __hip_bfloat16* y, int n, float eps) {
     const int row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
     if (row >= n) return;
     const float* xr = x + (size_t) row * E;
@@ -343,7 +343,7 @@ __global__ void rmsnorm_k(const float* x, const float* w, __nv_bfloat16* y, int 
     }
 }
 
-__global__ void bias_gelu_erf_k(const float* g, const float* bias, __nv_bfloat16* y, size_t total, int cols) {
+__global__ void bias_gelu_erf_k(const float* g, const float* bias, __hip_bfloat16* y, size_t total, int cols) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < total) y[i] = __float2bfloat16_rn(gelu_erf(g[i] + bias[i % cols]));
 }
@@ -376,11 +376,11 @@ constexpr int CE = 1024, CD = 64, CPAIRS = 32;   // its width, head width and ro
 #define BASALT_FMUL_RN(a, b) __fmul_rn((a), (b))
 #endif
 
-__global__ void patch_rows_k(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm nm, __nv_bfloat16* rows, int r0) {
+__global__ void patch_rows_k(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm nm, __hip_bfloat16* rows, int r0) {
     const int t = r0 + blockIdx.x, pp = patch * patch, vals = 3 * pp;
     int py, px;
     patch_pos(t, gx, py, px);
-    __nv_bfloat16* dst = rows + (size_t) blockIdx.x * vals;
+    __hip_bfloat16* dst = rows + (size_t) blockIdx.x * vals;
     for (int j = threadIdx.x; j < vals; j += blockDim.x) {
         const int c = j / pp, rem = j % pp, X = px * patch + rem % patch, Y = py * patch + rem / patch;
         const float v = X < w && Y < h ? (float) rgb[((size_t) Y * w + X) * 3 + c] : -1.0f;
@@ -465,13 +465,13 @@ __global__ void bias_scale_residual_k(float* x, const float* g, const float* bia
     x[i] += scale[c] * (g[i] + bias[c]);
 }
 
-__global__ void to_bf16_k(const float* x, __nv_bfloat16* y, size_t count) {
+__global__ void to_bf16_k(const float* x, __hip_bfloat16* y, size_t count) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) y[i] = __float2bfloat16_rn(x[i]);
 }
 
 #if defined(BASALT_HIP)
-__device__ __forceinline__ void load_bf16_tile_row8(uint16_t* dst, const __nv_bfloat16* src, bool fast,
+__device__ __forceinline__ void load_bf16_tile_row8(uint16_t* dst, const __hip_bfloat16* src, bool fast,
                                                     int gr, int R, int gk, int K, uint4 zero4) {
     if (fast && gr < R && gk + 8 <= K) {
         *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src + (size_t) gr * K + gk);
@@ -486,8 +486,8 @@ __device__ __forceinline__ void load_bf16_tile_row8(uint16_t* dst, const __nv_bf
 }
 
 #if !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
-__global__ void __launch_bounds__(128) gemm_bf16_k(const __nv_bfloat16* __restrict__ X,
-                                                   const __nv_bfloat16* __restrict__ W,
+__global__ void __launch_bounds__(128) gemm_bf16_k(const __hip_bfloat16* __restrict__ X,
+                                                   const __hip_bfloat16* __restrict__ W,
                                                    float* __restrict__ Y, int M, int N, int K) {
     using bf16x8_t = short __attribute__((ext_vector_type(8)));
     using f32x8_t = float __attribute__((ext_vector_type(8)));
@@ -604,8 +604,8 @@ __global__ void __launch_bounds__(256) gemm_f32_k(const float* __restrict__ X, c
 #if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
 // GFX900 (wave64, no WMMA): the two kernels above that lean on matrix cores have plain shared-memory forms here.  The
 // same tiling and the same arithmetic, a thread per output element in register blocks.
-__global__ void __launch_bounds__(256) gemm_bf16_simt_k(const __nv_bfloat16* __restrict__ X,
-                                                        const __nv_bfloat16* __restrict__ W,
+__global__ void __launch_bounds__(256) gemm_bf16_simt_k(const __hip_bfloat16* __restrict__ X,
+                                                        const __hip_bfloat16* __restrict__ W,
                                                         float* __restrict__ Y, int M, int N, int K) {
     __shared__ float sA[64][17], sB[64][17];
     const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * 16 + tx;
@@ -654,7 +654,7 @@ __global__ void __launch_bounds__(256) gemm_bf16_simt_k(const __nv_bfloat16* __r
 // one wave on wave64).  The keys of a 64-row tile are staged to shared as floats (HDP = head dim zero padded to 80).
 template <int HD, int HDP>
 __global__ void __launch_bounds__(128) attention_simt_k(const __half* __restrict__ Q, const __half* __restrict__ K,
-                                                        const __half* __restrict__ V, __nv_bfloat16* __restrict__ O, int n,
+                                                        const __half* __restrict__ V, __hip_bfloat16* __restrict__ O, int n,
                                                         int q_begin, int q_end, float scale_log2) {
     constexpr int BQ = 64, BK = 64, HALF = HD / 2;
     __shared__ float sK[BK][HDP], sV[BK][HDP];
@@ -706,7 +706,7 @@ __global__ void __launch_bounds__(128) attention_simt_k(const __half* __restrict
 
     if (qr < q_end) {
         const float inv = 1.0f / l;
-        __nv_bfloat16* orow = O + (size_t) (qr - q_begin) * OW + h * HD + c0;
+        __hip_bfloat16* orow = O + (size_t) (qr - q_begin) * OW + h * HD + c0;
 #pragma unroll
         for (int i = 0; i < HALF; ++i) orow[i] = __float2bfloat16_rn(oreg[i] * inv);
     }
@@ -717,22 +717,22 @@ inline unsigned blocks(size_t total, int per) { return (unsigned) ((total + per 
 
 }  // namespace
 
-void launch_embed_finish(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, cudaStream_t s) {
+void launch_embed_finish(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, hipStream_t s) {
     embed_finish_k<<<n, 128, 0, s>>>(x, bias, pos_table, gx, gy);
 }
-void launch_rope_table(float* tab, int n, int gx, cudaStream_t s) { rope_table_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
-void launch_layernorm(const float* x, const float* w, const float* b, __nv_bfloat16* y, int n, int cols, float eps,
-                      cudaStream_t s) {
+void launch_rope_table(float* tab, int n, int gx, hipStream_t s) { rope_table_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
+void launch_layernorm(const float* x, const float* w, const float* b, __hip_bfloat16* y, int n, int cols, float eps,
+                      hipStream_t s) {
     float* xm = const_cast<float*>(x);   // read only: the in-place form is the other instance
     if (cols == 1024) layernorm_k<1024, false><<<blocks(n, 4), 128, 0, s>>>(xm, w, b, y, n, eps);
     else layernorm_k<E, false><<<blocks(n, 4), 128, 0, s>>>(xm, w, b, y, n, eps);
 }
 void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, __half* q, __half* k, __half* v, int n,
-                         cudaStream_t s) {
+                         hipStream_t s) {
     qkv_epilogue_k<<<n, 256, 0, s>>>(g, bias, rope, q, k, v, n);
 }
-void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
-                      int head_dim, float scale_log2, cudaStream_t s) {
+void launch_attention(const __half* q, const __half* k, const __half* v, __hip_bfloat16* out, int n, int q_begin, int q_end,
+                      int head_dim, float scale_log2, hipStream_t s) {
     const dim3 grid(blocks((size_t) (q_end - q_begin), BQ), H);
 #if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
     if (head_dim == 64) attention_simt_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
@@ -742,62 +742,62 @@ void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bf
     else attention_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
 #endif
 }
-void launch_bias_residual(float* x, const float* g, const float* bias, int n, int cols, cudaStream_t s) {
+void launch_bias_residual(float* x, const float* g, const float* bias, int n, int cols, hipStream_t s) {
     bias_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, (size_t) n * cols, cols);
 }
-void launch_bias_gelu(const float* g, const float* bias, __nv_bfloat16* y, int n, int cols, cudaStream_t s) {
+void launch_bias_gelu(const float* g, const float* bias, __hip_bfloat16* y, int n, int cols, hipStream_t s) {
     bias_gelu_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
 }
-void launch_bias_copy(const float* g, const float* bias, float* y, int n, int cols, cudaStream_t s) {
+void launch_bias_copy(const float* g, const float* bias, float* y, int n, int cols, hipStream_t s) {
     bias_copy_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
 }
 
 void launch_embed_finish_interp(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, int table_edge,
-                                cudaStream_t s) {
+                                hipStream_t s) {
     const float isx = gx == table_edge ? 0.0f : (float) (1.0 / (((double) gx + 0.1) / table_edge)),
                 isy = gy == table_edge ? 0.0f : (float) (1.0 / (((double) gy + 0.1) / table_edge));
     embed_finish_interp_k<<<n, 128, 0, s>>>(x, bias, pos_table, gx, table_edge, isx, isy);
 }
-void launch_qkv_plain(const float* g, const float* bias, __half* q, __half* k, __half* v, int n, cudaStream_t s) {
+void launch_qkv_plain(const float* g, const float* bias, __half* q, __half* k, __half* v, int n, hipStream_t s) {
     qkv_plain_k<<<n, 256, 0, s>>>(g, bias, q, k, v, n);
 }
-void launch_rmsnorm(const float* x, const float* w, __nv_bfloat16* y, int n, float eps, cudaStream_t s) {
+void launch_rmsnorm(const float* x, const float* w, __hip_bfloat16* y, int n, float eps, hipStream_t s) {
     rmsnorm_k<<<blocks(n, 4), 128, 0, s>>>(x, w, y, n, eps);
 }
-void launch_bias_gelu_erf(const float* g, const float* bias, __nv_bfloat16* y, int n, int cols, cudaStream_t s) {
+void launch_bias_gelu_erf(const float* g, const float* bias, __hip_bfloat16* y, int n, int cols, hipStream_t s) {
     bias_gelu_erf_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
 }
 void launch_bias_copy_lines(const float* g, const float* bias, const float* newline, float* y, int m, int cols, int ow,
-                            cudaStream_t s) {
+                            hipStream_t s) {
     const size_t rows = (size_t) m + (size_t) (m / ow);
     bias_copy_lines_k<<<blocks(rows * cols, 256), 256, 0, s>>>(g, bias, newline, y, rows * cols, cols, ow);
 }
 
 
-void launch_patch_rows(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm norm, __nv_bfloat16* rows, int r0,
-                       int count, cudaStream_t s) {
+void launch_patch_rows(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm norm, __hip_bfloat16* rows, int r0,
+                       int count, hipStream_t s) {
     if (count > 0) patch_rows_k<<<count, 256, 0, s>>>(rgb, w, h, gx, patch, norm, rows, r0);
 }
-void launch_embed_cls(float* x, const float* cls, const float* pos_table, int gx, int gy, int edge, int cols, cudaStream_t s) {
+void launch_embed_cls(float* x, const float* cls, const float* pos_table, int gx, int gy, int edge, int cols, hipStream_t s) {
     embed_cls_k<<<gx * gy + 1, 256, 0, s>>>(x, cls, pos_table, gx, gy, edge, cols);
 }
-void launch_layernorm_inplace(float* x, const float* w, const float* b, int n, float eps, cudaStream_t s) {
+void launch_layernorm_inplace(float* x, const float* w, const float* b, int n, float eps, hipStream_t s) {
     layernorm_k<CE, true><<<blocks(n, 4), 128, 0, s>>>(x, w, b, nullptr, n, eps);
 }
-void launch_rope_axial(float* tab, int n, int gx, cudaStream_t s) { rope_axial_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
+void launch_rope_axial(float* tab, int n, int gx, hipStream_t s) { rope_axial_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
 void launch_qkv_axial(const float* g, const float* bias, const float* rope, __half* q, __half* k, __half* v, int n, int r0,
-                      int count, cudaStream_t s) {
+                      int count, hipStream_t s) {
     if (count > 0) qkv_axial_k<<<count, 256, 0, s>>>(g, bias, rope, q, k, v, n, r0);
 }
-void launch_bias_scale_residual(float* x, const float* g, const float* bias, const float* scale, int n, int cols, cudaStream_t s) {
+void launch_bias_scale_residual(float* x, const float* g, const float* bias, const float* scale, int n, int cols, hipStream_t s) {
     bias_scale_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, scale, (size_t) n * cols, cols);
 }
-void launch_to_bf16(const float* x, __nv_bfloat16* y, size_t count, cudaStream_t s) {
+void launch_to_bf16(const float* x, __hip_bfloat16* y, size_t count, hipStream_t s) {
     if (count > 0) to_bf16_k<<<blocks(count, 256), 256, 0, s>>>(x, y, count);
 }
 
 #if defined(BASALT_HIP)
-void launch_gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K, cudaStream_t s) {
+void launch_gemm_bf16(const __hip_bfloat16* X, const __hip_bfloat16* W, float* Y, int M, int N, int K, hipStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));
 #if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
@@ -807,7 +807,7 @@ void launch_gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, 
     gemm_bf16_k<<<grid, 128, 0, s>>>(X, W, Y, M, N, K);
 #endif
 }
-void launch_gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K, cudaStream_t s) {
+void launch_gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K, hipStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));
     const dim3 block(16, 16);
