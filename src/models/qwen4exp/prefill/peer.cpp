@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "basalt/core/gpu_mem_info.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -76,7 +78,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens: the
-    // activations and result rows cross through host staging (cudaMemcpyPeerAsync) and the streamed ring stays off.
+    // activations and result rows cross through host staging (hipMemcpyPeerAsync) and the streamed ring stays off.
     if (!mmq_plan().any) { err = "prefill peer: needs the MMQ prompt path"; return false; }
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
@@ -84,7 +86,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
     pp->cap_rows = pp->T_max * K;
     int prim = 0;
-    cudaGetDevice(&prim);
+    hipGetDevice(&prim);
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
@@ -95,7 +97,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
         basalt::core::gpu_mem_info(&fb, &tb);
     }
     if (!ok) {
-        cudaGetLastError();
+        hipGetLastError();
         err = "prefill peer: the peer's buffers do not fit (raise --peer-reserve-mib)";
         return false;
     }

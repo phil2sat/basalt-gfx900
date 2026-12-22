@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -41,16 +43,16 @@ bool Prefill::Run::Chunk::ple_land() {
         err = ple_next_err;
         return false;
     }
-    if (cudaMemcpyAsync(m.ple_emb, m.ple_emb_host[ple_buf], (size_t) T * N * 4, cudaMemcpyHostToDevice, m.cs) !=
-            cudaSuccess ||
-        cudaEventRecord(m.ple_copied[ple_buf], m.cs) != cudaSuccess) {
-        err = std::string("prefill: the PLE rows' upload failed: ") + cudaGetErrorString(cudaGetLastError());
+    if (hipMemcpyAsync(m.ple_emb, m.ple_emb_host[ple_buf], (size_t) T * N * 4, hipMemcpyHostToDevice, m.cs) !=
+            hipSuccess ||
+        hipEventRecord(m.ple_copied[ple_buf], m.cs) != hipSuccess) {
+        err = std::string("prefill: the PLE rows' upload failed: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
     if (c0 + T < n) {
         // the other buffer's upload (a chunk ago) is done before the SSD thread refills it
-        if (cudaEventSynchronize(m.ple_copied[ple_buf ^ 1]) != cudaSuccess) {
-            err = std::string("prefill: the PLE rows' upload failed: ") + cudaGetErrorString(cudaGetLastError());
+        if (hipEventSynchronize(m.ple_copied[ple_buf ^ 1]) != hipSuccess) {
+            err = std::string("prefill: the PLE rows' upload failed: ") + hipGetErrorString(hipGetLastError());
             return false;
         }
         ple_next = std::async(std::launch::async, [&run = run, c1 = c0 + T, b = ple_buf ^ 1] {

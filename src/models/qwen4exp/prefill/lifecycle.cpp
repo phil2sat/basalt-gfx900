@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "basalt/core/device_copy.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -32,26 +34,26 @@ void Prefill::reset() {
 void Prefill::release() {
     if (!impl_) return;
     if (impl_->warm.fut.valid()) impl_->warm.fut.wait();
-    if (impl_->cs) cudaStreamSynchronize(impl_->cs);
-    if (impl_->copy) cudaStreamSynchronize(impl_->copy);
+    if (impl_->cs) hipStreamSynchronize(impl_->cs);
+    if (impl_->copy) hipStreamSynchronize(impl_->copy);
     for (int i = 0; i < RING_MAX; ++i) {
-        if (impl_->copied[i]) cudaEventDestroy(impl_->copied[i]);
-        if (impl_->used[i]) cudaEventDestroy(impl_->used[i]);
+        if (impl_->copied[i]) hipEventDestroy(impl_->copied[i]);
+        if (impl_->used[i]) hipEventDestroy(impl_->used[i]);
     }
     for (int b = 0; b < 2; ++b) {
-        if (impl_->hand[b]) cudaFreeHost(impl_->hand[b]);
-        if (impl_->ple_copied[b]) cudaEventDestroy(impl_->ple_copied[b]);
-        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) cudaFreeHost(impl_->ple_emb_host[b]);
+        if (impl_->hand[b]) hipHostFree(impl_->hand[b]);
+        if (impl_->ple_copied[b]) hipEventDestroy(impl_->ple_copied[b]);
+        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) hipHostFree(impl_->ple_emb_host[b]);
     }
-    if (impl_->copy) cudaStreamDestroy(impl_->copy);
-    if (impl_->grp_host) cudaFreeHost(impl_->grp_host);
+    if (impl_->copy) hipStreamDestroy(impl_->copy);
+    if (impl_->grp_host) hipHostFree(impl_->grp_host);
     for (float* p : {impl_->cpu_x, impl_->cpu_rows})
-        if (p) cudaFreeHost(p);
-    if (impl_->cpu_s) cudaStreamDestroy(impl_->cpu_s);
-    for (cudaEvent_t e : {impl_->cpu_ev_in, impl_->cpu_ev_x, impl_->cpu_gev[0], impl_->cpu_gev[1], impl_->ahead_ev})
-        if (e) cudaEventDestroy(e);
-    if (impl_->guess_host) cudaFreeHost(impl_->guess_host);
-    for (void* p : impl_->owned) cudaFree(p);
+        if (p) hipHostFree(p);
+    if (impl_->cpu_s) hipStreamDestroy(impl_->cpu_s);
+    for (hipEvent_t e : {impl_->cpu_ev_in, impl_->cpu_ev_x, impl_->cpu_gev[0], impl_->cpu_gev[1], impl_->ahead_ev})
+        if (e) hipEventDestroy(e);
+    if (impl_->guess_host) hipHostFree(impl_->guess_host);
+    for (void* p : impl_->owned) hipFree(p);
 }
 
 void Prefill::set_session(core::SessionState& ss) { impl_->ss = &ss; }
@@ -61,41 +63,41 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
                    void* stream, std::string& err, void* borrow, uint64_t borrow_bytes) {
     Impl& m = *impl_;
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
-    m.T = chunk; m.cs = (cudaStream_t) stream; m.stats = &stats_;
+    m.T = chunk; m.cs = (hipStream_t) stream; m.stats = &stats_;
     // the prompt path's widths are the active shape's and the pack's: read them in before any of them is compared
     sync_dims(g);
     if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
-    cudaGetDevice(&m.device);
+    hipGetDevice(&m.device);
     if (stage_le_ < 0) stage_le_ = g.n_layers;
     if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
         err = "prefill: the stage's layer range is wrong";
         return false;
     }
     for (int b = 0; next_ != nullptr && b < 2; ++b)
-        if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, cudaHostAllocPortable) != cudaSuccess) {
+        if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, hipHostMallocPortable) != hipSuccess) {
             err = "prefill: the layer split's hand-off buffers";
             return false;
         }
     if (next_ != nullptr) m.hand_rows = std::max(m.hand_rows, chunk);
     if (m.tok_dev == nullptr) {
-        if (const cudaError_t e = cudaMalloc((void**) &m.tok_dev, (size_t) chunk * sizeof(int32_t)); e != cudaSuccess) {
-            err = std::string("prefill: the token id buffer (") + cudaGetErrorString(e) + ")";
+        if (const hipError_t e = hipMalloc((void**) &m.tok_dev, (size_t) chunk * sizeof(int32_t)); e != hipSuccess) {
+            err = std::string("prefill: the token id buffer (") + hipGetErrorString(e) + ")";
             return false;
         }
         m.owned.push_back(m.tok_dev);
         m.tok_host.resize((size_t) chunk);
     }
-    if (cudaStreamCreateWithFlags(&m.copy, cudaStreamNonBlocking) != cudaSuccess) { err = "prefill: copy stream"; return false; }
+    if (hipStreamCreateWithFlags(&m.copy, hipStreamNonBlocking) != hipSuccess) { err = "prefill: copy stream"; return false; }
     const size_t T = (size_t) chunk;
     m.T_max = chunk;
     m.borrowed = borrow != nullptr;
     bool ok = true;
     // one-time: events, the stager, the host buffers (for the largest chunk), the identity page table
     for (int i = 0; i < RING_MAX; ++i) {
-        if (cudaEventCreateWithFlags(&m.copied[i], cudaEventDisableTiming) != cudaSuccess) ok = false;
-        if (cudaEventCreateWithFlags(&m.used[i], cudaEventDisableTiming) != cudaSuccess) ok = false;
+        if (hipEventCreateWithFlags(&m.copied[i], hipEventDisableTiming) != hipSuccess) ok = false;
+        if (hipEventCreateWithFlags(&m.used[i], hipEventDisableTiming) != hipSuccess) ok = false;
     }
     if (!m.stager) {
         m.stager = std::make_unique<Stager>();
@@ -108,49 +110,49 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     {
         const size_t need = 3 * T * K + (size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2));
         if (m.grp_n < need) {
-            if (m.grp_host) cudaFreeHost(m.grp_host);
+            if (m.grp_host) hipHostFree(m.grp_host);
             m.grp_host = m.grp_dev = nullptr;
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
-            if (cudaHostAlloc(&h, need * 4, cudaHostAllocMapped | (core::peer_portable() ? cudaHostAllocPortable : 0)) == cudaSuccess &&
-                cudaHostGetDevicePointer(&d, h, 0) == cudaSuccess) {
+            if (hipHostMalloc(&h, need * 4, hipHostMallocMapped | (core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
+                hipHostGetDevicePointer(&d, h, 0) == hipSuccess) {
                 m.grp_host = (int32_t*) h;
                 m.grp_dev = (int32_t*) d;
                 m.grp_n = need;
                 m.grp_tk = T * K;
             } else {                              // the copies, as before
-                if (h) cudaFreeHost(h);
-                cudaGetLastError();
+                if (h) hipHostFree(h);
+                hipGetLastError();
             }
         }
     }
     // the PLE rows' host buffers, for a stage that runs layer 1
     for (int b = 0; stage_lb_ <= 1 && 1 < stage_le_ && b < 2; ++b) {
         if (!m.ple_emb_host[b] &&
-            core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, cudaHostAllocDefault) != cudaSuccess) {
-            cudaGetLastError();
+            core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, hipHostMallocDefault) != hipSuccess) {
+            hipGetLastError();
             m.ple_pageable[b].resize(T * N);          // pageable: the upload is staged before it returns
             m.ple_emb_host[b] = m.ple_pageable[b].data();
         }
-        if (!m.ple_copied[b] && cudaEventCreateWithFlags(&m.ple_copied[b], cudaEventDisableTiming) != cudaSuccess)
+        if (!m.ple_copied[b] && hipEventCreateWithFlags(&m.ple_copied[b], hipEventDisableTiming) != hipSuccess)
             ok = false;
         m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
     }
     if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
         const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;
         void* hd = nullptr;
-        bool got = rows > 0 && cudaMalloc((void**) &m.guess_ids, (size_t) rows * 4) == cudaSuccess;
+        bool got = rows > 0 && hipMalloc((void**) &m.guess_ids, (size_t) rows * 4) == hipSuccess;
         if (got) m.owned.push_back(m.guess_ids);
-        got = got && cudaMalloc((void**) &m.guess_w, (size_t) rows * 4) == cudaSuccess;
+        got = got && hipMalloc((void**) &m.guess_w, (size_t) rows * 4) == hipSuccess;
         if (got) m.owned.push_back(m.guess_w);
-        got = got && cudaHostAlloc((void**) &m.guess_host, (size_t) rows * 4,
-                                   cudaHostAllocMapped | (core::peer_portable() ? cudaHostAllocPortable : 0)) == cudaSuccess &&
-              cudaHostGetDevicePointer(&hd, m.guess_host, 0) == cudaSuccess;
+        got = got && hipHostMalloc((void**) &m.guess_host, (size_t) rows * 4,
+                                   hipHostMallocMapped | (core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
+              hipHostGetDevicePointer(&hd, m.guess_host, 0) == hipSuccess;
         if (got) {
             m.guess_host_dev = (int32_t*) hd;
             m.guess_cap = rows;
         } else {
-            cudaGetLastError();   // no guess: no copies ahead
+            hipGetLastError();   // no guess: no copies ahead
         }
         for (int b = 0; b < 2; ++b) m.ahead_slot[b].assign((size_t) m.g->n_expert, -1);
     }
@@ -158,8 +160,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         const int64_t pages = ss.qsa_states[ss.qsa_primary()].n_pages;
         std::vector<int32_t> ident((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) ident[(size_t) i] = (int32_t) i;
-        if (cudaMalloc((void**) &m.ident_table, ident.size() * 4) != cudaSuccess ||
-            basalt::core::device_copy(m.ident_table, ident.data(), ident.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess)
+        if (hipMalloc((void**) &m.ident_table, ident.size() * 4) != hipSuccess ||
+            basalt::core::device_copy(m.ident_table, ident.data(), ident.size() * 4, hipMemcpyHostToDevice) != hipSuccess)
             ok = false;
         else
             m.owned.push_back(m.ident_table);
