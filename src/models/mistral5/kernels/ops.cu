@@ -5,7 +5,7 @@
 
 #include "basalt/kernels/doorbell.cuh"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 
@@ -18,8 +18,8 @@ namespace {
 constexpr int kThreads = 256;
 
 void check(const char* what) {
-    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
-        throw std::runtime_error(std::string("mistral5 ") + what + ": " + cudaGetErrorString(e));
+    if (const hipError_t e = hipGetLastError(); e != hipSuccess)
+        throw std::runtime_error(std::string("mistral5 ") + what + ": " + hipGetErrorString(e));
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -323,47 +323,47 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
 
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream) {
     if (rows <= 0) return;
-    embed_streams_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(table, tokens, width, kStreams, streams);
+    embed_streams_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(table, tokens, width, kStreams, streams);
     check("embed_streams");
 }
 
 void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int width, float* out, void* stream) {
     if (rows <= 0) return;
-    embed_streams_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(table, tokens, width, 1, out);
+    embed_streams_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(table, tokens, width, 1, out);
     check("embed_rows");
 }
 
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream) {
     if (rows <= 0) return;
-    replicate_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(x, width, streams);
+    replicate_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(x, width, streams);
     check("replicate_streams");
 }
 
 void read_norm(const float* streams, const float* logit, const float* w, float eps, int rows, int width, float* out,
                void* stream) {
     if (rows <= 0) return;
-    read_norm_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(streams, logit, w, eps, width, out);
+    read_norm_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(streams, logit, w, eps, width, out);
     check("read_norm");
 }
 
 void write_streams(float* streams, const float* update, const float* write, const float* retain, float max_forget,
                    int rows, int width, void* stream) {
     if (rows <= 0) return;
-    write_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(streams, update, write, retain, max_forget, width);
+    write_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(streams, update, write, retain, max_forget, width);
     check("write_streams");
 }
 
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream) {
     if (rows <= 0) return;
-    latent_combine_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(e, w, k, width, norm, eps, out);
+    latent_combine_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(e, w, k, width, norm, eps, out);
     check("latent_combine");
 }
 
 void mtp_concat(const float* e, const float* h, const float* we, const float* wh, float eps, int rows, int width,
                 float* out, void* stream) {
     if (rows <= 0) return;
-    mtp_concat_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(e, h, we, wh, eps, width, out);
+    mtp_concat_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(e, h, we, wh, eps, width, out);
     check("mtp_concat");
 }
 
@@ -372,14 +372,14 @@ void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab
     if (rows <= 0) return;
     if (rows > kRows || rows * k > kMoePairs || layer < 0 || layer > 0xff)
         throw std::runtime_error("mistral5 moe_ring: rows, pairs or layer");
-    moe_ring_kernel<<<1, kRingThreads, 0, (cudaStream_t) stream>>>(ids, rows, k, tab, x, width, layer, x_m, ids_m, bell, seq);
+    moe_ring_kernel<<<1, kRingThreads, 0, (hipStream_t) stream>>>(ids, rows, k, tab, x, width, layer, x_m, ids_m, bell, seq);
     check("moe_ring");
 }
 
 void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
                int width, MoeBell* bell, const uint32_t* seq, void* stream) {
     if (rows <= 0) return;
-    moe_merge_kernel<<<(unsigned) (rows * k), kRingThreads, 0, (cudaStream_t) stream>>>(ids, tab, host_rows, out, width, bell,
+    moe_merge_kernel<<<(unsigned) (rows * k), kRingThreads, 0, (hipStream_t) stream>>>(ids, tab, host_rows, out, width, bell,
                                                                                         seq);
     check("moe_merge");
 }
@@ -389,7 +389,7 @@ void gdp_conv(const float* proj, int64_t ld, const float* w, const float* state,
     if (rows <= 0) return;
     if (s.conv < 2 || s.conv > 9) throw std::runtime_error("mistral5 gdp_conv: 2 to 9 taps");
     const int cols = s.conv_cols();
-    gdp_conv_kernel<<<dim3((unsigned) ((cols + 255) / 256), (unsigned) rows), 256, 0, (cudaStream_t) stream>>>(
+    gdp_conv_kernel<<<dim3((unsigned) ((cols + 255) / 256), (unsigned) rows), 256, 0, (hipStream_t) stream>>>(
         proj, ld, w, state, rows, cols, s.conv, out);
     check("gdp_conv");
 }
@@ -398,7 +398,7 @@ void gdp_conv_commit(const float* in, int64_t ld, int64_t in_stride, float* stat
                      void* stream) {
     if (rows <= 0 || layers <= 0) return;
     const int cols = s.conv_cols();
-    gdp_conv_commit_kernel<<<dim3((unsigned) ((cols + 255) / 256), (unsigned) layers), 256, 0, (cudaStream_t) stream>>>(
+    gdp_conv_commit_kernel<<<dim3((unsigned) ((cols + 255) / 256), (unsigned) layers), 256, 0, (hipStream_t) stream>>>(
         in, ld, in_stride, state, (int64_t) (s.conv - 1) * cols, rows, cols, s.conv);
     check("gdp_conv_commit");
 }
@@ -408,7 +408,7 @@ void gdp_scan(const float* conv, const float* ab, int64_t ld_ab, const float* a_
     if (rows <= 0) return;
     if (s.n < 1 || s.n > kGdpMaxN) throw std::runtime_error("mistral5 gdp_scan: 1 to 4 Householder steps");
     const int warps = s.heads * kGdpV;
-    gdp_scan_kernel<<<(unsigned) ((warps + kScanWarps - 1) / kScanWarps), kScanWarps * 32, 0, (cudaStream_t) stream>>>(
+    gdp_scan_kernel<<<(unsigned) ((warps + kScanWarps - 1) / kScanWarps), kScanWarps * 32, 0, (hipStream_t) stream>>>(
         conv, ab, ld_ab, a_log, dt_bias, state, state_out, rows, s.heads, s.n, out);
     check("gdp_scan");
 }
@@ -416,7 +416,7 @@ void gdp_scan(const float* conv, const float* ab, int64_t ld_ab, const float* a_
 void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w, float eps, int rows, const GdpShape& s,
                    float* y, void* stream) {
     if (rows <= 0) return;
-    gdp_gate_norm_kernel<<<dim3((unsigned) ((s.heads + 7) / 8), (unsigned) rows), 256, 0, (cudaStream_t) stream>>>(
+    gdp_gate_norm_kernel<<<dim3((unsigned) ((s.heads + 7) / 8), (unsigned) rows), 256, 0, (hipStream_t) stream>>>(
         x, gate, ld, w, eps, s.heads, y);
     check("gdp_gate_norm");
 }
