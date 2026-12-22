@@ -347,7 +347,7 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
     const int64_t row = (page * NKV + kvh) * page_size + pos % page_size;
     const int64_t row_id = ((pos / page_size) * NKV + kvh) * page_size + pos % page_size;
     if (k_pool != nullptr) {
-        const uint16_t h = kv16_from_f32(x);   // fp16 on CUDA, bf16 on HIP (f16_bits.hpp)
+        const uint16_t h = kv16_from_f32(x);   // fp16 for the GFX900 prompt format (f16_bits.hpp)
         if (page >= 0) (is_v ? v_pool : k_pool)[row * HD + d] = h;
         if (host.k_pool != nullptr) (is_v ? host.v_pool : host.k_pool)[row_id * HD + d] = h;
         if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * HD + d] = h;

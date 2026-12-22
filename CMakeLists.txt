@@ -351,7 +351,7 @@ if(BUILD_TESTING)
   basalt_gpu_test(NAME inkling2_dflash2_parity COMMAND inkling2_dflash2_parity)
   add_executable(inkling2_prompt_parity src/models/inkling2/kernels/prompt_parity.cpp)
   target_include_directories(inkling2_prompt_parity PRIVATE ${_gpu_include_directories})
-  target_link_libraries(inkling2_prompt_parity PRIVATE inkling2_kernels kernels mmq $<$<STREQUAL:${BASALT_BACKEND},CUDA>:prefill_q8> window_gemm prefill_fp4 ggml_quants ${_gpu_runtime_target})
+  target_link_libraries(inkling2_prompt_parity PRIVATE inkling2_kernels kernels mmq window_gemm prefill_fp4 ggml_quants ${_gpu_runtime_target})
   basalt_gpu_test(NAME inkling2_prompt_parity COMMAND inkling2_prompt_parity)
   add_executable(inkling2_tp2_comm_test src/models/inkling2/kernels/tp2_comm_test.cpp)
   target_include_directories(inkling2_tp2_comm_test PRIVATE ${_gpu_include_directories})
@@ -411,7 +411,7 @@ if(BUILD_TESTING)
   target_link_libraries(inkling2_vision_test PRIVATE vision_core warnings)
   basalt_cpu_test(NAME inkling2_vision_test COMMAND inkling2_vision_test ${CMAKE_CURRENT_SOURCE_DIR}/assets/basalt-lockup-light.png
                   ${CMAKE_CURRENT_SOURCE_DIR}/docs/assets/basalt-format.png)
-  # the image encoder on the real projector: CUDA against CPU per stage, the encode time, rows for an outside reference
+  # the image encoder on the real projector: HIP against CPU per stage, the encode time, rows for an outside reference
   add_executable(inkling2_vision_parity src/models/inkling2/vision_parity.cpp src/models/inkling2/vision.cpp)
   target_include_directories(inkling2_vision_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(inkling2_vision_parity PRIVATE vision_cuda)
@@ -547,7 +547,7 @@ if(BUILD_TESTING)
   target_link_libraries(batch_graph_memory_test PRIVATE core ${_gpu_runtime_target})
   basalt_gpu_test(NAME batch_graph_memory_test COMMAND batch_graph_memory_test)
   set_tests_properties(batch_graph_memory_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
-  # the real adapters, through the program's registration (needs the CUDA runtime, not a GPU's work)
+  # the real adapters, through the program's registration (needs the HIP runtime, not a GPU's work)
   add_executable(adapter_builtin_test tests/model/adapter_builtin_test.cpp)
   target_link_libraries(adapter_builtin_test PRIVATE models)
   basalt_embed_manifest(adapter_builtin_test)
@@ -725,7 +725,7 @@ if(BUILD_TESTING)
   set_tests_properties(expert_layout_test PROPERTIES TIMEOUT 60)
   endif()
   # the conversation cache: retention bookkeeping (header-only), the memory budget, the snapshot's validation (host
-  # only: CUDA is linked but never initialized) and its transfer-failure paths, and a snapshot round trip on a device
+  # only: HIP is linked but never initialized) and its transfer-failure paths, and a snapshot round trip on a device
   add_executable(conversation_cache_test tests/core/conversation_cache_test.cpp)
   target_include_directories(conversation_cache_test PRIVATE include)
   basalt_cpu_test(NAME conversation_cache_test COMMAND conversation_cache_test)
@@ -957,7 +957,7 @@ target_compile_definitions(basalt-bench PRIVATE
   BASALT_BENCH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/data/bench"
   BASALT_BENCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
   BASALT_BENCH_BUILD_TYPE="$<CONFIG>"
-  BASALT_BENCH_CUDA="${_basalt_bench_gpu_ver}")
+  BASALT_BENCH_HIP="${_basalt_bench_gpu_ver}")
 
 # basalt-probe: starts the engine, measures its rates and cold decode speed, prints a report
 add_executable(basalt-probe src/program/probe_main.cpp)
@@ -1037,7 +1037,7 @@ add_executable(nvfp4_planes_test tests/kernels/nvfp4_planes_test.cpp)
 target_link_libraries(nvfp4_planes_test PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME nvfp4_planes_test COMMAND nvfp4_planes_test)
 set_tests_properties(nvfp4_planes_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-# the FP8 and FP4 codes as bf16x2 (narrow_bf16.cuh): the direct cvt (CUDA 13.2+) and the f16 route, every input
+# the FP8 and FP4 codes as bf16x2 (narrow_bf16.cuh): the native HIP FP8 conversion and the f16 route, every input
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(tests/kernels/narrow_bf16_parity.cu PROPERTIES LANGUAGE HIP)
 endif()
@@ -1150,7 +1150,7 @@ else()
                  "were probed) - the iq_parity fixtures and its test and the converter tests are not registered; "
                  "they need python3 with numpy and gguf-py")
 endif()
-# GFX900 HIP shim: CUDA default-stream memcpy, PRMT selectors and volatile scalar/vector loads.
+# GFX900 HIP primitives: default-stream copies, PRMT selectors and volatile scalar/vector loads.
 if(BUILD_TESTING AND BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
   set_source_files_properties(tests/kernels/hip_gfx900_compat.cu PROPERTIES LANGUAGE HIP)
   add_executable(hip_gfx900_compat tests/kernels/hip_gfx900_compat.cu)
