@@ -16,8 +16,8 @@
 #include <hip/hip_fp8.h>
 #include <hip/hip_runtime.h>
 
-#define GGML_COMMON_DECL_CUDA
-#define GGML_COMMON_IMPL_CUDA
+#define GGML_COMMON_DECL_HIP
+#define GGML_COMMON_IMPL_HIP
 #include "basalt/ggml/ggml_common.h"
 
 #include <algorithm>
