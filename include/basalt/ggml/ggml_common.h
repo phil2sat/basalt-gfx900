@@ -30,12 +30,12 @@ typedef uint32_t ggml_half2;
 #define GGML_COMMON_AGGR_S data
 
 #define GGML_COMMON_DECL
-#elif defined(GGML_COMMON_DECL_CUDA)
-#include <cuda_fp16.h>
+#elif defined(GGML_COMMON_DECL_HIP)
+#include <hip/hip_fp16.h>
 #include <cstdint>
 
-typedef half  ggml_half;
-typedef half2 ggml_half2;
+typedef __half ggml_half;
+typedef __half2 ggml_half2;
 
 #define GGML_COMMON_AGGR_U
 #define GGML_COMMON_AGGR_S data
@@ -61,7 +61,7 @@ typedef half2 ggml_half2;
 #define QK_K 256
 #define K_SCALE_SIZE 12
 
-#if defined(GGML_COMMON_DECL_CUDA)
+#if defined(GGML_COMMON_DECL_CUDA) || defined(GGML_COMMON_DECL_HIP)
 // QR = QK / number of values before dequantization
 // QI = number of 32 bit integers before dequantization
 
@@ -419,7 +419,7 @@ static_assert(sizeof(block_iq4_xs) == sizeof(ggml_half) + sizeof(uint16_t) + QK_
 #define GGML_TABLE_END() };
 
 #define GGML_COMMON_IMPL
-#elif defined(GGML_COMMON_IMPL_CUDA)
+#elif defined(GGML_COMMON_IMPL_CUDA) || defined(GGML_COMMON_IMPL_HIP)
 #include <cstdint>
 
 #define GGML_TABLE_BEGIN(type, name, size) static const __device__ type name[size] = {
