@@ -1,4 +1,4 @@
-// basalt/vision/encoder_cuda.hpp - the vision encoder on one CUDA device.
+// basalt/vision/encoder_HIP.hpp - the vision encoder on one HIP device.
 //
 // BF16 weights stay on the device as stored; the activations between the products are fp32 (the residual stream) or
 // bf16 (the product inputs), attention runs on fp16 tensor cores with fp32 softmax state.  Work buffers are sized
@@ -13,12 +13,12 @@
 
 namespace basalt::vision {
 
-class CudaEncoder {
+class HipEncoder {
 public:
-    CudaEncoder();
-    ~CudaEncoder();
-    CudaEncoder(const CudaEncoder&) = delete;
-    CudaEncoder& operator=(const CudaEncoder&) = delete;
+    HipEncoder();
+    ~HipEncoder();
+    HipEncoder(const HipEncoder&) = delete;
+    HipEncoder& operator=(const HipEncoder&) = delete;
 
     /// Uploads the weights of `mp` to the current device and sizes the buffers for `max_tokens` merged tokens.
     bool init(const Mmproj& mp, int max_tokens, std::string& err);
@@ -51,11 +51,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// Launches one empty kernel on the current device. False with CUDA's own text when this binary holds no code for
+/// Launches one empty kernel on the current device. False with HIP's own text when this binary holds no code for
 /// the card it runs on: the way a build made for another compute capability reports itself at startup.
 bool probe_device(std::string& err);
 
-/// The CUDA driver context current on this thread (a CUcontext: the device's primary one, made current here if it is
+/// The HIP driver context current on this thread (a CUcontext: the device's primary one, made current here if it is
 /// not yet), for a library that works on the same device in this process (FFmpeg's NVDEC); null when there is none.
 void* current_context();
 

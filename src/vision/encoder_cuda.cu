@@ -3,12 +3,9 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/vision/encoder_cuda.hpp"
 
-#if !defined(BASALT_HIP)
-#include <cublas_v2.h>
-#endif
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <climits>
@@ -24,19 +21,12 @@ namespace basalt::vision {
 
 #define CK(x)                                                                                              \
     do {                                                                                                   \
-        const int status_ = static_cast<int>(x);                                                            \
-        if (status_ != static_cast<int>(cudaSuccess)) {                                                     \
-            fail(std::string(#x) + ": " + cudaGetErrorString(static_cast<cudaError_t>(status_)));          \
+        const hipError_t status_ = (x);                                                                     \
+        if (status_ != hipSuccess) {                                                                       \
+            fail(std::string(#x) + ": " + hipGetErrorString(status_));                                     \
             return false;                                                                                   \
         }                                                                                                   \
     } while (0)
-#if !defined(BASALT_HIP)
-#define CB(x)                                                                                    \
-    do {                                                                                         \
-        cublasStatus_t s_ = (x);                                                                 \
-        if (s_ != CUBLAS_STATUS_SUCCESS) { fail(std::string(#x) + " failed: " + std::to_string((int) s_)); return false; } \
-    } while (0)
-#endif
 
 namespace {
 __global__ void probe_kernel(int*) {}
@@ -44,40 +34,18 @@ __global__ void probe_kernel(int*) {}
 
 bool probe_device(std::string& err) {
     probe_kernel<<<1, 1>>>(nullptr);
-    const cudaError_t launched = cudaGetLastError();     // a cubin this card lacks is reported by the launch
-    const cudaError_t e = launched == cudaSuccess ? cudaDeviceSynchronize() : launched;
-    if (e != cudaSuccess) {
-        err = cudaGetErrorString(e);
-        (void) cudaGetLastError();                       // leave the error state clean for whatever tries next
+    hipError_t status = hipGetLastError();
+    if (status == hipSuccess) status = hipDeviceSynchronize();
+    if (status != hipSuccess) {
+        err = hipGetErrorString(status);
+        (void) hipGetLastError();
         return false;
     }
     return true;
 }
 
 void* current_context() {
-#if defined(BASALT_HIP)
     return nullptr;
-#else
-    // the runtime makes its context current on first use; the driver's own call through the runtime's entry
-    // points, so nothing links the driver library
-    if (cudaFree(nullptr) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return nullptr;
-    }
-    void* fn = nullptr;
-    cudaDriverEntryPointQueryResult q{};
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12050
-    const cudaError_t e = cudaGetDriverEntryPointByVersion("cuCtxGetCurrent", &fn, 12000, cudaEnableDefault, &q);
-#else
-    const cudaError_t e = cudaGetDriverEntryPoint("cuCtxGetCurrent", &fn, cudaEnableDefault, &q);
-#endif
-    if (e != cudaSuccess || fn == nullptr || q != cudaDriverEntryPointSuccess) {
-        (void) cudaGetLastError();
-        return nullptr;
-    }
-    void* ctx = nullptr;
-    return reinterpret_cast<int (*)(void**)>(fn)(&ctx) == 0 ? ctx : nullptr;
-#endif
 }
 
 namespace {
@@ -85,11 +53,7 @@ constexpr int H = 16;   // heads, every tower
 
 constexpr size_t kAlign = 256;
 // the product library's scratch: a fixed size, so the algorithm choice never depends on where the arena sits
-#if defined(BASALT_HIP)
 constexpr size_t kBlasWorkspace = 0;
-#else
-constexpr size_t kBlasWorkspace = 32u << 20;
-#endif
 // merged rows of room beyond a picture's tokens for the newline rows of its lines (a picture 200 times as wide as it is tall
 // at most, 4096 merged tokens: 905 lines)
 constexpr size_t kNewlineRows = 1024;
@@ -100,14 +64,14 @@ size_t up(size_t n) { return (n + kAlign - 1) / kAlign * kAlign; }
 
 }  // namespace
 
-struct CudaEncoder::Impl {
+struct HipEncoder::Impl {
     // byte offsets of the tensors inside the weight image (host copy and device region share the layout)
     struct LayerOff {
         size_t ln1w, ln1b, ln2w, ln2b, bqkv, bo, bup, bdown, wqkv, wo, wup, wdown, ls1, ls2;
     };
     struct Layer {
         float *ln1w, *ln1b, *ln2w, *ln2b, *bqkv, *bo, *bup, *bdown, *ls1, *ls2;
-        __nv_bfloat16 *wqkv, *wo, *wup, *wdown;
+        __hip_bfloat16 *wqkv, *wo, *wup, *wdown;
     };
     int layers = 0, proj = 0, nmax = 0;
     float eps = 1e-6f;
@@ -123,10 +87,7 @@ struct CudaEncoder::Impl {
     bool cls = false;
     int patch = 16;
     PixelNorm norm{};
-    cudaStream_t stream = nullptr;
-#if !defined(BASALT_HIP)
-    cublasHandle_t blas = nullptr;
-#endif
+    hipStream_t stream = nullptr;
     int device = -1;
     int image_device = -1;
     std::string err;
@@ -143,20 +104,20 @@ struct CudaEncoder::Impl {
     std::vector<Layer> L;
     float *wpatch = nullptr, *wpatch2 = nullptr, *bpatch = nullptr, *pos = nullptr, *postw = nullptr, *postb = nullptr, *bm0 = nullptr, *bm2 = nullptr, *newline = nullptr;
     float* clsrow = nullptr;
-    __nv_bfloat16 *wm0 = nullptr, *wm2 = nullptr, *wpatch16 = nullptr;
+    __hip_bfloat16 *wm0 = nullptr, *wm2 = nullptr, *wpatch16 = nullptr;
     // work buffers (nmax patches; the class-token tower's products a chunk of rows at a time); d_patches holds the picture's
     // bytes for the class-token tower
     float *d_patches = nullptr, *x = nullptr, *g = nullptr, *rope = nullptr, *d_out = nullptr;
-    __nv_bfloat16* act = nullptr;
+    __hip_bfloat16* act = nullptr;
     __half *qh = nullptr, *kh = nullptr, *vh = nullptr;
 
     struct StreamSyncOnFail {
-        cudaStream_t s;
+        hipStream_t s;
         bool ok = false;
         ~StreamSyncOnFail() {
             if (!ok && s) {
-                (void) cudaStreamSynchronize(s);
-                (void) cudaGetLastError();
+                (void) hipStreamSynchronize(s);
+                (void) hipGetLastError();
             }
         }
     };
@@ -164,22 +125,19 @@ struct CudaEncoder::Impl {
     void fail(const std::string& s) { err = s; }
     ~Impl() {
         const basalt::core::OnDevice od(device);
-        if (stream) (void) cudaStreamSynchronize(stream);
+        if (stream) (void) hipStreamSynchronize(stream);
         if (own) {
-            cudaFree(own);
+            (void) hipFree(own);
             own = nullptr;
         }
         release_image();
-#if !defined(BASALT_HIP)
-        if (blas) cublasDestroy(blas);
-#endif
-        if (stream) cudaStreamDestroy(stream);
+        if (stream) (void) hipStreamDestroy(stream);
     }
     void release_image() {
         if (!image) return;
         if (image_pinned) {
             const basalt::core::OnDevice od(image_device >= 0 ? image_device : device);
-            cudaFreeHost(image);
+            (void) hipHostFree(image);
         } else {
             std::free(image);
         }
@@ -207,58 +165,36 @@ struct CudaEncoder::Impl {
     }
 
     // Y[M][N] = X[M][K] . W[N][K]^T
-    bool gemm_bf16(const __nv_bfloat16* X, const __nv_bfloat16* W, float* Y, int M, int N, int K) {
-#if defined(BASALT_HIP)
+    bool gemm_bf16(const __hip_bfloat16* X, const __hip_bfloat16* W, float* Y, int M, int N, int K) {
         launch_gemm_bf16(X, W, Y, M, N, K, stream);
-        CK(cudaGetLastError());
+        CK(hipGetLastError());
         return true;
-#else
-        const float one = 1.f, zero = 0.f;
-        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_16BF, K, X, CUDA_R_16BF, K, &zero, Y,
-                        CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        return true;
-#endif
     }
+
     bool gemm_f32(const float* X, const float* W, float* Y, int M, int N, int K) {
-#if defined(BASALT_HIP)
         launch_gemm_f32(X, W, Y, M, N, K, stream);
-        CK(cudaGetLastError());
+        CK(hipGetLastError());
         return true;
-#else
-        const float one = 1.f, zero = 0.f;
-        CB(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_32F, K, X, CUDA_R_32F, K, &zero, Y,
-                        CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
-        return true;
-#endif
     }
 
     bool create(std::string& e) {
         int dev = -1;
-        if (cudaGetDevice(&dev) != cudaSuccess) {
-            (void) cudaGetLastError();
-            e = "cannot query the encoder's CUDA device";
+        hipError_t status = hipGetDevice(&dev);
+        if (status != hipSuccess) {
+            (void) hipGetLastError();
+            e = std::string("cannot query the encoder's HIP device: ") + hipGetErrorString(status);
             return false;
         }
-#if defined(BASALT_HIP)
         if (stream) {
             device = dev;
             return true;
         }
-        if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) {
-            e = "cannot create the encoder's stream and product handle";
+        status = hipStreamCreateWithFlags(&stream, hipStreamNonBlocking);
+        if (status != hipSuccess) {
+            (void) hipGetLastError();
+            e = std::string("cannot create the encoder's HIP stream: ") + hipGetErrorString(status);
             return false;
         }
-#else
-        if (stream && blas) return true;
-        if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess || cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS ||
-            cublasSetStream(blas, stream) != CUBLAS_STATUS_SUCCESS) {
-            if (blas) { cublasDestroy(blas); blas = nullptr; }
-            if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
-            (void) cudaGetLastError();
-            e = "cannot create the encoder's stream and product handle";
-            return false;
-        }
-#endif
         device = dev;
         return true;
     }
@@ -317,10 +253,10 @@ struct CudaEncoder::Impl {
         release_image();
         if (pinned) {
             int img_dev = -1;
-            if (cudaGetDevice(&img_dev) == cudaSuccess) image_device = img_dev;
-            else { (void) cudaGetLastError(); image_device = -1; }
-            if (cudaHostAlloc((void**) &image, wbytes, cudaHostAllocDefault) != cudaSuccess) {
-                (void) cudaGetLastError();
+            if (hipGetDevice(&img_dev) == hipSuccess) image_device = img_dev;
+            else { (void) hipGetLastError(); image_device = -1; }
+            if (hipHostMalloc((void**) &image, wbytes, hipHostMallocDefault) != hipSuccess) {
+                (void) hipGetLastError();
                 image = nullptr;
                 image_device = -1;
                 e = "cannot pin the encoder weights";
@@ -438,10 +374,10 @@ struct CudaEncoder::Impl {
         release_image();
         if (pinned) {
             int img_dev = -1;
-            if (cudaGetDevice(&img_dev) == cudaSuccess) image_device = img_dev;
-            else { (void) cudaGetLastError(); image_device = -1; }
-            if (cudaHostAlloc((void**) &image, wbytes, cudaHostAllocDefault) != cudaSuccess) {
-                (void) cudaGetLastError();
+            if (hipGetDevice(&img_dev) == hipSuccess) image_device = img_dev;
+            else { (void) hipGetLastError(); image_device = -1; }
+            if (hipHostMalloc((void**) &image, wbytes, hipHostMallocDefault) != hipSuccess) {
+                (void) hipGetLastError();
                 image = nullptr;
                 image_device = -1;
                 e = "cannot pin the encoder weights";
@@ -519,8 +455,8 @@ struct CudaEncoder::Impl {
             ~AttachGuard() {
                 if (!ok) {
                     if (self->stream) {
-                        (void) cudaStreamSynchronize(self->stream);
-                        (void) cudaGetLastError();
+                        (void) hipStreamSynchronize(self->stream);
+                        (void) hipGetLastError();
                     }
                     self->arena = nullptr;
                     self->arena_size = 0;
@@ -534,45 +470,41 @@ struct CudaEncoder::Impl {
         auto at = [&](size_t off) { return arena + off; };
         wpatch = (float*) at(o_wpatch); wpatch2 = (float*) at(o_wpatch2); bpatch = (float*) at(o_bpatch); pos = (float*) at(o_pos);
         postw = (float*) at(o_postw); postb = (float*) at(o_postb); newline = (float*) at(o_newline); bm0 = (float*) at(o_bm0); bm2 = (float*) at(o_bm2);
-        wm0 = (__nv_bfloat16*) at(o_wm0); wm2 = (__nv_bfloat16*) at(o_wm2);
-        wpatch16 = (__nv_bfloat16*) at(o_wpatch16); clsrow = (float*) at(o_cls);
+        wm0 = (__hip_bfloat16*) at(o_wm0); wm2 = (__hip_bfloat16*) at(o_wm2);
+        wpatch16 = (__hip_bfloat16*) at(o_wpatch16); clsrow = (float*) at(o_cls);
         L.resize(layers);
         for (int l = 0; l < layers; ++l) {
             const LayerOff& o = LO[l];
             Layer& y = L[l];
             y.ln1w = (float*) at(o.ln1w); y.ln1b = (float*) at(o.ln1b); y.ln2w = (float*) at(o.ln2w); y.ln2b = (float*) at(o.ln2b);
             y.bqkv = (float*) at(o.bqkv); y.bo = (float*) at(o.bo); y.bup = (float*) at(o.bup); y.bdown = (float*) at(o.bdown);
-            y.wqkv = (__nv_bfloat16*) at(o.wqkv); y.wo = (__nv_bfloat16*) at(o.wo);
-            y.wup = (__nv_bfloat16*) at(o.wup); y.wdown = (__nv_bfloat16*) at(o.wdown);
+            y.wqkv = (__hip_bfloat16*) at(o.wqkv); y.wo = (__hip_bfloat16*) at(o.wo);
+            y.wup = (__hip_bfloat16*) at(o.wup); y.wdown = (__hip_bfloat16*) at(o.wdown);
             y.ls1 = (float*) at(o.ls1); y.ls2 = (float*) at(o.ls2);
         }
         size_t cur = wbytes;
         auto next = [&](size_t n) { uint8_t* p = at(cur); cur += n; return p; };
         d_patches = (float*) next(w.patches); x = (float*) next(w.x); g = (float*) next(w.g);
-        act = (__nv_bfloat16*) next(w.act); rope = (float*) next(w.rope);
+        act = (__hip_bfloat16*) next(w.act); rope = (float*) next(w.rope);
         qh = (__half*) next(w.q); kh = (__half*) next(w.k); vh = (__half*) next(w.v);
         d_out = (float*) next(w.out);
         uint8_t* ws = next(w.blas);
-#if !defined(BASALT_HIP)
-        CB(cublasSetWorkspace(blas, ws, w.blas));
-#else
         (void) ws;
-#endif
-        CK(cudaMemcpyAsync(arena, image, wbytes, cudaMemcpyHostToDevice, stream));
+        CK(hipMemcpyAsync(arena, image, wbytes, hipMemcpyHostToDevice, stream));
         // the padding columns of q, k, v stay zero for good: the kernels write columns 0..71 only
         if (DP != D) {
-            CK(cudaMemsetAsync(qh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
-            CK(cudaMemsetAsync(kh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
-            CK(cudaMemsetAsync(vh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
+            CK(hipMemsetAsync(qh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
+            CK(hipMemsetAsync(kh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
+            CK(hipMemsetAsync(vh, 0, (size_t) H * nmax * DP * sizeof(__half), stream));
         }
-        CK(cudaStreamSynchronize(stream));
+        CK(hipStreamSynchronize(stream));
         guard.ok = true;
         return true;
     }
 
     void detach() {
         const basalt::core::OnDevice od(device);
-        if (stream) cudaStreamSynchronize(stream);
+        if (stream) (void) hipStreamSynchronize(stream);
         arena = nullptr;
         arena_size = 0;
         nmax = 0;
@@ -583,7 +515,7 @@ struct CudaEncoder::Impl {
         if (own) {
             const basalt::core::OnDevice od(device);
             detach();
-            cudaFree(own);
+            (void) hipFree(own);
             own = nullptr;
         }
         if (!stage(m, false, e)) return false;
@@ -591,14 +523,14 @@ struct CudaEncoder::Impl {
         const basalt::core::OnDevice od(device);
         void* base = nullptr;
         const size_t bytes = arena_bytes(max_tokens);
-        if (cudaMalloc(&base, bytes) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (hipMalloc(&base, bytes) != hipSuccess) {
+            (void) hipGetLastError();
             release_image();
             e = "out of device memory";
             return false;
         }
         if (!attach(base, bytes, max_tokens, e)) {
-            cudaFree(base);
+            (void) hipFree(base);
             release_image();
             if (e.empty()) e = err;
             return false;
@@ -632,12 +564,12 @@ struct CudaEncoder::Impl {
         StreamSyncOnFail guard{stream};
         auto host_tap = [&](const std::string& name, const void* dev, size_t count, bool bf) -> bool {
             if (!tap) return true;
-            CK(cudaStreamSynchronize(stream));
+            CK(hipStreamSynchronize(stream));
             std::vector<float> h(count);
-            if (!bf) CK(basalt::core::device_copy(h.data(), dev, count * 4, cudaMemcpyDeviceToHost));
+            if (!bf) CK(basalt::core::device_copy(h.data(), dev, count * 4, hipMemcpyDeviceToHost));
             else {
-                std::vector<__nv_bfloat16> b(count);
-                CK(basalt::core::device_copy(b.data(), dev, count * 2, cudaMemcpyDeviceToHost));
+                std::vector<__hip_bfloat16> b(count);
+                CK(basalt::core::device_copy(b.data(), dev, count * 2, hipMemcpyDeviceToHost));
                 for (size_t i = 0; i < count; ++i) h[i] = __bfloat162float(b[i]);
             }
             tap(name, h.data(), count);
@@ -645,7 +577,7 @@ struct CudaEncoder::Impl {
         };
         // a video group's rows are twice as wide: they go to the FFN buffer, which is free until the first layer
         float* in = pair ? g : d_patches;
-        CK(cudaMemcpyAsync(in, patches.data(), patches.size() * 4, cudaMemcpyHostToDevice, stream));
+        CK(hipMemcpyAsync(in, patches.data(), patches.size() * 4, hipMemcpyHostToDevice, stream));
         if (!gemm_f32(in, pair ? wpatch2 : wpatch, x, n, E, pair ? 1536 : 768)) return false;
         if (hy4) launch_embed_finish_interp(x, bpatch, pos, n, gx, gy, edge, stream);
         else launch_embed_finish(x, bpatch, pos, n, gx, gy, stream);
@@ -679,9 +611,9 @@ struct CudaEncoder::Impl {
         if (hy4) launch_bias_copy_lines(g, bm2, newline, d_out, m, proj, ow, stream);
         else launch_bias_copy(g, bm2, d_out, m, proj, stream);
         out.resize((size_t) out_rows * proj);
-        CK(cudaMemcpyAsync(out.data(), d_out, out.size() * 4, cudaMemcpyDeviceToHost, stream));
-        CK(cudaStreamSynchronize(stream));
-        CK(cudaGetLastError());
+        CK(hipMemcpyAsync(out.data(), d_out, out.size() * 4, hipMemcpyDeviceToHost, stream));
+        CK(hipStreamSynchronize(stream));
+        CK(hipGetLastError());
         guard.ok = true;
         if (tap) tap("out", out.data(), out.size());
         return true;
@@ -708,14 +640,14 @@ struct CudaEncoder::Impl {
         StreamSyncOnFail guard{stream};
         auto host_tap = [&](const std::string& name, const float* dev, size_t count) -> bool {
             if (!tap) return true;
-            CK(cudaStreamSynchronize(stream));
+            CK(hipStreamSynchronize(stream));
             std::vector<float> hbuf(count);
-            CK(basalt::core::device_copy(hbuf.data(), dev, count * 4, cudaMemcpyDeviceToHost));
+            CK(basalt::core::device_copy(hbuf.data(), dev, count * 4, hipMemcpyDeviceToHost));
             tap(name, hbuf.data(), count);
             return true;
         };
         const uint8_t* d_img = (const uint8_t*) d_patches;
-        CK(cudaMemcpyAsync(d_patches, img.rgb.data(), img.rgb.size(), cudaMemcpyHostToDevice, stream));
+        CK(hipMemcpyAsync(d_patches, img.rgb.data(), img.rgb.size(), hipMemcpyHostToDevice, stream));
         for (int r0 = 0; r0 < n; r0 += kChunkRows) {
             const int c = std::min(kChunkRows, n - r0);
             launch_patch_rows(d_img, img.w, img.h, gx, patch, norm, act, r0, c, stream);
@@ -758,29 +690,29 @@ struct CudaEncoder::Impl {
             if (!gemm_bf16(act, wm2, d_out + (size_t) c0 * proj, c, proj, 4 * E)) return false;
         }
         out.resize((size_t) m * proj);
-        CK(cudaMemcpyAsync(out.data(), d_out, out.size() * 4, cudaMemcpyDeviceToHost, stream));
-        CK(cudaStreamSynchronize(stream));
-        CK(cudaGetLastError());
+        CK(hipMemcpyAsync(out.data(), d_out, out.size() * 4, hipMemcpyDeviceToHost, stream));
+        CK(hipStreamSynchronize(stream));
+        CK(hipGetLastError());
         guard.ok = true;
         if (tap) tap("out", out.data(), out.size());
         return true;
     }
 };
 
-CudaEncoder::CudaEncoder() : impl_(new Impl) {}
-CudaEncoder::~CudaEncoder() = default;
+HipEncoder::HipEncoder() : impl_(new Impl) {}
+HipEncoder::~HipEncoder() = default;
 
-bool CudaEncoder::init(const Mmproj& mp, int max_tokens, std::string& err) {
+bool HipEncoder::init(const Mmproj& mp, int max_tokens, std::string& err) {
     if (impl_->init(mp, max_tokens, err)) return true;
     if (err.empty()) err = impl_->err;
     return false;
 }
 
-bool CudaEncoder::encode(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap) {
+bool HipEncoder::encode(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap) {
     return impl_->run(patches, canvas, out, tap);
 }
 
-bool CudaEncoder::encode_padded(const Image& img, std::vector<float>& out, const TapFn& tap) {
+bool HipEncoder::encode_padded(const Image& img, std::vector<float>& out, const TapFn& tap) {
     if (!impl_->cls) {
         impl_->fail("this projector reads patch rows, not a picture");
         return false;
@@ -788,17 +720,17 @@ bool CudaEncoder::encode_padded(const Image& img, std::vector<float>& out, const
     return impl_->run_cls(img, out, tap);
 }
 
-bool CudaEncoder::stage(const Mmproj& mp, bool pinned, std::string& err) { return impl_->stage(mp, pinned, err); }
-bool CudaEncoder::create(std::string& err) { return impl_->create(err); }
-size_t CudaEncoder::weights_bytes() const { return impl_->wbytes; }
-size_t CudaEncoder::arena_bytes(int max_tokens) const { return impl_->arena_bytes(max_tokens); }
-bool CudaEncoder::attach(void* arena, size_t bytes, int max_tokens, std::string& err) {
+bool HipEncoder::stage(const Mmproj& mp, bool pinned, std::string& err) { return impl_->stage(mp, pinned, err); }
+bool HipEncoder::create(std::string& err) { return impl_->create(err); }
+size_t HipEncoder::weights_bytes() const { return impl_->wbytes; }
+size_t HipEncoder::arena_bytes(int max_tokens) const { return impl_->arena_bytes(max_tokens); }
+bool HipEncoder::attach(void* arena, size_t bytes, int max_tokens, std::string& err) {
     if (impl_->attach(arena, bytes, max_tokens, err)) return true;
     if (err.empty()) err = impl_->err;
     return false;
 }
-void CudaEncoder::detach() { impl_->detach(); }
-size_t CudaEncoder::device_bytes() const { return impl_->arena_size; }
-std::string CudaEncoder::last_error() const { return impl_->err; }
+void HipEncoder::detach() { impl_->detach(); }
+size_t HipEncoder::device_bytes() const { return impl_->arena_size; }
+std::string HipEncoder::last_error() const { return impl_->err; }
 
 }  // namespace basalt::vision
