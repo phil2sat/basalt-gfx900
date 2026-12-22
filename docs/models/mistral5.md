@@ -104,6 +104,50 @@ Sampler (wide path, top_k 0, 262144 entries, 4 radix passes of 8 bits, one row):
 (27,491 with a stable scatter and the wrong offsets); both replaced by the serial scan/scatter, since when the wide path
 returns sensible ids again.
 
+### Kernel attribution: what ran, what it cost, why this one
+
+Per token, derive every rate from the pack sizes and the measured section times (weights at the pack's mix: Q5_K
+0.6875 B/param, Q6_K 0.8203, Q8_0 1.0625, F32 4):
+
+| kernel / op | work per token | measured | derived rate | why this one, and why not the other |
+|---|---|---|---|---|
+| head GEMV `iq_mmvq` (Q5_K, 3072→262144) | 553.6 MB weights | 2.0–3.6 ms (incl. embed row + sampling) | **154–277 GB/s** | the same kernel as the projections; 262144 output rows give full occupancy, so this is what `iq_mmvq` reaches on this card |
+| GDP projections (`proj` → `iq_mmvq`, 32 blocks) | ≈ 61.7 M params a block (attn_q 9.4, k 28.3, v 14.2, gate 4.7, out 4.7, beta/alpha 0.3) ≈ 1.5 GB | 15.0–17.6 ms including conv + recurrence + norms | ≈ 90–105 GB/s (weights) | Q5_K/Q6_K/Q8_0 GEMVs; one pass each; the 1.57 MB f32 state a block (24 × 128²) is read and written once in `gdp_scan` (100 MB a token) |
+| delta-product scan (`gdp_scan`, 24 heads) | 3 steps × 24 heads × 128×128 state, f32 | inside the GDP 15–17.6 ms | - | one block a head, state in registers; qwen4exp's verified kernels |
+| SDSA projections + split-K attention (8 blocks) | ≈ 28.7 M params a block (attn_q 12.6, out 12.6, indexer q_b 1.6, k/v 1.6, indexer k 0.4) ≈ 172 MB, + 2048 cells × 2 KB K/V a layer = 34 MB | 7.6 ms | ≈ 27 GB/s | split-K (`k_sdsa_attend_split` / `k_sdsa_merge`, 128-cell chunks): 16 heads × 16 chunks instead of 16 heads serial - 136.5 → 7.6 ms at 2114 context. Before: one warp a head, one cell loop, host top-k |
+| MoE router `f32_rows_dot` | 512 × 3072 f32 = 6.29 MB a block, 176 MB | 1.9 ms | ≈ 93 GB/s | F32 on the pack rows. The BF16 copy (84 MiB, `bf16_gemv_fp32_mmvf`) measured 1.7 ms but rounds every router logit and can flip an expert (= wrong token) - rejected |
+| MoE top-k `router_sigmoid_topk` | 512 sigmoids, 10 argmax rounds, one block | 1.6 ms | - | replaces the 12.5 ms serial scan (the top-10 kernel is 1.6 ms of which most is the 10 block-wide reductions) |
+| latent_down (3072→768) | 2.36 M params ≈ 1.8 MB a block, 50 MB | 0.6 ms | ≈ 84 GB/s | `iq_mmvq`, one launch |
+| expert hits `native_expert_grouped` (5–6 residents) | 5.5 × 1.92 MB = 10.6 MB a block, 296 MB | 9.7–12.6 ms | **≈ 24–30 GB/s** | the slowest part: one row a group, the grouped kernel is latency-bound (the same data as a plain `iq_mmvq` per expert would read at 40–90 GB/s). Tried and kept: the grouped form saves one launch a expert; the CPU pool for the misses overlaps it (0.1 ms for the copy-back) |
+| shared expert + latent_up + routed norm (tail) | 25.2 M (shexp) + 2.36 M (latent_up) params ≈ 20 MB a block, 554 MB | 10.9 ms | ≈ 51 GB/s | `proj_from` → `iq_mmvq` twice + relu² + add; the shexp weights are Q6_K, 3072→4096→3072 |
+| CPU misses (`ExpertPool`, 0–4 a block) | 1.92 MB a miss from RAM (page-locked), 3 workers + host | overlapped, promo+cpu 0.1 ms | - | qwen4exp's pool; a miss runs beside the GPU hits |
+| token total | ≈ 2.0 GB weights (VRAM) + ≈ 0.15 GB KV/state | **53–57 ms** | ≈ 40 GB/s of the card's 484 GB/s | 17–18 tok/s |
+
+Prefill, per 2048-token chunk, derived from the chunk splits:
+
+| op | work | measured | derived rate | why, and why not |
+|---|---|---|---|---|
+| dense `Gemm::bf16` (dequant to bf16 scratch, hipblasSgemm on f32 images) | ≈ 3.6 Gparams → ≈ 15 TFLOP | 5.10 s | ≈ 3 TFLOP/s | gfx900 has no matrix cores, so the f32 images are the compute. An f32 path (`Gemm::f32`, `dequant_f32` weights, no bf16 rounding) was built and measured: 5.0 s, same rate, **no accuracy gain** (24-token parity 0.976 vs 0.982) - reverted |
+| expert MMQ (`prefill::mmq`, W stays quantised, activations q8_1) | 2048 × 10 × 28 × 12.6 MFLOP = 7.2 TFLOP; 9352 non-resident blobs × 1.92 MB = 18 GB staged | 8.59–8.64 s (copy stream 7.7 s) | ≈ 840 GFLOP/s; staging ≈ 2.3 GB/s over PCIe 3.0 | llama.cpp's MMQ. An f32 dequant + Sgemm expert path was tried: no parity gain, slower - reverted. The staging copy runs on a second stream with a 32-slot ring and 8 experts look-ahead; 1.92 MB a copy reaches only 2.3 GB/s of the ~10 GB/s the link has |
+| SDSA chunk 1 (dense window, 2048 rows) | 2048 rows × ≈ 1024 keys × 2 KB × 8 layers | 0.42 s | - | `k_sdsa_attend_rows` (4 rows a block, 128 threads) over all visible keys |
+| SDSA chunk 2 (indexer path, 2048 rows) | 2048 rows × 2048 selected cells × 2 KB = 8.4 GB a layer, 67 GB | **32.42 s** | ≈ 2.1 GB/s | each row attends its own top-2048 cells; with 4 rows a block and one warp active (`t >= T` leaves 3 of 4 idle) this is the whole prefill bottleneck. The per-row MQA kernel (one block a row, 16 heads share the K/V row) measured 150.2 → 76.4 s end to end; not in the tree |
+| GDP prefill (`gdp_conv_rows` + `gdp_scan_rows`) | 2048 tokens, 24 heads | 1.00 s | - | one block a head, 512 threads, state in registers |
+| MoE host (`h_latent`/`h_ids` D2H, sort, gather) | 2048 × 768 f32 + 2048 × 10 ids/weights | 0.36 s | - | grouping by expert on the host, one upload of the sorted row ids (no per-expert copy) |
+| sampler wide path (top_k 0) | 262144 entries, 4 radix passes | not timed; serial scan 256 adds, serial scatter 1024 elements a block | - | the wave-scan offsets were wrong (bin 255 at 162,379 instead of 260,411) and the ballot scatter wrote 147,263 of 262,144 slots; correctness over speed here |
+
+Tried and rejected, with the number that decided it:
+
+- dense GEMM in f32 (no bf16 rounding): 0.976 vs 0.982 top-100 parity, same 5.0 s - reverted.
+- expert dequant to f32 + Sgemm: no parity gain over MMQ, slower - reverted.
+- oracle in exact f32 (`MISTRAL5_REF_EXACT`): > 4 min for 24 tokens - aborted; the normal oracle quantises activations
+  to q8_K itself (it reported -0.27858 where the exact dot is -0.27907, the GPU -0.27907).
+- router in BF16: 1.7 ms vs 1.9 ms F32, flips experts - rejected.
+- PCIe share of the misses (`--pcie-frac`): 0.55 gave 20.1 tok/s at 78.1 % hits and 13.7 % over PCIe, but qwen4exp on
+  one card has none; default 0 (`pcie_num_ = 0`), flag retained.
+- prefill CPU share (`g_prefill_cpu_share` 0.6): only experts with ≤ 8 rows qualify (qwen4exp's `MAXT`); a 2048 chunk
+  has ~40 rows an expert, so it takes none.
+- prefill SDSA per-row MQA kernel: 150 → 76 s, reverted with the rest of that rework; the biggest remaining prefill win.
+
 ### Every run recorded (chronological)
 
 Serve runs (llama-swap, port 12434), engine log lines as written:
