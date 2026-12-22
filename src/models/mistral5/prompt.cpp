@@ -1,6 +1,7 @@
 // src/models/mistral5/prompt.cpp - the prompt path's buffers, its borrowing from the tier, its products and the staging
 // of the experts off the card (prompt.hpp).
 #include "models/mistral5/prompt.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -31,25 +32,25 @@ constexpr uint64_t kMargin = 256 * kMiB;   // beside the path's own bytes: the p
 PromptPath::PromptPath(Mistral5Model& m, Session& s) : m_(m), s_(s), w_(std::make_unique<Work>()) {}
 
 PromptPath::~PromptPath() {
-    if (copy_) cudaStreamSynchronize(copy_);
+    if (copy_) (void) hipStreamSynchronize(copy_);
     free_all();
-    for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
-        if (e) cudaEventDestroy(e);
-    if (io_h_) cudaFreeHost(io_h_);
-    if (copy_) cudaStreamDestroy(copy_);
+    for (hipEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
+        if (e) (void) hipEventDestroy(e);
+    if (io_h_) (void) hipHostFree(io_h_);
+    if (copy_) (void) hipStreamDestroy(copy_);
 }
 
 bool PromptPath::init(std::string& err) {
-    if (cudaStreamCreateWithFlags(&copy_, cudaStreamNonBlocking) != cudaSuccess) {
+    if (hipStreamCreateWithFlags(&copy_, hipStreamNonBlocking) != hipSuccess) {
         err = "cannot create the prompt's copy stream";
         return false;
     }
-    for (cudaEvent_t* e : {&copied_[0], &copied_[1], &done_[0], &done_[1], &staged_})
-        if (cudaEventCreateWithFlags(e, cudaEventDisableTiming) != cudaSuccess) {
+    for (hipEvent_t* e : {&copied_[0], &copied_[1], &done_[0], &done_[1], &staged_})
+        if (hipEventCreateWithFlags(e, hipEventDisableTiming) != hipSuccess) {
             err = "cannot create the prompt's events";
             return false;
         }
-    if (cudaHostAlloc((void**) &io_h_, (size_t) 2 * kChunk * 4, cudaHostAllocDefault) != cudaSuccess) {
+    if (hipHostAlloc((void**) &io_h_, (size_t) 2 * kChunk * 4, hipHostAllocDefault) != hipSuccess) {
         io_h_ = nullptr;
         err = "cannot pin the prompt's staging";
         return false;
@@ -90,33 +91,39 @@ bool PromptPath::alloc_all(std::string& err) {
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     if (!ok) {
-        cudaGetLastError();
+        (void) hipGetLastError();
         free_all();
         err = "out of device memory for the prompt path's buffers";
         return false;
     }
     std::vector<int32_t> iota((size_t) P);
     std::iota(iota.begin(), iota.end(), 0);
-    cudaMemcpy(iota_, iota.data(), iota.size() * 4, cudaMemcpyHostToDevice);
+    if (!runtime::check(hipMemcpy(iota_, iota.data(), iota.size() * 4, hipMemcpyHostToDevice),
+                        "initializing prompt indices", err)) {
+        free_all();
+        return false;
+    }
     return true;
 }
 
 void PromptPath::free_all() {
-    for (void* p : bufs_) cudaFree(p);
+    for (void* p : bufs_) (void) hipFree(p);
     bufs_.clear();
-    if (staging_) cudaFree(staging_);
+    if (staging_) (void) hipFree(staging_);
     staging_ = nullptr;
     stage_n_ = 0;
     *w_ = Work{};
 }
 
-bool PromptPath::begin(cudaStream_t st, std::string& err) {
+bool PromptPath::begin(hipStream_t st, std::string& err) {
     if (began_) return true;
     const Geometry& g = m_.geo();
     core::ExpertTier* tier = m_.tier();
     const int NE = g.n_expert, NL = g.n_moe;
     const uint64_t slot = m_.stage_slot();
-    if (cudaStreamSynchronize(st) != cudaSuccess || !m_.experts()->prompt_begin(st, err) || cudaStreamSynchronize(st) != cudaSuccess) {
+    if (!runtime::check(hipStreamSynchronize(st), "synchronizing the session stream", err) ||
+        !m_.experts()->prompt_begin(st, err) ||
+        !runtime::check(hipStreamSynchronize(st), "synchronizing expert placement", err)) {
         if (err.empty()) err = "the session stream failed";
         return false;
     }
@@ -136,7 +143,7 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
     for (int round = 0;; ++round) {
         const uint64_t need = own + 2 * (uint64_t) most * slot;   // above the tier's floor
         size_t free_b = 0, total_b = 0;
-        cudaMemGetInfo(&free_b, &total_b);
+        if (!runtime::check(hipMemGetInfo(&free_b, &total_b), "querying free device memory", err)) return false;
         const uint64_t avail = free_b > tier->free_floor() ? free_b - tier->free_floor() : 0;
         if (avail >= need) break;
         // lending takes slots from every layer, so the staging grows by about two slots for each one a layer gives up
@@ -144,23 +151,23 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
         if (round == 8 || !tier->partial_lend() || !tier->lend(ask)) {
             basalt::log::warn("basalt mistral5", "prompt path: %llu MiB short after %d lends (%d experts a layer off the card)",
                               (unsigned long long) (short_b >> 20), round, most);
-            tier->reclaim(err, true);
+            if (!tier->reclaim(err, true)) return false;
             tier->grow();
-            m_.experts()->prompt_begin(st, err);
+            if (!m_.experts()->prompt_begin(st, err)) return false;
             err = "no room on the card for the prompt path (" + std::to_string(short_b >> 20) + " MiB short)";
             return false;
         }
         tier->settle();
         most = most_off();
     }
-    if (!m_.experts()->prompt_begin(st, err) || cudaStreamSynchronize(st) != cudaSuccess) return false;
+    if (!m_.experts()->prompt_begin(st, err) ||
+        !runtime::check(hipStreamSynchronize(st), "synchronizing expert placement", err)) return false;
     if (!alloc_all(err)) return false;
     stage_n_ = most;
     if (most > 0) {
         const size_t bytes = 2 * (size_t) most * slot + 4096;   // zeroed past the last blob: the products read past it
-        if (cudaMalloc((void**) &staging_, bytes) != cudaSuccess || cudaMemset(staging_, 0, bytes) != cudaSuccess) {
-            cudaGetLastError();
-            staging_ = nullptr;
+        if (hipMalloc((void**) &staging_, bytes) != hipSuccess || hipMemset(staging_, 0, bytes) != hipSuccess) {
+            (void) hipGetLastError();
             free_all();
             err = "no device memory for the prompt's staging of the experts off the card (" + std::to_string(bytes >> 20) + " MiB)";
             return false;
@@ -182,60 +189,71 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
             dn[(size_t) l * NE + e] = dev + L.down_off;
         }
     }
-    cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
+    if (!runtime::check(hipMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), hipMemcpyHostToDevice, st),
+                        "uploading prompt expert up pointers", err) ||
+        !runtime::check(hipMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), hipMemcpyHostToDevice, st),
+                        "uploading prompt expert down pointers", err)) {
+        (void) hipStreamSynchronize(st);
+        free_all();
+        return false;
+    }
     for (const auto& [type, rows] : std::initializer_list<std::pair<int, int64_t>>{{kTypeMxfp4, g.n_ff_exp}, {kTypeMxfp4, g.n_latent}})
         if (loaded_.insert({type, rows}).second) mmq::load(type, rows);
-    if (cudaStreamSynchronize(st) != cudaSuccess) {
+    if (!runtime::check(hipStreamSynchronize(st), "synchronizing prompt setup", err)) {
         free_all();
-        err = "cannot write the prompt's expert tables";
+        if (err.empty()) err = "cannot write the prompt's expert tables";
         return false;
     }
     began_ = true;
     return true;
 }
 
-bool PromptPath::end(cudaStream_t st, std::string& err) {
+bool PromptPath::end(hipStream_t st, std::string& err) {
     if (!began_) return true;
     began_ = false;
-    cudaStreamSynchronize(st);
-    cudaStreamSynchronize(copy_);
+    if (!runtime::check(hipStreamSynchronize(st), "synchronizing the prompt stream", err) ||
+        !runtime::check(hipStreamSynchronize(copy_), "synchronizing the prompt copy stream", err)) return false;
     free_all();
     core::ExpertTier* tier = m_.tier();
     if (!tier->reclaim(err, true)) return false;
     tier->grow();
-    return m_.experts()->prompt_begin(st, err) && cudaStreamSynchronize(st) == cudaSuccess;
+    return m_.experts()->prompt_begin(st, err) &&
+           runtime::check(hipStreamSynchronize(st), "synchronizing expert placement", err);
 }
 
-void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st) {
-    cudaEventSynchronize(staged_);
+void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, hipStream_t st) {
+    runtime::require(hipEventSynchronize(staged_), "waiting for prompt token staging");
     for (int i = 0; i < rows; ++i) {
         io_h_[i] = tokens ? tokens[i] : 0;
         io_h_[kChunk + i] = (int32_t) (pos0 + i);
     }
     Work& w = *w_;
-    cudaMemcpyAsync(w.io, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(w.io + w.R, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaEventRecord(staged_, st);
+    runtime::require(hipMemcpyAsync(w.io, io_h_, (size_t) rows * 4, hipMemcpyHostToDevice, st),
+                     "copying prompt tokens");
+    runtime::require(hipMemcpyAsync(w.io + w.R, io_h_ + kChunk, (size_t) rows * 4, hipMemcpyHostToDevice, st),
+                     "copying prompt positions");
+    runtime::require(hipEventRecord(staged_, st), "recording prompt staging");
 }
 
 void PromptPath::issue(int l) {
     const int b = l & 1;
     const uint64_t slot = m_.stage_slot();
-    cudaStreamWaitEvent(copy_, done_[b], 0);
+    runtime::require(hipStreamWaitEvent(copy_, done_[b], 0), "waiting for prompt staging reuse");
     for (const Staged& x : ram_[(size_t) l])
-        cudaMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * slot, x.host, x.bytes, cudaMemcpyHostToDevice, copy_);
-    cudaEventRecord(copied_[b], copy_);
+        runtime::require(hipMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * slot, x.host, x.bytes,
+                                        hipMemcpyHostToDevice, copy_),
+                         "copying a prompt expert");
+    runtime::require(hipEventRecord(copied_[b], copy_), "recording prompt expert copies");
 }
 
-void PromptPath::start(cudaStream_t st) {
+void PromptPath::start(hipStream_t st) {
     if (!staging_) return;
-    cudaEventRecord(done_[0], st);   // the chunk before's last reads of the staging come first
-    cudaEventRecord(done_[1], st);
+    runtime::require(hipEventRecord(done_[0], st), "recording prompt staging release");
+    runtime::require(hipEventRecord(done_[1], st), "recording prompt staging release");
     for (int l = 0; l < std::min(2, m_.geo().n_moe); ++l) issue(l);
 }
 
-void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st) {
+void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, hipStream_t st) {
     // The GFX900 activation quantizer supports at most 320 rows per call. Reuse its scratch serially on one stream.
     constexpr int kMaxQuantRows = 320;
     for (int first = 0; first < rows; first += kMaxQuantRows) {
@@ -245,12 +263,12 @@ void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, cudaStrea
     }
 }
 
-void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, hipStream_t st) {
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, k = g.n_used, LT = g.n_latent, F = g.n_ff_exp, P = rows * k;
     bk::moe_sort(ids, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
     mmq::quantize(lat, tok_, xq_lat_, kTypeMxfp4, LT, LT, P, st);
-    if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+    if (staging_) runtime::require(hipStreamWaitEvent(st, copied_[l & 1], 0), "waiting for prompt expert copies");
     mmq::Product up;
     up.type = kTypeMxfp4;
     up.w_rows = F;
@@ -277,7 +295,7 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     dn.ld_dst = LT;
     mmq_->run(dn, st);
     if (staging_) {   // the buffer is free for the layer after the next
-        cudaEventRecord(done_[l & 1], st);
+        runtime::require(hipEventRecord(done_[l & 1], st), "recording prompt expert release");
         if (l + 2 < g.n_moe) issue(l + 2);
     }
 }
