@@ -3,6 +3,12 @@
 
 #include <hip/hip_runtime_api.h>
 
+// ROCm host_defines.h can define __noinline__ as an empty macro in host C++ translation units.
+// That breaks GCC 16 libstdc++ attributes such as [[__gnu__::__noinline__]].
+#ifdef __noinline__
+#undef __noinline__
+#endif
+
 #include <cstddef>
 
 namespace basalt::core {
