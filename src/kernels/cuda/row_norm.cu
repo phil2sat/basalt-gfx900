@@ -8,6 +8,7 @@
 #include <hip/hip_runtime.h>
 
 #include <stdexcept>
+#include <string>
 
 namespace basalt::kernels {
 namespace {
@@ -107,19 +108,26 @@ void check_geometry(int n) {
     if (n % 4 || n > 4 * kMaxVec * kThreads) throw std::invalid_argument("row norm: unsupported width");
 }
 
+void check_default_stream_sync(const char* operation) {
+    const hipError_t status = hipStreamSynchronize(nullptr);
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " + hipGetErrorString(status));
+    }
+}
+
 }  // namespace
 
 void rms_norm_rows(const float* x, const float* w, int n_tokens, int n, float eps, float* out, void* stream) {
     check_geometry(n);
     rms_norm_rows_kernel<<<n_tokens, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, n, eps, out);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync("row_norm default-stream synchronization");
 }
 
 void hc_pre_rms_norm(const float* x, const float* pre, int pre_stride, const float* w, int n_tokens, int n, float eps,
                      float* cur, float* out, void* stream) {
     check_geometry(n);
     hc_pre_rms_norm_kernel<<<n_tokens, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, pre, pre_stride, w, n, eps, cur, out);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync("row_norm default-stream synchronization");
 }
 
 }  // namespace basalt::kernels

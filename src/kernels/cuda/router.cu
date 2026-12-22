@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace basalt::kernels {
@@ -726,6 +727,13 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
     }
 }
 
+void check_default_stream_sync(const char* operation) {
+    const hipError_t status = hipStreamSynchronize(nullptr);
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " + hipGetErrorString(status));
+    }
+}
+
 }  // namespace
 
 void router_logits(const float* x, const float* gate, int n_tokens, const RouterArgs& a, float* logits, void* stream) {
@@ -739,7 +747,7 @@ void router(const float* x, const float* gate, const float* bias, int n_tokens, 
         !(a.prior > 0.0f && a.held.n > 0) && n_tokens >= 1 && n_tokens <= 8) {
         router_fused_2304_128_kernel<<<128, 192, 0, reinterpret_cast<hipStream_t>(stream)>>>(
             x, gate, bias, n_tokens, a.k, a.weight_scale, logits, ids, weights);
-        if (!stream) hipStreamSynchronize(nullptr);
+        if (!stream) check_default_stream_sync("router default-stream synchronization");
         return;
     }
 #endif
@@ -771,7 +779,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
         else
             launch_pdl(router_select_128_kernel<false>, dim3(n_tokens), dim3(64), 0, st, logits, bias, a.k,
                        a.weight_scale, (int) a.gate, ids, weights, a.held, 0.0f);
-        if (!stream) hipStreamSynchronize(nullptr);
+        if (!stream) check_default_stream_sync("router default-stream synchronization");
         return;
     }
 #endif
@@ -787,7 +795,7 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     else
         launch_pdl(router_select_kernel<false>, dim3(n_tokens), dim3(((a.n_expert + 63) / 64) * 64), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
                    (int) a.gate, ids, weights, a.held, 0.0f);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync("router default-stream synchronization");
 }
 
 }  // namespace basalt::kernels
