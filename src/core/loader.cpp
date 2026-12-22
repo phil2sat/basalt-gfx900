@@ -7,7 +7,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 #include <atomic>
@@ -251,7 +251,7 @@ std::vector<std::pair<std::string, uint64_t>> LoadPlan::counted_by_target(int ma
         }
     }
     std::vector<std::pair<std::string, uint64_t>> out;
-    for (const auto& [rank, bytes] : cards) out.emplace_back(LoadProgress::cuda(rank < 0 ? main_card : rank), bytes);
+    for (const auto& [rank, bytes] : cards) out.emplace_back(LoadProgress::hip(rank < 0 ? main_card : rank), bytes);
     if (any_ram) out.emplace_back("ram", ram);
     return out;
 }
@@ -283,8 +283,8 @@ struct Task {
 
 // A worker's copy stream on one device, and the events that guard its two staging slots.
 struct DevState {
-    cudaStream_t stream = nullptr;
-    cudaEvent_t ev[2] = {nullptr, nullptr};
+    hipStream_t stream = nullptr;
+    hipEvent_t ev[2] = {nullptr, nullptr};
 };
 
 }  // namespace
@@ -306,10 +306,10 @@ struct Loader::Impl {
         auto& m = streams[(size_t) wi];
         if (auto it = m.find(d); it != m.end()) return &it->second;
         DevState s;
-        if (cudaSetDevice(d) != cudaSuccess || cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&s.ev[0], cudaEventDisableTiming) != cudaSuccess ||
-            cudaEventCreateWithFlags(&s.ev[1], cudaEventDisableTiming) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (hipSetDevice(d) != hipSuccess || hipStreamCreateWithFlags(&s.stream, hipStreamNonBlocking) != hipSuccess ||
+            hipEventCreateWithFlags(&s.ev[0], hipEventDisableTiming) != hipSuccess ||
+            hipEventCreateWithFlags(&s.ev[1], hipEventDisableTiming) != hipSuccess) {
+            (void) hipGetLastError();
             return nullptr;
         }
         return &m.emplace(d, s).first->second;
@@ -317,15 +317,15 @@ struct Loader::Impl {
 
     ~Impl() {
         int prev = 0;
-        const bool had = cudaGetDevice(&prev) == cudaSuccess;
+        const bool had = hipGetDevice(&prev) == hipSuccess;
         for (auto& m : streams)
             for (auto& [d, s] : m) {
-                (void) cudaSetDevice(d);
-                (void) cudaEventDestroy(s.ev[0]);
-                (void) cudaEventDestroy(s.ev[1]);
-                (void) cudaStreamDestroy(s.stream);
+                (void) hipSetDevice(d);
+                (void) hipEventDestroy(s.ev[0]);
+                (void) hipEventDestroy(s.ev[1]);
+                (void) hipStreamDestroy(s.stream);
             }
-        if (had) (void) cudaSetDevice(prev);   // the caller's device is as it was
+        if (had) (void) hipSetDevice(prev);   // the caller's device is as it was
         free_staging();
         for (auto& [path, f] : files) {
             if (f.direct >= 0) platform::close_fd(f.direct);
@@ -345,14 +345,14 @@ struct Loader::Impl {
 
     void release(uint8_t* p) {
         if (p == nullptr) return;
-        if (pinned) (void) cudaFreeHost(p);
+        if (pinned) (void) hipHostFree(p);
         else platform::free_aligned(p);
     }
 
     bool alloc(uint8_t*& alloc, uint8_t*& aligned, uint64_t bytes) {
         if (pinned) {
-            if (cudaHostAlloc((void**) &alloc, (size_t) (bytes + kAlign), cudaHostAllocPortable) != cudaSuccess) {
-                (void) cudaGetLastError();
+            if (hipHostMalloc((void**) &alloc, (size_t) (bytes + kAlign), hipHostMallocPortable) != hipSuccess) {
+                (void) hipGetLastError();
                 alloc = nullptr;
                 return false;
             }
@@ -418,15 +418,15 @@ Loader::Loader(int threads) : impl_(new Impl(threads)) {}
 
 bool Loader::prepare(const std::vector<int>& devices, std::string& err) {
     int prev = 0;
-    if (cudaGetDevice(&prev) != cudaSuccess) prev = 0;
+    if (hipGetDevice(&prev) != hipSuccess) prev = 0;
     for (int wi = 0; wi < impl_->threads; ++wi)
         for (int d : devices)
             if (impl_->stream(wi, d < 0 ? prev : d) == nullptr) {
                 err = "cannot create the copy stream of device " + std::to_string(d);
-                (void) cudaSetDevice(prev);
+                (void) hipSetDevice(prev);
                 return false;
             }
-    (void) cudaSetDevice(prev);
+    (void) hipSetDevice(prev);
     return true;
 }
 Loader::~Loader() = default;
@@ -525,7 +525,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     // one card after the other, in the engine's card order (the main card, the current device, then the others by
     // ordinal), so each card's share is complete before the next begins: the drive is slower than any card's link
     int main_card = 0;
-    if (cudaGetDevice(&main_card) != cudaSuccess) main_card = 0;
+    if (hipGetDevice(&main_card) != hipSuccess) main_card = 0;
     const auto card_rank = [&](int d) { return d == main_card ? -1 : d; };
     std::stable_sort(rounds[0].begin(), rounds[0].end(), [&](const Task& a, const Task& b) {
         return card_rank(items[a.item].device) < card_rank(items[b.item].device);
@@ -537,12 +537,12 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
 
     int prev_device = 0;
     if (any_dev) {
-        if (cudaGetDevice(&prev_device) != cudaSuccess) prev_device = 0;
+        if (hipGetDevice(&prev_device) != hipSuccess) prev_device = 0;
         // fills made on the legacy stream (zeroed arenas) are ordered before the copies below
         for (int d : devices)
-            if (cudaSetDevice(d) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
+            if (hipSetDevice(d) != hipSuccess || hipDeviceSynchronize() != hipSuccess) {
                 err = "cannot select device " + std::to_string(d) + " for the load";
-                (void) cudaSetDevice(prev_device);
+                (void) hipSetDevice(prev_device);
                 return false;
             }
     }
@@ -567,7 +567,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     }
     auto card_label = [&]() {   // under card_mu
         for (const auto& [d, left] : card_left)
-            if (left > 0) return LoadProgress::into(LoadProgress::cuda(d));
+            if (left > 0) return LoadProgress::into(LoadProgress::hip(d));
     };
     auto card_placed = [&](int d) {
         std::lock_guard<std::mutex> lk(card_mu);
@@ -579,14 +579,14 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     {
         const auto shares = plan.counted_by_target(main_card);
         for (size_t i = 0; i < items.size(); ++i) {
-            const std::string target = items[i].dev != nullptr ? LoadProgress::cuda(items[i].device) : "ram";
+            const std::string target = items[i].dev != nullptr ? LoadProgress::hip(items[i].device) : "ram";
             for (size_t s = 0; s < shares.size(); ++s)
                 if (shares[s].first == target) share_of[i] = (int) s;
         }
     }
     {
         std::vector<std::string> stages;
-        for (const auto& [d, left] : card_left) stages.push_back(LoadProgress::cuda(d));
+        for (const auto& [d, left] : card_left) stages.push_back(LoadProgress::hip(d));
         if (device_tasks < rounds[0].size()) stages.push_back("ram");
         LoadProgress::stages(stages);
     }
@@ -648,7 +648,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
             const int s = turn;
             turn ^= 1;
             if (pending[s]) {
-                (void) cudaEventSynchronize(devs[pending_dev[s]]->ev[s]);
+                (void) hipEventSynchronize(devs[pending_dev[s]]->ev[s]);
                 pending[s] = false;
             }
             return s;
@@ -667,12 +667,12 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                 DevState* ds = dev_state(it.from_device);
                 if (ds == nullptr) break;
                 const uint8_t* src = it.from + t.off;
-                cudaError_t e = cudaSetDevice(it.from_device);
-                if (e == cudaSuccess)
-                    e = it.host != nullptr ? cudaMemcpyAsync(it.host + t.off, src, (size_t) t.len, cudaMemcpyDeviceToHost, ds->stream)
-                                           : cudaMemcpyPeerAsync((uint8_t*) it.dev + t.off, it.device, src, it.from_device,
+                hipError_t e = hipSetDevice(it.from_device);
+                if (e == hipSuccess)
+                    e = it.host != nullptr ? hipMemcpyAsync(it.host + t.off, src, (size_t) t.len, hipMemcpyDeviceToHost, ds->stream)
+                                           : hipMemcpyPeerAsync((uint8_t*) it.dev + t.off, it.device, src, it.from_device,
                                                                  (size_t) t.len, ds->stream);
-                if (e != cudaSuccess) { fail(std::string("copy from device ") + std::to_string(it.from_device) + ": " + cudaGetErrorString(e)); break; }
+                if (e != hipSuccess) { fail(std::string("copy from device ") + std::to_string(it.from_device) + ": " + hipGetErrorString(e)); break; }
             } else if (it.host != nullptr && it.from != nullptr) {   // host memory to host memory
                 convert(it.conv, it.from + t.off, t.len, it.host + out_off);
             } else if (it.host != nullptr) {
@@ -699,12 +699,12 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                     convert(it.conv, src, t.len, w.slot[s].out);
                     src = w.slot[s].out;
                 }
-                const cudaError_t e = cudaSetDevice(it.device) != cudaSuccess
-                                          ? cudaErrorInvalidDevice
-                                          : cudaMemcpyAsync((uint8_t*) it.dev + out_off, src, (size_t) out_len,
-                                                            cudaMemcpyHostToDevice, ds->stream);
-                if (e != cudaSuccess) { fail(std::string("copy to device ") + std::to_string(it.device) + ": " + cudaGetErrorString(e)); break; }
-                (void) cudaEventRecord(ds->ev[s], ds->stream);
+                const hipError_t e = hipSetDevice(it.device) != hipSuccess
+                                          ? hipErrorInvalidDevice
+                                          : hipMemcpyAsync((uint8_t*) it.dev + out_off, src, (size_t) out_len,
+                                                            hipMemcpyHostToDevice, ds->stream);
+                if (e != hipSuccess) { fail(std::string("copy to device ") + std::to_string(it.device) + ": " + hipGetErrorString(e)); break; }
+                (void) hipEventRecord(ds->ev[s], ds->stream);
                 pending[s] = true;
                 pending_dev[s] = it.device;
             }
@@ -718,9 +718,9 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
 
         // every copy this worker issued is complete before the plan is
         for (auto& [d, s] : devs) {
-            (void) cudaSetDevice(d);
-            const cudaError_t e = cudaStreamSynchronize(s->stream);
-            if (e != cudaSuccess) fail(std::string("copy to device ") + std::to_string(d) + ": " + cudaGetErrorString(e));
+            (void) hipSetDevice(d);
+            const hipError_t e = hipStreamSynchronize(s->stream);
+            if (e != hipSuccess) fail(std::string("copy to device ") + std::to_string(d) + ": " + hipGetErrorString(e));
         }
     };
 
@@ -738,7 +738,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         work(0, tasks, next);
         for (auto& t : pool) t.join();
     }
-    if (any_dev) (void) cudaSetDevice(prev_device);
+    if (any_dev) (void) hipSetDevice(prev_device);
     if (failed.load()) {
         err = fail_msg;
         return false;
@@ -749,7 +749,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
 bool place_start(Loader& loader, const LoadPlan& plan, std::string& err) {
     LoadProgress::announce_total(plan.counted());
     int main_card = 0;
-    if (cudaGetDevice(&main_card) != cudaSuccess) main_card = 0;
+    if (hipGetDevice(&main_card) != hipSuccess) main_card = 0;
     LoadProgress::shares(plan.counted_by_target(main_card));
     const bool ok = loader.run(plan, err);
     loader.release_staging();

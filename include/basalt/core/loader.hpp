@@ -95,7 +95,7 @@ public:
     /// The bytes the bar counts for the whole plan.
     uint64_t counted() const;
     /// The bytes the bar counts per destination, in the order a start places them: each card the plan writes
-    /// (`cuda<N>`, `main_card` first, then the others by ordinal), then `ram` when it writes host memory.  A destination
+    /// (`hip<N>`, `main_card` first, then the others by ordinal), then `ram` when it writes host memory.  A destination
     /// the plan writes is listed even when it counts nothing; the bytes sum to counted().
     std::vector<std::pair<std::string, uint64_t>> counted_by_target(int main_card) const;
 
