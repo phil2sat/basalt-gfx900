@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/kv.cpp - kv operations.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -51,7 +52,7 @@ void QfnRuntime::kv_ceiling_note() {
     std::fflush(stdout);
 }
 
-// The experts the decoding slots routed lately leave CUDA0's slots from `first` on, which a prompt's loan or the
+// The experts the decoding slots routed lately leave GPU0's slots from `first` on, which a prompt's loan or the
 // KV is about to take: each trades places with a less-routed expert of its layer below `first` that has a RAM
 // copy (a slot keeps its layer's size; the experts from `first` on come back from RAM).  One blob copy per
 // trade; the table is uploaded by the caller.  `why` names the taker for the log.  `lent_out`: entries whose
@@ -82,18 +83,18 @@ bool QfnRuntime::move_routed_below(int64_t first, const char* why, std::string& 
                                                   (int32_t) g.n_expert, first, trades);
         for (const serve_loans::RoutedTrade& t : trades) {
             const void* from = xcache.device_slot(t.from);
-            cudaMemcpyKind kind = cudaMemcpyDeviceToDevice;
+            hipMemcpyKind kind = hipMemcpyDeviceToDevice;
             if (t.from_ram) {
                 if ((from = srcp->blob(l, t.hot)) == nullptr) {
                     e = "moving an expert out of the cache's tail: its RAM copy is gone";
                     return false;
                 }
-                kind = cudaMemcpyHostToDevice;
+                kind = hipMemcpyHostToDevice;
                 ++from_ram;
             }
-            if (cudaMemcpyAsync(xcache.device_slot(t.to), from, (size_t) lay.blob_bytes(l), kind, adapt_stream) !=
-                cudaSuccess) {
-                e = std::string("moving an expert out of the cache's tail: ") + cudaGetErrorString(cudaGetLastError());
+            if (hipMemcpyAsync(xcache.device_slot(t.to), from, (size_t) lay.blob_bytes(l), kind, adapt_stream) !=
+                hipSuccess) {
+                e = std::string("moving an expert out of the cache's tail: ") + hipGetErrorString(hipGetLastError());
                 return false;
             }
             r[t.hot] = t.to;
@@ -101,8 +102,8 @@ bool QfnRuntime::move_routed_below(int64_t first, const char* why, std::string& 
             ++moved;
         }
     }
-    if (moved > 0 && cudaStreamSynchronize(adapt_stream) != cudaSuccess) {
-        e = std::string("moving experts out of the cache's tail: ") + cudaGetErrorString(cudaGetLastError());
+    if (moved > 0 && hipStreamSynchronize(adapt_stream) != hipSuccess) {
+        e = std::string("moving experts out of the cache's tail: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
     const std::string ram_note = from_ram > 0 ? std::to_string(from_ram) + " from RAM, " : std::string();
@@ -119,8 +120,8 @@ bool QfnRuntime::kv_drain(std::string& e) {
     if (!xq_drain()) { e = "elastic KV: an adaptive swap failed"; return false; }
     for (const PfPart& p : pf_parts)
         if (!p.lent.empty()) { e = "elastic KV: a prompt's loan is still out"; return false; }
-    if (cudaDeviceSynchronize() != cudaSuccess) {
-        e = std::string("elastic KV: ") + cudaGetErrorString(cudaGetLastError());
+    if (hipDeviceSynchronize() != hipSuccess) {
+        e = std::string("elastic KV: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
     return true;
@@ -174,8 +175,8 @@ bool QfnRuntime::cache_regrow(std::string& e) {
     return true;
 }
 
-// The experts the KV just took CUDA0's slots from take the peer's slots of less-routed experts (by the routing counts,
-// then the profile's rank), so the next most-routed experts stay on a GPU while the KV holds CUDA0's tail.  Between
+// The experts the KV just took GPU0's slots from take the peer's slots of less-routed experts (by the routing counts,
+// then the profile's rank), so the next most-routed experts stay on a GPU while the KV holds GPU0's tail.  Between
 // windows: the copies come from the RAM copy and land before it returns.
 bool QfnRuntime::peer_take(const std::vector<int32_t>& off, std::string& e) {
     if (off.empty() || !peer.valid() || peer.exclusive() || peer.asleep() || !xpeers.empty()) return true;
@@ -217,7 +218,7 @@ bool QfnRuntime::peer_take(const std::vector<int32_t>& off, std::string& e) {
     for (const auto& d : due) want.emplace_back(d[0], d[2]);
     int64_t moved = 0;
     if (!peer.place(want, moved, e)) { e = "elastic KV: " + e; return false; }
-    basalt::log::info("basalt serve", "elastic KV: the peer took %lld of the %zu experts the KV moved off CUDA0 (%.1f ms)",
+    basalt::log::info("basalt serve", "elastic KV: the peer took %lld of the %zu experts the KV moved off GPU0 (%.1f ms)",
                       (long long) moved, off.size(), std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     return true;
 }
@@ -254,7 +255,7 @@ bool QfnRuntime::peer_due_apply(std::string& e) {
     peer_due.clear();
     int64_t moved = 0;
     if (!want.empty() && !peer.place(want, moved, e)) { e = "elastic KV: " + e; return false; }
-    basalt::log::info("basalt serve", "elastic KV: the peer took %lld of the %lld experts the KV moved off CUDA0 (%lld "
+    basalt::log::info("basalt serve", "elastic KV: the peer took %lld of the %lld experts the KV moved off GPU0 (%lld "
                       "with the prompt's loan, the rest in %.1f ms)", (long long) (moved + peer_due_lent_n), (long long) peer_due_off,
                       (long long) peer_due_lent_n,
                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -345,7 +346,7 @@ bool QfnRuntime::kv_fit(basalt::core::SessionState& s, int64_t cells, std::strin
             }
         res_upload();
         relend();
-        // a long prompt's cells take a block of CUDA0's cache: its experts go to the peer; a short request's few
+        // a long prompt's cells take a block of GPU0's cache: its experts go to the peer; a short request's few
         // are left to the adaptive rounds
         if (cells - had >= kPeerTakeCells && !peer_take(off, e)) return false;
     }

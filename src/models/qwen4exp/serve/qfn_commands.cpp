@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_commands.cpp - the protocol commands that reach Flash-Next's tiers.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/program/qwen_forms.hpp"
@@ -24,7 +25,7 @@ int64_t QfnRuntime::gpu_slots() const {
 // with its link when the prompt split probed it
 std::vector<QfnRuntime::CardFacts> QfnRuntime::card_facts() {
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) dev = 0;
+    if (hipGetDevice(&dev) != hipSuccess) dev = 0;
     const auto link = [&](int d) {
         for (const auto& ps : pstages) if (ps->dev == d) return ps->link_gbps;
         return 0.0;
@@ -182,7 +183,7 @@ void QfnRuntime::print_info() {
             for (int d : basalt::program::engine_gpu_order(o.peer_device, o.peer_devices,
                                                            multi_gpu ? split_devs : std::vector<int>())) {
                 char bus[32] = {};
-                if (cudaDeviceGetPCIBusId(bus, sizeof bus, d) == cudaSuccess)
+                if (hipDeviceGetPCIBusId(bus, sizeof bus, d) == hipSuccess)
                     gpu_ids += (gpu_ids.empty() ? "" : ",") + std::string(bus);
             }
         }

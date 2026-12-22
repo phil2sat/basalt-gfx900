@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/prompt_split.cpp - request prompt_split operations.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -11,7 +12,7 @@ QfnRequest::SplitPlan QfnRequest::split_plan(int64_t a0, int64_t b0, const char*
     if (!runtime_.split_ready) return plan;   // (the start line said why)
     // every part longer than a chunk that is not read across says why, with its numbers
     auto decline = [&](const std::string& why) {
-        basalt::log::info("basalt serve", "prompt split: %lld tokens read on CUDA0 (%s)", (long long) (b0 - a0),
+        basalt::log::info("basalt serve", "prompt split: %lld tokens read on GPU0 (%s)", (long long) (b0 - a0),
                           why.c_str());
     };
     const char* skip = no_split != nullptr ? no_split : runtime_.batch_on() ? "slots are decoding" : !runtime_.req_imgs.empty() ? "the prompt has images" : nullptr;
@@ -35,7 +36,7 @@ QfnRequest::SplitPlan QfnRequest::split_plan(int64_t a0, int64_t b0, const char*
         const basalt::core::OnDevice on(st.dev);
         uint8_t *w_at = nullptr, *s_at = nullptr, *b_at = nullptr;
         if (!runtime_.split_region(st, b0 + 64, pr.chunk, cuts[(size_t) k - 1], l1, w_at, s_at, b_at)) {
-            basalt::log::info("basalt serve", "prompt split: %lld tokens do not fit CUDA%d's slots; read on CUDA0",
+            basalt::log::info("basalt serve", "prompt split: %lld tokens do not fit HIP%d's slots; read on GPU0",
                               (long long) (b0 - a0), st.dev);
             return plan;
         }
@@ -87,8 +88,8 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
     auto give_back_now = [&](PromptStage& st) {
         std::string ge;
         const basalt::core::OnDevice on(st.dev);
-        (void) cudaDeviceSynchronize();
-        (void) cudaGetLastError();
+        (void) hipDeviceSynchronize();
+        (void) hipGetLastError();
         (void) (st.tier->give_back(st.lent, ge) && st.tier->give_back_wait(st.lent, ge));
     };
     auto give_back_all = [&]() {
@@ -120,9 +121,9 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         std::fill(st.res.begin(), st.res.end(), basalt::core::kNotResident);
         std::copy(r.begin() + (std::ptrdiff_t) (st.l0 * runtime_.g.n_expert), r.begin() + (std::ptrdiff_t) (st.l1 * runtime_.g.n_expert),
                   st.res.begin() + (std::ptrdiff_t) (st.l0 * runtime_.g.n_expert));
-        if (cudaMemcpyAsync(w_at, st.image, (size_t) st.image_bytes, cudaMemcpyHostToDevice, st.stream) !=
-            cudaSuccess) {
-            e = std::string("prompt split: the weights' upload: ") + cudaGetErrorString(cudaGetLastError());
+        if (hipMemcpyAsync(w_at, st.image, (size_t) st.image_bytes, hipMemcpyHostToDevice, st.stream) !=
+            hipSuccess) {
+            e = std::string("prompt split: the weights' upload: ") + hipGetErrorString(hipGetLastError());
             give_back_all();
             return false;
         }
@@ -134,7 +135,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         bool ok = true;
         for (PromptStage* st : run) {
             const basalt::core::OnDevice on(st->dev);
-            ok = ok && cudaStreamSynchronize(st->stream) == cudaSuccess &&
+            ok = ok && hipStreamSynchronize(st->stream) == hipSuccess &&
                  basalt::core::session_copy_state(st->ss, *runtime_.rsp, runtime_.g, st->l0, st->l1, 0, a0,
                                                   [&](void* d, const void* sr, uint64_t nb) {
                                                       return st->state_in.copy(d, sr, nb, e);
@@ -306,7 +307,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             const int64_t nr = std::min(aside_rows - aside_at, T - r);
             float* dst = h == nullptr ? nullptr : h + (size_t) (chunk + aside_at) * HCN;
             if (dst == nullptr || basalt::core::device_copy(dst, R_rows + (size_t) r * HCN, (size_t) nr * HCN * sizeof(float),
-                                             cudaMemcpyDeviceToHost) != cudaSuccess) {
+                                             hipMemcpyDeviceToHost) != hipSuccess) {
                 ce = "prompt split: reading the draft layer's rows back failed";
                 return false;
             }
@@ -319,7 +320,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             float* h = const_cast<float*>(last.sp.hand_in());
             if (h == nullptr || basalt::core::device_copy(h + (size_t) r0 * HCN, R_rows + (size_t) r0 * HCN,
                                            (size_t) (T - r0) * HCN * sizeof(float),
-                                           cudaMemcpyDeviceToHost) != cudaSuccess) {
+                                           hipMemcpyDeviceToHost) != hipSuccess) {
                 ce = "prompt split: reading the draft layer's rows back failed";
                 return false;
             }
@@ -378,7 +379,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         for (PromptStage* st : run)
             for (int64_t q = st->l0 / I; q < st->l1 / I; ++q)
                 basalt::kernels::kv_stream_reset(runtime_.rsp->qsa_states[q].map, nullptr);
-        if (cudaStreamSynchronize(nullptr) != cudaSuccess && ok) {
+        if (hipStreamSynchronize(nullptr) != hipSuccess && ok) {
             ok = false;
             e = "prompt split: resetting the streamed K/V's residency";
         }
@@ -450,19 +451,19 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         size_t pfree = 0, ptotal = 0;
         {
             const basalt::core::OnDevice on(st.dev);
-            if (basalt::core::gpu_mem_info(&pfree, &ptotal) != cudaSuccess) (void) cudaGetLastError();
+            if (basalt::core::gpu_mem_info(&pfree, &ptotal) != hipSuccess) (void) hipGetLastError();
         }
         char b[256];
-        std::snprintf(b, sizeof b, "%s%lld on CUDA%d, layers %lld-%lld", k ? ", " : "",
+        std::snprintf(b, sizeof b, "%s%lld on HIP%d, layers %lld-%lld", k ? ", " : "",
                       (long long) (st1.chunks - st0[k].chunks), st.dev, (long long) st.l0, (long long) st.l1 - 1);
         where += b;
-        std::snprintf(b, sizeof b, "CUDA%d %lld lent slots, its stage %.0f ms, %lld experts streamed, %zu MiB free "
+        std::snprintf(b, sizeof b, "HIP%d %lld lent slots, its stage %.0f ms, %lld experts streamed, %zu MiB free "
                       "after; ", st.dev, (long long) st.lent_slots, st1.ms_total - st0[k].ms_total,
                       (long long) (st1.experts_streamed - st0[k].experts_streamed), pfree >> 20);
         cards += b;
     }
     basalt::log::info("basalt serve", "prompt split: %lld tokens in chunks of %lld (%s), %.0f ms (setup %.1f, stages "
-                         "%.0f, state back %.0f, draft rows %.0f); %sCUDA0 %.0f ms, %lld streamed",
+                         "%.0f, state back %.0f, draft rows %.0f); %sGPU0 %.0f ms, %lld streamed",
                       (long long) n_tok, (long long) chunk, where.c_str(),
                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), ms_setup, ms_stages,
                       ms_copy, ms_draft, cards.c_str(), sm1.ms_total - sm0.ms_total,

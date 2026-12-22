@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
 // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.
 #include "basalt/core/device_copy.hpp"
@@ -62,7 +63,7 @@ bool QfnRuntime::next_batch_window() {
         if (ba_job && ba_thr.finished()) { ba_thr.join(); ba_job = false; }
         if (!ba_job) {
             if (xq_stage != 0) {
-                if (cudaEventQuery(adapt_ev) == cudaSuccess) {
+                if (hipEventQuery(adapt_ev) == hipSuccess) {
                     const int was = xq_stage;
                     ok = xq_advance(true);
                     if (ok && was == 1 && xq_stage == 2) {
@@ -110,7 +111,7 @@ bool QfnRuntime::next_batch_window() {
     if (!batch_on() && bt_windows > 0) {
         const double w = (double) bt_windows, wall = std::chrono::duration<double, std::milli>(Clock::now() - bt_start).count();
         const double L = (double) g.n_layers;
-        basalt::log::info("basalt batch", "%lld windows, avg %.2f rows, run %.2f ms/window (CUDA0 GPU-reach wait %.2f + "
+        basalt::log::info("basalt batch", "%lld windows, avg %.2f rows, run %.2f ms/window (GPU0 GPU-reach wait %.2f + "
                              "CPU experts %.2f) + commit %.2f + draft %.2f; per layer-window: CPU experts %.2f, VRAM hits "
                              "%.2f, PCIe %.2f; %.1f rows/s over %.0f ms of wall time (admissions included)",
                      (long long) bt_windows, bt_rows / w, bt_run / w, (ver.ms_wait - bt_wait0) / w,
@@ -181,7 +182,7 @@ bool QfnRuntime::slot_windows(QfnSlotSession* const* ss, const basalt::model::De
             }
         }
         const basalt::core::OnDevice on_h(hist_dev);
-        if (basalt::core::device_copy(d_hist, hist_stage.data(), (size_t) R * (size_t) pen_h * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (basalt::core::device_copy(d_hist, hist_stage.data(), (size_t) R * (size_t) pen_h * sizeof(int32_t), hipMemcpyHostToDevice) != hipSuccess) {
             e = "batch: the penalty histories could not be staged";
             return false;
         }

@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/conversation.cpp - conversation operations for the persistent engine.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/protocol.hpp"
@@ -78,7 +79,7 @@ bool QfnRuntime::park_current(size_t held, int64_t kept) {
         basalt::log::info("basalt serve", "conversation cache: dropped %zu superseded cop%s of this "
                      "conversation; parked=%zu", dropped, dropped == 1 ? "y" : "ies", conversations->size());
     // A layer split parks one image per stage: the first stage's (with the draft layer's K/V, the drafter
-    // runs on CUDA0) and one per later stage (without it).  The checkpoints are moved apart into their
+    // runs on GPU0) and one per later stage (without it).  The checkpoints are moved apart into their
     // stage parts for the capture and put back together whichever way this ends (no running state copied).
     const size_t n_st = stages.size();
     const basalt::core::QsaState* draft0 = mtp_kv;
@@ -102,7 +103,7 @@ bool QfnRuntime::park_current(size_t held, int64_t kept) {
         const basalt::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
         size_t b = 0;
         if (!basalt::core::conversation_snapshot_bytes(view_k, st->ss, g, draft_of(k), b, err)) {
-            basalt::log::warn("basalt serve", "conversation cache: skip parking (stage CUDA%d: %s)",
+            basalt::log::warn("basalt serve", "conversation cache: skip parking (stage HIP%d: %s)",
                          st->dev, err.c_str());
             err.clear();
             return true;
@@ -165,8 +166,8 @@ bool QfnRuntime::park_current(size_t held, int64_t kept) {
         for (size_t k = 0; k < n_st; ++k) {   // the later stages
             auto& st = stages[k];
             const basalt::core::OnDevice on(st->dev);
-            if (const cudaError_t ce = cudaDeviceSynchronize(); ce != cudaSuccess) {
-                err = std::string("stage sync failed: ") + cudaGetErrorString(ce);
+            if (const hipError_t ce = hipDeviceSynchronize(); ce != hipSuccess) {
+                err = std::string("stage sync failed: ") + hipGetErrorString(ce);
                 return false;
             }
             const basalt::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
@@ -202,9 +203,9 @@ bool QfnRuntime::park_current(size_t held, int64_t kept) {
 }
 
 bool QfnRuntime::gpu_sync_ok() {
-    const cudaError_t e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) return true;
-    ckpt_why = std::string(": the GPU stopped responding before it (") + cudaGetErrorString(e) +
+    const hipError_t e = hipDeviceSynchronize();
+    if (e == hipSuccess) return true;
+    ckpt_why = std::string(": the GPU stopped responding before it (") + hipGetErrorString(e) +
                ") - a GPU hang";
     return false;
 }

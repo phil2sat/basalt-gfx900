@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/probe_peer.cpp - the peer path `PROBE rates` measures: dec_moe_parity's host-rung rings on a
 // small synthetic expert set on the peer card, so no tier's residency or cache is read or written.
 #include "basalt/core/device_copy.hpp"
@@ -49,16 +50,16 @@ public:
         if (ok) {
             for (int e = 0; e < kExperts && (size_t) e < nexp; ++e)
                 pt[(size_t) e] = (unsigned long long) ((uint8_t*) blob.p + (size_t) e * L.bytes);
-            ok = cudaMemset(blob.p, 0, L.bytes * kExperts) == cudaSuccess &&
-                 cudaMemset(scr.p, 0, K::dec_moe_peer_scratch_bytes((int) f.n_embd, (int) f.n_ff)) == cudaSuccess &&
-                 basalt::core::device_copy(ptab.p, pt.data(), nexp * 8, cudaMemcpyHostToDevice) == cudaSuccess &&
-                 basalt::core::device_copy(lay.p, &L, sizeof L, cudaMemcpyHostToDevice) == cudaSuccess;
+            ok = hipMemset(blob.p, 0, L.bytes * kExperts) == hipSuccess &&
+                 hipMemset(scr.p, 0, K::dec_moe_peer_scratch_bytes((int) f.n_embd, (int) f.n_ff)) == hipSuccess &&
+                 basalt::core::device_copy(ptab.p, pt.data(), nexp * 8, hipMemcpyHostToDevice) == hipSuccess &&
+                 basalt::core::device_copy(lay.p, &L, sizeof L, hipMemcpyHostToDevice) == hipSuccess;
         }
-        const unsigned fl = cudaHostAllocMapped | cudaHostAllocPortable;
+        const unsigned fl = hipHostMallocMapped | hipHostMallocPortable;
         ok = ok && ring_buf.alloc(sizeof(K::DmRing) * kRings + 256, fl) && xq.alloc(xq_stride * kRings + 256, fl) &&
              words.alloc(256, fl) && rows.alloc((size_t) K::kDmCap * (size_t) f.n_embd * 4 + 256, fl) &&
              diag.alloc(K::kDmDiagWords * 4 + 64, fl);
-        if (!ok) { (void) cudaGetLastError(); why = "alloc_failed"; return false; }
+        if (!ok) { (void) hipGetLastError(); why = "alloc_failed"; return false; }
         return true;
     }
 
@@ -88,7 +89,7 @@ public:
         std::memset(diag.p, 0, K::kDmDiagWords * 4);
         {
             core::OnDevice od(dev);
-            cudaMemsetAsync(arr.p, 0, 64, st.s);
+            hipMemsetAsync(arr.p, 0, 64, st.s);
             K::DmPeerArgs pa;
             pa.rings_m = (const K::DmRing*) ring_buf.p; pa.xq_m = (const uint8_t*) xq.p; pa.xq_stride = xq_stride;
             pa.seq_m = (const volatile uint32_t*) ((uint32_t*) words.p + 16);
@@ -116,7 +117,7 @@ public:
             err = "peer ring hang: " + K::dec_moe_peer_diag((const uint32_t*) diag.p);
         }
         core::OnDevice od(dev);
-        cudaStreamSynchronize(st.s);
+        hipStreamSynchronize(st.s);
         return ok;
     }
 };
