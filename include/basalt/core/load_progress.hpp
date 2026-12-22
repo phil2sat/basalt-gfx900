@@ -31,12 +31,6 @@
 // Thread safe.
 #include <cassert>
 
-// ROCm host_defines.h can define __noinline__ as an empty macro in host C++ translation units.
-// Clear it before libstdc++ headers use GNU attributes such as [[__gnu__::__noinline__]].
-#ifdef __noinline__
-#undef __noinline__
-#endif
-
 #include <chrono>
 #include <cstdint>
 #include <mutex>

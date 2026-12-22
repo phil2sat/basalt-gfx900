@@ -1,10 +1,9 @@
 // src/core/graph.cpp - the GraphRegistry implementation.
-#include "basalt/core/graph.hpp"
-
-#include "basalt/platform/compiler.hpp"
-
 #include <chrono>
 #include <cstdio>
+
+#include "basalt/core/graph.hpp"
+#include "basalt/platform/compiler.hpp"
 
 namespace basalt::core {
 namespace {

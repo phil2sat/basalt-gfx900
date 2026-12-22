@@ -36,13 +36,6 @@
 
 #include <hip/hip_runtime_api.h>
 
-// HIP's host-only headers define __noinline__ as an empty macro. GCC 16's libstdc++ uses
-// the same token in GNU attributes inside <format>, which C++20 <chrono> includes.
-// The host compiler already recognizes __noinline__ as an attribute keyword.
-#ifdef __noinline__
-#undef __noinline__
-#endif
-
 namespace basalt::core {
 
 /// The two attention families.  the model definition: 36 GDN layers and 12 QSA, at indices 3, 7, ... 47.
