@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/models/qwen4exp/runtime.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -69,13 +70,17 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_lazy_args() const {
 }
 
 // every lazy layer the last commit still owes, on the commit's stream (what a window already took is done)
-void Verifier::apply_lazy() {
-    if (!lz_pending_) return;
-    lz_pending_ = false;
+bool Verifier::apply_lazy(std::string& err) {
+    if (!lz_pending_) return true;
+
     const basalt::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
     basalt::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
-    cudaEventRecord(commit_done_, cm_);
+    if (!runtime::check(hipGetLastError(), "launching lazy GDN commit kernels", err)) return false;
+
+    lz_pending_ = false;
+    if (!runtime::check(hipEventRecord(commit_done_, cm_), "recording lazy commit completion", err)) return false;
     commit_pending_ = true;
+    return true;
 }
 
 bool Verifier::commit_begun() const {
@@ -86,9 +91,11 @@ bool Verifier::commit_begun() const {
     return true;
 }
 
-void Verifier::order_after_commit(bool solo) {
-    if (!solo) apply_lazy();
-    if (commit_pending_) cudaStreamWaitEvent(cs_, commit_done_, 0);
+bool Verifier::order_after_commit(std::string& err, bool solo) {
+    if (!solo && !apply_lazy(err)) return false;
+    if (commit_pending_ &&
+        !runtime::check(hipStreamWaitEvent(cs_, commit_done_, 0), "waiting for commit completion", err)) return false;
+    return true;
 }
 
 // The commit on its own stream: the epoch's counters, the indexer and PLE commits, then the GDN items from `kCommitBlocks`
@@ -102,10 +109,8 @@ bool Verifier::capture_commit(std::string& err) {
     const int64_t ID = g.idx_key_dim, MT = max_t_;
     const int64_t TS = (s.idx_block - 1) * ID;
     const int64_t HS = (int64_t) NG_HIST * ple_hc_dim();
-    if (cudaStreamBeginCapture(cm_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-        err = "verify: begin commit capture failed";
-        return false;
-    }
+    if (!runtime::check(hipStreamBeginCapture(cm_, hipStreamCaptureModeThreadLocal),
+                        "beginning commit graph capture", err)) return false;
     bool ok = true;
     try {
         if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
@@ -139,18 +144,45 @@ bool Verifier::capture_commit(std::string& err) {
         err = std::string("verify commit: ") + e.what();
         ok = false;
     }
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cm_, &graph);
-    if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+    hipGraph_t graph = nullptr;
+    const hipError_t end_status = hipStreamEndCapture(cm_, &graph);
+    if (!ok || end_status != hipSuccess) {
+        if (graph != nullptr) {
+            const hipError_t cleanup_status = hipGraphDestroy(graph);
+            if (cleanup_status != hipSuccess && err.empty())
+                err = std::string("verify: destroying the failed commit graph: ") + hipGetErrorString(cleanup_status);
+        }
+        if (end_status != hipSuccess && err.empty())
+            err = std::string("verify: ending commit graph capture: ") + hipGetErrorString(end_status);
         return false;
     }
-    if (ce != cudaSuccess || cudaGraphInstantiate(&commit_exec_, graph, 0) != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
-        err = std::string("verify: commit capture: ") + cudaGetErrorString(ce);
+
+    const hipError_t instantiate_status = hipGraphInstantiate(&commit_exec_, graph, nullptr, nullptr, 0);
+    const hipError_t graph_cleanup_status = hipGraphDestroy(graph);
+    if (instantiate_status != hipSuccess) {
+        commit_exec_ = nullptr;
+        err = std::string("verify: commit graph instantiate: ") + hipGetErrorString(instantiate_status);
+        if (graph_cleanup_status != hipSuccess)
+            err += std::string("; graph cleanup: ") + hipGetErrorString(graph_cleanup_status);
         return false;
     }
-    cudaGraphDestroy(graph);
+    if (graph_cleanup_status != hipSuccess) {
+        const hipError_t cleanup_status = hipGraphExecDestroy(commit_exec_);
+        commit_exec_ = nullptr;
+        err = std::string("verify: destroying commit graph: ") + hipGetErrorString(graph_cleanup_status);
+        if (cleanup_status != hipSuccess)
+            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
+        return false;
+    }
+
+    if (!runtime::check(hipGraphUpload(commit_exec_, cm_), "uploading commit graph", err) ||
+        !runtime::check(hipStreamSynchronize(cm_), "synchronizing commit graph upload", err)) {
+        const hipError_t cleanup_status = hipGraphExecDestroy(commit_exec_);
+        commit_exec_ = nullptr;
+        if (cleanup_status != hipSuccess)
+            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
+        return false;
+    }
     return true;
 }
 
@@ -168,28 +200,33 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         h_commit_[2 + max_t_] = (int32_t) commit_epoch_;
         std::atomic_thread_fence(std::memory_order_seq_cst);
         // after the window that produced the rows, on the commit's own stream
-        cudaEventRecord(ev_commit_go_, cs_);
-        cudaStreamWaitEvent(cm_, ev_commit_go_, 0);
+        if (!runtime::check(hipEventRecord(ev_commit_go_, cs_), "recording commit start", err) ||
+            !runtime::check(hipStreamWaitEvent(cm_, ev_commit_go_, 0), "ordering the commit stream", err)) return false;
         decode_events().record(DecodeEvents::kCommitPre, cm_);
-        const cudaError_t le = cudaGraphLaunch(commit_exec_, cm_);
+        const hipError_t launch_status = hipGraphLaunch(commit_exec_, cm_);
         decode_events().record(DecodeEvents::kCommitPost, cm_);
         if (gs_split_ && gs_live_) {   // the peer's heads, on its stream behind its window
             const OnDevice on(gs_dev_);
             gs_ca_.n_keep = h_commit_;
             basalt::kernels::gdn_commit_layers(gs_ca_, dm_->ps, kCommitBlocks);
         }
-        if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
+        if (launch_status != hipSuccess) {
+            err = std::string("verify: commit launch: ") + hipGetErrorString(launch_status);
+            return false;
+        }
         // set_commit_async: no wait here - the next window's first node waits for the epoch (the host names it in
         // h_pend_), and the drafter (its own stream) reads only this window's final rows and its own K/V.  h_commit_ is
         // next written after the next window's results are read, i.e. after this graph has run.  Everything else waits
         // on commit_done_ (wait_commit).
         if (!g_commit_async || next_ != nullptr) {
-            const cudaError_t se = cudaStreamSynchronize(cm_);
-            if (se != cudaSuccess) { err = std::string("verify: commit: ") + cudaGetErrorString(se); return false; }
+            if (!runtime::check(hipStreamSynchronize(cm_), "synchronizing commit execution", err)) return false;
         } else {
-            const cudaError_t re = cudaEventRecord(commit_done_, cm_);
-            if (re != cudaSuccess) { err = std::string("verify: commit event: ") + cudaGetErrorString(re); return false; }
-            (void) cudaStreamQuery(cm_);
+            if (!runtime::check(hipEventRecord(commit_done_, cm_), "recording commit completion", err)) return false;
+            const hipError_t query_status = hipStreamQuery(cm_);
+            if (query_status != hipSuccess && query_status != hipErrorNotReady) {
+                err = std::string("verify: querying commit stream: ") + hipGetErrorString(query_status);
+                return false;
+            }
             commit_pending_ = true;
             lz_pending_ = lazy_on();   // its later GDN layers: the next window, or apply_lazy
         }
@@ -207,10 +244,9 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
 bool Verifier::wait_commit(std::string& err) {
     if (commit_pending_ || lz_pending_) {
         const OnDevice on_device(device_);
-        apply_lazy();
+        if (!apply_lazy(err)) return false;
         commit_pending_ = false;
-        const cudaError_t se = cudaEventSynchronize(commit_done_);
-        if (se != cudaSuccess) { err = std::string("verify: commit: ") + cudaGetErrorString(se); return false; }
+        if (!runtime::check(hipEventSynchronize(commit_done_), "waiting for commit completion", err)) return false;
     }
     if (gs_live_ && !gs_move(false, err)) return false;
     return next_ == nullptr || next_->wait_commit(err);
