@@ -4,7 +4,7 @@
 
 #include "mmq_config_gcn.cuh"
 
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
+static constexpr __host__ __device__ ggml_mmq_config ggml_mmq_get_config(
         ggml_type type, int J, bool fallback) {
-    return ggml_cuda_mmq_get_config_gcn(type, J, fallback);
+    return ggml_mmq_get_config_gcn(type, J, fallback);
 }
