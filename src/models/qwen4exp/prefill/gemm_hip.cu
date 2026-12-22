@@ -4,8 +4,8 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 
 #include <hipblas/hipblas.h>
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -36,15 +36,15 @@ __global__ void f16_to_f32_kernel(const uint16_t* src, float* dst, int64_t n) {
     if (i < n) dst[i] = __half2float(reinterpret_cast<const __half*>(src)[i]);
 }
 
-void convert_to_f32(const uint16_t* src, float* dst, int64_t n, bool bf16, cudaStream_t stream) {
+void convert_to_f32(const uint16_t* src, float* dst, int64_t n, bool bf16, hipStream_t stream) {
     if (n <= 0) return;
     const unsigned blocks = (unsigned) ((n + 255) / 256);
     if (bf16) bf16_to_f32_kernel<<<blocks, 256, 0, stream>>>(src, dst, n);
     else f16_to_f32_kernel<<<blocks, 256, 0, stream>>>(src, dst, n);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill gemm: input conversion: %s", cudaGetErrorString(e));
-        std::exit(1);
+    const hipError_t status = hipGetLastError();
+    if (status != hipSuccess) {
+        basalt::log::error("basalt", "prefill gemm: input conversion: %s", hipGetErrorString(status));
+        std::exit(EXIT_FAILURE);
     }
 }
 
@@ -52,7 +52,7 @@ void convert_to_f32(const uint16_t* src, float* dst, int64_t n, bool bf16, cudaS
 
 bool Gemm::prepare_handle(std::string& err) {
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 16) {
         err = "prefill gemm: could not query the HIP device";
         return false;
     }
@@ -66,18 +66,30 @@ bool Gemm::prepare_handle(std::string& err) {
 }
 
 Gemm::~Gemm() {
-    if (handle_) hipblasDestroy((hipblasHandle_t) handle_);
-    if (convert_) cudaFree(convert_);
+    if (handle_) {
+        const hipblasStatus_t status = hipblasDestroy(static_cast<hipblasHandle_t>(handle_));
+        if (status != HIPBLAS_STATUS_SUCCESS) {
+            basalt::log::error("basalt", "prefill gemm: hipblasDestroy status %d", static_cast<int>(status));
+        }
+    }
+    auto release = [](void* pointer, const char* name) {
+        if (pointer == nullptr) return;
+        const hipError_t status = hipFree(pointer);
+        if (status != hipSuccess) {
+            basalt::log::error("basalt", "prefill gemm: hipFree(%s): %s", name, hipGetErrorString(status));
+        }
+    };
+    release(convert_, "conversion buffers");
     if (!external_) {
-        if (scratch_) cudaFree(scratch_);
-        if (workspace_) cudaFree(workspace_);
+        release(scratch_, "dequant scratch");
+        release(workspace_, "workspace");
     }
 }
 
 bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes,
                          std::string& err) {
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 16) {
         err = "prefill gemm: could not query the HIP device";
         return false;
     }
@@ -98,14 +110,14 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
     scratch_elems_ = scratch_elems;
     if (scratch_elems_ > 0) {
         const size_t bytes = (size_t) scratch_elems_ * 2 * sizeof(float);
-        const cudaError_t e = cudaMalloc(&convert_, bytes);
-        if (e != cudaSuccess) {
-            err = std::string("prefill gemm: FP32 conversion buffers: ") + cudaGetErrorString(e);
+        const hipError_t e = hipMalloc(&convert_, bytes);
+        if (e != hipSuccess) {
+            err = std::string("prefill gemm: FP32 conversion buffers: ") + hipGetErrorString(e);
             return false;
         }
         convert_elems_ = scratch_elems_;
     }
-    ck(hipblasSetStream(h, (cudaStream_t) stream), "hipblasSetStream");
+    ck(hipblasSetStream(h, (hipStream_t) stream), "hipblasSetStream");
     return true;
 }
 
@@ -118,15 +130,15 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     handle_ = h;
     stream_ = stream;
     external_ = false;
-    ck(hipblasSetStream(h, (cudaStream_t) stream), "hipblasSetStream");
+    ck(hipblasSetStream(h, (hipStream_t) stream), "hipblasSetStream");
     if (scratch_elems > 0) {
-        if (const cudaError_t e = cudaMalloc((void**) &scratch_, (size_t) scratch_elems * sizeof(uint16_t)); e != cudaSuccess) {
-            err = std::string("prefill gemm: dequant scratch: ") + cudaGetErrorString(e);
+        if (const hipError_t e = hipMalloc((void**) &scratch_, (size_t) scratch_elems * sizeof(uint16_t)); e != hipSuccess) {
+            err = std::string("prefill gemm: dequant scratch: ") + hipGetErrorString(e);
             return false;
         }
         const size_t bytes = (size_t) scratch_elems * 2 * sizeof(float);
-        if (const cudaError_t e = cudaMalloc(&convert_, bytes); e != cudaSuccess) {
-            err = std::string("prefill gemm: FP32 conversion buffers: ") + cudaGetErrorString(e);
+        if (const hipError_t e = hipMalloc(&convert_, bytes); e != hipSuccess) {
+            err = std::string("prefill gemm: FP32 conversion buffers: ") + hipGetErrorString(e);
             return false;
         }
         convert_elems_ = scratch_elems;
@@ -142,15 +154,20 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
     }
     if (scratch_elems > convert_elems_) {
         if (convert_ != nullptr) {
-            (void) cudaFree(convert_);
+            const hipError_t free_status = hipFree(convert_);
+            if (free_status != hipSuccess) {
+                basalt::log::error("basalt", "prefill gemm: hipFree before conversion-buffer growth: %s",
+                                   hipGetErrorString(free_status));
+                std::exit(EXIT_FAILURE);
+            }
             convert_ = nullptr;
         }
         const size_t bytes = (size_t) scratch_elems * 2 * sizeof(float);
-        const cudaError_t e = bytes == 0 ? cudaSuccess : cudaMalloc(&convert_, bytes);
-        if (e != cudaSuccess) {
+        const hipError_t status = bytes == 0 ? hipSuccess : hipMalloc(&convert_, bytes);
+        if (status != hipSuccess) {
             basalt::log::error("basalt", "prefill gemm: could not grow FP32 conversion buffers in rebind: %s",
-                               cudaGetErrorString(e));
-            std::exit(1);
+                               hipGetErrorString(status));
+            std::exit(EXIT_FAILURE);
         }
         convert_elems_ = scratch_elems;
     }
@@ -199,7 +216,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
     for (int64_t t0 = 0; t0 < T; t0 += x_rows) {
         const int64_t rows_x = std::min<int64_t>(x_rows, T - t0);
         const uint16_t* Xt = X + t0 * K;
-        convert_to_f32(Xt, Xf, rows_x * K, input_bf16, static_cast<cudaStream_t>(stream_));
+        convert_to_f32(Xt, Xf, rows_x * K, input_bf16, static_cast<hipStream_t>(stream_));
 
         const int64_t rows_w_max = capacity / K;
         if (rows_w_max <= 0) {
@@ -209,7 +226,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
         for (int64_t n0 = 0; n0 < N; n0 += rows_w_max) {
             const int64_t rows_w = std::min<int64_t>(rows_w_max, N - n0);
             const uint16_t* Wt = W + n0 * K;
-            convert_to_f32(Wt, Wf, rows_w * K, weight_bf16, static_cast<cudaStream_t>(stream_));
+            convert_to_f32(Wt, Wf, rows_w * K, weight_bf16, static_cast<hipStream_t>(stream_));
             const hipblasStatus_t status = hipblasSgemm((hipblasHandle_t) handle_, HIPBLAS_OP_T, HIPBLAS_OP_N,
                                                          (int) rows_w, (int) rows_x, (int) K, &alpha, Wf, (int) K,
                                                          Xf, (int) K, &beta, Y + t0 * ldy + n0, (int) ldy);

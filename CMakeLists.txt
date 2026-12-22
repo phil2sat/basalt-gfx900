@@ -751,12 +751,12 @@ if(BUILD_TESTING)
   add_executable(conversation_validation_test tests/core/conversation_validation_test.cpp)
   target_link_libraries(conversation_validation_test PRIVATE model_qwen4exp_engine)
   basalt_cpu_test(NAME conversation_validation_test COMMAND conversation_validation_test)
-  set_tests_properties(conversation_validation_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
+  set_tests_properties(conversation_validation_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
   # the disk tier: write, match, cut reads (queued and from the file, in a fresh store), corruption, identity, budget
   add_executable(conversation_store_test tests/core/conversation_store_test.cpp)
   target_link_libraries(conversation_store_test PRIVATE model_qwen4exp_engine)
   basalt_cpu_test(NAME conversation_store_test COMMAND conversation_store_test)
-  set_tests_properties(conversation_store_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
+  set_tests_properties(conversation_store_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
   # The transfer-failure paths are reached by GNU ld's --wrap, which symbolizes the runtime calls. The Windows
   # linker has no equivalent, so that one program is not built here; the same source builds the ordinary snapshot
   # test above, which does port.
@@ -764,11 +764,11 @@ if(BUILD_TESTING)
     add_executable(conversation_transfer_test tests/core/conversation_validation_test.cpp)
     target_compile_definitions(conversation_transfer_test PRIVATE CONVERSATION_TEST_TRANSFERS)
     target_link_options(conversation_transfer_test PRIVATE
-      -Wl,--wrap=cudaMemcpy -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaStreamSynchronize
-      -Wl,--wrap=cudaDeviceSynchronize -Wl,--wrap=cudaGetLastError)
+      -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize
+      -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipGetLastError)
     target_link_libraries(conversation_transfer_test PRIVATE model_qwen4exp_engine)
     basalt_cpu_test(NAME conversation_transfer_test COMMAND conversation_transfer_test)
-    set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
+    set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
   endif()
   add_executable(conversation_snapshot_test tests/core/conversation_snapshot_test.cpp)
   target_link_libraries(conversation_snapshot_test PRIVATE model_qwen4exp_engine)

@@ -1,5 +1,5 @@
-// Host-only validation fixtures. CUDA is linked but must never be initialized:
-// invalid restores must return before the first CUDA call or destination write.
+// Host-only validation fixtures. HIP is linked but must never be initialized:
+// invalid restores must return before the first HIP call or destination write.
 #include <algorithm>
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
@@ -12,27 +12,27 @@
 
 #if defined(CONVERSATION_TEST_TRANSFERS)
 // GNU/ELF link wrapping exercises the actual restore control flow without
-// initializing CUDA or deliberately poisoning a real device context. This is
+// initializing HIP or deliberately poisoning a real device context. This is
 // host-backend fault injection, not a claim of hardware-failure recovery.
 namespace {
 int copy_calls = 0, sync_calls = 0, fail_copy = 0, fail_sync = 0;
 size_t copied_bytes = 0;
 }
-extern "C" cudaError_t __wrap_cudaMemcpy(void* dst, const void* src, size_t n, cudaMemcpyKind) {
-    if (++copy_calls == fail_copy) return cudaErrorInvalidValue;
+extern "C" hipError_t __wrap_hipMemcpy(void* dst, const void* src, size_t n, hipMemcpyKind) {
+    if (++copy_calls == fail_copy) return hipErrorInvalidValue;
     copied_bytes += n;
     std::memcpy(dst, src, n);
-    return cudaSuccess;
+    return hipSuccess;
 }
 // the checkpoint transfer queues its copies and waits on the stream once: the same fault points as blocking copies
-extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* dst, const void* src, size_t n, cudaMemcpyKind kind, cudaStream_t) {
-    return __wrap_cudaMemcpy(dst, src, n, kind);
+extern "C" hipError_t __wrap_hipMemcpyAsync(void* dst, const void* src, size_t n, hipMemcpyKind kind, hipStream_t) {
+    return __wrap_hipMemcpy(dst, src, n, kind);
 }
-extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
-extern "C" cudaError_t __wrap_cudaDeviceSynchronize() {
-    return ++sync_calls == fail_sync ? cudaErrorUnknown : cudaSuccess;
+extern "C" hipError_t __wrap_hipStreamSynchronize(hipStream_t) { return hipSuccess; }
+extern "C" hipError_t __wrap_hipDeviceSynchronize() {
+    return ++sync_calls == fail_sync ? hipErrorUnknown : hipSuccess;
 }
-extern "C" cudaError_t __wrap_cudaGetLastError() { return cudaSuccess; }
+extern "C" hipError_t __wrap_hipGetLastError() { return hipSuccess; }
 #endif
 
 using namespace basalt::core;
@@ -111,10 +111,10 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     image.kv.reserve((size_t) g.n_qsa_layers() + 1);
     if (!zero_qsa) { image.kv.push_back(first.image(g, true)); image.kv.push_back(last.image(g, true)); }
     image.kv.push_back(draft.image(g, false));
-    check(conversation_snapshot_validate(image, ss, g, draft.st, error), "complete image validates without CUDA");
+    check(conversation_snapshot_validate(image, ss, g, draft.st, error), "complete image validates without HIP");
     size_t estimate = 0;
     check(conversation_snapshot_bytes({image.live.ids,image.live.imgs,image.checkpoints,true},ss,g,draft.st,estimate,error),
-          "capture estimate works without CUDA");
+          "capture estimate works without HIP");
     check(estimate == image.bytes(), "estimate covers checkpoint/indexer/spare payloads");
     auto unchanged = [&] {
         auto pristine = [](const auto& bytes) { return std::all_of(bytes.begin(),bytes.end(),[](uint8_t b){return b==0xa5;}); };
@@ -180,19 +180,19 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     };
     reset(); fail_sync = 1;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "pre-transfer CUDA synchronization failure is fatal");
+          "pre-transfer HIP synchronization failure is fatal");
     check(copy_calls==0 && unchanged(), "pre-sync failure did not mutate state");
     reset(); fail_copy = 1;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "first CUDA transfer failure is fatal");
+          "first HIP transfer failure is fatal");
     check(unchanged(), "first-copy failure did not mutate state");
     reset(); fail_copy = 2;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "partial CUDA transfer failure is fatal, not an invalid-image fallback");
+          "partial HIP transfer failure is fatal, not an invalid-image fallback");
     check(!unchanged(), "fault fixture genuinely produced partial state");
     reset(); fail_sync = 2;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "post-transfer CUDA synchronization failure is fatal");
+          "post-transfer HIP synchronization failure is fatal");
     check(copy_calls>0 && !unchanged(), "post-sync failure occurred after state writes");
     reset();
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::restored,
@@ -229,7 +229,7 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     reuse.kv.back().k.pop_back();
     copy_calls = sync_calls = 0;
     check(!conversation_snapshot_capture_bytes(reuse,view,ss,g,draft.st,peak,error), "malformed retained draft rejected before admission");
-    check(!copy_calls && !sync_calls, "invalid retained storage performs no CUDA calls");
+    check(!copy_calls && !sync_calls, "invalid retained storage performs no HIP calls");
     reuse = {full.kv,9,9,{}};
     fail_copy = copy_calls + 1;
     SavedConversation unpublished;
