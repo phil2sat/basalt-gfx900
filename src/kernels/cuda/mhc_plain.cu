@@ -5,12 +5,21 @@
 #include <hip/hip_runtime.h>
 
 #include <stdexcept>
+#include <string>
 
 namespace basalt::kernels {
 namespace {
 
 constexpr int kThreads = 256;
 constexpr int kWaveSize = 64;
+
+void check_default_stream_sync() {
+    const hipError_t status = hipStreamSynchronize(nullptr);
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string("mhc_plain default-stream synchronization failed: ") +
+                                 hipGetErrorString(status));
+    }
+}
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -90,7 +99,7 @@ void hc_mixes_plain(const float* x, const float* hc_fn, const float* hc_scale, c
     plain_partial_kernel<<<dim3(kHcSplits, n_mix, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, n_mix, workspace);
     plain_coef_kernel<<<n_tokens, kWaveSize, 0, st>>>(workspace, hc_scale, hc_base, flat, n_mix, a.rms_eps, a.hc_eps,
                                                a.magnitude, coef, hc_plain_coef_stride(n_mix));
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync();
 }
 
 }  // namespace basalt::kernels

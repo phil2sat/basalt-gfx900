@@ -25,6 +25,7 @@
 #include <hip/hip_runtime.h>
 
 #include <stdexcept>
+#include <string>
 
 namespace basalt::kernels {
 namespace {
@@ -32,6 +33,14 @@ namespace {
 constexpr int kThreads = 256;
 constexpr int kWaveSize = 64;
 constexpr int kSlots = kHcCoef + 1;    // per partial: 24 dot products and the sum of squares
+
+void check_default_stream_sync() {
+    const hipError_t status = hipStreamSynchronize(nullptr);
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string("mhc default-stream synchronization failed: ") +
+                                 hipGetErrorString(status));
+    }
+}
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -270,14 +279,14 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
     }
     hc_coef_kernel<<<n_tokens, kWaveSize, 0, st>>>(workspace, hc_scale, hc_base, flat, a.rms_eps, a.hc_eps,
                                             a.sinkhorn_iters, coef);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync();
 }
 
 void hc_pre(const float* x, const float* pre, int pre_stride, int n_tokens, int n_embd, float* out, void* stream) {
     const int n4 = n_embd / 4;
     hc_pre_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, pre, pre_stride, n_embd,
                                                                                          out);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync();
 }
 
 void hc_post(const float* f, const float* x, const float* coef, int coef_stride, int n_tokens, int n_embd,
@@ -285,7 +294,7 @@ void hc_post(const float* f, const float* x, const float* coef, int coef_stride,
     const int n4 = n_embd / 4;
     hc_post_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(f, x, coef, coef_stride,
                                                                                          n_embd, out);
-    if (!stream) hipStreamSynchronize(nullptr);
+    if (!stream) check_default_stream_sync();
 }
 
 }  // namespace basalt::kernels
