@@ -683,10 +683,10 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
         const uint32_t q0 = *(const uint32_t*) (q + 0);
         const uint32_t q1 = *(const uint32_t*) (q + 4);
         W r;
-        r.w[0] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q0 & 0xFFFFu), __HIP_E4M3));
-        r.w[1] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q0 >> 16), __HIP_E4M3));
-        r.w[2] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q1 & 0xFFFFu), __HIP_E4M3));
-        r.w[3] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q1 >> 16), __HIP_E4M3));
+        r.w[0] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q0 & 0xFFFFu), __HIP_E4M3)));
+        r.w[1] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q0 >> 16), __HIP_E4M3)));
+        r.w[2] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q1 & 0xFFFFu), __HIP_E4M3)));
+        r.w[3] = __half22float2(__half2(__hip_cvt_fp8x2_to_halfraw2((__hip_fp8x2_storage_t) (q1 >> 16), __HIP_E4M3)));
         r.d = ue8m0_scale_dev(b->d[iqs >> 2]);
         return r;
     }
