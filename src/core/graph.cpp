@@ -115,8 +115,8 @@ bool GraphRegistry::record(LayerType type, int n_tokens, const std::function<voi
     if (body_err != hipSuccess) {
         // Abandon the capture without instantiating anything.
         hipGraph_t junk = nullptr;
-        hipStreamEndCapture((hipStream_t) stream_, &junk);
-        if (junk) hipGraphDestroy(junk);
+        (void) hipStreamEndCapture((hipStream_t) stream_, &junk);
+        if (junk) (void) hipGraphDestroy(junk);
         return fail(err, "the capture body left a HIP error", body_err);
     }
     if (!g.end(stream_, err)) return false;

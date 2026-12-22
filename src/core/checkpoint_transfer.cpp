@@ -15,12 +15,12 @@ bool lock_block(void* p, size_t bytes) {
     std::string why;
     if (host_pin_budget(allowance, why) && allowance < bytes) return false;
     if (hipHostRegister(p, bytes, hipHostRegisterPortable) == hipSuccess) return true;
-    hipGetLastError();
+    (void) hipGetLastError();
     return false;
 }
 
 void unlock_block(void* p) {
-    if (hipHostUnregister(p) != hipSuccess) hipGetLastError();
+    if (hipHostUnregister(p) != hipSuccess) (void) hipGetLastError();
 }
 
 bool fail(std::string& error, const char* what, hipError_t status) {
@@ -35,7 +35,7 @@ const HostPin kCheckpointPin = {lock_block, unlock_block};
 bool host_range_pinned(const void* p) {
     hipPointerAttribute_t a{};
     if (hipPointerGetAttributes(&a, p) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         return false;
     }
     return a.type == hipMemoryTypeHost;
@@ -91,12 +91,12 @@ bool running_copy_in(const RunningState& rs, const uint8_t* host, std::string& e
 CheckpointDeferral::~CheckpointDeferral() { release(); }
 
 void CheckpointDeferral::release() {
-    if (landed_) hipEventSynchronize(landed_);
-    if (landed_) hipEventDestroy(landed_);
-    if (snapshot_) hipEventDestroy(snapshot_);
-    if (stream_) hipStreamDestroy(stream_);
-    if (spare_) hipFree(spare_);
-    if (bounce_) hipHostFree(bounce_);
+    if (landed_) (void) hipEventSynchronize(landed_);
+    if (landed_) (void) hipEventDestroy(landed_);
+    if (snapshot_) (void) hipEventDestroy(snapshot_);
+    if (stream_) (void) hipStreamDestroy(stream_);
+    if (spare_) (void) hipFree(spare_);
+    if (bounce_) (void) hipHostFree(bounce_);
     spare_ = nullptr;
     bounce_ = nullptr;
     stream_ = nullptr;
@@ -113,13 +113,13 @@ bool CheckpointDeferral::reserve(size_t bytes, std::string& error) {
     if (hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking) != hipSuccess ||
         hipEventCreateWithFlags(&snapshot_, hipEventDisableTiming) != hipSuccess ||
         hipEventCreateWithFlags(&landed_, hipEventDisableTiming) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         release();
         error = "cannot create the deferred checkpoint stream";
         return false;
     }
     if (hipMalloc((void**) &spare_, bytes) != hipSuccess || hipHostMalloc((void**) &bounce_, kBounceBytes, hipHostMallocPortable) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         release();
         error = "cannot allocate the deferred checkpoint buffer";
         return false;
