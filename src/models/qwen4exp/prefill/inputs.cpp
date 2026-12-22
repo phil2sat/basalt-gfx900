@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -18,8 +20,8 @@ bool Prefill::Run::Chunk::inputs() {
     // ---- embeddings, broadcast to the four streams - or, in a later stage of a layer split, the rows the
     // previous stage handed on
     if (owner.hand_in_ != nullptr) {
-        if (cudaMemcpyAsync(m.R, owner.hand_in_ + (size_t) c0 * D, (size_t) T * D * 4, cudaMemcpyHostToDevice, m.cs) !=
-            cudaSuccess) {
+        if (hipMemcpyAsync(m.R, owner.hand_in_ + (size_t) c0 * D, (size_t) T * D * 4, hipMemcpyHostToDevice, m.cs) !=
+            hipSuccess) {
             err = "prefill: the layer split's hand-off upload failed";
             return false;
         }
@@ -39,8 +41,8 @@ bool Prefill::Run::Chunk::inputs() {
         else m.tok_host[(size_t) t] = (int32_t) tok;
     }
     if (batched) {
-        if (cudaMemcpyAsync(m.tok_dev, m.tok_host.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice,
-                            m.cs) != cudaSuccess) {
+        if (hipMemcpyAsync(m.tok_dev, m.tok_host.data(), (size_t) T * sizeof(int32_t), hipMemcpyHostToDevice,
+                            m.cs) != hipSuccess) {
             err = "prefill: the token id upload failed";
             return false;
         }
@@ -60,7 +62,7 @@ bool Prefill::Run::Chunk::inputs() {
     for (int64_t t = 0; first_stage && !batched && t < T; ++t) {
         const float* row = owner.embd_rows ? owner.embd_rows[p0 + t] : nullptr;
         if (row) {
-            if (cudaMemcpyAsync(m.emb + t * N, row, (size_t) N * 4, cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
+            if (hipMemcpyAsync(m.emb + t * N, row, (size_t) N * 4, hipMemcpyHostToDevice, m.cs) != hipSuccess) {
                 err = "prefill: the image embedding upload failed";
                 return false;
             }
@@ -79,8 +81,8 @@ bool Prefill::Run::Chunk::inputs() {
     for (int64_t t = 0; t < T; ++t) { prev[0] = prev[1]; prev[1] = (int32_t) tokens[c0 + t]; }
     // ---- the QSA step records of every position in the chunk
     for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
-    cudaMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
-                    cudaMemcpyHostToDevice, m.cs);
+    hipMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
+                    hipMemcpyHostToDevice, m.cs);
     for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
     return true;
 }

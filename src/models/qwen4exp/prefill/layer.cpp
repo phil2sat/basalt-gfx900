@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -16,7 +18,7 @@ using namespace detail;
 
 // BASALT_PREFILL_PROF=1 (common.hpp): GPU events at the layer's phases, summed in Run::finish
 namespace {
-struct ProfEv { const char* tag; cudaEvent_t e; };
+struct ProfEv { const char* tag; hipEvent_t e; };
 std::vector<ProfEv>& prof_events() { static std::vector<ProfEv> v; return v; }
 bool prof_on() { static const bool on = std::getenv("BASALT_PREFILL_PROF") != nullptr; return on; }
 }  // namespace
@@ -24,9 +26,9 @@ bool prof_on() { static const bool on = std::getenv("BASALT_PREFILL_PROF") != nu
 namespace detail {
 void prof_mark(const char* tag, void* stream) {
     if (!prof_on()) return;
-    cudaEvent_t e;
-    cudaEventCreate(&e);
-    cudaEventRecord(e, static_cast<cudaStream_t>(stream));
+    hipEvent_t e;
+    hipEventCreate(&e);
+    hipEventRecord(e, static_cast<hipStream_t>(stream));
     prof_events().push_back({tag, e});
 }
 
@@ -38,13 +40,13 @@ void prof_report() {
     std::map<std::string, int> cnt;
     for (size_t i = 0; i + 1 < v.size(); ++i) {
         float t = 0;
-        if (cudaEventElapsedTime(&t, v[i].e, v[i + 1].e) != cudaSuccess) continue;
+        if (hipEventElapsedTime(&t, v[i].e, v[i + 1].e) != hipSuccess) continue;
         ms[v[i].tag] += t;
         cnt[v[i].tag]++;
     }
     for (auto& [k, val] : ms)
         basalt::log::info("basalt prefill prof", "%-14s %8.1f ms  (%d x, %.2f ms avg)", k.c_str(), val, cnt[k], val / cnt[k]);
-    for (auto& e : v) cudaEventDestroy(e.e);
+    for (auto& e : v) hipEventDestroy(e.e);
     v.clear();
 }
 }  // namespace detail
