@@ -1,0 +1,16 @@
+// Shared HIP runtime status helpers for Qwen4Exp host orchestration.
+#pragma once
+
+#include <hip/hip_runtime_api.h>
+
+#include <string>
+
+namespace basalt::models::qwen4exp::runtime {
+
+inline bool check(hipError_t status, const char* operation, std::string& error) {
+    if (status == hipSuccess) return true;
+    error = std::string(operation) + ": " + hipGetErrorString(status);
+    return false;
+}
+
+}  // namespace basalt::models::qwen4exp::runtime
