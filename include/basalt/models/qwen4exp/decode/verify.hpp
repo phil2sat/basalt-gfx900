@@ -613,8 +613,8 @@ private:
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
     bool commit_begun() const;                       ///< the begin kernel of the last async commit has run
     /// a launch on cs_ outside the solo windows follows the async commit (and its lazy layers, unless `solo`)
-    void order_after_commit(bool solo = false);
-    void apply_lazy();                               ///< the pending lazy layers on cm_, before commit_done_
+    bool order_after_commit(std::string& err, bool solo = false);
+    bool apply_lazy(std::string& err);                               ///< the pending lazy layers on cm_, before commit_done_
     basalt::kernels::GdnCommitLayers commit_gdn_args() const;
     basalt::kernels::GdnCommitLayers commit_gdn_layer(int64_t gdn_index) const;   ///< one GDN layer's commit
     basalt::kernels::GdnCommitLayers commit_gdn_lazy_args() const;              ///< the lazy layers' commit
