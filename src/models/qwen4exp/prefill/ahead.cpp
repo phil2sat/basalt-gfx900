@@ -1,3 +1,5 @@
+#include <hip/hip_runtime.h>
+
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -26,7 +28,7 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
         for (int64_t i = 0; i < L; ++i) qi += core::is_qsa_layer(g, i) ? 1 : 0;
         if (ss.qsa_states[(size_t) qi].kv_mode == 1) return;
     }
-    if (m.ahead_ev == nullptr && cudaEventCreateWithFlags(&m.ahead_ev, cudaEventDisableTiming) != cudaSuccess) {
+    if (m.ahead_ev == nullptr && hipEventCreateWithFlags(&m.ahead_ev, hipEventDisableTiming) != hipSuccess) {
         m.ahead_ev = nullptr;
         return;
     }
@@ -44,17 +46,17 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     std::vector<int32_t>& slot_of = m.ahead_slot[b];
     std::fill(slot_of.begin(), slot_of.end(), -1);
     m.ahead_layer[b] = L;
-    cudaEventRecord(m.ahead_ev, m.cs);
-    cudaStreamWaitEvent(m.copy, m.ahead_ev, 0);
+    hipEventRecord(m.ahead_ev, m.cs);
+    hipStreamWaitEvent(m.copy, m.ahead_ev, 0);
     int k = 0;
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
         const uint8_t* bl = m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_bytes(L), cudaMemcpyHostToDevice, m.copy);
-        cudaEventRecord(m.copied[sl], m.copy);
+        if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        hipMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_bytes(L), hipMemcpyHostToDevice, m.copy);
+        hipEventRecord(m.copied[sl], m.copy);
         m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;
