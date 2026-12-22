@@ -1,4 +1,6 @@
 // src/core/peer_experts.cpp - see include/basalt/core/peer_experts.hpp.
+
+#include <chrono>
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -12,7 +14,6 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
