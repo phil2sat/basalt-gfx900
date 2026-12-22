@@ -303,6 +303,11 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
     if (T <= 0) return true;
     if (T > g_prefill_chunk) T = g_prefill_chunk;
 
+    const auto w_start = std::chrono::steady_clock::now();
+    const auto w_ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+
     // ---- the workspace, once (laid out at attach for g_prefill_chunk rows)
     if (pf_ == nullptr && !prefill_prepare(err)) return false;
     PrefillCtx& P = *pf_;
@@ -310,24 +315,10 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
     // ---- embeddings: streams[t][s] = emb[tok] (replicated)
     {
         std::vector<float> host((size_t) T * ns * E, 0.f);
-        const TRef tr = t("token_embd.weight");
-        const size_t rb = cpu::row_bytes_of(tr.type, tr.ne0);
-        std::vector<uint8_t> raw(rb);
         for (int64_t tt = 0; tt < T; ++tt) {
+            // embed_row leaves the dequantized row in h_emb_
             if (!embed_row(tokens[tt], err)) return false;
-            if (ck(cudaMemcpy(raw.data(), (const char*) tr.ptr + (size_t) tokens[tt] * rb, rb, cudaMemcpyDeviceToHost),
-                   "prefill emb", err))
-                return false;
-            if (tr.type == kF32) {
-                std::memcpy(&host[(size_t) tt * ns * E], raw.data(), (size_t) E * 4);
-            } else {
-                const ggml_type_traits* tt2 = ggml_get_type_traits((ggml_type) tr.type);
-                if (!tt2 || !tt2->to_float) {
-                    err = "mistral5: no dequantizer for token_embd";
-                    return false;
-                }
-                tt2->to_float(raw.data(), &host[(size_t) tt * ns * E], tr.ne0);
-            }
+            std::memcpy(&host[(size_t) tt * ns * E], h_emb_.data(), (size_t) E * 4);
             for (int64_t ss = 1; ss < ns; ++ss)
                 std::memcpy(&host[(size_t) (tt * ns + ss) * E], &host[(size_t) (tt * ns) * E], (size_t) E * 4);
         }
@@ -335,6 +326,8 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                "prefill streams", err))
             return false;
     }
+
+    const auto w_embedded = std::chrono::steady_clock::now();
 
     for (int64_t l = 0; l < g.n_block; ++l) {
         const Block& blk = pack_->blocks[(size_t) l];
@@ -706,6 +699,8 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                           g_pf_acc.moe_dev, g_pf_acc.moe_copy);
         g_pf_acc = PfAcc{};
     }
+    if (ck(cudaStreamSynchronize(S), "prefill end sync", err)) return false;
+    const auto w_blocks = std::chrono::steady_clock::now();
     // the prompt's routing has laid down the heat: the hottest experts of each layer take the slots now (blocking,
     // at a chunk's end, never in a token)
     if (cache_.valid() && !heat_.empty()) {
@@ -715,6 +710,9 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
             if (!err.empty()) return false;
         }
     }
+    basalt::log::info("basalt mistral5", "prefill %lld tokens at %lld: embed %.0f ms, blocks %.0f ms, expert swaps %.0f ms",
+                      (long long) T, (long long) pos0, w_ms(w_start, w_embedded), w_ms(w_embedded, w_blocks),
+                      w_ms(w_blocks, std::chrono::steady_clock::now()));
     return true;
 }
 
