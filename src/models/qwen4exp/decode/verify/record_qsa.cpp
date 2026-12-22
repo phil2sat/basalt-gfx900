@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -71,7 +72,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     };
     // a batch window's rows are different sequences: the per-slot pointers come from the layer's table
     const QsaSegTable seg_tab{v_.batch_rec_ ? v_.d_qslots_[(size_t) qi] : nullptr, v_.d_qrows_, v_.d_qsegs_, (int) n, (int) n};
-    auto kv_post = [&](const QsaDecKvPost& a, cudaStream_t q) {
+    auto kv_post = [&](const QsaDecKvPost& a, hipStream_t q) {
         if (v_.batch_rec_) qsa_dec_kv_post_seg(a, seg_tab, (int) n, s, rope_scaling(), st.kv_int8, q);
         else qsa_dec_kv_post(a, n, s, rope_scaling(), q);
     };
@@ -97,14 +98,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             PdlScope ps(pdl);   // after the hc read
             if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
         }
-        cudaEventRecord(v_.qev_[0], cs);
-        for (cudaStream_t q : v_.qs_) cudaStreamWaitEvent(q, v_.qev_[0], 0);
+        hipEventRecord(v_.qev_[0], cs);
+        for (hipStream_t q : v_.qs_) hipStreamWaitEvent(q, v_.qev_[0], 0);
         {
             PdlScope pz(pdl, true);
             proj_w(32, wv, v_.xq_, xm, v_.vcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[1]);
         }
-        cudaEventRecord(v_.qev_[1], v_.qs_[1]);
+        hipEventRecord(v_.qev_[1], v_.qs_[1]);
         {
             PdlScope pz(pdl, true);
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wik->data, idx_raw, ID, N, ID,
@@ -115,7 +116,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             ia.part = 2;
             kv_post(ia, v_.qs_[2]);
         }
-        cudaEventRecord(v_.qev_[2], v_.qs_[2]);
+        hipEventRecord(v_.qev_[2], v_.qs_[2]);
         {
             PdlScope pz(pdl, true);
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wiq->data, v_.qidx_,
@@ -126,14 +127,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             proj_w(32, wk, v_.xq_, xm, v_.kcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[0]);
         }
-        cudaStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0);
+        hipStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0);
         {
             QsaDecKvPost ka = kv_post_args();
             ka.part = 1;
             kv_post(ka, v_.qs_[0]);
         }
-        cudaEventRecord(v_.qev_[3], v_.qs_[0]);
-        cudaEventRecord(v_.qev_[4], v_.qs_[1]);
+        hipEventRecord(v_.qev_[3], v_.qs_[0]);
+        hipEventRecord(v_.qev_[4], v_.qs_[1]);
         {
             PdlScope pq(pdl);   // after the q8_1 kernel
             if (qhalf)
@@ -142,21 +143,21 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             else
                 proj_w(8, wq, v_.xq_, xm, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, cs);
         }
-        cudaStreamWaitEvent(cs, v_.qev_[4], 0);
+        hipStreamWaitEvent(cs, v_.qev_[4], 0);
         for (int i = 7; i <= 9; ++i) stamp(l, i);
         qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
         if (qhalf) {   // the gate rows on the indexer key's branch, its appends done; the merge waits for them
-            cudaEventRecord(v_.qev_[0], cs);
-            cudaStreamWaitEvent(v_.qs_[2], v_.qev_[0], 0);
+            hipEventRecord(v_.qev_[0], cs);
+            hipStreamWaitEvent(v_.qs_[2], v_.qev_[0], 0);
             {
                 PdlScope pg(false);
                 qsa_qproj_half(wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, 1,
                                0, v_.qs_[2]);
             }
-            cudaEventRecord(v_.qev_[1], v_.qs_[2]);
+            hipEventRecord(v_.qev_[1], v_.qs_[2]);
         }
-        cudaStreamWaitEvent(cs, v_.qev_[3], 0);
-        cudaStreamWaitEvent(cs, v_.qev_[2], 0);
+        hipStreamWaitEvent(cs, v_.qev_[3], 0);
+        hipStreamWaitEvent(cs, v_.qev_[2], 0);
     } else {
     {
         PdlScope ps(pdl);   // after the hc read, up to the K/V norms
@@ -223,8 +224,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                                 (int) (IQ * ID), cs);
         qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
     } else if (qb) {
-        if (cudaMemcpy2DAsync(v_.qcur_, (size_t) HD * 4, v_.qfull_, (size_t) HD * 2 * 4,
-                              (size_t) HD * 4, (size_t) (n * NH), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
+        if (hipMemcpy2DAsync(v_.qcur_, (size_t) HD * 4, v_.qfull_, (size_t) HD * 2 * 4,
+                              (size_t) HD * 4, (size_t) (n * NH), hipMemcpyDeviceToDevice, cs) != hipSuccess) {
             err = "verify: the q/gate split failed";
             return false;
         }
@@ -236,8 +237,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     } else {
     for (int t = 0; t < T; ++t) {
         float* qc = v_.qcur_ + t * NH * HD;
-        if (cudaMemcpy2DAsync(qc, (size_t) HD * 4, v_.qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4,
-                              (size_t) HD * 4, (size_t) NH, cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
+        if (hipMemcpy2DAsync(qc, (size_t) HD * 4, v_.qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4,
+                              (size_t) HD * 4, (size_t) NH, hipMemcpyDeviceToDevice, cs) != hipSuccess) {
             err = "verify: the q/gate split failed";
             return false;
         }
@@ -299,7 +300,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     stamp(l, 13);
     if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
-    if (qhalf && !chunk_attn) cudaStreamWaitEvent(cs, v_.qev_[1], 0);
+    if (qhalf && !chunk_attn) hipStreamWaitEvent(cs, v_.qev_[1], 0);
     if (gated_merge) {}   // the merge wrote attn32_
     else if (qb) native_qsa_gate_apply(v_.attn_, v_.qfull_, v_.attn32_,
                                   (int) (n * NH), (int) HD, cs);

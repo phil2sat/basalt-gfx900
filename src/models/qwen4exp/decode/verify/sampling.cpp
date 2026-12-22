@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -29,9 +30,9 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
     }
     if (bias != logit_bias_host_ && !bias.empty()) {
         const size_t bytes = bias.size() * sizeof(float);
-        if ((!logit_bias_device_ && cudaMalloc((void**) &logit_bias_device_, bytes) != cudaSuccess) ||
-            // on cs_, the stream the draws run on: a plain cudaMemcpy does not order against it
-            cudaMemcpyAsync(logit_bias_device_, bias.data(), bytes, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
+        if ((!logit_bias_device_ && hipMalloc((void**) &logit_bias_device_, bytes) != hipSuccess) ||
+            // on cs_, the stream the draws run on: a plain hipMemcpy does not order against it
+            hipMemcpyAsync(logit_bias_device_, bias.data(), bytes, hipMemcpyHostToDevice, cs_) != hipSuccess) {
             err = "logit_bias: the upload failed";
             return false;
         }
@@ -58,7 +59,7 @@ void Verifier::set_head_keep(int keep) {
     const bool on = head_keep_d_ != nullptr && le_ >= g_->n_layers && (hs_rows_ == 0 || hs_two_);
     head_screened_ = on && keep > 0;
     if (!on || keep == head_keep_set_) return;
-    cudaMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
+    hipMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
     head_keep_set_ = keep;
 }
 
@@ -68,7 +69,7 @@ bool Verifier::head_exact_again() const {
     const OnDevice on_device(device_);
     basalt::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, (int) g_->n_embd, (int) n_vocab_, last_t_, cs_);
     head_screened_ = false;
-    return cudaPeekAtLastError() == cudaSuccess;
+    return hipPeekAtLastError() == hipSuccess;
 }
 
 bool Verifier::exact_head_rows(int T, std::string& err) {
@@ -110,9 +111,9 @@ bool Verifier::resample_row(int t, int64_t pos0, const std::vector<float>& bias,
     if (head_logits_ == nullptr || t < 0 || bias.size() != (size_t) n_vocab_) { err = "resample_row: no such row or a bad bias"; return false; }
     if (!head_exact_again()) { err = "resample_row: the exact head failed"; return false; }   // the mask reads every row
     const size_t bytes = bias.size() * sizeof(float);
-    // on cs_ itself: the stream does not order against a plain cudaMemcpy, so the draw could read the previous bias
-    if ((!row_bias_device_ && cudaMalloc((void**) &row_bias_device_, bytes) != cudaSuccess) ||
-        cudaMemcpyAsync(row_bias_device_, bias.data(), bytes, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
+    // on cs_ itself: the stream does not order against a plain hipMemcpy, so the draw could read the previous bias
+    if ((!row_bias_device_ && hipMalloc((void**) &row_bias_device_, bytes) != hipSuccess) ||
+        hipMemcpyAsync(row_bias_device_, bias.data(), bytes, hipMemcpyHostToDevice, cs_) != hipSuccess) {
         err = "resample_row: the bias upload failed";
         return false;
     }
@@ -133,7 +134,7 @@ bool Verifier::resample_row(int t, int64_t pos0, const std::vector<float>& bias,
     sp.logit_bias = row_bias_device_;
     basalt::kernels::sample_tokens(head_logits_ + (size_t) t * (size_t) n_vocab_, 1, (int) n_vocab_, hist, hist_n, sp,
                   m_out_, cs_);
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "resample_row: the sampling failed"; return false; }
+    if (hipStreamSynchronize(cs_) != hipSuccess) { err = "resample_row: the sampling failed"; return false; }
     token = ((volatile int32_t*) h_out_)[0];
     return true;
 }
@@ -145,28 +146,28 @@ bool Verifier::row_logprobs(int t0, int n, const int32_t* picks, int top, float*
     const OnDevice on_device(device_);
     if (head_screened_ && !head_exact_again()) return false;
     if (lp_cap_ < (size_t) n) {
-        if (lp_buf_ != nullptr) cudaFree(lp_buf_);
+        if (lp_buf_ != nullptr) hipFree(lp_buf_);
         lp_buf_ = nullptr;
         lp_cap_ = 0;
         const size_t floats = basalt::kernels::row_logprobs_scratch_floats(n, (int) n_vocab_) + (size_t) n * (kLogprobStride + 1);
-        if (cudaMalloc((void**) &lp_buf_, floats * sizeof(float)) != cudaSuccess) return false;
+        if (hipMalloc((void**) &lp_buf_, floats * sizeof(float)) != hipSuccess) return false;
         lp_cap_ = (size_t) n;
     }
     float* d_out = lp_buf_ + basalt::kernels::row_logprobs_scratch_floats((int) lp_cap_, (int) n_vocab_);
     int32_t* d_picks = reinterpret_cast<int32_t*>(d_out + lp_cap_ * kLogprobStride);
-    if (cudaMemcpyAsync(d_picks, picks, (size_t) n * sizeof(int32_t), cudaMemcpyHostToDevice, cs_) != cudaSuccess) return false;
+    if (hipMemcpyAsync(d_picks, picks, (size_t) n * sizeof(int32_t), hipMemcpyHostToDevice, cs_) != hipSuccess) return false;
     basalt::kernels::row_logprobs(head_logits_ + (size_t) t0 * (size_t) n_vocab_, n, (int) n_vocab_, d_picks, top, d_out,
                                   lp_buf_, cs_);
-    return cudaMemcpyAsync(host, d_out, (size_t) n * kLogprobStride * sizeof(float), cudaMemcpyDeviceToHost, cs_) ==
-               cudaSuccess && cudaStreamSynchronize(cs_) == cudaSuccess;
+    return hipMemcpyAsync(host, d_out, (size_t) n * kLogprobStride * sizeof(float), hipMemcpyDeviceToHost, cs_) ==
+               hipSuccess && hipStreamSynchronize(cs_) == hipSuccess;
 }
 
 bool Verifier::copy_logits(int t, float* host) const {
     if (next_ != nullptr) return next_->copy_logits(t, host);   // a layer split: the head is on the last stage
     if (head_logits_ == nullptr || host == nullptr || t < 0 || n_vocab_ <= 0) return false;
-    if (head_screened_ && (!head_exact_again() || cudaStreamSynchronize(cs_) != cudaSuccess)) return false;
+    if (head_screened_ && (!head_exact_again() || hipStreamSynchronize(cs_) != hipSuccess)) return false;
     return basalt::core::device_copy(host, head_logits_ + (size_t) t * (size_t) n_vocab_, (size_t) n_vocab_ * sizeof(float),
-                      cudaMemcpyDeviceToHost) == cudaSuccess;
+                      hipMemcpyDeviceToHost) == hipSuccess;
 }
 
 }  // namespace basalt::core

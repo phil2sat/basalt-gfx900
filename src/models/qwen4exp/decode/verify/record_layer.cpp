@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -59,22 +60,22 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         }
         // the rows' write, post-ops, history advance and snapshots in two launches, the value projection on the side
         // stream beside the key's
-        cudaStream_t pside = v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_;
+        hipStream_t pside = v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_;
         const bool ple_fork = pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
         if (ple_side) {
-            cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0);
+            hipStreamWaitEvent(cs, v_.ev_ple_join_, 0);
             ple_open = false;
         } else {
             try {
                 if (ple_fork) {
-                    cudaEventRecord(v_.ev_fork_, cs);
-                    cudaStreamWaitEvent(pside, v_.ev_fork_, 0);
+                    hipEventRecord(v_.ev_fork_, cs);
+                    hipStreamWaitEvent(pside, v_.ev_fork_, 0);
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
-                    cudaEventRecord(v_.ev_join_, pside);
+                    hipEventRecord(v_.ev_join_, pside);
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
-                if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+                if (ple_fork) hipStreamWaitEvent(cs, v_.ev_join_, 0);
                 else bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                                v_.z_, N, N, N, n, cs);
             } catch (const std::exception& e) {
@@ -124,7 +125,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && NE == 512 && K == 10;
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
-    // window CUDA0 runs the whole layer and the doorbell only passes
+    // window HIP device 0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
     const bool gs_split = gs_ring && !v_.batch_rec_;
     // a GDN layer's middle as one persistent kernel (mid_chain.hpp) between the layer's two hc reads: the qkv + z pair,
@@ -191,7 +192,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
     if (lazy_layer(l)) {   // the layer's commit, forked in the previous post
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        hipStreamWaitEvent(cs, v_.lz_join_, 0);
         lz_open = false;
     }
     if (mid_ok && (ple_open || lz_open)) {   // the mid chain needs every SM: no side branch may run beside it
@@ -217,7 +218,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
     }
-    if (gs_split)   // the peer's key heads added after CUDA0's
+    if (gs_split)   // the peer's key heads added after HIP device 0's
         dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
@@ -226,11 +227,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     bool routed = false;   // the fused read ran the router too
     const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
                          v_.ev_join_ != nullptr;
-    cudaStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;
+    hipStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;
     // the ring on its own stream, forked after the router, joined where the side branch is
     const bool pk_ring = dm && sh_fork && sh_stream == v_.sh_hi_ && v_.ring_hi_ != nullptr;
     ring_fork = pk_ring;
-    // the read writes the q8_1 rows, post's gate/up launch plans CUDA0's share
+    // the read writes the q8_1 rows, post's gate/up launch plans HIP device 0's share
     glue_on = false;
     if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_multi && hc_fused_q8_rows_ok()) {
         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
@@ -270,9 +271,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         }
     }
     if (sh_fork) {
-        cudaEventRecord(v_.ev_fork_, cs);
-        cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
-        if (sh_read) cudaStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
+        hipEventRecord(v_.ev_fork_, cs);
+        hipStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
+        if (sh_read) hipStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
     }
     // the window's rows routed in 2 launches (one router GEMV reading the weight once, one top-10) instead of 2
     // per token; every row's arithmetic is the single-token call's
@@ -311,7 +312,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
     }
-    if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
+    if (dm) {   // the tiers, HIP device 0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;
         ra.n_expert = (int) g.n_expert; ra.layer = (int) l;
@@ -344,26 +345,26 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             glue_ring.mode = 2; glue_ring.kinds = true;
             glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
-        } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
-            cudaEventRecord(v_.ev_ring_, cs);
-            cudaStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
+        } else if (pk_ring) {   // the ring beside, HIP device 0's plan and rows here
+            hipEventRecord(v_.ev_ring_, cs);
+            hipStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
             DmRouteArgs rp = ra;
             rp.mode = 2; rp.xq_pub = v_.dm_->xq_pub; rp.kinds = glue_on;
             {
                 PdlScope pp(false);
                 dec_moe_route(rp, v_.ring_hi_);
             }
-            cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+            hipEventRecord(v_.ev_ring_join_, v_.ring_hi_);
             ra.mode = 1;
         }
         if (!glue_on) dec_moe_route(ra, cs);
-        if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and CUDA0's own experts
-            cudaEventRecord(v_.dm_->st_fork, cs);
-            cudaStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
+        if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and HIP device 0's own experts
+            hipEventRecord(v_.dm_->st_fork, cs);
+            hipStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
             PdlScope pst(false);
             dec_moe_stage(ra, v_.staging_, v_.dm_->stage_stride,
                           (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(l), v_.dm_->stage_blocks, v_.dm_->st_s);
-            cudaEventRecord(v_.dm_->st_join, v_.dm_->st_s);
+            hipEventRecord(v_.dm_->st_join, v_.dm_->st_s);
         }
     } else if (v_.ar_on()) {
         resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
@@ -406,7 +407,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) cudaEventRecord(v_.ev_join_, sh_stream);
+        if (sh_fork) hipEventRecord(v_.ev_join_, sh_stream);
         }
     }
     if (dm) {}   // the route kernel wrote nat_xq_
