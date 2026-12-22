@@ -1,18 +1,19 @@
 # Mistral5 GFX900 Port Status
 
-This branch is based on the GFX900 Qwen4 runtime and retains the existing NemoChonk converter, tokenizer and chat-template work.
+## Implemented
 
-## Imported baseline
+- Mistral5 model loading, vision staging, expert placement, prompt execution, decode sessions and MTP orchestration use native HIP runtime types and APIs.
+- The model's GPU kernels are compiled through the HIP build path for GFX900.
+- Vision matrix products use hipBLAS; vision preprocessing and activation operations use local HIP kernels.
+- SDSA E4M3 conversion uses a scalar OCP E4M3 implementation, avoiding unsupported native FP8 instructions on GFX900.
+- Runtime status handling is centralized in `runtime.hpp`; checked failures carry the failing operation and HIP error string.
+- A CPU test covers E4M3 edge cases and all 256 encoded byte values.
 
-The Mistral5 model/runtime implementation and upstream CUDA kernel sources were imported from upstream Basalt at commit 16301bcdd37715446a51e3d009aefea252fa8ed9 as a reference baseline.
+## Remaining work
 
-## Porting work still required
+- Remove the repository-wide CUDA compatibility shim and migrate the shared core, tools and build system to native HIP interfaces.
+- Audit all remaining CUDA-named configuration, helper APIs and documentation outside the Mistral5 directory.
+- Build with ROCm 10.2 for `gfx900`, run the registered CPU tests, and execute model-loading, prompt, decode and vision smoke tests on hardware.
+- Validate numerical parity and benchmark the GFX900 kernels.
 
-- Replace CUDA runtime dependencies and launch paths with local HIP/GFX900 abstractions.
-- Integrate model registration and build targets into the GFX900 CMake layout.
-- Add a GFX900-compatible MXFP8 dense matvec path.
-- Extend the native MXFP4 expert executor for gateless [up | down] blobs and relu2.
-- Audit SDSA/DeltaProduct kernels for gfx900 instruction and synchronization compatibility.
-- Build on gfx900, run converter-to-runtime smoke tests, then benchmark and tune.
-
-The imported CUDA sources are not claimed to compile or run on gfx900 yet. This is an intermediate source baseline, not a functional port.
+The Mistral5 source audit does not replace a real ROCm build. No successful ROCm 10.2 compilation or GFX900 runtime test is claimed.
