@@ -40,7 +40,7 @@ struct TierExperts::Impl {
     int32_t* d_log = nullptr;
     int32_t* h_log = nullptr;
     int log_rows = 0;
-    std::vector<cudaEvent_t> done_ev;    // [layer] behind the layer's merge
+    std::vector<hipEvent_t> done_ev;    // [layer] behind the layer's merge
     // mapped: the bell, the experts' inputs [kRows][width], the choices [kMoePairs], the host's rows [kMoePairs][width]
     MoeBell* bell = nullptr;
     MoeBell* bell_dev = nullptr;
@@ -72,13 +72,13 @@ struct TierExperts::Impl {
             }
             server.join();
         }
-        for (cudaEvent_t e : done_ev)
-            if (e) cudaEventDestroy(e);
-        if (seq) cudaFree(seq);
-        if (d_tab) cudaFree(d_tab);
-        if (d_log) cudaFree(d_log);
+        for (hipEvent_t e : done_ev)
+            if (e) (void) hipEventDestroy(e);
+        if (seq) hipFree(seq);
+        if (d_tab) hipFree(d_tab);
+        if (d_log) hipFree(d_log);
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
-            if (p) cudaFreeHost(p);
+            if (p) hipHostFree(p);
         if (acts) platform::free_aligned(acts);
     }
 
@@ -162,7 +162,7 @@ struct TierExperts::Impl {
     }
 
     // The tier's placement into the tables; false when an expert has no place at all.
-    bool place(cudaStream_t stream, std::string& err) {
+    bool place(hipStream_t stream, std::string& err) {
         bool changed = !tables;
         for (int l = 0; l < n_layers; ++l) {
             const size_t base = (size_t) l * n_expert;
@@ -183,10 +183,10 @@ struct TierExperts::Impl {
         }
         tables = true;
         if (!changed) return true;
-        if (const cudaError_t ce = cudaMemcpyAsync(d_tab, h_tab, (size_t) n_layers * n_expert * sizeof(unsigned long long),
-                                                   cudaMemcpyHostToDevice, stream);
-            ce != cudaSuccess) {
-            err = std::string("mistral5: expert tables: ") + cudaGetErrorString(ce);
+        if (const hipError_t ce = hipMemcpyAsync(d_tab, h_tab, (size_t) n_layers * n_expert * sizeof(unsigned long long),
+                                                   hipMemcpyHostToDevice, stream);
+            ce != hipSuccess) {
+            err = std::string("mistral5: expert tables: ") + hipGetErrorString(ce);
             return false;
         }
         return true;
@@ -194,7 +194,7 @@ struct TierExperts::Impl {
 
     // The pending window's choices through the tier's lookups and promotions, after the copies the window before carried
     // landed and the tables took them.
-    bool learn(cudaStream_t stream, std::string& err) {
+    bool learn(hipStream_t stream, std::string& err) {
         tier->settle();
         if (!place(stream, err)) return false;
         if (log_rows <= 0) return true;
@@ -244,33 +244,42 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     p.jobs.resize((size_t) kMoePairs);
     p.job_of.assign((size_t) g.n_expert, -1);
     p.acts = (uint8_t*) platform::alloc_aligned((size_t) kRows * cpu::kNativeActBytes, 64);
-    const unsigned mapped = cudaHostAllocMapped | cudaHostAllocPortable;
-    if (!p.acts || cudaMalloc(&p.d_tab, tab_n * sizeof(unsigned long long)) != cudaSuccess ||
-        cudaHostAlloc((void**) &p.h_tab, tab_n * sizeof(unsigned long long), cudaHostAllocDefault) != cudaSuccess ||
-        cudaMalloc(&p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t)) != cudaSuccess ||
-        cudaHostAlloc((void**) &p.h_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t), cudaHostAllocDefault) != cudaSuccess ||
-        cudaHostAlloc((void**) &p.bell, sizeof(MoeBell), cudaHostAllocMapped) != cudaSuccess ||
-        cudaHostGetDevicePointer((void**) &p.bell_dev, p.bell, 0) != cudaSuccess ||
-        cudaHostAlloc((void**) &p.x_m, (size_t) kRows * p.width * sizeof(float), mapped) != cudaSuccess ||
-        cudaHostGetDevicePointer((void**) &p.x_dev, p.x_m, 0) != cudaSuccess ||
-        cudaHostAlloc((void**) &p.ids_m, (size_t) kMoePairs * sizeof(int32_t), mapped) != cudaSuccess ||
-        cudaHostGetDevicePointer((void**) &p.ids_dev, p.ids_m, 0) != cudaSuccess || !(p.out_m = rows) ||
-        cudaHostGetDevicePointer((void**) &p.out_dev, p.out_m, 0) != cudaSuccess ||
-        cudaMalloc(&p.seq, sizeof(uint32_t)) != cudaSuccess || cudaMemset(p.seq, 0, sizeof(uint32_t)) != cudaSuccess) {
-        cudaGetLastError();
+    const unsigned mapped = hipHostAllocMapped | hipHostAllocPortable;
+    const auto device_alloc = [](auto** pointer, size_t bytes) {
+        return hipMalloc(reinterpret_cast<void**>(pointer), bytes);
+    };
+    const auto host_alloc = [](auto** pointer, size_t bytes, unsigned flags) {
+        return hipHostAlloc(reinterpret_cast<void**>(pointer), bytes, flags);
+    };
+    const auto mapped_pointer = [](auto** device, auto* host) {
+        return hipHostGetDevicePointer(reinterpret_cast<void**>(device), host, 0);
+    };
+    if (!p.acts || device_alloc(&p.d_tab, tab_n * sizeof(unsigned long long)) != hipSuccess ||
+        host_alloc(&p.h_tab, tab_n * sizeof(unsigned long long), hipHostAllocDefault) != hipSuccess ||
+        device_alloc(&p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t)) != hipSuccess ||
+        host_alloc(&p.h_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t), hipHostAllocDefault) != hipSuccess ||
+        host_alloc(&p.bell, sizeof(MoeBell), hipHostAllocMapped) != hipSuccess ||
+        mapped_pointer(&p.bell_dev, p.bell) != hipSuccess ||
+        host_alloc(&p.x_m, (size_t) kRows * p.width * sizeof(float), mapped) != hipSuccess ||
+        mapped_pointer(&p.x_dev, p.x_m) != hipSuccess ||
+        host_alloc(&p.ids_m, (size_t) kMoePairs * sizeof(int32_t), mapped) != hipSuccess ||
+        mapped_pointer(&p.ids_dev, p.ids_m) != hipSuccess || !(p.out_m = rows) ||
+        mapped_pointer(&p.out_dev, p.out_m) != hipSuccess ||
+        device_alloc(&p.seq, sizeof(uint32_t)) != hipSuccess || hipMemset(p.seq, 0, sizeof(uint32_t)) != hipSuccess) {
+        (void) hipGetLastError();
         err = "mistral5: cannot set up the experts' tables and hand-off";
         return nullptr;
     }
     p.done_ev.assign((size_t) p.n_layers, nullptr);
-    for (cudaEvent_t& e : p.done_ev)
-        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
+    for (hipEvent_t& e : p.done_ev)
+        if (hipEventCreateWithFlags(&e, hipEventDisableTiming) != hipSuccess) {
             err = "mistral5: cannot create the experts' events";
             return nullptr;
         }
     std::memset(p.h_tab, 0, tab_n * sizeof(unsigned long long));
     *p.bell = MoeBell{};
     tier.settle();
-    if (!p.place(nullptr, err) || cudaDeviceSynchronize() != cudaSuccess) {
+    if (!p.place(nullptr, err) || hipDeviceSynchronize() != hipSuccess) {
         if (err.empty()) err = "mistral5: cannot write the expert tables";
         return nullptr;
     }
@@ -288,7 +297,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
 bool TierExperts::off_card() const { return impl_->off; }
 const unsigned long long* TierExperts::tab(int l) const { return impl_->d_tab + (size_t) l * impl_->n_expert; }
 
-bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
+bool TierExperts::begin_window(hipStream_t stream, std::string& err) {
     Impl& p = *impl_;
     if (!p.off) return true;
     if (failed(err)) return false;
@@ -296,24 +305,27 @@ bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
     return p.learn(stream, err);
 }
 
-void TierExperts::ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream) {
+void TierExperts::ring(int l, int rows, const float* x, const int32_t* ids, hipStream_t stream) {
     Impl& p = *impl_;
     moe_ring(ids, rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream);
-    if (const cudaError_t ce = cudaMemcpyAsync(p.d_log + (size_t) l * kMoePairs, ids, (size_t) rows * p.k * sizeof(int32_t),
-                                               cudaMemcpyDeviceToDevice, stream);
-        ce != cudaSuccess)
-        p.fail(std::string("choice log copy: ") + cudaGetErrorString(ce));
+    if (const hipError_t ce = hipMemcpyAsync(p.d_log + (size_t) l * kMoePairs, ids, (size_t) rows * p.k * sizeof(int32_t),
+                                               hipMemcpyDeviceToDevice, stream);
+        ce != hipSuccess)
+        p.fail(std::string("choice log copy: ") + hipGetErrorString(ce));
 }
 
-void TierExperts::merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream) {
+void TierExperts::merge(int l, int rows, const int32_t* ids, float* out, hipStream_t stream) {
     Impl& p = *impl_;
     moe_merge(ids, rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream);
-    cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
-    cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
-    if (const cudaError_t ce = cudaEventRecordWithFlags(p.done_ev[(size_t) l], stream,
-                                                        cs == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);
-        ce != cudaSuccess)
-        p.fail(std::string("merge event: ") + cudaGetErrorString(ce));
+    hipStreamCaptureStatus cs = hipStreamCaptureStatusNone;
+    if (const hipError_t status = hipStreamIsCapturing(stream, &cs); status != hipSuccess) {
+        p.fail(std::string("stream capture query: ") + hipGetErrorString(status));
+        return;
+    }
+    if (const hipError_t ce = hipEventRecordWithFlags(p.done_ev[(size_t) l], stream,
+                                                        cs == hipStreamCaptureStatusActive ? hipEventRecordExternal : hipEventRecordDefault);
+        ce != hipSuccess)
+        p.fail(std::string("merge event: ") + hipGetErrorString(ce));
 }
 
 void TierExperts::issue_copies() {
@@ -322,17 +334,17 @@ void TierExperts::issue_copies() {
     for (int l = 0; l < p.n_layers; ++l) p.tier->issue_after(l, p.done_ev[(size_t) l]);
 }
 
-void TierExperts::end_window(int rows, cudaStream_t stream) {
+void TierExperts::end_window(int rows, hipStream_t stream) {
     Impl& p = *impl_;
     if (!p.off) return;
     p.log_rows = rows;
-    if (const cudaError_t ce = cudaMemcpyAsync(p.h_log, p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t),
-                                               cudaMemcpyDeviceToHost, stream);
-        ce != cudaSuccess)
-        p.fail(std::string("choice log read-back: ") + cudaGetErrorString(ce));
+    if (const hipError_t ce = hipMemcpyAsync(p.h_log, p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t),
+                                               hipMemcpyDeviceToHost, stream);
+        ce != hipSuccess)
+        p.fail(std::string("choice log read-back: ") + hipGetErrorString(ce));
 }
 
-bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err) {
+bool TierExperts::prompt_begin(hipStream_t stream, std::string& err) {
     Impl& p = *impl_;
     if (!p.off) return true;
     if (failed(err)) return false;
