@@ -56,6 +56,10 @@ int64_t sdsa_scratch_floats(int n_head, int head_dim, int64_t cells);
 
 /// The indexer's top-k on the device: the `topk` highest scores (ties to the lower index), the ids ascending.
 void sdsa_topk(const float* scores, int64_t n_kv, int topk, int32_t* ids, void* stream);
+/// The same for `rows` prompt rows in one launch: row r (0..rows-1) is scores + r*stride over its `n_base + r + 1`
+/// visible keys, its ids go to ids + r*topk.
+void sdsa_topk_rows(const float* scores, int64_t stride, int64_t n_base, int rows, int topk, int32_t* ids,
+                    void* stream);
 
 /// The indexer's scores for one query against `n_kv` cached key rows:
 ///   score[j] = sum_h w[h] * wscale * relu(dot(q_idx[h], k_idx[j]))

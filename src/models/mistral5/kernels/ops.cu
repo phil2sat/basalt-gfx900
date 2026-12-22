@@ -303,13 +303,19 @@ __device__ __forceinline__ uint32_t warp_scan_incl(uint32_t v, int lane, uint32_
     return v;
 }
 
-__global__ void k_topk_select(const float* scores, int64_t n_kv, int topk, int32_t* ids) {
+__device__ void topk_select_body(const float* scores, int64_t n_kv, int topk, int32_t* ids) {
     const int tid = threadIdx.x, nthr = blockDim.x, nb = nthr / 32, warp = tid >> 5, lane = tid & 31;
     __shared__ uint32_t hist[256];
     __shared__ uint32_t sh_pfx[2][32], sh_tot[2], sh_base[2];
     __shared__ uint32_t sh_thresh, sh_above;
     uint32_t prefix = 0, above = 0;
     const int K = topk;
+    // a row with at most topk visible keys selects all of them (the rest of the ids repeat n_kv, past every key, so
+    // a consumer that walks the ids stops at the count)
+    if (n_kv <= (int64_t) topk) {
+        for (int64_t j = tid; j < (int64_t) topk; j += nthr) ids[j] = (int32_t) (j < n_kv ? j : n_kv);
+        return;
+    }
     for (int pass = 3; pass >= 0; --pass) {
         const int shift = pass * 8;
         if (tid < 256) hist[tid] = 0u;
@@ -387,6 +393,16 @@ __global__ void k_topk_select(const float* scores, int64_t n_kv, int topk, int32
         eq_left -= take_b;
         __syncthreads();
     }
+}
+
+__global__ void k_topk_select(const float* scores, int64_t n_kv, int topk, int32_t* ids) {
+    topk_select_body(scores, n_kv, topk, ids);
+}
+
+/// One block per prompt row r: its keys are scores[r * stride + 0 .. n_base + r); its ids go to ids + r * topk.
+__global__ void k_topk_select_rows(const float* scores, int64_t stride, int64_t n_base, int topk, int32_t* ids) {
+    const int64_t r = blockIdx.x;
+    topk_select_body(scores + r * stride, n_base + r + 1, topk, ids + r * topk);
 }
 
 __global__ void k_gdp_pad_v(float* vpad, const float* vraw, int64_t steps, int64_t heads, int64_t v, int64_t d) {
@@ -511,6 +527,13 @@ void sdsa_attend(const float* q, const float* kc, const float* vc, int64_t n_kv,
 void sdsa_topk(const float* scores, int64_t n_kv, int topk, int32_t* ids, void* stream) {
     if (n_kv <= 0 || topk <= 0) return;
     k_topk_select<<<1, 1024, 0, static_cast<cudaStream_t>(stream)>>>(scores, n_kv, topk, ids);
+}
+
+void sdsa_topk_rows(const float* scores, int64_t stride, int64_t n_base, int rows, int topk, int32_t* ids,
+                    void* stream) {
+    if (rows <= 0 || topk <= 0 || stride <= 0) return;
+    k_topk_select_rows<<<(unsigned) rows, 1024, 0, static_cast<cudaStream_t>(stream)>>>(scores, stride, n_base, topk,
+                                                                                       ids);
 }
 
 void combine_weighted_rows(float* out, const float* rows, const float* w, int n_rows, int n_embd, void* stream) {

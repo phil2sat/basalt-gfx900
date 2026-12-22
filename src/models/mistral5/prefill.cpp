@@ -64,7 +64,8 @@ struct Engine::PrefillCtx {
     std::vector<uint8_t> cpu_nact;
     std::vector<char> cpu_need;
     std::vector<kernels::cpu::ExpertJobMulti> cpu_jobs;
-    std::vector<float> cpu_rows;
+    float* cpu_rows = nullptr;      ///< the pool's output rows (page-locked, so the scatter upload is a real async copy)
+    bool cpu_rows_pinned = false;
     size_t cpu_rows_cap = 0;
     float* cpu_dev = nullptr;
     int32_t* cpu_ids_dev = nullptr;
@@ -77,9 +78,10 @@ struct Engine::PrefillCtx {
     std::vector<float> h_w;
     std::vector<int32_t> h_gids;    ///< the staged copy's host sources (must outlive the async copy)
     std::vector<float> h_gweights;
-    float* scores = nullptr;        ///< host-side indexer scores of one query row ([scores_cap])
-    int64_t scores_cap = 0;
-    std::vector<float> h_scores;    ///< host copy of one row's indexer scores
+    float* idx_scores = nullptr;    ///< device: the indexer's scores of up to kIdxBatch query rows ([idx_scores_cap])
+    size_t idx_scores_cap = 0;
+    int32_t* idx_ids = nullptr;     ///< device: their top-k selections (kIdxBatch x idx_topk)
+    static constexpr int64_t kIdxBatch = 64;
 
     /// Y[T][N] = X[T][K] . W[N][K]^T: W dequantized to BF16 in the GEMM scratch, X rounded to BF16, BF16 GEMM.
     void dense_gemm(const float* X, const void* W, int type, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
@@ -407,39 +409,37 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                 P.dense(P.sum, wiq.ptr, wiq.type, P.qidx, T, g.idx_head * g.idx_dim, E, 0, S);
                 kernels::f32_rows_dot(P.sum, f(pre + "indexer.proj.weight"), P.wraw, T, g.idx_head, E, stream_);
                 const int64_t max_kv = pos0 + T;
-                if (P.scores_cap < max_kv) {
-                    if (P.scores) cudaFree(P.scores);
-                    if (cudaMalloc((void**) &P.scores, (size_t) max_kv * 4) != cudaSuccess) {
-                        err = "mistral5: prefill indexer scores";
+                const int64_t topk = g.idx_topk;
+                const int64_t per_row = g.idx_head * g.idx_dim;
+                if (P.idx_scores_cap < (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv || P.idx_ids == nullptr) {
+                    if (P.idx_scores) cudaFree(P.idx_scores);
+                    if (P.idx_ids) cudaFree(P.idx_ids);
+                    P.idx_scores = nullptr;
+                    P.idx_ids = nullptr;
+                    P.idx_scores_cap = 0;
+                    if (cudaMalloc((void**) &P.idx_scores, (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv * 4) !=
+                            cudaSuccess ||
+                        cudaMalloc((void**) &P.idx_ids, (size_t) PrefillCtx::kIdxBatch * (size_t) topk * 4) !=
+                            cudaSuccess) {
+                        err = "mistral5: prefill indexer buffers";
                         return false;
                     }
-                    P.scores_cap = max_kv;
-                    P.h_scores.assign((size_t) max_kv, 0.f);
+                    P.idx_scores_cap = (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv;
                 }
                 const float wscale = 1.f / std::sqrt((float) (g.idx_head * g.idx_dim));
-                for (int64_t tt = 0; tt < T; ++tt) {
-                    const int64_t n_kv = pos0 + tt + 1;
-                    indexer_scores_rows(P.qidx + tt * g.idx_head * g.idx_dim, P.wraw + tt * g.idx_head, ik, 1, n_kv,
-                                        (int) g.idx_head, (int) g.idx_dim, wscale, P.scores, stream_);
-                    if (ck(cudaMemcpyAsync(P.h_scores.data(), P.scores, (size_t) n_kv * 4, cudaMemcpyDeviceToHost, S),
-                           "prefill indexer", err))
-                        return false;
-                    if (ck(cudaStreamSynchronize(S), "prefill indexer sync", err)) return false;
-                    std::vector<int32_t> order((size_t) n_kv);
-                    for (int64_t j = 0; j < n_kv; ++j) order[(size_t) j] = (int32_t) j;
-                    std::partial_sort(order.begin(), order.begin() + g.idx_topk, order.end(),
-                                      [&](int32_t a, int32_t b) {
-                                          const float sa = P.h_scores[(size_t) a], sb = P.h_scores[(size_t) b];
-                                          return sa != sb ? sa > sb : a < b;
-                                      });
-                    std::vector<int32_t> sel(order.begin(), order.begin() + g.idx_topk);
-                    std::sort(sel.begin(), sel.end());
-                    if (ck(cudaMemcpyAsync(P.gids, sel.data(), sel.size() * 4, cudaMemcpyHostToDevice, S),
-                           "prefill indexer ids", err))
-                        return false;
-                    sdsa_attend_rows(P.qv + tt * nh * hd, kc, vc, n_kv, pos0 + tt, P.gids, g.idx_topk,
-                                     P.attn + tt * nh * hd, 1, (int) nh, (int) hd, 1.f / std::sqrt((float) hd),
-                                     stream_);
+                for (int64_t t0 = 0; t0 < T; t0 += PrefillCtx::kIdxBatch) {
+                    const int64_t nb = std::min<int64_t>(PrefillCtx::kIdxBatch, T - t0);
+                    // scores of the sub-batch's rows against every cached key row (a row's own visible count is
+                    // applied by the selection: n_kv = pos0 + t0 + r + 1), then its top-k on the device
+                    indexer_scores_rows(P.qidx + t0 * per_row, P.wraw + t0 * g.idx_head, ik, nb, max_kv,
+                                        (int) g.idx_head, (int) g.idx_dim, wscale, P.idx_scores, stream_);
+                    sdsa_topk_rows(P.idx_scores, max_kv, pos0 + t0, (int) nb, (int) topk, P.idx_ids, stream_);
+                    for (int64_t tt = 0; tt < nb; ++tt) {
+                        const int64_t n_kv = pos0 + t0 + tt + 1;
+                        sdsa_attend_rows(P.qv + (t0 + tt) * nh * hd, kc, vc, n_kv, pos0 + t0 + tt,
+                                         P.idx_ids + tt * topk, topk, P.attn + (t0 + tt) * nh * hd, 1, (int) nh,
+                                         (int) hd, 1.f / std::sqrt((float) hd), stream_);
+                    }
                 }
             }
             mark(g_pf_acc.sdsa, t1);
@@ -547,19 +547,26 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     P.cpu_nact.assign((size_t) T * actb, 0);
                     P.cpu_need.assign((size_t) T, 0);
                     if (P.cpu_rows_cap < (size_t) n_cpu_slots * (size_t) L) {
-                        if (!P.cpu_rows.empty()) cudaFreeHost(P.cpu_rows.data());
-                        P.cpu_rows.clear();
-                        P.cpu_rows_cap = 0;
-                        float* hp = nullptr;
+                        // a raw host buffer (cudaHostAlloc): a std::vector would copy out of the pinned allocation
+                        // and cudaFreeHost on its own pointer is an invalid argument (and loses the pinned copy)
+                        if (P.cpu_rows != nullptr) {
+                            if (P.cpu_rows_pinned) cudaFreeHost(P.cpu_rows);
+                            else delete[] P.cpu_rows;
+                            P.cpu_rows = nullptr;
+                            P.cpu_rows_pinned = false;
+                            P.cpu_rows_cap = 0;
+                        }
                         const size_t want = (size_t) n_cpu_slots * (size_t) L;
+                        float* hp = nullptr;
                         if (cudaHostAlloc((void**) &hp, want * 4, cudaHostAllocDefault) == cudaSuccess) {
-                            P.cpu_rows.assign(hp, hp + want);
-                            P.cpu_rows_cap = want;
+                            P.cpu_rows = hp;
+                            P.cpu_rows_pinned = true;
                         } else {
                             cudaGetLastError();
-                            P.cpu_rows.assign(want, 0.f);   // pageable fallback
-                            P.cpu_rows_cap = want;
+                            P.cpu_rows = new float[want]();   // pageable fallback: slower copies, same values
+                            P.cpu_rows_pinned = false;
                         }
+                        P.cpu_rows_cap = want;
                     }
                     P.cpu_jobs.clear();
                     int64_t ci = 0;
@@ -573,7 +580,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                             const int64_t tk = P.h_gids[(size_t) a];
                             P.cpu_need[(size_t) tk] = 1;
                             jb.nact[jb.nt] = P.cpu_nact.data() + (size_t) tk * actb;
-                            jb.out[jb.nt] = P.cpu_rows.data() + (size_t) ci * (size_t) L;
+                            jb.out[jb.nt] = P.cpu_rows + (size_t) ci * (size_t) L;
                             ++jb.nt;
                             ++ci;
                         }
@@ -663,7 +670,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     // the CPU's rows weighted into the layer's combined output, the GPU's scatter's own kernel
                     for (int64_t r0 = 0; r0 < n_cpu_slots; r0 += PrefillCtx::kCpuStage) {
                         const int64_t cn = std::min<int64_t>(PrefillCtx::kCpuStage, n_cpu_slots - r0);
-                        cudaMemcpyAsync(P.cpu_dev, P.cpu_rows.data() + (size_t) r0 * (size_t) L,
+                        cudaMemcpyAsync(P.cpu_dev, P.cpu_rows + (size_t) r0 * (size_t) L,
                                         (size_t) cn * (size_t) L * 4, cudaMemcpyHostToDevice, S);
                         cudaMemcpyAsync(P.cpu_ids_dev, cpu_ids.data() + r0, (size_t) cn * 4, cudaMemcpyHostToDevice, S);
                         cudaMemcpyAsync(P.cpu_w_dev, cpu_w.data() + r0, (size_t) cn * 4, cudaMemcpyHostToDevice, S);
@@ -718,7 +725,12 @@ void Engine::prefill_destroy() {
         if (pf_->ev_ready[i]) cudaEventDestroy((cudaEvent_t) pf_->ev_ready[i]);
         if (pf_->ev_done[i]) cudaEventDestroy((cudaEvent_t) pf_->ev_done[i]);
     }
-    if (pf_->scores) cudaFree(pf_->scores);
+    if (pf_->idx_scores) cudaFree(pf_->idx_scores);
+    if (pf_->idx_ids) cudaFree(pf_->idx_ids);
+    if (pf_->cpu_rows != nullptr) {
+        if (pf_->cpu_rows_pinned) cudaFreeHost(pf_->cpu_rows);
+        else delete[] pf_->cpu_rows;
+    }
     delete static_cast<basalt::prefill::mmq::Context*>(pf_->mmq_ctx);
     if (pf_->base) cudaFree(pf_->base);
     delete pf_;
