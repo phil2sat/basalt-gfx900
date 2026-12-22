@@ -47,12 +47,12 @@ __device__ float reduce_max(float value, float* shared) {
 }
 
 // Convert planar [3][gy * patch][gx * patch] pixels into row-major patch vectors.
-__global__ void patches_kernel(const float* planar, int gx, int patch, int patch_area, float* out) {
+__global__ void patches_kernel(const float* planar, int gx, int gy, int patch, int patch_area, float* out) {
     const int patch_row = blockIdx.x;
     const int patch_x = patch_row % gx;
     const int patch_y = patch_row / gx;
     const int image_width = gx * patch;
-    const int image_height = gridDim.x / gx * patch;
+    const int image_height = gy * patch;
 
     for (int i = threadIdx.x; i < 3 * patch_area; i += blockDim.x) {
         const int channel = i / patch_area;
@@ -86,7 +86,7 @@ __global__ void rms_bf16_kernel(const float* x, const float* w, int n, float eps
 }
 
 // Apply the 2D rotary embedding to Q/K and convert Q/K/V to BF16.
-__global__ void qkv_rope_kernel(const float* qkv, int rows, int gx, int heads, int hd, float theta,
+__global__ void qkv_rope_kernel(const float* qkv, int gx, int heads, int hd, float theta,
                                 uint16_t* q, uint16_t* k, uint16_t* v) {
     const int row = blockIdx.x;
     const int row_width = heads * hd;
@@ -150,8 +150,11 @@ __device__ __forceinline__ float silu(float value) {
 __global__ void swiglu_kernel(const float* gu, int f, int64_t count, uint16_t* out) {
     const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index >= count) return;
-    const float gate = gu[index];
-    const float up = gu[count + index];
+    const int64_t row = index / f;
+    const int column = static_cast<int>(index - row * f);
+    const float* input = gu + row * (2 * static_cast<int64_t>(f));
+    const float gate = input[column];
+    const float up = input[f + column];
     out[index] = to_bf16(silu(gate) * up);
 }
 
@@ -160,7 +163,7 @@ __global__ void unfold2_kernel(const uint16_t* x, int gx, int gy, int width, uin
     const int merged_width = gx / 2;
     const int merged_height = gy / 2;
     const int merged_rows = merged_width * merged_height;
-    const int total = merged_rows * width * 4;
+    const int64_t total = static_cast<int64_t>(merged_rows) * width * 4;
     const int64_t start = static_cast<int64_t>(blockIdx.x) * blockDim.x;
 
     for (int64_t index = start + threadIdx.x; index < total; index += static_cast<int64_t>(gridDim.x) * blockDim.x) {
@@ -191,7 +194,7 @@ __global__ void gelu_bf16_kernel(const float* x, int64_t count, uint16_t* out) {
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream) {
     if (gx <= 0 || gy <= 0 || patch <= 0) throw std::runtime_error("mistral5 vision v_patches: invalid shape");
     const int patch_area = patch * patch;
-    patches_kernel<<<gx * gy, kThreads, 0, static_cast<hipStream_t>(stream)>>>(planar, gx, patch, patch_area, out);
+    patches_kernel<<<gx * gy, kThreads, 0, static_cast<hipStream_t>(stream)>>>(planar, gx, gy, patch, patch_area, out);
     check("v_patches");
 }
 
@@ -207,7 +210,7 @@ void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float the
     if (gx <= 0 || heads <= 0 || hd <= 0 || (hd & 1) != 0) {
         throw std::runtime_error("mistral5 vision v_qkv_rope: invalid shape");
     }
-    qkv_rope_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(qkv, rows, gx, heads, hd, theta, q, k, v);
+    qkv_rope_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(qkv, gx, heads, hd, theta, q, k, v);
     check("v_qkv_rope");
 }
 
