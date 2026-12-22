@@ -74,11 +74,11 @@ struct TierExperts::Impl {
         }
         for (hipEvent_t e : done_ev)
             if (e) (void) hipEventDestroy(e);
-        if (seq) hipFree(seq);
-        if (d_tab) hipFree(d_tab);
-        if (d_log) hipFree(d_log);
+        if (seq) (void) hipFree(seq);
+        if (d_tab) (void) hipFree(d_tab);
+        if (d_log) (void) hipFree(d_log);
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
-            if (p) hipHostFree(p);
+            if (p) (void) hipHostFree(p);
         if (acts) platform::free_aligned(acts);
     }
 
