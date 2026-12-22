@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 
@@ -32,7 +33,7 @@ basalt::kernels::HcFusedArgs hcf_args(const basalt::kernels::FusedGrArgs* fa, in
 }
 
 // The hidden input branch: h2_ <- fc_hidden(rms(R) * w) per stream, T rows.
-void MtpDrafter::record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t cs) {
+void MtpDrafter::record_hidden(const float* R, int T, uint8_t* xq, hipStream_t cs) {
     using namespace basalt::kernels;
     const int64_t N = g_->n_embd, HC = g_->hc;
     native_qsa_rms_norm_weighted(R, f32("pre_fc_norm_hidden.weight"), hn_, (int) (HC * N), T, EPS, cs);
@@ -44,7 +45,7 @@ void MtpDrafter::record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t 
 }
 
 // The layer for T rows.  full = false stops after the K/V append (the prompt only needs the cache).
-bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::string& err, bool reuse_row) {
+bool MtpDrafter::record_forward(int T, int step_row0, hipStream_t cs, std::string& err, bool reuse_row) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
@@ -90,7 +91,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             // par_: the embedding branch on the second stream, beside the hidden one (or the hidden input the
             // previous step already computed beside its head)
             if (par_) fork(cs);
-            const cudaStream_t ce = par_ ? cs2_ : cs;
+            const hipStream_t ce = par_ ? cs2_ : cs;
             uint8_t* const xqe = par_ ? xq2_ : xq_;
             pscope(true);   // the embedding branch follows the fork
             if (const NativeEmbed* ne = native_embed()) {   // the GGUF-form table
@@ -143,7 +144,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             // attention)
             kv_side = kv_par || (kv_defer_ && !full && par_ && kv_fused);
             if (kv_side) fork(cs);
-            const cudaStream_t ckv = kv_side ? cs2_ : cs;
+            const hipStream_t ckv = kv_side ? cs2_ : cs;
             pscope(true);   // the K/V branch follows the fork
             native_mmvq(GGML_Q8_0, q8("self_attn.k_proj.weight"), xq_, kcur_, (int) N, (int) (NKV * HD), T, ckv);
             native_mmvq(GGML_Q8_0, q8("self_attn.v_proj.weight"), xq_, vcur_, (int) N, (int) (NKV * HD), T, ckv);
@@ -190,8 +191,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         } else
         for (int t = 0; t < T; ++t) {
             float* qc = qcur_ + t * NH * HD;
-            if (cudaMemcpy2DAsync(qc, (size_t) HD * 4, qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4, (size_t) HD * 4,
-                                  (size_t) NH, cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
+            if (hipMemcpy2DAsync(qc, (size_t) HD * 4, qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4, (size_t) HD * 4,
+                                  (size_t) NH, hipMemcpyDeviceToDevice, cs) != hipSuccess) {
                 err = "mtp: q split failed";
                 return false;
             }
@@ -271,7 +272,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         nsw.q8_1 = xq_;
         const SForm none{};
         const bool fold_write = par_ && dec_draft_hcf();   // the mixer read applies the write
-        const cudaStream_t csh = sh_par ? cs2_ : cs;
+        const hipStream_t csh = sh_par ? cs2_ : cs;
         for (int t = 0; t < T; ++t) {
             shared_expert(nullptr, nullptr, none, nullptr, nullptr, nullptr, none, nullptr, nullptr, nullptr, none,
                           nullptr, nullptr, nullptr, bf16("mlp.shared_expert_gate.weight"), sh_scratch_, shared_ + t * N,
@@ -362,8 +363,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                 q5k_head_mask_unmapped(head_logits_ + (size_t) t * (size_t) nv + (size_t) xbase_, dvocab_ + xbase_,
                                        (int) n_xcap_, cs);
         if (diag_ != nullptr && T == 1)   // the step's logits to the host, for the draft-tree study
-            cudaMemcpyAsync(diag_ + (size_t) chain_j_ * (size_t) diag_stride_, head_logits_, (size_t) nv * sizeof(float),
-                            cudaMemcpyDeviceToHost, cs);
+            hipMemcpyAsync(diag_ + (size_t) chain_j_ * (size_t) diag_stride_, head_logits_, (size_t) nv * sizeof(float),
+                            hipMemcpyDeviceToHost, cs);
         if (sample_greedy_top_prob(head_logits_, T, (int) nv, sub ? dvocab_ : nullptr, out_ids_, probs_, cs))
             return true;
         SamplerParams sp;

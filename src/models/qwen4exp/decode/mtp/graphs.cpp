@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 
@@ -7,38 +8,38 @@ using namespace mtp_detail;
 
 namespace {
 // `err` (when ok) is the capture's own failure: the end of the capture, the instantiation of the graph or its upload;
-// `status` the CUDA code of it (so the caller can tell a card that is short of memory from any other failure).
-bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char* what, std::string& err,
-                    cudaError_t* status = nullptr) {
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
+// `status` the HIP code of it (so the caller can tell a card that is short of memory from any other failure).
+bool finish_capture(hipStream_t cs, bool ok, hipGraphExec_t& exec, const char* what, std::string& err,
+                    hipError_t* status = nullptr) {
+    hipGraph_t graph = nullptr;
+    const hipError_t ce = hipStreamEndCapture(cs, &graph);
     if (!ok) {   // the recording itself failed: `err` is its reason (record_forward's)
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) hipGraphDestroy(graph);
         if (status != nullptr) *status = ce;
         return false;
     }
-    if (ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
-        err = std::string("mtp: ") + what + " end capture: " + cudaGetErrorString(ce);
+    if (ce != hipSuccess) {
+        if (graph) hipGraphDestroy(graph);
+        err = std::string("mtp: ") + what + " end capture: " + hipGetErrorString(ce);
         if (status != nullptr) *status = ce;
         return false;
     }
-    const cudaError_t ie = cudaGraphInstantiate(&exec, graph, 0);
-    if (ie != cudaSuccess) {
-        cudaGraphDestroy(graph);
+    const hipError_t ie = hipGraphInstantiateWithFlags(&exec, graph, 0);
+    if (ie != hipSuccess) {
+        hipGraphDestroy(graph);
         exec = nullptr;
-        err = std::string("mtp: ") + what + " instantiate: " + cudaGetErrorString(ie);
+        err = std::string("mtp: ") + what + " instantiate: " + hipGetErrorString(ie);
         if (status != nullptr) *status = ie;
         return false;
     }
-    cudaGraphDestroy(graph);
+    hipGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
-    const cudaError_t ue = cudaGraphUpload(exec, cs);
-    const cudaError_t se = ue != cudaSuccess ? ue : cudaStreamSynchronize(cs);
-    if (se != cudaSuccess) {
-        cudaGraphExecDestroy(exec);
+    const hipError_t ue = hipGraphUpload(exec, cs);
+    const hipError_t se = ue != hipSuccess ? ue : hipStreamSynchronize(cs);
+    if (se != hipSuccess) {
+        hipGraphExecDestroy(exec);
         exec = nullptr;
-        err = std::string("mtp: ") + what + " upload: " + cudaGetErrorString(se);
+        err = std::string("mtp: ") + what + " upload: " + hipGetErrorString(se);
         if (status != nullptr) *status = se;
         return false;
     }
@@ -49,7 +50,7 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
 bool MtpDrafter::capture_prefill(int T, std::string& err) {
     if (prefill_exec_[T]) return true;
     using namespace basalt::kernels;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) { err = "mtp: begin capture"; return false; }
     copy_i32_from_mapped(tok_, m_tok_, T, cs_);
     copy_i32_from_mapped(step_, m_step_, (int64_t) T * 4, cs_);
     copy_i32_from_mapped(pos_, m_pos_, (int64_t) T * g_->n_head, cs_);
@@ -59,16 +60,16 @@ bool MtpDrafter::capture_prefill(int T, std::string& err) {
 
 bool MtpDrafter::capture_prefill_dev(int T, std::string& err) {
     if (prefill_dev_exec_[T] || prefill_dev_graphless_[T]) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) { err = "mtp: begin capture"; return false; }
     const bool ok = record_forward(T, -1, cs_, err);   // K/V only, rows [0, T); tok_/step_/pos_ filled before launch
-    cudaError_t status = cudaSuccess;
+    hipError_t status = hipSuccess;
     if (finish_capture(cs_, ok, prefill_dev_exec_[T], "prefill (device inputs)", err, &status)) return true;
     if (!ok) return false;
     // The card is short of memory for the graph (a long context has the KV pools grown and the cache in its last slots):
     // the rows go through the same recording, launched directly (prefill.cpp), instead of failing the request.  The
     // device-memory copies of the inputs it makes are the ones the graph's nodes made; nothing else differs.
-    if (status == cudaErrorMemoryAllocation) {
-        (void) cudaGetLastError();
+    if (status == hipErrorMemoryAllocation) {
+        (void) hipGetLastError();
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
         basalt::log::warn("basalt mtp",
@@ -137,17 +138,17 @@ bool MtpDrafter::record_step(int j, bool copy_records, std::string& err) {
 }
 
 bool MtpDrafter::capture_round(int T, std::string& err) {
-    cudaGraphExec_t& exec = round_exec_[tier_][T];
+    hipGraphExec_t& exec = round_exec_[tier_][T];
     if (exec) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) { err = "mtp: begin capture"; return false; }
     const bool ok = record_round(T, false, err);
     return finish_capture(cs_, ok, exec, "round", err);
 }
 
 bool MtpDrafter::capture_step(int j, std::string& err) {
-    cudaGraphExec_t& exec = step_exec_[tier_][j];
+    hipGraphExec_t& exec = step_exec_[tier_][j];
     if (exec) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) { err = "mtp: begin capture"; return false; }
     const bool ok = record_step(j, true, err);
     return finish_capture(cs_, ok, exec, "step", err);
 }
