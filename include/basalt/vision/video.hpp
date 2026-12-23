@@ -5,7 +5,7 @@
 // whose sides are multiples of 32 and whose frames x height x width volume fits the budget; frames are paired in time
 // order (the last repeated for an odd count) and each pair becomes one group of 16x16x2 patches. A group is encoded as
 // its own two-frame picture and carries the mean time of its two frames. Decoding goes through the FFmpeg loaded at
-// run time (ffmpeg_api.hpp), from the first frame on, with no seeking.
+// run time (ffmpeg_api.hpp), in software: the frames never touch the GPU, from the first frame on and with no seeking.
 #pragma once
 
 #include <cstdint>
@@ -26,9 +26,6 @@ struct VideoOptions {
     int64_t max_source_frames = 100000;   ///< pixels, and the pixels of the sampled frames held at their canvas
     int64_t max_frame_pixels = 64ll << 20;
     int64_t max_held_pixels = 256ll << 20;
-    int gpu = -1;                      ///< the CUDA device NVDEC decodes on; -1: decode on the CPU
-    void* cuda_context = nullptr;      ///< the caller's CUDA context on `gpu` (a CUcontext) for FFmpeg to share
-    int64_t gpu_spare = -1;            ///< device bytes NVDEC may take (-1: no limit); a larger stream decodes on the CPU
 };
 
 /// The source indices to sample from a video of `total` frames at `src_fps` (no fps: 24).
@@ -54,8 +51,7 @@ struct Video {
     double fps = 0;                    ///< the source's frame rate
     std::vector<int64_t> indices;      ///< the sampled source frames
     std::vector<uint8_t> frames;       ///< indices.size() frames of the canvas, RGB
-    std::string decoder;               ///< "nvdec" or "cpu" (with why NVDEC did not, when it was asked)
-    double ms_total = 0, ms_copy = 0, ms_convert = 0;   ///< all of read_video; GPU-to-host copies; the busiest converter
+    double ms_total = 0, ms_convert = 0;   ///< all of read_video; the busiest converter
     int groups() const { return ((int) indices.size() + 1) / 2; }
 };
 
@@ -66,10 +62,6 @@ bool read_video(const std::string& path, const VideoOptions& o, Video& out, std:
 /// The sampled frames resized to `canvas` from decoded frames: the step `read_video` takes per frame, for callers that
 /// decoded elsewhere.
 Image video_frame_to_canvas(const Image& frame, Size canvas);
-
-/// The device bytes NVDEC is expected to take for the video file at `path` (from its frame size; see read_video), or
-/// -1 when this process has no FFmpeg or the file has no video stream it can read. For a caller that makes room first.
-int64_t video_nvdec_bytes(const std::string& path);
 
 /// An encoder process's video request, `ENCV <video> <output> [fps=F] [max_frames=N] [max_tokens=N]` (paths without
 /// spaces): the paths, and the options over `o`'s. False with `err` for a malformed line or a value out of range.

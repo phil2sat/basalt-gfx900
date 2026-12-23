@@ -9,21 +9,12 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <mutex>
 #include <thread>
 
 #include "basalt/vision/ffmpeg_api.hpp"
 
 namespace basalt::vision {
-
-namespace {
-#if !defined(BASALT_HIP)
-// NVDEC surface budget for NVIDIA builds. GFX900 uses software FFmpeg decoding.
-int64_t nvdec_need(int64_t px) { return px * 3 / 2 * 40 * 2 + (64ll << 20); }
-#endif
-
-}  // namespace
 
 std::vector<int64_t> sample_indices(int64_t total, double src_fps, const VideoOptions& o) {
     if (total <= 0) return {};
@@ -115,33 +106,6 @@ void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, cons
 
 Image video_frame_to_canvas(const Image& frame, Size canvas) { return resize_bicubic_to(frame, canvas.w, canvas.h); }
 
-int64_t video_nvdec_bytes(const std::string& path) {
-#if defined(BASALT_HIP)
-    (void) path;
-    return -1;
-#else
-        std::string why;
-        const Ffmpeg* F = ffmpeg(why);
-        if (F == nullptr) return -1;
-        ff::AVFormatContext* fmt = nullptr;
-        if (F->avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) return -1;
-        int64_t need = -1;
-        const ff::AVCodec* dec = nullptr;
-        if (F->avformat_find_stream_info(fmt, nullptr) >= 0) {
-            const int index = F->av_find_best_stream(fmt, ff::kMediaTypeVideo, -1, -1, &dec, 0);
-            ff::AVStream* const* streams = ff::field<ff::AVStream**>(fmt, ff::kFmtStreams);
-            if (index >= 0 && (unsigned) index < ff::field<unsigned>(fmt, ff::kFmtNbStreams) && streams != nullptr) {
-                const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(streams[index], F->abi.st_codecpar);
-                const int64_t px = (int64_t) ff::field<int>(par, F->abi.par_width) * ff::field<int>(par, F->abi.par_height);
-                if (px > 0) need = nvdec_need(px);
-            }
-        }
-        F->avformat_close_input(&fmt);
-        return need;
-    }
-#endif
-}
-
 bool parse_encv(const std::string& line, std::string& video, std::string& output, VideoOptions& o, std::string& err) {
     std::vector<std::string> words;
     size_t at = 0;
@@ -180,45 +144,7 @@ std::string times_text(const std::vector<double>& times) {
 
 namespace {
 
-#if !defined(BASALT_HIP)
-// The CUDA device NVDEC decodes on, one per GPU for the life of the process. On the caller's own CUDA context when
-// it gives one: a context of FFmpeg's own costs a few hundred MiB the engine has handed to its expert cache, and
-// FFmpeg will not take the primary context with scheduling flags other than its own. Without one (a program with no
-// CUDA of its own), FFmpeg opens a context. Null with `why` when neither works (no driver, no CUDA support in this
-// FFmpeg build, no memory left).
-ff::AVBufferRef* nvdec_device(const Ffmpeg& F, int gpu, void* cuda_context, std::string& why) {
-    static std::mutex m;
-    static std::map<int, ff::AVBufferRef*> devices;
-    static std::map<int, std::string> failed;
-    std::lock_guard<std::mutex> l(m);
-    if (auto it = devices.find(gpu); it != devices.end()) return it->second;
-    if (auto it = failed.find(gpu); it != failed.end()) { why = it->second; return nullptr; }
-    ff::AVBufferRef* d = nullptr;
-    int r = 0;
-    if (cuda_context != nullptr) {
-        d = F.av_hwdevice_ctx_alloc(ff::kHwDeviceCuda);
-        if (d == nullptr) {
-            r = -12;   // AVERROR(ENOMEM)
-        } else {
-            unsigned char* dev = ff::field<unsigned char*>(d, ff::kBufferData);
-            unsigned char* cuda = ff::field<unsigned char*>(dev, F.abi.hwdev_hwctx);
-            std::memcpy(cuda, &cuda_context, sizeof cuda_context);   // AVCUDADeviceContext.cuda_ctx
-            if ((r = F.av_hwdevice_ctx_init(d)) < 0) F.av_buffer_unref(&d);
-        }
-    } else {
-        r = F.av_hwdevice_ctx_create(&d, ff::kHwDeviceCuda, std::to_string(gpu).c_str(), nullptr, 0);
-    }
-    if (r < 0 || d == nullptr) {
-        failed[gpu] = why = "FFmpeg cannot open GPU " + std::to_string(gpu) + " for NVDEC: " + F.error_text(r);
-        return nullptr;
-    }
-    devices[gpu] = d;
-    return d;
-}
-
-#endif
-
-// One open video stream and its decoder; closes both when it goes.
+// One open video stream and its decoder, in software; closes both when it goes.
 struct Reader {
     const Ffmpeg& F;
     ff::AVFormatContext* fmt = nullptr;
@@ -239,9 +165,7 @@ struct Reader {
         if (fmt != nullptr) F.avformat_close_input(&fmt);
     }
 
-    std::string nvdec_why;   // why NVDEC was not asked, when it was wanted
-
-    bool open(const std::string& path, std::string& err, int gpu = -1, void* cuda_context = nullptr, int64_t spare = -1) {
+    bool open(const std::string& path, std::string& err) {
         int r = F.avformat_open_input(&fmt, path.c_str(), nullptr, nullptr);
         if (r < 0) { fmt = nullptr; err = "FFmpeg cannot open the video: " + F.error_text(r); return false; }
         if ((r = F.avformat_find_stream_info(fmt, nullptr)) < 0) { err = "FFmpeg cannot read the video: " + F.error_text(r); return false; }
@@ -264,25 +188,6 @@ struct Reader {
             err = "FFmpeg cannot set up the decoder: " + F.error_text(r);
             return false;
         }
-#if defined(BASALT_HIP)
-        (void) gpu;
-        (void) cuda_context;
-        (void) spare;
-        nvdec_why = "NVDEC is disabled for the GFX900 HIP build; using software FFmpeg decoding";
-#else
-        // NVIDIA builds may attach NVDEC when the GPU and FFmpeg support it.
-        const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(st, F.abi.st_codecpar);
-        const int64_t need = nvdec_need((int64_t) ff::field<int>(par, F.abi.par_width) * ff::field<int>(par, F.abi.par_height));
-        if (gpu >= 0 && spare >= 0 && need > spare) {
-            nvdec_why = "NVDEC needs about " + std::to_string((long long) (need >> 20)) + " MiB, GPU " + std::to_string(gpu) +
-                        " can spare " + std::to_string((long long) (spare >> 20));
-        } else if (gpu >= 0) {
-            if (ff::AVBufferRef* dev = nvdec_device(F, gpu, cuda_context, nvdec_why)) {
-                ff::AVBufferRef* ref = F.av_buffer_ref(dev);
-                std::memcpy((unsigned char*) ctx + F.abi.cc_hw_device_ctx, &ref, sizeof ref);
-            }
-        }
-#endif
         ff::AVDictionary* opts = nullptr;
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         F.av_dict_set(&opts, "threads", std::to_string(std::min(8u, hw)).c_str(), 0);
@@ -491,36 +396,14 @@ private:
 
 }  // namespace
 
-namespace {
-bool read_video_once(const std::string& path, const VideoOptions& o, Video& out, std::string& err);
-}
-
 bool read_video(const std::string& path, const VideoOptions& o, Video& out, std::string& err) {
-    if (read_video_once(path, o, out, err)) return true;
-    // only a failure of the decode itself is tried again: a guard or an unreadable file fails the same way twice
-    const bool decoding = err.rfind("FFmpeg cannot decode", 0) == 0 || err.rfind("copying a decoded frame", 0) == 0;
-    if (o.gpu < 0 || !decoding) return false;
-    // NVDEC can run out of device memory after it started (the card's memory is the model's): the file is decoded
-    // again on the CPU, and the decoder note says why
-    const std::string why = err;
-    VideoOptions cpu = o;
-    cpu.gpu = -1;
-    cpu.cuda_context = nullptr;
-    err.clear();
-    if (!read_video_once(path, cpu, out, err)) return false;
-    out.decoder = "cpu, NVDEC failed: " + why;
-    return true;
-}
-
-namespace {
-bool read_video_once(const std::string& path, const VideoOptions& o, Video& out, std::string& err) {
     const auto t_start = std::chrono::steady_clock::now();
     std::string why;
     const Ffmpeg* F = ffmpeg(why);
     if (F == nullptr) { err = "this process cannot read video: " + why; return false; }
     const ff::AbiRow& a = F->abi;
     Reader rd(*F);
-    if (!rd.open(path, err, o.gpu, o.cuda_context, o.gpu_spare)) return false;
+    if (!rd.open(path, err)) return false;
     const ff::AVRational tb = ff::field<ff::AVRational>(rd.st, a.st_time_base);
     const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(rd.st, a.st_codecpar);
     const int pw = ff::field<int>(par, a.par_width), ph = ff::field<int>(par, a.par_height);
@@ -564,7 +447,7 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
         return false;
     }
     // Sampled frames go to converters on worker threads (to RGB with the frame's own colour matrix, then resized
-    // to the canvas); a frame NVDEC decoded is copied to the host first, the others never leave the device.
+    // to the canvas); the decoded frame is cloned for the job and stays on the host.
     Converters conv(*F, a, out, (int) n);
     size_t k = 0;
     int64_t i = 0;
@@ -579,9 +462,6 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
         if (k == 0) {
             out.src_w = w;
             out.src_h = h;
-            out.decoder = ff::field<int>(rd.frm, ff::kFrameFormat) == a.pix_fmt_cuda ? "nvdec"
-                        : o.gpu < 0 ? "cpu"
-                        : "cpu, " + (rd.nvdec_why.empty() ? std::string("NVDEC refused the stream") : rd.nvdec_why);
             out.canvas = fit_video((int) n, w, h, o);
             if (out.canvas.w == 0) { err = "the video's frames are " + std::to_string(w) + "x" + std::to_string(h) + ", too narrow"; break; }
             if (n * out.canvas.w * (int64_t) out.canvas.h > o.max_held_pixels) {
@@ -592,19 +472,10 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
             out.frames.assign((size_t) n * out.canvas.w * out.canvas.h * 3, 0);
             conv.start();
         }
-        // the colour fields stay the decoded frame's: a copy to the host does not carry them
+        // the colour fields stay the decoded frame's: the clone does not carry them over as colour fields of its own
         const int cs = ff::field<int>(rd.frm, a.fr_colorspace), range = ff::field<int>(rd.frm, a.fr_color_range);
-        ff::AVFrame* job = nullptr;
-        if (ff::field<int>(rd.frm, ff::kFrameFormat) == a.pix_fmt_cuda) {
-            const auto t0 = std::chrono::steady_clock::now();
-            job = F->av_frame_alloc();
-            const int tr = job != nullptr ? F->av_hwframe_transfer_data(job, rd.frm, 0) : -1;
-            out.ms_copy += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (tr < 0) { if (job) F->av_frame_free(&job); err = "copying a decoded frame from the GPU failed: " + F->error_text(tr); break; }
-        } else {
-            job = F->av_frame_clone(rd.frm);
-            if (job == nullptr) { err = "FFmpeg is out of memory"; break; }
-        }
+        ff::AVFrame* const job = F->av_frame_clone(rd.frm);
+        if (job == nullptr) { err = "FFmpeg is out of memory"; break; }
         conv.push(job, k, cs, range);
         ++k;
     }
@@ -617,7 +488,5 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
     out.ms_total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
     return true;
 }
-
-}  // namespace
 
 }  // namespace basalt::vision

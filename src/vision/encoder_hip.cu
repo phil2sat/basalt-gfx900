@@ -44,10 +44,6 @@ bool probe_device(std::string& err) {
     return true;
 }
 
-void* current_context() {
-    return nullptr;
-}
-
 namespace {
 constexpr int H = 16;   // heads, every tower
 
