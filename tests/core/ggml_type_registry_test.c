@@ -1,4 +1,6 @@
 #include "basalt/ggml/ggml.h"
+#define GGML_COMMON_DECL_C
+#include "basalt/ggml/ggml_common.h"
 
 #include <math.h>
 #include <stdint.h>
