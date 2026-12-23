@@ -9,6 +9,7 @@
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "hsaco/hc8_up_t1.h"
 #include "basalt/kernels/dp4a.hpp"
 
 #include <hip/hip_fp16.h>
@@ -493,6 +494,48 @@ bool hc8_dp4a_enabled() {
 
 }  // namespace
 
+// The 1-token up kernel as a Triton-compiled HSACO (tools/triton_hc8.py; the blob is checked in).  Loaded once a
+// device; false when the module or its function does not load (the HIP kernel then runs).
+bool hc8_up_triton_t1(const Hc8Gr& p, hipStream_t st) {
+    static hipModule_t mod[16] = {};
+    static hipFunction_t fn[16] = {};
+    static bool tried[16] = {};
+    int dev = 0;
+    (void) hipGetDevice(&dev);
+    if (dev < 0 || dev >= 16) return false;
+    if (!tried[dev]) {
+        tried[dev] = true;
+        void* scratch = nullptr;
+        (void) hipModuleLoadData(&mod[dev], hc8_triton_up_t1::kBlob);
+        if (mod[dev] != nullptr) (void) hipModuleGetFunction(&fn[dev], mod[dev], hc8_triton_up_t1::kName);
+        (void) scratch;
+        if (fn[dev] == nullptr) {
+            (void) hipGetLastError();
+            basalt::log::error("basalt hc8", "the Triton up kernel did not load; the HIP one runs");
+        }
+    }
+    if (fn[dev] == nullptr) return false;
+    const int8_t* qu = p.qu;
+    const uint16_t* su = p.su;
+    const float* lo = p.lo[0];
+    const float* xs = p.apply ? p.R_out[0] : p.R[0];
+    const float* wn = p.w_norm;
+    const float* rs = p.rs[0];
+    float* out = p.mixed[0];
+    int n = p.n, lr = p.lr, srow = p.su_row;
+    // Triton 3.x appends two scratch pointers (both sizes 0 here)
+    void* scratch1 = nullptr, *scratch2 = nullptr;
+    void* args[12] = {&qu, &su, &lo, &xs, &wn, &rs, &out, &n, &lr, &srow, &scratch1, &scratch2};
+    const unsigned block = (unsigned) (64 * hc8_triton_up_t1::kNumWarps);
+    const hipError_t e = hipModuleLaunchKernel(fn[dev], (unsigned) p.n, 1, 1, block, 1, 1,
+                                               (unsigned) hc8_triton_up_t1::kShared, st, args, nullptr);
+    if (e != hipSuccess) {
+        basalt::log::error("basalt hc8", "Triton up kernel: %s", hipGetErrorString(e));
+        return false;
+    }
+    return true;
+}
+
 bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream) {
     if (!hc8_enabled() || n_tok < 1 || a == nullptr) return false;
     Hc8View vd, vu, vi;
@@ -626,6 +669,13 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             constexpr int TT = decltype(tag)::value;
             auto up2 = [&](auto t2) {
                 constexpr int TH = decltype(t2)::value;
+                if constexpr (TT == 1) {
+                    // off by default: measured equal to the HIP kernel in the cold read (44.9 against 44.4 us) and
+                    // it breaks the bitwise token independence (T = 1 would take Triton, T = 8 the HIP kernel)
+                    const char* e = std::getenv("BASALT_HC8_TRITON");
+                    static const bool tri = e != nullptr && std::atoi(e) != 0;
+                    if (tri && hc8_up_triton_t1(p, st)) return;
+                }
                 const unsigned ug = (unsigned) ((n_embd + (TH / kHcWave) - 1) / (TH / kHcWave));
                 hc8_up_kernel<TT, TH><<<ug, (unsigned) TH, 0, st>>>(p);
             };
