@@ -197,27 +197,40 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
     for (int c = 0; c < MAX_HC; ++c)
 #pragma unroll
         for (int t = 0; t < TT; ++t) part[c][t] = 0.0f;
+    // chunks outermost, all streams inside: lo[t] is loaded once a chunk and used by every stream, where the
+    // stream-outer order loaded the same 16 bytes four times
+    const uint32_t* qr[MAX_HC];
+    const uint16_t* sr[MAX_HC];
 #pragma unroll
     for (int c = 0; c < MAX_HC; ++c) {
         if (c < p.hc) {
             const size_t row = (size_t) c * p.n + d;
-            const uint32_t* qr = reinterpret_cast<const uint32_t*>(p.qu + row * lr);
-            const uint16_t* sr = p.su + row * p.su_row;
+            qr[c] = reinterpret_cast<const uint32_t*>(p.qu + row * lr);
+            sr[c] = p.su + row * p.su_row;
+        }
+    }
 #pragma unroll
-            for (int j = 0; j < MAX_LR / kHcWave; ++j) {
-                const int ch = lane + kHcWave * j;
-                if (ch < nch) {
-                    const uint32_t w = qr[ch];
-                    const float sc = f16f(sr[ch / (G8 / 4)]);
+    for (int j = 0; j < MAX_LR / kHcWave; ++j) {
+        const int ch = lane + kHcWave * j;
+        if (ch < nch) {
+            float4 l[TT];
+#pragma unroll
+            for (int t = 0; t < TT; ++t)
+                if (t < p.T) l[t] = *reinterpret_cast<const float4*>(p.lo[t] + 4 * ch);
+            const int sg = ch / (G8 / 4);
+#pragma unroll
+            for (int c = 0; c < MAX_HC; ++c) {
+                if (c < p.hc) {
+                    const uint32_t w = qr[c][ch];
+                    const float sc = f16f(sr[c][sg]);
                     const float q0 = s8(w, 0), q1 = s8(w, 1), q2 = s8(w, 2), q3 = s8(w, 3);
 #pragma unroll
                     for (int t = 0; t < TT; ++t) {
                         if (t < p.T) {
-                            const float4 l = *reinterpret_cast<const float4*>(p.lo[t] + 4 * ch);
-                            float v = q0 * l.x;
-                            v = fmaf(q1, l.y, v);
-                            v = fmaf(q2, l.z, v);
-                            v = fmaf(q3, l.w, v);
+                            float v = q0 * l[t].x;
+                            v = fmaf(q1, l[t].y, v);
+                            v = fmaf(q2, l[t].z, v);
+                            v = fmaf(q3, l[t].w, v);
                             part[c][t] = fmaf(sc, v, part[c][t]);
                         }
                     }
