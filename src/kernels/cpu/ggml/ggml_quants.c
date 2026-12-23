@@ -1668,20 +1668,18 @@ float ggml_bf16_to_fp32(ggml_bf16_t x) {
 }
 
 ggml_bf16_t ggml_fp32_to_bf16(float x) {
-    return 
     ggml_bf16_t h;
     union {
         float f;
         uint32_t i;
     } u;
-    u.f = s;
-    if ((u.i & 0x7fffffff) > 0x7f800000) { /* nan */
-        h.bits = (u.i >> 16) | 64; /* force to quiet */
+    u.f = x;
+    if ((u.i & 0x7fffffff) > 0x7f800000) {
+        h.bits = (uint16_t) ((u.i >> 16) | 64);
         return h;
     }
-    h.bits = (u.i + (0x7fff + ((u.i >> 16) & 1))) >> 16;
+    h.bits = (uint16_t) ((u.i + (0x7fff + ((u.i >> 16) & 1))) >> 16);
     return h;
-
 }
 
 void ggml_bf16_to_fp32_row(const ggml_bf16_t* x, float* y, int64_t n) {
