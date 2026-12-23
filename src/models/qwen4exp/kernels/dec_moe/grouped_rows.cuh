@@ -51,7 +51,7 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
                                            const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, int rb,
                                            float* __restrict__ gate, float* __restrict__ up, const uint32_t* s_grid,
                                            int warp, int lane) {
-    const int row = rb * GU_ROWS + warp;
+    const int row = rb * DM_GU_ROWS + warp;
     if (row >= 2 * L.n_ff) return;
     if constexpr (TG != TU) {
         if (row >= L.n_ff) {
@@ -192,7 +192,7 @@ __global__ void __launch_bounds__(256) dm_glue_gu1_kernel(DmGlueArgs a, NativeEx
         __syncthreads();
         pdl_trigger();
     }
-    const int nx = (int) (2 * L.n_ff + GU_ROWS - 1) / GU_ROWS;
+    const int nx = (int) (2 * L.n_ff + DM_GU_ROWS - 1) / DM_GU_ROWS;
     const int items = nx * ng;   // one (row block, group) item each
     const auto* xq = (const block_q8_1*) a.xq;
     // the first item is the block's own, the rest are taken off the launch's counter as blocks free up; the

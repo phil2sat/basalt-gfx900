@@ -67,7 +67,7 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
     __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<TG, STAGE_GRID>::value];
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 256);
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row0 = blockIdx.x * (GU_ROWS * NR) + warp;
+    const int row0 = blockIdx.x * (DM_GU_ROWS * NR) + warp;
     const int nrow = 2 * (int) L.n_ff;
     if (row0 >= nrow) return;
     const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
@@ -77,14 +77,14 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
     int rr[NR];
 #pragma unroll
     for (int i = 0; i < NR; ++i) {
-        rr[i] = row0 + GU_ROWS * i < nrow ? row0 + GU_ROWS * i : row0;
+        rr[i] = row0 + DM_GU_ROWS * i < nrow ? row0 + DM_GU_ROWS * i : row0;
         rows[i] = blob + (size_t) rr[i] * L.gu_row;
     }
     [[maybe_unused]] float sc[NR];
 #pragma unroll
     for (int i = 0; i < NR; ++i) sc[i] = expert_out_scale<TG>(plan->ptr[g], L, rr[i] >= L.n_ff ? 1 : 0);
     auto put = [&](int i, int e, float v) {
-        if (row0 + GU_ROWS * i >= nrow) return;
+        if (row0 + DM_GU_ROWS * i >= nrow) return;
         if constexpr (TG == 40) v *= sc[i];
         const int row = rr[i];
         if (row >= L.n_ff) up[(size_t) e * L.n_ff + row - (int) L.n_ff] = v;

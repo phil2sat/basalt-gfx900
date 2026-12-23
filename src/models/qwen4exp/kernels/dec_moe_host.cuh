@@ -71,7 +71,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     float* up = (float*) ((uint8_t*) scratch + fa);
     block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
     const int gy = g_dec_gy > 0 ? std::min(cap, g_dec_gy) : cap;
-    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
+    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? DM_GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
     const int items = (int) ((2 * L.n_ff + ir - 1) / ir) * cap;
     auto go = [&](auto kernel, int resident) {
         const int nb = std::max(1, std::min(items, resident)) + (a.ring_on ? 1 : 0);
@@ -379,7 +379,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
     float* up = gate + (size_t) kDmCap * L.n_ff;
     hipStream_t s = (hipStream_t) stream;
     const int nr = kind - 1;
-    const dim3 grid_gu((unsigned) ((2 * L.n_ff) / (GU_ROWS * nr)), (unsigned) cap);
+    const dim3 grid_gu((unsigned) ((2 * L.n_ff) / (DM_GU_ROWS * nr)), (unsigned) cap);
     const auto* x = (const block_q8_1*) xq;
     switch (L.gu_type * 10 + nr) {
 #define DM_G(TG) \

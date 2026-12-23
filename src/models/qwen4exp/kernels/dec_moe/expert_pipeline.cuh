@@ -106,7 +106,7 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
     else s_grid = stage_iq_grid<TG, SG>(sm.grid, tid, kDmThreads);
     const int warp = tid >> 5, lane = tid & 31;
     const int ng = sm.ng;
-    const int ir = g2 ? GU2_ROWS : GU_ROWS;
+    const int ir = g2 ? GU2_ROWS : DM_GU_ROWS;
     const int nrb = (int) ((2 * L.n_ff + ir - 1) / ir);
     for (int it = b; it < ng * nrb; it += nb) {
         const int g = it / nrb, rb = it - g * nrb;
