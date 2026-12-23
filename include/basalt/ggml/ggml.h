@@ -62,7 +62,9 @@ enum ggml_type {
     GGML_TYPE_Q1_0    = 41,
     GGML_TYPE_Q2_0    = 42,
     GGML_TYPE_F8_E4M3 = 43,
-    // 44-142: reserved / not assigned in the current GGML type registry
+    // Basalt-private extension in an upstream-reserved slot.
+    GGML_TYPE_MXFP8   = 46,
+    // 44-45 and 47-142 are not assigned in the current upstream GGML registry.
     GGML_TYPE_PTQ1_0  = 143,
     GGML_TYPE_COUNT   = 144,
 };
