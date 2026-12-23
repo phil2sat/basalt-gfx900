@@ -860,7 +860,7 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 // entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
 #define GU_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(7) X(6) X(8) X(39) X(40) X(46)
 #define D_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(10) X(11) X(12) X(13) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
-#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
+#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
 // This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kIqWave = 64;
