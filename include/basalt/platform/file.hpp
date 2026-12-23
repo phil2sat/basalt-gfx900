@@ -1,16 +1,10 @@
-// include/basalt/platform/file.hpp - the file calls the engine makes, so that Win32 stays out of the engine.
+// include/basalt/platform/file.hpp - the file calls the engine makes (POSIX).
 //
-// A path is UTF-8 everywhere in the engine. On Windows the plain entry points (`fopen`, `_open`, `_fullpath`,
-// `_chdir`, `_access`, `GetModuleFileNameA`) read a path in the machine's ANSI code page, so one path works at one
-// call site and fails at another; every path taken here is converted to UTF-16 and handed to the wide function. On
-// Linux the same names are the plain POSIX calls and no conversion happens.
+// A path is UTF-8 everywhere in the engine and is handed to the plain POSIX calls.
 //
 // The read and seek helpers keep the shape of the calls they stand in for: `pread` reads at most one chunk, so a
 // short count is normal and the caller loops; `fseek64` and `file_fd` answer the question "how do I spell a 64-bit
 // seek / a stream's descriptor here", which the expert files need because they are larger than 4 GiB.
-//
-// `to_wide` is declared on Windows only. Nothing outside this header has any use for a std::wstring, and a portable
-// stub would only tell a call site that the wide form means something on Linux, where it does not.
 #pragma once
 
 #include <cstddef>
@@ -20,21 +14,6 @@
 #include <vector>
 
 namespace basalt::platform {
-
-#if defined(_WIN32)
-/// UTF-8 to UTF-16, the conversion every path open here goes through. An empty string converts to an empty one.
-/// Bytes that are not valid UTF-8 become the replacement character rather than an error, so a name that came from
-/// somewhere broken fails at the open that follows rather than here.
-std::wstring to_wide(const std::string& utf8);
-
-/// `to_wide` for a path the OS is asked to open, create or query. A path past the length the plain Win32 calls
-/// accept is made absolute and given the `\\?\` prefix, so it opens whether or not the system's long-path policy is
-/// on (the manifest's `longPathAware` only takes effect where it is). Shorter paths convert as `to_wide` does.
-std::wstring to_wide_path(const std::string& utf8);
-
-/// UTF-16 back to UTF-8, for a name the OS hands out. Empty when the name cannot be read or is not representable.
-std::string to_utf8(const wchar_t* w);
-#endif
 
 /// Opens `path` as `mode` spells it ("rb", "wb", "ab"). nullptr on failure. `mode` is passed through as given: text
 /// or binary stays the caller's choice, because the serve protocol and the dump files depend on which one they get.

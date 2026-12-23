@@ -195,10 +195,7 @@ bool native_fmt_gateless(int type, int d_type, int64_t n_embd, int64_t n_ff, Nat
 }
 
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
-    if constexpr (platform::kArm64) {   // every activation format through the NEON build's quantizer
-        traits(f.gu_act)->from_float(x, dst, f.n_embd);
-        return;
-    }
+    
     static const bool avx512 = cpu_avx512_ok();
     if (f.gu_act == GGML_TYPE_Q8_K) {   // ggml's reference quantizer is scalar
         if (avx512) {

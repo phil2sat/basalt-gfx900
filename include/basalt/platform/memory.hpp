@@ -70,15 +70,9 @@ void free_region(void* mapping_base, uint64_t mapping_bytes);
 bool pin_budget(uint64_t& limit, std::string& why, const char* luid = nullptr,
                 uint32_t node_mask = 0, bool shared_mapping = false);
 
-// Portable registrations consume each WDDM adapter's non-local budget. Host VMM instead backs the CPU tier
-// without registering the same pages on every adapter; other platforms keep their existing allocation path.
-#if defined(_WIN32)
-inline constexpr bool kBoundHostRegistration = true;
-inline constexpr bool kPreferHostVmm = true;
-#else
 inline constexpr bool kBoundHostRegistration = false;
 inline constexpr bool kPreferHostVmm = false;
-#endif
+
 uint64_t system_page_size();
 inline uint64_t pin_reserve(uint64_t budget) { return budget / 20 > (1ull << 30) ? budget / 20 : (1ull << 30); }
 
