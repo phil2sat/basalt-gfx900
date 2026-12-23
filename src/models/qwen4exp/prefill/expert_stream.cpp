@@ -72,24 +72,24 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     const uint8_t* b = pinned ? m.src->blob(l, e) : nullptr;
     if (pinned && !b) { err = "prefill: expert source has no blob"; return false; }
     if (via != nullptr) {
-        if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        if (m.stage_live[sl]) (void) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], via, (size_t) lay.blob_bytes(l), m.copy);
-        else hipMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device,
-                                 (size_t) lay.blob_bytes(l), m.copy);
+        else (void) hipMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device,
+                                        (size_t) lay.blob_bytes(l), m.copy);
         ++owner.stats_.experts_dma;
     } else if (pinned) {
         // DMA straight from the page-locked arena: the copy stream only waits for the slot
-        if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        hipMemcpyAsync(m.stage_dev[sl], b, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, m.copy);
+        if (m.stage_live[sl]) (void) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        (void) hipMemcpyAsync(m.stage_dev[sl], b, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, m.copy);
         ++owner.stats_.experts_dma;
     } else {
         // copied to a pinned buffer by the stager (waits only if it is behind), then DMA
         const uint8_t* hb = m.stager->wait(job_of[j]);
-        if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        hipMemcpyAsync(m.stage_dev[sl], hb, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, m.copy);
+        if (m.stage_live[sl]) (void) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        (void) hipMemcpyAsync(m.stage_dev[sl], hb, (size_t) lay.blob_bytes(l), hipMemcpyHostToDevice, m.copy);
         m.stager->issued_one(job_of[j], m.copy);
     }
-    hipEventRecord(m.copied[sl], m.copy);
+    (void) hipEventRecord(m.copied[sl], m.copy);
     m.stage_live[sl] = true;
     stage_of[j] = sl;
     owner.stats_.ms_experts_host += ms_since(th);
@@ -98,7 +98,7 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
 }
 
 bool Prefill::Run::Chunk::Experts::Group::walk() {
-    if (cpu_maybe) hipEventRecord(m.cpu_gev[0], m.cs);
+    if (cpu_maybe) (void) hipEventRecord(m.cpu_gev[0], m.cs);
     if (!stream_all) {
         size_t staged = 0;
         // staged this far ahead, a slot is copied into again only after the group that read it
@@ -115,7 +115,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 const uint8_t* bd = rs >= 0 && m.cache ? m.cache->device_slot(rs) : m.ring_peer->slot_ptr(l, e);
                 if (!compute(j, bd, -1)) return false;
             } else {
-                hipStreamWaitEvent(m.cs, m.copied[stage_of[j]], 0);
+                (void) hipStreamWaitEvent(m.cs, m.copied[stage_of[j]], 0);
                 if (!compute(j, m.stage_dev[stage_of[j]], stage_of[j])) return false;
             }
         }
@@ -128,7 +128,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
             while (k < kend && seq[k].e < e_stop) {
                 if (gg_nslots > 0) flush();   // the open group's slots get their event first
                 const int sl = (int) (k % (size_t) m.ring);
-                hipEventRecord(m.used[sl], m.cs);
+                (void) hipEventRecord(m.used[sl], m.cs);
                 m.used_of[sl] = sl;
                 consumed = ++k;
                 give_back(consumed);
@@ -141,7 +141,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 const int sl = (int) (k % (size_t) m.ring);
                 wait_issued(k);
                 if (!group_gather) {
-                    hipStreamWaitEvent(m.cs, m.copied[sl], 0);
+                    (void) hipStreamWaitEvent(m.cs, m.copied[sl], 0);
                 }
                 if (!compute(j, m.stage_dev[sl], sl)) return false;
                 consumed = ++k;

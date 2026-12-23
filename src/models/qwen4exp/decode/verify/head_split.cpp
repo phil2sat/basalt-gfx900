@@ -100,7 +100,7 @@ void Verifier::hs_init() {
                  mapped(basalt::kernels::q80p_vhead_input_bytes(N, T), &hs_input_, &d) && mapped(lb, &hs_list_, &d);
         }
         if (!ok) {
-            hipGetLastError();
+            (void) hipGetLastError();
             hs_free();
             basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: no room for the peer's share");
             return;
@@ -118,7 +118,7 @@ void Verifier::hs_init() {
                                         (const unsigned*) hs_link_);
             basalt::kernels::q80p_vhead_list(hs_y_, r1, T, hs_k_, hs_scr_, hs_list_, hs_link_, dm_->ps);
             if (hipStreamSynchronize(dm_->ps) != hipSuccess) {
-                hipGetLastError();
+                (void) hipGetLastError();
                 hs_free();
                 basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: the peer's share did not run");
                 return;
@@ -149,7 +149,7 @@ void Verifier::hs_init() {
              hipHostMalloc((void**) &hs_hy_, (size_t) T * r1 * 4, hipHostMallocPortable) == hipSuccess;
     }
     if (!ok) {
-        hipGetLastError();
+        (void) hipGetLastError();
         hs_free();
         basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: no room for the peer's share");
         return;
@@ -162,19 +162,19 @@ void Verifier::hs_init() {
 void Verifier::hs_free() {
     if (hs_dev_ >= 0 || hs_w_ != nullptr || hs_s_ != nullptr) {
         const OnDevice on(dm_ != nullptr && dm_->pdev >= 0 ? dm_->pdev : hs_dev_);
-        if (hs_s_) { hipStreamSynchronize(hs_s_); hipStreamDestroy(hs_s_); }
-        if (dm_ != nullptr && dm_->ps != nullptr) hipStreamSynchronize(dm_->ps);   // the peer's share of a window
-        if (hs_out_) hipEventDestroy(hs_out_);
-        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) hipFree(p);
+        if (hs_s_) { (void) hipStreamSynchronize(hs_s_); (void) hipStreamDestroy(hs_s_); }
+        if (dm_ != nullptr && dm_->ps != nullptr) (void) hipStreamSynchronize(dm_->ps);   // the peer's share of a window
+        if (hs_out_) (void) hipEventDestroy(hs_out_);
+        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) (void) hipFree(p);
     }
     {
         const OnDevice on(device_);
-        if (hs_cs_) { hipStreamSynchronize(hs_cs_); hipStreamDestroy(hs_cs_); }
-        if (hs_y0_) hipFree(hs_y0_);
-        if (hs_in_) hipEventDestroy(hs_in_);
-        if (hs_fork_) hipEventDestroy(hs_fork_);
-        if (hs_post_) hipEventDestroy(hs_post_);
-        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) hipHostFree(p);
+        if (hs_cs_) { (void) hipStreamSynchronize(hs_cs_); (void) hipStreamDestroy(hs_cs_); }
+        if (hs_y0_) (void) hipFree(hs_y0_);
+        if (hs_in_) (void) hipEventDestroy(hs_in_);
+        if (hs_fork_) (void) hipEventDestroy(hs_fork_);
+        if (hs_post_) (void) hipEventDestroy(hs_post_);
+        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) (void) hipHostFree(p);
     }
     hs_rows_ = 0; hs_dev_ = -1;
     hs_two_ = false;

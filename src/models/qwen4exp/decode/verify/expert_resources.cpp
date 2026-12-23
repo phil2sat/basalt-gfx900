@@ -78,7 +78,7 @@ bool Verifier::dm_init(std::string& err) {
               hipMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == hipSuccess &&
               hipMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == hipSuccess;
     if (ok && hipHostMalloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, hipHostMallocPortable) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         d->landed_pin = nullptr;
     }
     d->vram = -1;
@@ -104,7 +104,7 @@ bool Verifier::dm_init(std::string& err) {
     d->shadow1.assign((size_t) LE, -1);
     d->pin_stride = (size_t) LE * 24;   // [res0 | ptab0 | res1 | ptab1] per slot
     if (hipHostMalloc((void**) &d->pin, d->pin_stride * DecMoe::kPinSlots, hipHostMallocPortable) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         d->pin = nullptr;
     }
     // the warm-ups' predictors, quantized once: every layer's router in int8 for the peer's, in 4-bit for the CPU pool's
@@ -267,34 +267,34 @@ void Verifier::dm_free() {
     }
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
-        if (d->ps) { hipStreamSynchronize(d->ps); hipStreamDestroy(d->ps); }
+        if (d->ps) { (void) hipStreamSynchronize(d->ps); (void) hipStreamDestroy(d->ps); }
         for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
-            if (p) hipFree(p);
+            if (p) (void) hipFree(p);
     }
     for (DecMoe::XPeer& x : d->xp) {
         {
             const OnDevice on(x.dev);
-            if (x.ps) { hipStreamSynchronize(x.ps); hipStreamDestroy(x.ps); }
+            if (x.ps) { (void) hipStreamSynchronize(x.ps); (void) hipStreamDestroy(x.ps); }
             for (void* p : {(void*) x.ptab, (void*) x.lay, x.pscr, (void*) x.parr, (void*) x.rq, (void*) x.rs})
-                if (p) hipFree(p);
+                if (p) (void) hipFree(p);
         }
-        if (x.res) hipFree(x.res);
+        if (x.res) (void) hipFree(x.res);
         for (void* h : {(void*) x.h_ring, (void*) x.h_w})
-            if (h) hipHostFree(h);
+            if (h) (void) hipHostFree(h);
     }
-    if (d->st_s) { hipStreamSynchronize(d->st_s); hipStreamDestroy(d->st_s); }
+    if (d->st_s) { (void) hipStreamSynchronize(d->st_s); (void) hipStreamDestroy(d->st_s); }
     for (hipEvent_t e : {d->st_fork, d->st_join})
-        if (e) hipEventDestroy(e);
+        if (e) (void) hipEventDestroy(e);
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
                     (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts})
-        if (p) hipFree(p);
-    if (d->stage_host) hipHostFree(d->stage_host);
-    if (d->pin) hipHostFree(d->pin);
-    if (d->landed_pin) hipHostFree(d->landed_pin);
+        if (p) (void) hipFree(p);
+    if (d->stage_host) (void) hipHostFree(d->stage_host);
+    if (d->pin) (void) hipHostFree(d->pin);
+    if (d->landed_pin) (void) hipHostFree(d->landed_pin);
     for (void* h : {(void*) d->h_ring, (void*) d->h_x, (void*) d->h_xq, (void*) d->h_w, (void*) d->h_rows})
-        if (h) hipHostFree(h);
+        if (h) (void) hipHostFree(h);
     delete d;
     dm_ = nullptr;
 }
@@ -304,7 +304,7 @@ std::vector<std::string> Verifier::route_report() const {
     const OnDevice on(device_);
     unsigned long long c[8] = {};
     if (basalt::core::device_copy(c, dm_->route_counts, sizeof c, hipMemcpyDeviceToHost) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         return {};
     }
     return ::basalt::core::route_report(c, route_tail_skip_, route_prior_);

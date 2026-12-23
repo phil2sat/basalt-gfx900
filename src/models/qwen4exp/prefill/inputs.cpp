@@ -82,8 +82,8 @@ bool Prefill::Run::Chunk::inputs() {
     for (int64_t t = 0; t < T; ++t) { prev[0] = prev[1]; prev[1] = (int32_t) tokens[c0 + t]; }
     // ---- the QSA step records of every position in the chunk
     for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
-    hipMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
-                    hipMemcpyHostToDevice, m.cs);
+    (void) hipMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
+                           hipMemcpyHostToDevice, m.cs);
     for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
     return true;
 }

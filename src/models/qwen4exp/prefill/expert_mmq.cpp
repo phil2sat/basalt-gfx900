@@ -35,8 +35,8 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
             std::memcpy(bh, m.bounds_host.data(), m.bounds_host.size() * 4);
             copy_i32(m.bounds_dev, m.grp_dev + 3 * m.grp_tk, (int64_t) m.bounds_host.size(), m.cs);
         } else {
-            hipMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
-                            hipMemcpyHostToDevice, m.cs);
+            (void) hipMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
+                                   hipMemcpyHostToDevice, m.cs);
         }
         if (fp4_l) {   // the activations as FP4, once per token: the gate/up product reads a row's token
             const Fp4Ptrs fp = fp4_ptrs(m.Xq, m.Hq, m.T, m.g->n_expert);
@@ -53,7 +53,7 @@ void Prefill::Run::Chunk::Experts::Group::flush() {
     if (gg.n <= gg.first) return;
     const auto& f = lay.fmt[(size_t) l];
     if (gg_nslots > 0) {   // the copies land in order: the last one covers the others
-        hipStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0);
+        (void) hipStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0);
     }
     float* sc = f.tail ? grp_scales(m.grp_d) : nullptr;
     if (!mmq::gather_native_group(gg, f.up_off, mmq_gb, f.down_off, mmq_db, m.grp_gu, mmq_gub,
@@ -67,7 +67,7 @@ void Prefill::Run::Chunk::Experts::Group::flush() {
     }
     if (gg_nslots > 0) {
         const int rel = gg_slots[gg_nslots - 1];
-        hipEventRecord(m.used[rel], m.cs);
+        (void) hipEventRecord(m.used[rel], m.cs);
         for (int i = 0; i < gg_nslots; ++i) m.used_of[gg_slots[i]] = rel;
     }
     gg_nslots = 0;
@@ -93,7 +93,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     } else {
         mmq::gather_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
     }
-    if (slot >= 0 && !group_gather) { hipEventRecord(m.used[slot], m.cs); m.used_of[slot] = slot; }
+    if (slot >= 0 && !group_gather) { (void) hipEventRecord(m.used[slot], m.cs); m.used_of[slot] = slot; }
     if (q + 1 < MMQ_GROUP && j + 1 < order.size()) return true;
     // the group's products: gate/up, swiglu, the group's H to q8_1, down
     const size_t j0 = j - q, g = j0 / MMQ_GROUP, n = order.size();
@@ -102,8 +102,8 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     int64_t maxr = 0;
     for (size_t i = j0; i <= j; ++i) maxr = std::max<int64_t>(maxr, m.cnt[(size_t) order[i]]);
     // the zeroed tail after the group's last expert (see MMQ_TAIL)
-    hipMemsetAsync(m.grp_gu + (size_t) ngx * mmq_gub, 0, MMQ_TAIL, m.cs);
-    hipMemsetAsync(m.grp_d + (size_t) ngx * mmq_db, 0, MMQ_TAIL, m.cs);
+    (void) hipMemsetAsync(m.grp_gu + (size_t) ngx * mmq_gub, 0, MMQ_TAIL, m.cs);
+    (void) hipMemsetAsync(m.grp_d + (size_t) ngx * mmq_db, 0, MMQ_TAIL, m.cs);
     mmq::Product gu;
     gu.w = m.grp_gu; gu.type = mmq_gt; gu.w_rows = (int) (2 * FF); gu.w_cols = N; gu.expert_bytes = mmq_gub;
     gu.n = ngx; gu.xq = m.Xq; gu.bounds = m.bounds_dev + j0; gu.ids = m.ids_identity;

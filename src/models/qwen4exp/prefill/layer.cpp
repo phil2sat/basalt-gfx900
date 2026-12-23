@@ -27,9 +27,9 @@ bool prof_on() { static const bool on = std::getenv("BASALT_PREFILL_PROF") != nu
 namespace detail {
 void prof_mark(const char* tag, void* stream) {
     if (!prof_on()) return;
-    hipEvent_t e;
-    hipEventCreate(&e);
-    hipEventRecord(e, static_cast<hipStream_t>(stream));
+    hipEvent_t e = nullptr;
+    if (hipEventCreate(&e) != hipSuccess) { (void) hipGetLastError(); return; }
+    (void) hipEventRecord(e, static_cast<hipStream_t>(stream));
     prof_events().push_back({tag, e});
 }
 
@@ -47,7 +47,7 @@ void prof_report() {
     }
     for (auto& [k, val] : ms)
         basalt::log::info("basalt prefill prof", "%-14s %8.1f ms  (%d x, %.2f ms avg)", k.c_str(), val, cnt[k], val / cnt[k]);
-    for (auto& e : v) hipEventDestroy(e.e);
+    for (auto& e : v) (void) hipEventDestroy(e.e);
     v.clear();
 }
 }  // namespace detail

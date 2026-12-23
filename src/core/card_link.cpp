@@ -16,24 +16,24 @@ int enable_peer_access(int n, int& tried) {
     int pairs = 0, prev = 0;
     tried = 0;
     if (hipGetDevice(&prev) != hipSuccess) {
-        (void) (void) hipGetLastError();
+        (void) hipGetLastError();
         return 0;
     }
     for (int a = 0; a < n; ++a)
         for (int b = 0; b < n; ++b) {
             int can = 0;
             if (a == b || hipDeviceCanAccessPeer(&can, a, b) != hipSuccess || !can) {
-                (void) (void) hipGetLastError();
+                (void) hipGetLastError();
                 continue;
             }
             ++tried;
             if (hipSetDevice(a) != hipSuccess) {
-                (void) (void) hipGetLastError();
+                (void) hipGetLastError();
                 continue;
             }
             const hipError_t e = hipDeviceEnablePeerAccess(b, 0);
             if (e == hipSuccess || e == hipErrorPeerAccessAlreadyEnabled) ++pairs;
-            (void) (void) hipGetLastError();
+            (void) hipGetLastError();
         }
     (void) hipSetDevice(prev);
     return pairs;
@@ -81,7 +81,7 @@ double probe_h2d_gbps(std::string* samples) {
             *samples += buf;
         }
     }
-    if (!ok) (void) (void) hipGetLastError();
+    if (!ok) (void) hipGetLastError();
     (void) hipFree(d);
     (void) hipHostFree(h);
     return bw;
@@ -91,7 +91,7 @@ uint64_t card_free_bytes(int device) {
     const OnDevice on(device);
     size_t free_b = 0, total_b = 0;
     if (basalt::core::gpu_mem_info(&free_b, &total_b) != hipSuccess) {
-        (void) (void) hipGetLastError();
+        (void) hipGetLastError();
         return 0;
     }
     return free_b;

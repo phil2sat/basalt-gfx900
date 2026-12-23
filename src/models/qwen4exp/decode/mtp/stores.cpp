@@ -60,8 +60,8 @@ void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     for (int64_t p = a; p < b;) {
         const int64_t n = std::min({b - p, run(to, to_work, p), run(from, from_work, p)});
         for (int i = 0; i < na; ++i)
-            hipMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p), (size_t) ((uint64_t) n * lay[i].page_bytes),
-                            hipMemcpyDeviceToDevice, cs_);
+            (void) hipMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p), (size_t) ((uint64_t) n * lay[i].page_bytes),
+                                   hipMemcpyDeviceToDevice, cs_);
         p += n;
     }
 }

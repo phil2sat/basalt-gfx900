@@ -28,8 +28,8 @@ public:
     int32_t* history_stage() { return runtime_.hist_stage.data(); }
     void upload_history(int T) {
         const basalt::core::OnDevice on_h(runtime_.hist_dev);
-        basalt::core::device_copy(runtime_.d_hist, runtime_.hist_stage.data(), (size_t) T * (size_t) hist_n * sizeof(int32_t),
-                   hipMemcpyHostToDevice);
+        (void) basalt::core::device_copy(runtime_.d_hist, runtime_.hist_stage.data(), (size_t) T * (size_t) hist_n * sizeof(int32_t),
+                          hipMemcpyHostToDevice);
     }
     void mark_before_run() {
         basalt::core::decode_gaps().mark(19);
