@@ -133,7 +133,6 @@ __global__ void __launch_bounds__(512) q80_proxy_final_kernel(const uint8_t* __r
         if (c + 8 < n) q80_row_load(row_of(c + 8), lane, nxt);
         const float y = q80_row_dot(cur, xe, lane);
         if (lane == 0) f.ex[c] = y;
-#pragma unroll
         if (c + 8 < n) {
 #pragma unroll
             for (int k = 0; k < kNch / 2; ++k) cur[k] = nxt[k];
