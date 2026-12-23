@@ -321,7 +321,21 @@ bool moe_route_window(const WeightTable& tables, const ModelGeometry& g, int64_t
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     if (w_router == nullptr) { err = v.name("ffn_gate_inp.weight") + " is missing"; return false; }
     bf16_gemv_fp32_mmvf_cols(x, (const uint16_t*) w_router->data, logits, g.n_embd, g.n_expert, n, stream);
-    router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream);
+    // The batched projection, then the SAME selection the per-token path makes: `native_router` where it is built
+    // for the shape (10.1 us a token against router_top10's 52.4 us for the whole window, and its weights are the
+    // ones `moe_route` gives), the generic top-k only where it is not.
+    if (native_router_supported(g.n_expert, k)) {
+        try {
+            for (int t = 0; t < n; ++t)
+                native_router(logits + (size_t) t * g.n_expert, ids + (size_t) t * k, weights + (size_t) t * k,
+                              (int) g.n_expert, (int) k, stream);
+        } catch (const std::exception& error) {
+            err = v.name("router") + ": " + error.what();
+            return false;
+        }
+    } else {
+        router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream);
+    }
     return true;
 }
 bool moe_shared(const WeightTable& tables, const ModelGeometry& g, int64_t layer, const MoEBuffers& b,                const float* x, void* stream, std::string& err) {    using namespace basalt::kernels;    const LayerView v(tables, layer);    const WeightRef* w_ginp = v.get("ffn_gate_inp_shexp.weight");    const WeightRef* w_sgate = v.get("ffn_gate_shexp.weight");    const WeightRef* w_sup = v.get("ffn_up_shexp.weight");    const WeightRef* w_sdown = v.get("ffn_down_shexp.weight");    const char* missing = !w_ginp ? "ffn_gate_inp_shexp.weight" : !w_sgate ? "ffn_gate_shexp.weight"                          : !w_sup ? "ffn_up_shexp.weight" : !w_sdown ? "ffn_down_shexp.weight" : nullptr;    if (missing) { err = v.name(missing) + " is missing"; return false; }
