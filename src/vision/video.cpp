@@ -18,9 +18,10 @@
 namespace basalt::vision {
 
 namespace {
-// What NVDEC takes for frames of `px` pixels: its surfaces (the reference frames and the output pool, about 40 frames
-// of 1.5 bytes a pixel, counted at 16 bits a sample, as a 10-bit stream's) and its own state.
+#if !defined(BASALT_HIP)
+// NVDEC surface budget for NVIDIA builds. GFX900 uses software FFmpeg decoding.
 int64_t nvdec_need(int64_t px) { return px * 3 / 2 * 40 * 2 + (64ll << 20); }
+#endif
 
 }  // namespace
 
@@ -115,24 +116,30 @@ void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, cons
 Image video_frame_to_canvas(const Image& frame, Size canvas) { return resize_bicubic_to(frame, canvas.w, canvas.h); }
 
 int64_t video_nvdec_bytes(const std::string& path) {
-    std::string why;
-    const Ffmpeg* F = ffmpeg(why);
-    if (F == nullptr) return -1;
-    ff::AVFormatContext* fmt = nullptr;
-    if (F->avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) return -1;
-    int64_t need = -1;
-    const ff::AVCodec* dec = nullptr;
-    if (F->avformat_find_stream_info(fmt, nullptr) >= 0) {
-        const int index = F->av_find_best_stream(fmt, ff::kMediaTypeVideo, -1, -1, &dec, 0);
-        ff::AVStream* const* streams = ff::field<ff::AVStream**>(fmt, ff::kFmtStreams);
-        if (index >= 0 && (unsigned) index < ff::field<unsigned>(fmt, ff::kFmtNbStreams) && streams != nullptr) {
-            const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(streams[index], F->abi.st_codecpar);
-            const int64_t px = (int64_t) ff::field<int>(par, F->abi.par_width) * ff::field<int>(par, F->abi.par_height);
-            if (px > 0) need = nvdec_need(px);
+#if defined(BASALT_HIP)
+    (void) path;
+    return -1;
+#else
+        std::string why;
+        const Ffmpeg* F = ffmpeg(why);
+        if (F == nullptr) return -1;
+        ff::AVFormatContext* fmt = nullptr;
+        if (F->avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) return -1;
+        int64_t need = -1;
+        const ff::AVCodec* dec = nullptr;
+        if (F->avformat_find_stream_info(fmt, nullptr) >= 0) {
+            const int index = F->av_find_best_stream(fmt, ff::kMediaTypeVideo, -1, -1, &dec, 0);
+            ff::AVStream* const* streams = ff::field<ff::AVStream**>(fmt, ff::kFmtStreams);
+            if (index >= 0 && (unsigned) index < ff::field<unsigned>(fmt, ff::kFmtNbStreams) && streams != nullptr) {
+                const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(streams[index], F->abi.st_codecpar);
+                const int64_t px = (int64_t) ff::field<int>(par, F->abi.par_width) * ff::field<int>(par, F->abi.par_height);
+                if (px > 0) need = nvdec_need(px);
+            }
         }
+        F->avformat_close_input(&fmt);
+        return need;
     }
-    F->avformat_close_input(&fmt);
-    return need;
+#endif
 }
 
 bool parse_encv(const std::string& line, std::string& video, std::string& output, VideoOptions& o, std::string& err) {
@@ -173,6 +180,7 @@ std::string times_text(const std::vector<double>& times) {
 
 namespace {
 
+#if !defined(BASALT_HIP)
 // The CUDA device NVDEC decodes on, one per GPU for the life of the process. On the caller's own CUDA context when
 // it gives one: a context of FFmpeg's own costs a few hundred MiB the engine has handed to its expert cache, and
 // FFmpeg will not take the primary context with scheduling flags other than its own. Without one (a program with no
@@ -207,6 +215,8 @@ ff::AVBufferRef* nvdec_device(const Ffmpeg& F, int gpu, void* cuda_context, std:
     devices[gpu] = d;
     return d;
 }
+
+#endif
 
 // One open video stream and its decoder; closes both when it goes.
 struct Reader {
@@ -254,10 +264,13 @@ struct Reader {
             err = "FFmpeg cannot set up the decoder: " + F.error_text(r);
             return false;
         }
-        // NVDEC where the GPU and FFmpeg's build allow: FFmpeg's default format choice takes the device's frames
-        // when a device is set, and decodes in software itself when NVDEC refuses the stream
-        // a stream whose NVDEC surfaces do not fit in what the card can spare is decoded on the CPU rather than take
-        // memory the model needs
+#if defined(BASALT_HIP)
+        (void) gpu;
+        (void) cuda_context;
+        (void) spare;
+        nvdec_why = "NVDEC is disabled for the GFX900 HIP build; using software FFmpeg decoding";
+#else
+        // NVIDIA builds may attach NVDEC when the GPU and FFmpeg support it.
         const ff::AVCodecParameters* par = ff::field<ff::AVCodecParameters*>(st, F.abi.st_codecpar);
         const int64_t need = nvdec_need((int64_t) ff::field<int>(par, F.abi.par_width) * ff::field<int>(par, F.abi.par_height));
         if (gpu >= 0 && spare >= 0 && need > spare) {
@@ -269,6 +282,7 @@ struct Reader {
                 std::memcpy((unsigned char*) ctx + F.abi.cc_hw_device_ctx, &ref, sizeof ref);
             }
         }
+#endif
         ff::AVDictionary* opts = nullptr;
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         F.av_dict_set(&opts, "threads", std::to_string(std::min(8u, hw)).c_str(), 0);
