@@ -6,7 +6,7 @@ The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`) and **
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
-**Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+**Help wanted:** spare GFX900 hardware for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
 
 Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakYWw9G6).
 
@@ -38,21 +38,7 @@ cmake --build --preset gfx900 --parallel "$(nproc)"
 
 The preset builds both supported model adapters (`qwen4exp` and `mistral5`) and `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH`; no CUDA installation or other GPU architecture is queried.
 
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen3.8-FN-NVFP4-DQ6_K.basalt", "gpu": "0,1", "gpu-mode": "peer", "kv": "int8" }],
-  "engine": { "resident-experts": true },
-  "server": { "port": 8080 }
-}
-```
 
-```sh
-bin/basalt serve --config basalt_config.json
-```
-
-The server listens on 127.0.0.1. Every setting: [configuration](docs/configuration/index.md). More examples:
-[example configurations](docs/configuration/examples.md).
 
 ## AMD Radeon (ROCm / HIP, `gfx900`)
 
@@ -90,19 +76,12 @@ bin/basalt serve --config basalt_config.json
 
 What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the prompt cache, the prefill breakdown and the measured numbers: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
 
-## Models
+## Supported model adapters
 
-| | Qwen3.8-Flash-Next | DeepSeek-V4.1-Flash | Qwen3.8-27B | Hy4-flash | Inkling 2 Mini | ERNIE-5.5-Flash |
-|---|---|---|---|---|---|---|
-| Packs | default `Qwen3.8-FN-NVFP4-DQ6_K`, [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) | default `DeepSeek-V4.1-Flash-1017-UD-IQ1_M`, [Hugging Face](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1017-Basalt) | `Qwen3.8-27B-QUASAR-NVFP4`, [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) | `Hy4-flash-NVFP4`, [Hugging Face](https://huggingface.co/jesdga/Hy4-flash-Basalt) | `Inkling-2-Mini-NVFP4-MX8`, [Hugging Face](https://huggingface.co/jesdga/Inkling-2-Mini-Basalt) | `ERNIE-5.5-Flash-Preview-MXFP4`, [Hugging Face](https://huggingface.co/florian862-art/ERNIE-5.5-Flash-Preview-Basalt) |
-| Context | up to 262,144 (longer with YaRN) | up to 1,048,576 | up to 262,144 | up to 1,048,576 | up to 1,048,576 | up to 1,048,576 |
-| Drafting | MTP, on by default | DSpark, on by default | DFlash 2, on by default | DFly2, on by default | DSpark, on by default | DSpark, on by default |
-| Images | yes | yes | yes | yes | yes | no |
-| Documents (PDF, text) | yes | yes | yes | yes | yes | yes |
-| Guide | [guide](docs/models/qwen38-flash-next.md) | [guide](docs/models/deepseek41.md) | [guide](docs/models/qwen38-27b.md) | [guide](docs/models/hy4-flash.md) | [guide](docs/models/inkling2.md) | [guide](docs/models/ernie55.md) |
-| Precision | [precision](docs/precision/qwen38-flash-next.md) | [precision](docs/precision/deepseek41.md) | [precision](docs/precision/qwen38-27b.md) | [precision](docs/precision/hy4-flash.md) | [precision](docs/precision/inkling2.md) | [precision](docs/precision/ernie55.md) |
-
-All models compared, with each one's context limit, flags and cards: [models](docs/models/index.md).
+| Architecture | Build identifier | GPU backend |
+|---|---|---|
+| Qwen4Exp / Qwen4-Flash-Next | `qwen4exp` | HIP on `gfx900` |
+| Mistral 5 | `mistral5` | HIP on `gfx900` |
 
 ## Video
 
@@ -112,18 +91,9 @@ How a request names a video, and the limits: [video](docs/running.md#video).
 
 ## Documentation
 
-- **Run:** [running](docs/running.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
-  [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
-  [documents](docs/configuration/documents.md),
-  [diagnostics](docs/configuration/diagnostics.md), [basalt-probe](docs/probe.md), [platforms](docs/platforms.md).
-- **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md), [DeepSeek](docs/models/deepseek41.md),
-  [Qwen3.8-27B](docs/models/qwen38-27b.md), [Hy4-flash](docs/models/hy4-flash.md), [Inkling 2 Mini](docs/models/inkling2.md),
-  [ERNIE-5.5-Flash](docs/models/ernie55.md),
-  [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
-- **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
-- **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
-  [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
-- **AMD ROCm / HIP:** [`gfx900` (Vega 10) — this fork](docs/rocm-gfx900.md).
+- **Run:** [running](docs/running.md), [configuration](docs/configuration/index.md), [diagnostics](docs/configuration/diagnostics.md), [basalt-probe](docs/probe.md).
+- **Supported model:** [Qwen4Exp / Flash-Next](docs/models/qwen38-flash-next.md), [conversion](docs/rocm-gfx900.md#2-packs-converting-a-gguf-for-gfx900).
+- **Build:** [GFX900 ROCm/HIP guide](docs/rocm-gfx900.md), [building](docs/building.md), [contributing](CONTRIBUTING.md).
 
 ## Credits
 
