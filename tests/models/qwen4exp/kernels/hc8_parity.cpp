@@ -102,11 +102,18 @@ int main(int argc, char** argv) {
     expect(kd && ku && ki && K::hc8_view(kd, vd) && K::hc8_view(ku, vu) && K::hc8_view(ki, vi) && vd.owned, "adopt");
     if (g_fail) return 1;
 
+    // Use dedicated pointers so registry tests cannot redirect the BF16 reference reads below.
+    uint16_t *dwd_registration = nullptr, *dwu_registration = nullptr;
+    hipMalloc((void**) &dwd_registration, wd.size() * sizeof(uint16_t));
+    hipMalloc((void**) &dwu_registration, wu.size() * sizeof(uint16_t));
+    hipMemcpy(dwd_registration, dwd, wd.size() * sizeof(uint16_t), hipMemcpyDeviceToDevice);
+    hipMemcpy(dwu_registration, dwu, wu.size() * sizeof(uint16_t), hipMemcpyDeviceToDevice);
+
     // Exercise the same registration path used by packed HC8 tables.
     int8_t* registered_q = nullptr;
     uint16_t* registered_s = nullptr;
-    const void* registered_key = K::hc8_register(dwd, LR, D, &registered_q, &registered_s);
-    expect(registered_key == dwd && registered_q != nullptr && registered_s != nullptr, "register allocation");
+    const void* registered_key = K::hc8_register(dwd_registration, LR, D, &registered_q, &registered_s);
+    expect(registered_key == dwd_registration && registered_q != nullptr && registered_s != nullptr, "register allocation");
     if (g_fail) return 1;
     hipMemcpy(registered_q, vd.q, wd.size(), hipMemcpyDeviceToDevice);
     hipMemcpy(registered_s, vd.s, (size_t) LR * vd.srow * 2, hipMemcpyDeviceToDevice);
@@ -114,18 +121,21 @@ int main(int argc, char** argv) {
     const int8_t* looked_q = nullptr;
     const uint16_t* looked_s = nullptr;
     size_t looked_bytes = 0;
-    expect(K::hc8_view(dwd, registered_view) && K::hc8_lookup(dwd, &looked_q, &looked_s, &looked_bytes) &&
+    expect(K::hc8_view(dwd_registration, registered_view) &&
+           K::hc8_lookup(dwd_registration, &looked_q, &looked_s, &looked_bytes) &&
            registered_view.q == registered_q && registered_view.s == registered_s &&
            looked_q == registered_q && looked_s == registered_s && looked_bytes == registered_view.bytes,
            "register view and lookup");
 
-    // Exercise the on-device BF16-to-HC8 quantizer independently of the packed-table registration.
-    K::hc8_prepare(dwu, D, LR);
+    // Exercise the on-device BF16-to-HC8 quantizer on a separate matrix pointer.
+    K::hc8_prepare(dwu_registration, D, LR);
     const int8_t* prepared_q = nullptr;
     const uint16_t* prepared_s = nullptr;
     K::Hc8View prepared_view;
-    expect(K::hc8_lookup(dwu, &prepared_q, &prepared_s) && prepared_q != nullptr && prepared_s != nullptr &&
-           K::hc8_view(dwu, prepared_view) && prepared_view.q == prepared_q && prepared_view.s == prepared_s,
+    expect(K::hc8_lookup(dwu_registration, &prepared_q, &prepared_s) &&
+           prepared_q != nullptr && prepared_s != nullptr &&
+           K::hc8_view(dwu_registration, prepared_view) &&
+           prepared_view.q == prepared_q && prepared_view.s == prepared_s,
            "prepare and lookup");
     expect(K::hc8_only() && K::hc8_bytes() >= vd.bytes + vu.bytes + vi.bytes, "HC8 accounting");
     if (g_fail) return 1;
