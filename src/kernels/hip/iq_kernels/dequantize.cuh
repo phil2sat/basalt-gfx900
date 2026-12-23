@@ -186,6 +186,78 @@ __device__ void dq_iq4_xs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     }
 }
 template<typename dst_t>
+__device__ void dq_q1_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_q1_0* x = (const block_q1_0*) vx + ibs * 2 + tid / 16;
+    const int ib = tid / 16, lane = tid % 16;
+    const float d = __half2float(x->d);
+    dst_t* y = yy + 128 * ib + 8 * lane;
+    for (int j = 0; j < 8; ++j) {
+        const int index = 8 * lane + j;
+        const int bit = (x->qs[index / 8] >> (index & 7)) & 1;
+        y[j] = cvt<dst_t>(d * (bit ? 1.0f : -1.0f));
+    }
+}
+
+template<typename dst_t>
+__device__ void dq_q4_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_q4_0* x = (const block_q4_0*) vx + ibs * (QK_K / QK4_0) + tid % 8;
+    const int lane = tid / 8;
+    const float d = __half2float(x->d);
+    dst_t* y = yy + 32 * (tid % 8) + 8 * lane;
+    for (int j = 0; j < 4; ++j) {
+        const int index = 4 * lane + j;
+        const uint8_t q = x->qs[index];
+        y[j] = cvt<dst_t>(d * ((float) (q & 0x0F) - 8.0f));
+        y[j + 16] = cvt<dst_t>(d * ((float) (q >> 4) - 8.0f));
+    }
+}
+
+template<typename dst_t>
+__device__ void dq_q4_1(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_q4_1* x = (const block_q4_1*) vx + ibs * (QK_K / QK4_1) + tid % 8;
+    const int lane = tid / 8;
+    const float2 dm = __half22float2(x->dm);
+    dst_t* y = yy + 32 * (tid % 8) + 8 * lane;
+    for (int j = 0; j < 4; ++j) {
+        const int index = 4 * lane + j;
+        const uint8_t q = x->qs[index];
+        y[j] = cvt<dst_t>((float) (q & 0x0F) * dm.x + dm.y);
+        y[j + 16] = cvt<dst_t>((float) (q >> 4) * dm.x + dm.y);
+    }
+}
+
+template<typename dst_t>
+__device__ void dq_tq1_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_tq1_0* x = (const block_tq1_0*) vx + ibs;
+    const float d = __half2float(x->d);
+    dst_t* y = yy + 8 * tid;
+    for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * (float) tq1_0_value(x, 8 * tid + j));
+}
+
+template<typename dst_t>
+__device__ void dq_tq2_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_tq2_0* x = (const block_tq2_0*) vx + ibs;
+    const float d = __half2float(x->d);
+    dst_t* y = yy + 8 * tid;
+    for (int j = 0; j < 8; ++j) {
+        const int index = 8 * tid + j;
+        const int block = index / 128;
+        const int lane = index % 128;
+        const int q = (x->qs[block * 32 + lane % 32] >> (2 * (lane / 32))) & 3;
+        y[j] = cvt<dst_t>(d * (float) (q - 1));
+    }
+}
+
+template<typename dst_t>
+__device__ void dq_ptq1_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_ptq1_0* x = (const block_ptq1_0*) vx + ibs * 2 + tid / 16;
+    const int ib = tid / 16, lane = tid % 16;
+    const float d = __half2float(x->d);
+    dst_t* y = yy + 128 * ib + 8 * lane;
+    for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * (float) ptq1_0_value(x, 8 * lane + j));
+}
+
+template<typename dst_t>
 __device__ void dq_q2_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     // one "superblock" = 256 values = 4 blocks of 64; thread tid writes 8 values
     const block_q2_0* x = (const block_q2_0*) vx + ibs * 4;
@@ -352,6 +424,12 @@ __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs,
     switch (ty) {
         case 40: dq_nvfp4(vx, ibs, y, tid, s); break;
         case 46: dq_mxfp8(vx, ibs, y, tid); break;
+        case 41: dq_q1_0(vx, ibs, y, tid); break;
+        case 2: dq_q4_0(vx, ibs, y, tid); break;
+        case 3: dq_q4_1(vx, ibs, y, tid); break;
+        case 34: dq_tq1_0(vx, ibs, y, tid); break;
+        case 35: dq_tq2_0(vx, ibs, y, tid); break;
+        case 143: dq_ptq1_0(vx, ibs, y, tid); break;
         case 16: dq_iq2_xxs(vx, ibs, y, tid); break;
         case 17: dq_iq2_xs(vx, ibs, y, tid); break;
         case 18: dq_iq3_xxs(vx, ibs, y, tid); break;
@@ -396,7 +474,7 @@ __global__ void dequant_gu_kernel(int ty, int ty_u, const void* __restrict__ gat
 // the types dq_dispatch dequantizes; every host entry point accepts them for every role, and a down-only format
 // (e.g. IQ4_NL, Q5_1) is refused as gate/up by native_expert_supported's gu_qk, not here
 bool is_iq(int t) {
-    return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
+    return t == 41 || t == 2 || t == 3 || t == 34 || t == 35 || t == 143 || t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
            t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 8 || t == 39 || t == 40 || t == 46;
 }
 // values per block of the types the grouped expert kernels take (0 = none)
