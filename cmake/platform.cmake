@@ -5,8 +5,8 @@
 get_filename_component(BASALT_CMAKE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 # Warnings live on an INTERFACE target the project's own C++ code links, NOT in add_compile_options: applied
-# globally they would also hit the extracted ggml C and CUDA sources, whose warnings are not this project's to fix.
-# The flags are guarded by COMPILE_LANGUAGE:CXX so nvcc never receives them as inputs, and by the compiler id:
+# globally they would also hit the extracted ggml C and HIP sources, whose warnings are not this project's to fix.
+# The flags are guarded by COMPILE_LANGUAGE:CXX so amdclang++ never receives them as inputs, and by the compiler id:
 # MSVC reads -Wall/-Wextra as /Wall and the invalid /Wextra, so it takes its own spellings. The sources are UTF-8,
 # which MSVC only assumes when told (the Windows SDK's headers are not), hence /utf-8 for both languages.
 add_library(warnings INTERFACE)
@@ -15,12 +15,12 @@ target_compile_options(warnings INTERFACE
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wall>
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Wextra>
-  $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/utf-8>)
+  $<$<AND:$<COMPILE_LANGUAGE:HIP>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/utf-8>)
 if(WERROR)
   target_compile_options(warnings INTERFACE
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/WX>
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Werror>
-    $<$<COMPILE_LANGUAGE:CUDA>:SHELL:--Werror all-warnings>)
+    $<$<COMPILE_LANGUAGE:HIP>:SHELL:--Werror all-warnings>)
 endif()
 
 # The file, memory and process calls the engine makes, so the Win32 and POSIX spellings live in one place.
