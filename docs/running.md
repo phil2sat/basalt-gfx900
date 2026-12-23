@@ -16,7 +16,7 @@ show the load: `load.percent` and `load.gib`, the GiB placed so far in one figur
 ## Concurrent requests: `--parallel N`
 
 `--parallel N` (1 to 64) serves N requests at once in batch slots. Further requests wait in arrival order. Every slot can reach the
-whole `--max-context`; a request longer than that is refused with a 400 that names the length. A model with a KV pool (Inkling 2 Mini)
+whole `--max-context`; a request longer than that is refused with a 400 that names the length. A model with a KV pool
 backs every slot's cells from one pool as its conversation grows, so one long agent session can hold most of it while short requests run
 beside it; the start log's `KV pool` line states its size and the positions it holds. When the pool runs short, idle conversations
 move to the conversation cache first (the longest idle first), then a new request waits for a running one to end, and a running slot
@@ -62,7 +62,7 @@ Each request ends with one `done` line:
 
 ### Request timing fields
 
-The API's `timings` object and the matching `done`-line values are request-level wall-clock totals, not single-window CUDA timings. `prompt_ms` covers prompt reading; `decode_ms` covers decoding after prompt setup, including host time and gaps between decode windows or engine passes that belong to the request. A request that moves between solo and batch execution accumulates the applicable parts, so compare these fields with other request-level measurements. Use the engine log or `basalt-bench` window metrics when you need a per-window or kernel-oriented rate.
+The API's `timings` object and the matching `done`-line values are request-level wall-clock totals, not single-window HIP kernel timings. `prompt_ms` covers prompt reading; `decode_ms` covers decoding after prompt setup, including host time and gaps between decode windows or engine passes that belong to the request. A request that moves between solo and batch execution accumulates the applicable parts, so compare these fields with other request-level measurements. Use the engine log or `basalt-bench` window metrics when you need a per-window or kernel-oriented rate.
 
 The engine's own `basalt ...` lines go to `~/.cache/basalt/<id>/engine.log`, one folder per model file (`<id>` is 16 hex digits
 taken from the file); `[server] engine log: PATH` names it at start. A log of 10 MiB or more moves to `engine.log.1` at the
@@ -113,9 +113,8 @@ The engine's own figures, which the server asks for with `STATS` once the engine
   `routed` (decode lookups a second, 0 once nothing runs) and `recent` (its lookups, fading by 0.85 a second).
 - `/slots` per slot: `started` (epoch seconds), `path` (the endpoint) and `prompt_ms` (the read time) of the running request;
   for its current or last request `accept_pos` (drafts accepted over offered by draft position) and `accept_hist` (tokens per
-  decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`
-  (a bus copy or another card) and `cpu`, with `lookups_s`, `peer_s` and `ram_s` a second. A batch window several slots share
-  counts its lookups for each of them; a model whose slots run through the stages of `gpu-mode split` counts none per slot.
+  decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram` and
+  `cpu`, with `lookups_s` and `ram_s` a second. A batch window several slots share counts its lookups for each of them.
 - `/metrics` `engine`: `commit` (the build's), and `expert_slots`, the experts every card holds now (fewer while asleep).
 - `/metrics` `hardware`: each card's `sm_clock` and `mem_clock` (MHz), `throttle` (what holds the clocks down, empty for nothing),
   `expert_slots` and `h2d_gbps` (the host-to-device link as the start measured it; Flash-Next measures it, the other models
@@ -124,8 +123,7 @@ The engine's own figures, which the server asks for with `STATS` once the engine
 - **Prometheus:** `GET /metrics` returns Prometheus text exposition format (`text/plain; version=0.0.4`) when `Accept` asks for `text/plain` or `application/openmetrics-text`, or with `?format=prometheus` (JSON otherwise, so the stats page is unchanged). Every metric is named `basalt_*` (requests, tokens, latency histograms, draft acceptance, engine state, GPU and RAM); a dashboard made for another engine's names can use Prometheus relabeling.
 
 The header word reads `Thinking`, `Answering` or `Tool call` (`live.phase`) while exactly one request runs. The conversation cache
-figures come from the engine's `conversation cache:` lines and clear when the engine unloads, sleeps or restarts; a model that prints
-no line when it parks (DeepSeek) shows them after its first restore, without evictions.
+figures come from the engine's `conversation cache:` lines and clear when the engine unloads, sleeps or restarts.
 
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
@@ -183,7 +181,7 @@ Basalt refuses settings that would leave the machine without memory, and never s
 - `--ram-reserve-mib` (default 2048) is the RAM left free for the rest of the system. The engine allocates its host buffers
   first, or holds their RAM when it page-locks them later; the expert tiers then take the free RAM less the reserve and less
   the driver's tracking of the pages they pin (`RAM floor ...` in the start log). Flash-Next's copy and top-up also leave 2 GiB beside the reserve
-  for the host memory the engine takes after they read the free RAM (CUDA graphs, the first request), so the free RAM settles
+  for the host memory the engine takes after they read the free RAM (HIP graphs, the first request), so the free RAM settles
   above the guard, not on it. When some experts stay in the file, the
   tiers also leave the OS file cache they are read through a floor: one prompt chunk's file reads and two layers' share of
   those experts, at least 4 GiB. Programs left idle beside a small reserve may be swapped out.
@@ -213,14 +211,12 @@ last bits of the logits, so a greedy answer can fork after some tokens (`dynamic
 | `cpu` | sidecar on the CPU | none | about 6 s / 40 s / 70 s |
 
 `dynamic` borrows the cache's last slots per image and refills them afterwards (about 70 ms), so the cache is identical after.
-Hy4-flash reads images with `dynamic` only: its main-card expert slots go back for the request's pictures and fill again as after a
-prompt. Which
+The encoder uses the GFX900 card for image input and borrows expert-cache slots only while it encodes. Which
 images a request may name: [image sources](configuration/image-sources.md). An image may not sit in a system prompt.
 
 ## Video
 
-With image input on, Qwen3.8-Flash-Next and Qwen3.8-27B read video (DeepSeek, Hy4-flash, Inkling 2 Mini and ERNIE-5.5-Flash do not). A user message names a video as it names an image, from
-the same [sources](configuration/image-sources.md):
+With `--vision` enabled, Qwen4Exp reads video. On GFX900, FFmpeg decodes video frames in software on the CPU; the HIP vision encoder processes the sampled frames on the GPU. No CUDA/NVDEC runtime or NVIDIA GPU is used. A user message names a video as it names an image, from the same [sources](configuration/image-sources.md):
 
 | API | Part |
 | --- | --- |
@@ -236,12 +232,5 @@ phone's portrait clip arrives sideways.
 Decoding uses FFmpeg 6, 7, 8 or 9 from the machine ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
 `video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB.
 
-Qwen3.8-Flash-Next's frames decode on the encoder's GPU with NVDEC (H.264, HEVC, AV1, VP9 and the older codecs FFmpeg's NVDEC takes); a stream NVDEC
-refuses decodes on the CPU, with the same pixels. Qwen3.8-27B's frames always decode on the CPU. With `dynamic` the expert cache lends NVDEC the memory for the decode when no
-reply is running (tens of ms to lend and refill); beside a running reply the video decodes on the CPU, and the reply keeps going
-until the frames are encoded. Another question about the same video, in the same chat or a new one, starts from the video
-already read.
-
-NVFP4 pack, `dynamic`, 400 W + 180 W, cold, time to the first token: a 30 s 1280x720 clip (8,202 prompt tokens) 2.7 s; a minute of
-3840x2160 HEVC 5.2 s (decode 2.6 s, encode 0.3 s, prompt read 1.9 s); of 1920x1080 H.264 4.3 s. A new question on the same 30 s
-clip: 0.4 s.
+GFX900 video frames are always decoded by FFmpeg on the CPU. The sampled frames are then normalized and passed to the HIP
+vision encoder. Another question about the same video, in the same chat or a new one, starts from the video already read.
