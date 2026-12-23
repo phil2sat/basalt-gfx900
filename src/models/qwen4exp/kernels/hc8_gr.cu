@@ -25,7 +25,7 @@ constexpr int MT = kFusedGrMaxT;
 constexpr int MAX_HC = 4;
 constexpr int MAX_LR = 512;
 constexpr int G8 = 32;
-constexpr int DOWN_ROWS = 2;      // rows per down CTA
+constexpr int DOWN_ROWS = 4;      // rows per down CTA
 constexpr int DOWN_THREADS = 192;
 constexpr int UP_THREADS = 256;
 constexpr int kHcWave = 64;
@@ -51,6 +51,10 @@ struct Hc8Gr {
     int T, n, hc, lr, ninj;
     bool apply;
     float eps;
+    const int* qxd = nullptr;   // pre-quantized down activations [T][gpr] of 8 int4 (32 values)
+    const float* sxd = nullptr; // their scales: rs[t][c] * amax/127
+    const int* qxu = nullptr;   // pre-quantized up activations [T][lr/32] of 8 int4
+    const float* sxu = nullptr;
 };
 
 __device__ __forceinline__ const float* src_of(const Hc8Gr& p, int t) { return p.apply ? p.R_out[t] : p.R[t]; }
@@ -260,6 +264,40 @@ __device__ __forceinline__ int hc8_pack_s8x4(float x0, float x1, float x2, float
     return packed;
 }
 
+// The activations quantized ONCE a call, not once a row block: each block re-did 32 fmax, a divide and 8 packs per
+// group for its own rows, which is twice the work of the dot it feeds.
+__global__ void hc8_qact_down_kernel(Hc8Gr p, int gpr) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.T * gpr) return;
+    const int t = i / gpr, g = i % gpr, col0 = g * G8;
+    const float* x = src_of(p, t) + col0;
+    const float* wn = p.w_norm + col0;
+    float v[G8], amax = 0.0f;
+#pragma unroll
+    for (int k = 0; k < G8; ++k) { v[k] = x[k] * wn[k]; amax = fmaxf(amax, fabsf(v[k])); }
+    const float sc = amax / 127.0f;
+    int* out = const_cast<int*>(p.qxd) + (size_t) i * (G8 / 4);
+#pragma unroll
+    for (int j = 0; j < G8 / 4; ++j)
+        out[j] = hc8_pack_s8x4(v[4 * j], v[4 * j + 1], v[4 * j + 2], v[4 * j + 3], sc);
+    const_cast<float*>(p.sxd)[i] = p.rs[t][col0 / p.n] * sc;
+}
+__global__ void hc8_qact_up_kernel(Hc8Gr p, int ng) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.T * ng) return;
+    const int t = i / ng, g = i % ng;
+    const float* l = p.lo[t] + g * G8;
+    float v[G8], amax = 0.0f;
+#pragma unroll
+    for (int k = 0; k < G8; ++k) { v[k] = l[k]; amax = fmaxf(amax, fabsf(v[k])); }
+    const float sc = amax / 127.0f;
+    int* out = const_cast<int*>(p.qxu) + (size_t) i * (G8 / 4);
+#pragma unroll
+    for (int j = 0; j < G8 / 4; ++j)
+        out[j] = hc8_pack_s8x4(v[4 * j], v[4 * j + 1], v[4 * j + 2], v[4 * j + 3], sc);
+    const_cast<float*>(p.sxu)[i] = sc;
+}
+
 // One CTA per (stream, token). Activations are quantized per 32 values and reused by both rows in the CTA.
 __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
     __shared__ float red[DOWN_THREADS / kHcWave][DOWN_ROWS][MT];
@@ -299,32 +337,13 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
 #pragma unroll
         for (int t = 0; t < MT; ++t) {
             if (t < p.T) {
-                float values[G8];
-                float amax = 0.0f;
-                const float* x = src_of(p, t) + col0;
-                const float* wn = p.w_norm + col0;
-#pragma unroll
-                for (int i = 0; i < G8; ++i) {
-                    const float value = x[i] * wn[i];
-                    values[i] = value;
-                    amax = fmaxf(amax, fabsf(value));
-                }
-                const float activation_scale = amax / 127.0f;
-                int qx[G8 / 4];
-#pragma unroll
-                for (int j = 0; j < G8 / 4; ++j) {
-                    qx[j] = hc8_pack_s8x4(values[4 * j], values[4 * j + 1],
-                                          values[4 * j + 2], values[4 * j + 3], activation_scale);
-                }
-
-                const float stream_scale = p.rs[t][c] * activation_scale;
+                const int* qx = p.qxd + (size_t) (t * gpr + g) * (G8 / 4);
+                const float stream_scale = p.sxd[t * gpr + g];
 #pragma unroll
                 for (int r = 0; r < DOWN_ROWS; ++r) {
                     int dot = 0;
 #pragma unroll
-                    for (int j = 0; j < G8 / 4; ++j) {
-                        dot = dp4a(qw[r][j], qx[j], dot);
-                    }
+                    for (int j = 0; j < G8 / 4; ++j) dot = dp4a(qw[r][j], qx[j], dot);
                     acc[r][t] = fmaf(weight_scale[r] * stream_scale, (float) dot, acc[r][t]);
                 }
             }
@@ -364,12 +383,7 @@ __global__ void __launch_bounds__(DOWN_THREADS) hc8_down_dp4a_kernel(Hc8Gr p) {
 // The 64-lane wave is split into eight independent 8-lane groups. Each group quantizes 32 lo values,
 // then reuses that activation pack against all hyper-connection streams for the current output column.
 __device__ void hc8_up_dp4a(const Hc8Gr& p, int blk) {
-    __shared__ __align__(16) float slo[MT * MAX_LR];
-    const int lr = p.lr;
-    for (int i = threadIdx.x; i < p.T * lr; i += blockDim.x) {
-        slo[i] = p.lo[i / lr][i % lr];
-    }
-    __syncthreads();
+    const int lr = p.lr;   // lo is read pre-quantized (hc8_qact_up_kernel), not staged here
 
     const int lane = threadIdx.x % kHcWave;
     const int wave = threadIdx.x / kHcWave;
@@ -383,37 +397,43 @@ __device__ void hc8_up_dp4a(const Hc8Gr& p, int blk) {
 #pragma unroll
         for (int t = 0; t < MT; ++t) part[c][t] = 0.0f;
 
+    const int ng = lr / G8;
+    // the streams' row pointers once, not per (token, chunk, stream): row * lr is a 64-bit multiply in the
+    // innermost loop otherwise
+    const int* qr[MAX_HC];
+    const uint16_t* sr[MAX_HC];
 #pragma unroll
-    for (int t = 0; t < MT; ++t) {
-        if (t < p.T) {
+    for (int c = 0; c < MAX_HC; ++c) {
+        if (c < p.hc) {
+            const size_t row = (size_t) c * p.n + d;
+            qr[c] = reinterpret_cast<const int*>(p.qu + row * lr);
+            sr[c] = p.su + row * p.su_row;
+        }
+    }
+    // chunks outermost, tokens inside: the weight word and the scale of a chunk are loaded once and used by every
+    // token of the window instead of being re-read a token at a time
 #pragma unroll
-            for (int j = 0; j < MAX_LR / kHcWave; ++j) {
-                const int ch = lane + kHcWave * j;
-                float4 l = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                if (ch < nch) {
-                    l = *reinterpret_cast<const float4*>(slo + t * lr + 4 * ch);
+    for (int j = 0; j < MAX_LR / kHcWave; ++j) {
+        const int ch = lane + kHcWave * j;
+        if (ch < nch) {
+            const int g = ch >> 3, k = ch & 7;
+            int wq[MAX_HC];
+            float ws[MAX_HC];
+#pragma unroll
+            for (int c = 0; c < MAX_HC; ++c) {
+                if (c < p.hc) {
+                    wq[c] = qr[c][ch];
+                    ws[c] = f16f(sr[c][g]);
                 }
-
-                float amax = fmaxf(fmaxf(fabsf(l.x), fabsf(l.y)),
-                                   fmaxf(fabsf(l.z), fabsf(l.w)));
-                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 4, 8));
-                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 2, 8));
-                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 1, 8));
-                const float activation_scale = amax / 127.0f;
-                const int qx = hc8_pack_s8x4(l.x, l.y, l.z, l.w, activation_scale);
-
-                if (ch < nch) {
+            }
 #pragma unroll
-                    for (int c = 0; c < MAX_HC; ++c) {
-                        if (c < p.hc) {
-                            const size_t row = (size_t) c * p.n + d;
-                            const int* qr = reinterpret_cast<const int*>(p.qu + row * lr);
-                            const uint16_t* sr = p.su + row * p.su_row;
-                            const int dot = dp4a(qr[ch], qx, 0);
-                            const float scale = f16f(sr[ch / (G8 / 4)]) * activation_scale;
-                            part[c][t] = fmaf(scale, (float) dot, part[c][t]);
-                        }
-                    }
+            for (int t = 0; t < MT; ++t) {
+                if (t < p.T) {
+                    const int qx = p.qxu[(size_t) (t * ng + g) * (G8 / 4) + k];
+                    const float act = p.sxu[t * ng + g];
+#pragma unroll
+                    for (int c = 0; c < MAX_HC; ++c)
+                        if (c < p.hc) part[c][t] = fmaf(ws[c] * act, (float) dp4a(wq[c], qx, 0), part[c][t]);
                 }
             }
         }
@@ -505,8 +525,54 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     if (dp4a_requested && !use_dp4a) {
         basalt::log::error("basalt", "hc8_gr_read: DP4A path needs n_embd and lr divisible by %d; using float HC8 reader", G8);
     }
+    bool dp4a_ok = use_dp4a;
+    int qact_groups[2] = {0, 0}, qact_gpr = 0, qact_ng = 0;
     if (use_dp4a) {
+        // the activations quantized once a call: [T][gpr] groups of 32 for down, [T][lr/32] for up
+        const int gpr = (int) (D / G8), ng = (int) (p.lr / G8);
+        const size_t nd = (size_t) n_tok * (size_t) gpr, nu = (size_t) n_tok * (size_t) ng;
+        const size_t ints = (nd + nu) * (G8 / 4), flts = nd + nu;
+        static int* qi[16] = {};
+        static float* sf[16] = {};
+        static size_t ci[16] = {}, cf[16] = {};
+        int dev = 0;
+        (void) hipGetDevice(&dev);
+        if (dev >= 0 && dev < 16) {
+            if (ci[dev] < ints) {
+                if (qi[dev] != nullptr) (void) hipFree(qi[dev]);
+                qi[dev] = nullptr;
+                ci[dev] = 0;
+                if (hipMalloc((void**) &qi[dev], ints * 4) == hipSuccess) ci[dev] = ints;
+                else (void) hipGetLastError();
+            }
+            if (cf[dev] < flts) {
+                if (sf[dev] != nullptr) (void) hipFree(sf[dev]);
+                sf[dev] = nullptr;
+                cf[dev] = 0;
+                if (hipMalloc((void**) &sf[dev], flts * 4) == hipSuccess) cf[dev] = flts;
+                else (void) hipGetLastError();
+            }
+        }
+        if (dev >= 0 && dev < 16 && qi[dev] != nullptr && sf[dev] != nullptr) {
+            p.qxd = qi[dev];
+            p.qxu = qi[dev] + nd * (G8 / 4);
+            p.sxd = sf[dev];
+            p.sxu = sf[dev] + nd;
+            qact_groups[0] = (int) nd;
+            qact_groups[1] = (int) nu;
+            qact_gpr = gpr;
+            qact_ng = ng;
+        } else {
+            basalt::log::error("basalt", "hc8_gr_read: no scratch for the DP4A activations; float reader");
+            dp4a_ok = false;
+        }
+    }
+    if (dp4a_ok) {
+        const unsigned tb = 256;
+        hc8_qact_down_kernel<<<(unsigned) ((qact_groups[0] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_gpr);
         hc8_down_dp4a_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
+        // after the down kernel wrote lo, before up reads it
+        hc8_qact_up_kernel<<<(unsigned) ((qact_groups[1] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_ng);
         hc8_up_dp4a_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
     } else {
         hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
