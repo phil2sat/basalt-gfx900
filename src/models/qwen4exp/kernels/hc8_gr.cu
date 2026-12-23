@@ -27,7 +27,7 @@ constexpr int MT = kFusedGrMaxT;
 constexpr int MAX_HC = 4;
 constexpr int MAX_LR = 512;
 constexpr int G8 = 32;
-constexpr int DOWN_ROWS = 1;      // rows per down CTA (swept: 1 of {1,2,4,8})
+constexpr int DOWN_ROWS = 2;      // rows per down CTA (swept at T=1/3/8: 2 beats 1 and 4)
 constexpr int DOWN_THREADS = 64;  // (swept: 64 of 64..512)
 constexpr int UP_THREADS = 512;   // (swept: 512 of 64..512)
 constexpr int kHcWave = 64;
@@ -91,9 +91,9 @@ __device__ void hc8_norm(const Hc8Gr& p, int c, int t) {
 __global__ void hc8_norm_kernel(Hc8Gr p) { hc8_norm(p, blockIdx.x, blockIdx.y); }
 
 // DOWN_ROWS rows of [q_down; q_inject] per CTA; a thread takes whole scale groups
-template <int ROWS>
+template <int ROWS, int TT>
 __device__ void hc8_down(const Hc8Gr& p, int blk) {
-    __shared__ float red[8][ROWS][MT];
+    __shared__ float red[8][ROWS][TT];
     const int D = p.n * p.hc, gpr = D / G8, nrows = p.lr + p.ninj;
     const int8_t* q[ROWS];
     const uint16_t* s[ROWS];
@@ -103,11 +103,11 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
         if (k < p.lr) { q[r] = p.qd + (size_t) k * D; s[r] = p.sd + (size_t) k * p.sd_row; }
         else { q[r] = p.qi + (size_t) (k - p.lr) * D; s[r] = p.si + (size_t) (k - p.lr) * p.si_row; }
     }
-    float acc[ROWS][MT];
+    float acc[ROWS][TT];
 #pragma unroll
     for (int r = 0; r < ROWS; ++r)
 #pragma unroll
-        for (int t = 0; t < MT; ++t) acc[r][t] = 0.0f;
+        for (int t = 0; t < TT; ++t) acc[r][t] = 0.0f;
     for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
         const int col0 = g * G8, c = col0 / p.n;
         float wq[ROWS][G8];
@@ -131,7 +131,7 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
             }
         }
 #pragma unroll
-        for (int t = 0; t < MT; ++t) {
+        for (int t = 0; t < TT; ++t) {
             if (t < p.T) {
                 const float4* x4 = reinterpret_cast<const float4*>(src_of(p, t) + col0);
                 float d[ROWS];
@@ -158,7 +158,7 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
 #pragma unroll
     for (int r = 0; r < ROWS; ++r)
 #pragma unroll
-        for (int t = 0; t < MT; ++t) {
+        for (int t = 0; t < TT; ++t) {
             if (t < p.T) {
                 float v = acc[r][t];
                 for (int o = kHcWave / 2; o > 0; o >>= 1) v += __shfl_xor_sync(kHcMask, v, o, kHcWave);
@@ -166,8 +166,8 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
             }
         }
     __syncthreads();
-    if (threadIdx.x < ROWS * MT) {
-        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * ROWS + r;
+    if (threadIdx.x < ROWS * TT) {
+        const int r = threadIdx.x / TT, t = threadIdx.x % TT, k = blk * ROWS + r;
         if (t < p.T && k < nrows) {
             float v = 0.0f;
             for (int w = 0; w < (int) (blockDim.x / kHcWave); ++w) v += red[w][r][t];
@@ -180,24 +180,22 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
         }
     }
 }
-template <int ROWS>
-__global__ void __launch_bounds__(64) hc8_down_kernel(Hc8Gr p) { hc8_down<ROWS>(p, blockIdx.x); }
+template <int ROWS, int TT, int THREADS>
+__global__ void __launch_bounds__(THREADS) hc8_down_kernel(Hc8Gr p) { hc8_down<ROWS, TT>(p, blockIdx.x); }
 
 // one native wave64 per output column d: the hc rows c*n + d, lo staged in shared memory; a lane takes 4-value chunks
+template <int TT>
 __device__ void hc8_up(const Hc8Gr& p, int blk) {
-    __shared__ __align__(16) float slo[MT * MAX_LR];
-    const int lr = p.lr;
-    for (int i = threadIdx.x; i < p.T * lr; i += blockDim.x) slo[i] = p.lo[i / lr][i % lr];
-    __syncthreads();
+    const int lr = p.lr;   // lo read from global (L2-resident): the shared copy cost a barrier a block
     const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
     const int d = blk * (int) (blockDim.x / kHcWave) + wave;
     if (d >= p.n) return;
     const int nch = lr / 4;   // chunks of 4 per row
-    float part[MAX_HC][MT];
+    float part[MAX_HC][TT];
 #pragma unroll
     for (int c = 0; c < MAX_HC; ++c)
 #pragma unroll
-        for (int t = 0; t < MT; ++t) part[c][t] = 0.0f;
+        for (int t = 0; t < TT; ++t) part[c][t] = 0.0f;
 #pragma unroll
     for (int c = 0; c < MAX_HC; ++c) {
         if (c < p.hc) {
@@ -212,9 +210,9 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
                     const float sc = f16f(sr[ch / (G8 / 4)]);
                     const float q0 = s8(w, 0), q1 = s8(w, 1), q2 = s8(w, 2), q3 = s8(w, 3);
 #pragma unroll
-                    for (int t = 0; t < MT; ++t) {
+                    for (int t = 0; t < TT; ++t) {
                         if (t < p.T) {
-                            const float4 l = *reinterpret_cast<const float4*>(slo + t * lr + 4 * ch);
+                            const float4 l = *reinterpret_cast<const float4*>(p.lo[t] + 4 * ch);
                             float v = q0 * l.x;
                             v = fmaf(q1, l.y, v);
                             v = fmaf(q2, l.z, v);
@@ -229,11 +227,11 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
 #pragma unroll
     for (int c = 0; c < MAX_HC; ++c)
 #pragma unroll
-        for (int t = 0; t < MT; ++t)
+        for (int t = 0; t < TT; ++t)
             if (c < p.hc && t < p.T)
                 for (int o = kHcWave / 2; o > 0; o >>= 1) part[c][t] += __shfl_xor_sync(kHcMask, part[c][t], o, kHcWave);
 #pragma unroll
-    for (int t = 0; t < MT; ++t) {
+    for (int t = 0; t < TT; ++t) {
         if (t < p.T && lane == t) {
             const float* src = src_of(p, t);
             float m = 0.0f;
@@ -249,7 +247,8 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
         }
     }
 }
-__global__ void __launch_bounds__(512) hc8_up_kernel(Hc8Gr p) { hc8_up(p, blockIdx.x); }
+template <int TT, int THREADS>
+__global__ void __launch_bounds__(THREADS) hc8_up_kernel(Hc8Gr p) { hc8_up<TT>(p, blockIdx.x); }
 
 }  // namespace
 
@@ -583,45 +582,96 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         }
     }
     const int dth = hc8_knob("BASALT_HC8_DTHREADS", DOWN_THREADS);
-    const int uth = hc8_knob("BASALT_HC8_UTHREADS", UP_THREADS);
     const int drows = hc8_knob("BASALT_HC8_DROWS", DOWN_ROWS);
     auto down_launch = [&](bool dp4a) {
         const unsigned g = (unsigned) ((p.lr + p.ninj + drows - 1) / drows);
-        switch (drows) {
-        case 1: dp4a ? hc8_down_dp4a_kernel<1><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<1><<<g, (unsigned) dth, 0, st>>>(p); break;
-        case 2: dp4a ? hc8_down_dp4a_kernel<2><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<2><<<g, (unsigned) dth, 0, st>>>(p); break;
-        case 4: dp4a ? hc8_down_dp4a_kernel<4><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<4><<<g, (unsigned) dth, 0, st>>>(p); break;
-        default: dp4a ? hc8_down_dp4a_kernel<8><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<8><<<g, (unsigned) dth, 0, st>>>(p); break;
+        if (dp4a) {
+            switch (drows) {
+            case 1: hc8_down_dp4a_kernel<1><<<g, (unsigned) dth, 0, st>>>(p); break;
+            case 2: hc8_down_dp4a_kernel<2><<<g, (unsigned) dth, 0, st>>>(p); break;
+            case 4: hc8_down_dp4a_kernel<4><<<g, (unsigned) dth, 0, st>>>(p); break;
+            default: hc8_down_dp4a_kernel<8><<<g, (unsigned) dth, 0, st>>>(p); break;
+            }
+            return;
+        }
+        // the token count is a template parameter: MT = 8 loops with dead branches cost registers and time at T = 1..4
+        auto go = [&](auto tag) {
+            constexpr int TT = decltype(tag)::value;
+            auto go2 = [&](auto t2) {
+                constexpr int TH = decltype(t2)::value;
+                switch (drows) {
+                case 1: hc8_down_kernel<1, TT, TH><<<g, (unsigned) TH, 0, st>>>(p); break;
+                case 2: hc8_down_kernel<2, TT, TH><<<g, (unsigned) TH, 0, st>>>(p); break;
+                case 4: hc8_down_kernel<4, TT, TH><<<g, (unsigned) TH, 0, st>>>(p); break;
+                default: hc8_down_kernel<8, TT, TH><<<g, (unsigned) TH, 0, st>>>(p); break;
+                }
+            };
+            switch (dth) {
+            case 64: go2(std::integral_constant<int, 64>{}); break;
+            case 128: go2(std::integral_constant<int, 128>{}); break;
+            case 256: go2(std::integral_constant<int, 256>{}); break;
+            default: go2(std::integral_constant<int, 512>{}); break;
+            }
+        };
+        switch (n_tok) {
+        case 1: go(std::integral_constant<int, 1>{}); break;
+        case 2: go(std::integral_constant<int, 2>{}); break;
+        case 3: go(std::integral_constant<int, 3>{}); break;
+        case 4: go(std::integral_constant<int, 4>{}); break;
+        default: go(std::integral_constant<int, MT>{}); break;
         }
     };
-    const unsigned ug = (unsigned) ((n_embd + (uth / kHcWave) - 1) / (uth / kHcWave));
+    auto up_launch = [&] {
+        auto up = [&](auto tag) {
+            constexpr int TT = decltype(tag)::value;
+            auto up2 = [&](auto t2) {
+                constexpr int TH = decltype(t2)::value;
+                const unsigned ug = (unsigned) ((n_embd + (TH / kHcWave) - 1) / (TH / kHcWave));
+                hc8_up_kernel<TT, TH><<<ug, (unsigned) TH, 0, st>>>(p);
+            };
+            // 128 threads (2 waves) at 1-2 tokens, 512 at 3+: swept T1 120/155 us, T8 594/423 us
+            const char* env_uth = std::getenv("BASALT_HC8_UTHREADS");   // no cache: the default depends on TT
+            const int pick = env_uth != nullptr && *env_uth != 0 ? std::atoi(env_uth) : (TT <= 2 ? 128 : 512);
+            switch (pick) {
+            case 128: up2(std::integral_constant<int, 128>{}); break;
+            case 256: up2(std::integral_constant<int, 256>{}); break;
+            default: up2(std::integral_constant<int, 512>{}); break;
+            }
+        };
+        switch (n_tok) {
+        case 1: up(std::integral_constant<int, 1>{}); break;
+        case 2: up(std::integral_constant<int, 2>{}); break;
+        case 3: up(std::integral_constant<int, 3>{}); break;
+        case 4: up(std::integral_constant<int, 4>{}); break;
+        default: up(std::integral_constant<int, MT>{}); break;
+        }
+    };
     if (dp4a_ok) {
         const unsigned tb = 256;
         hc8_qact_down_kernel<<<(unsigned) ((qact_groups[0] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_gpr);
         down_launch(true);
         // after the down kernel wrote lo, before up reads it
         hc8_qact_up_kernel<<<(unsigned) ((qact_groups[1] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_ng);
+        const int uth = UP_THREADS;
+        const unsigned ug = (unsigned) ((n_embd + (uth / kHcWave) - 1) / (uth / kHcWave));
         hc8_up_dp4a_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
+    } else if (hc8_knob("BASALT_HC8_TIMING", 0) != 0) {
+        hipEvent_t e1, e2, e3;
+        (void) hipEventCreate(&e1); (void) hipEventCreate(&e2); (void) hipEventCreate(&e3);
+        (void) hipEventRecord(e1, st);
+        down_launch(false);
+        (void) hipEventRecord(e2, st);
+        up_launch();
+        (void) hipEventRecord(e3, st);
+        (void) hipEventSynchronize(e3);
+        float d = 0, u = 0;
+        (void) hipEventElapsedTime(&d, e1, e2);
+        (void) hipEventElapsedTime(&u, e2, e3);
+        basalt::log::info("basalt hc8", "read T=%d: down %.1f us, up %.1f us", n_tok, d * 1000.0, u * 1000.0);
+        (void) hipEventDestroy(e1); (void) hipEventDestroy(e2); (void) hipEventDestroy(e3);
     } else {
-        if (hc8_knob("BASALT_HC8_TIMING", 0) != 0) {
-            hipEvent_t e0, e1, e2, e3;
-            (void) hipEventCreate(&e0); (void) hipEventCreate(&e1); (void) hipEventCreate(&e2); (void) hipEventCreate(&e3);
-            (void) hipEventRecord(e1, st);
-            down_launch(false);
-            (void) hipEventRecord(e2, st);
-            hc8_up_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
-            (void) hipEventRecord(e3, st);
-            (void) hipEventSynchronize(e3);
-            float d = 0, u = 0;
-            (void) hipEventElapsedTime(&d, e1, e2);
-            (void) hipEventElapsedTime(&u, e2, e3);
-            basalt::log::info("basalt hc8", "read T=%d: down %.1f us, up %.1f us (norm before the first record)", n_tok,
-                              d * 1000.0, u * 1000.0);
-            (void) hipEventDestroy(e0); (void) hipEventDestroy(e1); (void) hipEventDestroy(e2); (void) hipEventDestroy(e3);
-        } else {
-            down_launch(false);
-            hc8_up_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
-        }
+        down_launch(false);
+        up_launch();
     }
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {
