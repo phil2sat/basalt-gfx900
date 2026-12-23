@@ -58,11 +58,21 @@ struct Hc8Gr {
     const float* sxd = nullptr; // their scales: rs[t][c] * amax/127
     const int* qxu = nullptr;   // pre-quantized up activations [T][lr/32] of 8 int4
     const float* sxu = nullptr;
+    const float* xn = nullptr;  // [T][n*hc]: src * w_norm, once a token (BASALT_HC8_XN), null: computed in place
 };
 
 __device__ __forceinline__ const float* src_of(const Hc8Gr& p, int t) { return p.apply ? p.R_out[t] : p.R[t]; }
 __device__ __forceinline__ float s8(uint32_t w, int j) { return (float) (int) (int8_t) (w >> (8 * j)); }
 __device__ __forceinline__ float f16f(uint16_t h) { return __half2float(__ushort_as_half(h)); }
+
+// xn[t][i] = src[i] * w_norm[i]: the down kernel's weights meet this product, and reading it instead of the two
+// vectors halves what every row block re-reads (162 blocks x 32 KiB).
+__global__ void hc8_xn_kernel(Hc8Gr p, int D) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= D) return;
+    const float w = p.w_norm[i];
+    for (int t = 0; t < p.T; ++t) const_cast<float*>(p.xn)[(size_t) t * D + i] = src_of(p, t)[i] * w;
+}
 
 // one CTA per (stream, token)
 __device__ void hc8_norm(const Hc8Gr& p, int c, int t) {
@@ -109,17 +119,20 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
     for (int r = 0; r < ROWS; ++r)
 #pragma unroll
         for (int t = 0; t < TT; ++t) acc[r][t] = 0.0f;
+    const bool use_xn = p.xn != nullptr;
     for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
         const int col0 = g * G8, c = col0 / p.n;
         float wq[ROWS][G8];
         float sc[ROWS];
         {
             float wn[G8];
-            const float4* w4 = reinterpret_cast<const float4*>(p.w_norm + col0);
+            if (!use_xn) {
+                const float4* w4 = reinterpret_cast<const float4*>(p.w_norm + col0);
 #pragma unroll
-            for (int j = 0; j < G8 / 4; ++j) {
-                const float4 v = w4[j];
-                wn[4 * j] = v.x; wn[4 * j + 1] = v.y; wn[4 * j + 2] = v.z; wn[4 * j + 3] = v.w;
+                for (int j = 0; j < G8 / 4; ++j) {
+                    const float4 v = w4[j];
+                    wn[4 * j] = v.x; wn[4 * j + 1] = v.y; wn[4 * j + 2] = v.z; wn[4 * j + 3] = v.w;
+                }
             }
 #pragma unroll
             for (int r = 0; r < ROWS; ++r) {
@@ -127,14 +140,15 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
                 const uint4 b = reinterpret_cast<const uint4*>(q[r] + col0)[1];
                 const uint32_t w[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
 #pragma unroll
-                for (int i = 0; i < G8; ++i) wq[r][i] = s8(w[i >> 2], i & 3) * wn[i];
+                for (int i = 0; i < G8; ++i) wq[r][i] = use_xn ? s8(w[i >> 2], i & 3) : s8(w[i >> 2], i & 3) * wn[i];
                 sc[r] = f16f(s[r][g]);
             }
         }
 #pragma unroll
         for (int t = 0; t < TT; ++t) {
             if (t < p.T) {
-                const float4* x4 = reinterpret_cast<const float4*>(src_of(p, t) + col0);
+                const float4* x4 = reinterpret_cast<const float4*>(use_xn ? p.xn + (size_t) t * p.n * p.hc + col0
+                                                                          : src_of(p, t) + col0);
                 float d[ROWS];
 #pragma unroll
                 for (int r = 0; r < ROWS; ++r) d[r] = 0.0f;
@@ -691,10 +705,30 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
     p.apply = a[0].apply; p.eps = a[0].eps;
     hipStream_t st = (hipStream_t) stream;
+    p.xn = nullptr;
+    if (hc8_knob("BASALT_HC8_XN", 0) != 0) {   // measured level (95.3/166/393 against 96.2/163/400)
+        const size_t Dn = (size_t) n_tok * (size_t) D;
+        static float* xnb[16] = {};
+        static size_t xnc[16] = {};
+        int dev0 = 0;
+        (void) hipGetDevice(&dev0);
+        if (dev0 >= 0 && dev0 < 16) {
+            if (xnc[dev0] < Dn) {
+                if (xnb[dev0] != nullptr) (void) hipFree(xnb[dev0]);
+                xnb[dev0] = nullptr;
+                xnc[dev0] = 0;
+                if (hipMalloc((void**) &xnb[dev0], Dn * 4) == hipSuccess) xnc[dev0] = Dn;
+                else (void) hipGetLastError();
+            }
+            if (xnb[dev0] != nullptr) p.xn = xnb[dev0];
+        }
+    }
     const bool prof = hc8_knob("BASALT_HC8_TIMING", 0) != 0;
     hipEvent_t en0 = nullptr, en1 = nullptr;
     if (prof) { (void) hipEventCreate(&en0); (void) hipEventCreate(&en1); (void) hipEventRecord(en0, st); }
     hc8_norm_kernel<<<dim3((unsigned) hc, (unsigned) n_tok), 256, 0, st>>>(p);
+    if (p.xn != nullptr)
+        hc8_xn_kernel<<<(unsigned) ((D + 255) / 256), 256, 0, st>>>(p, (int) D);
     if (prof) { (void) hipEventRecord(en1, st); }
 
     const bool dp4a_requested = hc8_dp4a_enabled();
