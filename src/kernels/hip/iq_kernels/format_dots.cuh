@@ -6,6 +6,28 @@
 namespace basalt::kernels {
 namespace {
 // ---------------------------------------------------------------- the dot products (vecdotq.cuh)
+__device__ __forceinline__ float f8_e4m3_value(uint8_t bits) {
+    const uint8_t magnitude = bits & 0x7F;
+    if (magnitude == 0x7F) return __int_as_float(0x7fc00000);
+    const int exponent = (magnitude >> 3) & 0x0F;
+    const int mantissa = magnitude & 0x07;
+    float value = exponent == 0
+        ? (float) mantissa * (1.0f / 512.0f)
+        : ldexpf(1.0f + (float) mantissa * 0.125f, exponent - 7);
+    return (bits & 0x80) ? -value : value;
+}
+
+__device__ __forceinline__ float vec_dot_f8_e4m3_q8_1(const void* __restrict__ vbq,
+                                                      const block_q8_1* __restrict__ bq8_1,
+                                                      const int& kbx, const int& iqs) {
+    const uint8_t* weights = (const uint8_t*) vbq + 32 * kbx;
+    const int8_t* activations = (const int8_t*) bq8_1->qs;
+    float sum = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) sum += f8_e4m3_value(weights[i]) * (float) activations[i];
+    return __low2float(bq8_1->ds) * sum;
+}
+
 // Q1_0 and Q4_0/Q4_1: correctness-first GFX900 row dots. Each call consumes one Q8_1 chunk.
 // The packed layouts and scale/minimum terms follow ggml's canonical block definitions.
 __device__ __forceinline__ float vec_dot_q1_0_q8_1(const void* __restrict__ vbq,
@@ -769,6 +791,8 @@ template<> struct Fmt<35> { static constexpr int qk = 256, ipb = 8, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_tq2_0_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<143> { static constexpr int qk = 128, ipb = 4, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_ptq1_0_q8_1(v, y, kbx, iqs); } };
+template<> struct Fmt<43> { static constexpr int qk = 32, ipb = 1, step = 1;
+    __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_f8_e4m3_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<16> { static constexpr int qk = 256, ipb = 8, step = 2;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_iq2_xxs_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<17> { static constexpr int qk = 256, ipb = 8, step = 2;
@@ -834,9 +858,9 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
-#define GU_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(7) X(6) X(8) X(39) X(40) X(46)
-#define D_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
-#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
+#define GU_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(7) X(6) X(8) X(39) X(40) X(46)
+#define D_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
+#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(43) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
 // This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kIqWave = 64;
