@@ -40,14 +40,54 @@ __device__ __forceinline__ uint32_t order_key(float s) {
 
 __global__ void __launch_bounds__(SCORE_WAVES * kQsaWave)
 block_scores_kernel(const float* __restrict__ pooled, const float* __restrict__ dead, const float* __restrict__ q_idx,
-                    const int32_t* __restrict__ steps, int64_t max_blocks, float* __restrict__ out) {
+                    const int32_t* __restrict__ steps, int64_t max_blocks, float* __restrict__ out,
+                    int skip_identity) {
     const int64_t qi = blockIdx.y;
     const int32_t* st = steps + qi * kStepCount;
     const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid];
+    if (skip_identity && n_kv <= st[kStepWidth]) return;
     const int wave = threadIdx.x / kQsaWave, lane = threadIdx.x % kQsaWave;
     const int64_t b = (int64_t) blockIdx.x * SCORE_WAVES + wave;
     if (b > n_bid || b >= max_blocks) return;
     const float* key = b == n_bid ? dead : pooled + b * IDX_DIM;
+    const float2 k2 = *reinterpret_cast<const float2*>(key + lane * 2);
+    const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 2;
+    float score = 0.0f;
+#pragma unroll
+    for (int h = 0; h < IDX_HEADS; ++h) {
+        const float2 q2 = *reinterpret_cast<const float2*>(q + h * IDX_DIM);
+        float dot = k2.x * q2.x + k2.y * q2.y;
+#pragma unroll
+        for (int offset = kQsaWave / 2; offset > 0; offset >>= 1)
+            dot += __shfl_xor_sync(kQsaMask, dot, offset, kQsaWave);
+        score += dot > 0.0f ? dot : 0.0f;
+    }
+    if (lane == 0) {
+        if (b == n_bid && n_kv % R != 0) score += 1e9f;
+        out[qi * max_blocks + b] = score;
+    }
+}
+
+// The segmented path uses the same Wave64 score arithmetic as the single-sequence kernel.
+// Each query row resolves its own slot through the device-side segment table.
+__global__ void __launch_bounds__(SCORE_WAVES * kQsaWave)
+block_scores_seg_kernel(QsaSegTable tab, const float* __restrict__ q_idx,
+                        const int32_t* __restrict__ steps, int nq, int64_t max_blocks,
+                        float* __restrict__ out, int skip_identity) {
+    const int64_t qi = blockIdx.y;
+    if (qi >= nq) return;
+    const int32_t* st = steps + qi * kStepCount;
+    const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid];
+    if (skip_identity && n_kv <= st[kStepWidth]) return;
+
+    const QsaSeg& row = tab.rows[qi];
+    if (row.slot < 0 || row.slot >= tab.n_seg) return;
+    const QsaSegSlot& slot = tab.slots[row.slot];
+    const int wave = threadIdx.x / kQsaWave, lane = threadIdx.x % kQsaWave;
+    const int64_t b = (int64_t) blockIdx.x * SCORE_WAVES + wave;
+    if (b > n_bid || b >= max_blocks) return;
+
+    const float* key = b == n_bid ? slot.dead : slot.pooled + b * IDX_DIM;
     const float2 k2 = *reinterpret_cast<const float2*>(key + lane * 2);
     const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 2;
     float score = 0.0f;
@@ -462,42 +502,12 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
         basalt::log::error("basalt", "qsa_block_scores: unsupported indexer geometry");
         std::exit(1);
     }
-    // a block past a query's n_bid returns at once: the grid need only reach the batch's largest n_bid (C-1)
-    if (nq <= MQ && active_blocks <= 0) {   // no active count: decode (captured or not) and prefill's pooled16
-        static int grid_of[64] = {};   // two CTAs per multiprocessor
-        int dev = 0;
-        check_hip_status(hipGetDevice(&dev), "qsa_block_scores device query");
-        if (dev < 0 || dev >= 64) {
-            basalt::log::error("basalt", "qsa_block_scores: invalid HIP device ordinal %d", dev);
-            std::exit(1);
-        }
-        if (grid_of[dev] == 0) {
-            int sms = 0;
-            check_hip_status(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev),
-                             "qsa_block_scores multiprocessor query");
-            grid_of[dev] = 2 * (sms > 0 ? sms : 64);
-        }
-        const dim3 g((unsigned) grid_of[dev]);
-        if (nq <= 2)
-            launch_pdl(block_scores_rg_kernel<2>, g, dim3(SCORE_WAVES * kQsaWave), 0, reinterpret_cast<hipStream_t>(stream), pooled, dead, q_idx,
-                       steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
-        else if (nq <= 4)
-            launch_pdl(block_scores_rg_kernel<4>, g, dim3(SCORE_WAVES * kQsaWave), 0, reinterpret_cast<hipStream_t>(stream), pooled, dead, q_idx,
-                       steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
-        else {   // rows of four queries side by side, the grid's CTAs split between them; a later row's key reads
-                 // mostly hit L2
-            const unsigned rows = (unsigned) ((nq + 3) / 4);
-            launch_pdl(block_scores_rg_kernel<4>, dim3(g.x / rows > 0 ? g.x / rows : 1u, rows), dim3(SCORE_WAVES * kQsaWave), 0,
-                       reinterpret_cast<hipStream_t>(stream), pooled, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
-        }
-        const hipError_t e = hipGetLastError();
-        if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores rg: %s", hipGetErrorString(e)); std::exit(1); }
-        return;
-    }
+    // One Wave64 group per block, four groups per CTA. This single kernel handles
+    // short decode batches, long prefill batches, and captured launches uniformly.
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
     const dim3 grid((unsigned) ((reach + SCORE_WAVES - 1) / SCORE_WAVES), (unsigned) nq);
-    block_scores_kernel<<<grid, SCORE_WAVES * kQsaWave, 0, reinterpret_cast<hipStream_t>(stream)>>>(pooled, dead, q_idx, steps, max_blocks,
-                                                                              scores);
+    block_scores_kernel<<<grid, SCORE_WAVES * kQsaWave, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        pooled, dead, q_idx, steps, max_blocks, scores, skip_identity ? 1 : 0);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores: %s", hipGetErrorString(e)); std::exit(1); }
 }
@@ -505,12 +515,13 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
 void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_t* steps, int64_t nq, int64_t max_blocks,
                           const QsaShapes& s, float* scores, void* stream, bool skip_identity) {
     if (nq <= 0) return;
-    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > MQS || t.n_rows < nq) {
+    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > kQsaSegMaxRows || t.n_rows < nq) {
         basalt::log::error("basalt", "qsa_block_scores_seg: unsupported indexer geometry or row count");
         std::exit(1);
     }
-    launch_pdl(block_scores_seg_kernel, dim3(256), dim3(SCORE_WAVES * kQsaWave), 0, reinterpret_cast<hipStream_t>(stream), t, q_idx, steps,
-               (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+    const dim3 grid((unsigned) ((max_blocks + SCORE_WAVES - 1) / SCORE_WAVES), (unsigned) nq);
+    launch_pdl(block_scores_seg_kernel, grid, dim3(SCORE_WAVES * kQsaWave), 0, reinterpret_cast<hipStream_t>(stream),
+               t, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores_seg: %s", hipGetErrorString(e)); std::exit(1); }
 }
