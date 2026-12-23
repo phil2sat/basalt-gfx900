@@ -654,10 +654,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help=f"the most image tokens one video may take over all its frames (default {VIDEO_MAX_TOKENS}): "
                          "frames are sampled at 2 a second (4 to 768; a request's video part may ask fps and "
                          "max_frames) and scaled down together to fit")
-    ap.add_argument("--answer-room", type=answer_room, default="auto", metavar="auto|N",
-                    help="output tokens kept for closing the thinking and the answer: auto (a quarter of the cap, at "
-                         "least 512, at most half) or a whole number of tokens (0 = none); an explicit request budget "
-                         "of 0 opts out")
+    ap.add_argument("--answer-room", type=answer_room, default=0, metavar="auto|N",
+                    help="output tokens kept for closing the thinking and the answer: 0 = none (the default: thinking "
+                         "runs until the model ends it or max_tokens is reached), auto (a quarter of the cap, at least "
+                         "512, at most half) or a whole number of tokens; an explicit request budget of 0 opts out")
     ap.add_argument("--totals-file", default="", metavar="PATH",
                     help="file for persistent token counts (default: <config>.totals.json next to the config, and with several "
                          "models <config>.totals.<model>.json, the name lowercased with spaces dropped; "
