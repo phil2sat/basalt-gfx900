@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 /// MXFP4's E8M0 scale as ggml decodes it (half the value, kvalues_mxfp4 being doubled; the byte is the fp32

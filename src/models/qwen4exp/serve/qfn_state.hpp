@@ -66,10 +66,10 @@ namespace basalt::models::qwen4exp { std::shared_ptr<basalt::program::ProbePeerP
 #include <cerrno>
 #include <cstddef>   // std::ptrdiff_t
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <array>
-#include <chrono>
 #include <algorithm>
 #include <iostream>
 #include <future>

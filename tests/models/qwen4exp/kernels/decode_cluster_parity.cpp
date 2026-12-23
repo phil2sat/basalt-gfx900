@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/kernels/sampler.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

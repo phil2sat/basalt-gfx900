@@ -667,9 +667,9 @@ void grids(int& screen, int& rows) {
             int sms = 0, a = 0, b = 0;
             hipError_t e = hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
             if (e == hipSuccess)
-                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<8>, WPB * WARP, 0);
+                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&a, reinterpret_cast<const void*>(q80p_screen_kernel<8>), WPB * WARP, 0);
             if (e == hipSuccess)
-                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NC>, WPB * WARP,
+                e = hipOccupancyMaxActiveBlocksPerMultiprocessor(&b, reinterpret_cast<const void*>(q80p_rows_kernel<NC>), WPB * WARP,
                                                                    (size_t) NC * kBlocks * 4 * sizeof(int4));
             if (e != hipSuccess || sms <= 0 || a <= 0 || b <= 0) {
                 basalt::log::error("basalt", "q80p: occupancy query failed on device %d: %s", dev, hipGetErrorString(e));

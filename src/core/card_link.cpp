@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 namespace basalt::core {

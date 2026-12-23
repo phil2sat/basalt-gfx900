@@ -7,6 +7,7 @@
 #include "basalt/kernels/dequant_bf16.hpp"
 
 #include <cuda_fp16.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

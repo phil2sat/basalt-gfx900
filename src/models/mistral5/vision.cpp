@@ -9,6 +9,7 @@
 #include "models/mistral5/pack.hpp"
 
 #include <hipblas/hipblas.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

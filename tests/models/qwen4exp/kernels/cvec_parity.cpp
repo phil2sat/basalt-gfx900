@@ -8,6 +8,7 @@
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

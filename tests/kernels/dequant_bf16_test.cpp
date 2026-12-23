@@ -9,6 +9,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

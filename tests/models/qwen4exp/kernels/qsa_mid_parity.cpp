@@ -15,6 +15,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

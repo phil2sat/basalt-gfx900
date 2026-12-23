@@ -11,6 +11,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

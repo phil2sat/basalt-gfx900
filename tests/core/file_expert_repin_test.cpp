@@ -11,9 +11,9 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/elementwise.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

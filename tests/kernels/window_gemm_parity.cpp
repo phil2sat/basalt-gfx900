@@ -11,6 +11,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

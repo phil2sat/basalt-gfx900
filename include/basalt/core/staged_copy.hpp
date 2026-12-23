@@ -5,6 +5,7 @@
 // through a few pinned buffers taken in turn, so both links work at once.
 #pragma once
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <cstddef>

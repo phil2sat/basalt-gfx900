@@ -20,6 +20,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

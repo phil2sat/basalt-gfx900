@@ -9,6 +9,7 @@
 #include "basalt/platform/process.hpp"
 
 #if defined(BASALT_HIP)
+#include <chrono>
 #include <hip/hip_runtime.h>
 #endif
 

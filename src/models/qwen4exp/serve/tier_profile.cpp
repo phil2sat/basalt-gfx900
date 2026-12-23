@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/tier_profile.cpp - tier profile operations.
 #include "basalt/models/qwen4exp/shared_names.hpp"

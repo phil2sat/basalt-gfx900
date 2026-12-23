@@ -16,6 +16,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/model.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <map>

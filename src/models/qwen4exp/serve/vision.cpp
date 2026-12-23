@@ -6,6 +6,7 @@
 
 #include <future>
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 namespace basalt::models::qwen4exp::serve {

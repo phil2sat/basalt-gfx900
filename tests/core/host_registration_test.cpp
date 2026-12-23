@@ -3,6 +3,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cstdio>

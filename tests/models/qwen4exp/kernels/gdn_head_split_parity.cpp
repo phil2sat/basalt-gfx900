@@ -25,6 +25,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

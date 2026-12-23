@@ -7,12 +7,12 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>

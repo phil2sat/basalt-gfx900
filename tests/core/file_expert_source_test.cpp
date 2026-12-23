@@ -9,12 +9,12 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

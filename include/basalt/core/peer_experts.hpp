@@ -19,6 +19,7 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 

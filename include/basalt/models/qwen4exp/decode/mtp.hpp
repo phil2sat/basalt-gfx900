@@ -25,6 +25,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <array>

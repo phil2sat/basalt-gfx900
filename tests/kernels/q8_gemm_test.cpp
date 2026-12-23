@@ -2,6 +2,7 @@
 #include "basalt/prefill/q8_gemm.hpp"
 
 #include <cuda_fp16.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

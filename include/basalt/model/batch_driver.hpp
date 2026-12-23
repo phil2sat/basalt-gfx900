@@ -12,6 +12,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/batch_window.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

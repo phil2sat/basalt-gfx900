@@ -9,6 +9,7 @@
 #include "basalt/program/options.hpp"
 
 #include <cstdio>
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <string>
 

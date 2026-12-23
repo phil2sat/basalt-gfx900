@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "basalt/core/gpu_mem_info.hpp"

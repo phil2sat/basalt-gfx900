@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include "basalt/core/expert_cache.hpp"

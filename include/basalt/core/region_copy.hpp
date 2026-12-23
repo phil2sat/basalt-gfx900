@@ -4,6 +4,7 @@
 
 #include "basalt/core/checkpoint_regions.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdint>

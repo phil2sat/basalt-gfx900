@@ -26,11 +26,11 @@
 #include "basalt/ggml/ggml.h"
 #include "basalt/platform/compiler.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

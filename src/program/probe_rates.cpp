@@ -10,11 +10,11 @@
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/memory.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <random>

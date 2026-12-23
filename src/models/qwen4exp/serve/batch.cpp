@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
 // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.

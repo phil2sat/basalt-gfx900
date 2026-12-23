@@ -15,10 +15,10 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/core/device_copy.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

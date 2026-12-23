@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -17,7 +18,6 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>

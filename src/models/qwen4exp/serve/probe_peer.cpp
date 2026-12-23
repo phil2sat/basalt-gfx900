@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/probe_peer.cpp - the peer path `PROBE rates` measures: dec_moe_parity's host-rung rings on a
 // small synthetic expert set on the peer card, so no tier's residency or cache is read or written.

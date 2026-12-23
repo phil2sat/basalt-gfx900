@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/decode/mtp/lifecycle.cpp - see include/basalt/models/qwen4exp/decode/mtp.hpp.
 #include "common.hpp"

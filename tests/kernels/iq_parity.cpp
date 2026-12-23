@@ -15,6 +15,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

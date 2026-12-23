@@ -3,6 +3,7 @@
 // Uniform and sized slots.  Needs a CUDA device with virtual memory management (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

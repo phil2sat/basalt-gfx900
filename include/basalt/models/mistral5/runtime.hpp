@@ -1,6 +1,7 @@
 // Shared HIP runtime status handling for the Mistral5 host path.
 #pragma once
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <stdexcept>

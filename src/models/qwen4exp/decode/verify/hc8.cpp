@@ -9,6 +9,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 #include <algorithm>
 #include <cmath>

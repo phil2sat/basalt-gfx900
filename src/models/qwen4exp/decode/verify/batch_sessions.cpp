@@ -13,6 +13,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 #include <cmath>
 #include <cstring>

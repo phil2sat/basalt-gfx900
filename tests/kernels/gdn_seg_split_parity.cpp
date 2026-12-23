@@ -5,6 +5,7 @@
 // Exit 77 without a GPU.
 #include "basalt/kernels/gdn_window.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

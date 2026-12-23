@@ -31,11 +31,11 @@
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <map>
 #include <cstdint>
 #include <string>

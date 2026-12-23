@@ -18,8 +18,8 @@
 #include "basalt/program/options.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
-#include <hip/hip_runtime.h>
 #include <chrono>
+#include <hip/hip_runtime.h>
 #include <cstdio>
 
 #include <atomic>

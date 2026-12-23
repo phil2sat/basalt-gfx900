@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/kv.cpp - kv operations.
 #include "basalt/core/gpu_mem_info.hpp"

@@ -4,6 +4,7 @@
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

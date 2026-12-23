@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 #define HIP_CHECK(call)                                                                                 \
     do {                                                                                                   \

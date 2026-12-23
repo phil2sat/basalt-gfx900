@@ -2,6 +2,7 @@
 // Host-to-device copies use HIP's blocking copy API; no integrated-GPU path is required for GFX900.
 #pragma once
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 

@@ -12,6 +12,7 @@
 
 #include "basalt/ggml/ggml.h"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

@@ -10,6 +10,7 @@
 // against either order.
 #include "basalt/kernels/sampler.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

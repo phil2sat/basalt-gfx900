@@ -16,6 +16,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

@@ -20,6 +20,7 @@
 // filled with a value that encodes its own coordinates.
 #include "basalt/models/qwen4exp/kernels/gdn.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

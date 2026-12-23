@@ -5,6 +5,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdint>

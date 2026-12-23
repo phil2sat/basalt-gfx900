@@ -2,6 +2,7 @@
 // card, and leaves no error behind. Needs a CUDA device; skips (77) without one.
 #include "basalt/core/device.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

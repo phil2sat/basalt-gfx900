@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

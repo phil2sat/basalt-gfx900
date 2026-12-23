@@ -3,6 +3,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "conversation_checked.hpp"
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <array>

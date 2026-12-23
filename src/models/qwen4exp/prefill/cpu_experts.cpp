@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include "experts.hpp"
@@ -11,7 +12,6 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <utility>
 #include <vector>

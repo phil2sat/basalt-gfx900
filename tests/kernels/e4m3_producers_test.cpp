@@ -5,6 +5,7 @@
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/prefill/fp8_gemm.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

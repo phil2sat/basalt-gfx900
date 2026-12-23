@@ -1,6 +1,7 @@
 // include/basalt/kernels/q8_1_finite.hpp - finite q8_1 activation scales and sums.
 #pragma once
 
+#include <chrono>
 #include <hip/hip_fp16.h>
 
 namespace basalt::kernels {

@@ -1,6 +1,7 @@
 // include/basalt/kernels/packed_byte.hpp - GFX900 byte extraction and permutation helpers.
 #pragma once
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>

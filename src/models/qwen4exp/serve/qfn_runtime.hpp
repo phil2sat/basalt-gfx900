@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/qfn_runtime.hpp - the persistent driver over startup's loaded engine.
 #pragma once

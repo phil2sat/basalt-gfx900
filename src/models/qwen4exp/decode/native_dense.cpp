@@ -8,6 +8,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/platform/memory.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <climits>

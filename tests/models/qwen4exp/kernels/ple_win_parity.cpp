@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_fp16.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

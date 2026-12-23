@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <cstdio>

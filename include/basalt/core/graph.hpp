@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 namespace basalt::core {

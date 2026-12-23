@@ -19,6 +19,7 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>

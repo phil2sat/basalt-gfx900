@@ -2,6 +2,7 @@
 // Compare selected IDs only: unused output padding is not part of the API contract.
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cstdio>

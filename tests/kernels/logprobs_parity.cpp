@@ -7,10 +7,10 @@
 // over the bytes the rows hold (one pass: the chunks are read once into shared memory).
 #include "basalt/kernels/logprobs.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

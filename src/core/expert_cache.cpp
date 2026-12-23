@@ -3,6 +3,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_cache.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/log.hpp"
 #include "basalt/core/vmm.hpp"

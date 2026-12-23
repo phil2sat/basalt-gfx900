@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 namespace basalt::kernels {

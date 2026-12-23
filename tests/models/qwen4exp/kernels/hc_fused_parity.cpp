@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 
 #include <cuda_fp16.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -29,7 +30,6 @@
 #include <cstring>
 #include <random>
 #include <array>
-#include <chrono>
 #include <string>
 #include <vector>
 

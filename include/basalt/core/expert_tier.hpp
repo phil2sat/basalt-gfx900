@@ -27,10 +27,10 @@
 #include "basalt/core/file_reads.hpp"
 #include "basalt/core/tier_policy.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdint>
-#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>

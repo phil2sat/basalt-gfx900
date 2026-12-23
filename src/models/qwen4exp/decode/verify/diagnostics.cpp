@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -13,7 +14,6 @@
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <string>
 #include <thread>

@@ -11,10 +11,10 @@
 //
 // --bench: the list copy of a full snapshot (32 ranges of the indexer's rows) against one copy call per range, in
 // microseconds.
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>

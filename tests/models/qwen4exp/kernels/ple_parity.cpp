@@ -15,6 +15,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "ple_oracle_vectors.inc"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

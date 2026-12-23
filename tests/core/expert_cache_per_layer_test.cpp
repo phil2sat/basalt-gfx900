@@ -2,6 +2,7 @@
 // range, as on the uniform cache, so no two layers write the same slot.  Needs a CUDA device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>

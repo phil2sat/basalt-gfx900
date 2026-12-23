@@ -3,6 +3,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>

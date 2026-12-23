@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"

@@ -3,6 +3,7 @@
 #include "basalt/core/elastic_array.hpp"
 #include "basalt/core/vmm.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>

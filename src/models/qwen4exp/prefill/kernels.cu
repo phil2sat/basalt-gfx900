@@ -292,12 +292,12 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
 }
 void warm_prompt_kernels() {
     hipFuncAttributes attributes{};
-    const hipError_t a3b_status = hipFuncGetAttributes(&attributes, prefill_a3b::gr_broadcast_kernel);
+    const hipError_t a3b_status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(prefill_a3b::gr_broadcast_kernel));
     if (a3b_status != hipSuccess) {
         basalt::log::error("basalt", "prefill warmup a3b gr_broadcast: %s", hipGetErrorString(a3b_status));
         std::exit(EXIT_FAILURE);
     }
-    const hipError_t flash_status = hipFuncGetAttributes(&attributes, prefill_flash::gr_norm_kernel);
+    const hipError_t flash_status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(prefill_flash::gr_norm_kernel));
     if (flash_status != hipSuccess) {
         basalt::log::error("basalt", "prefill warmup flash gr_norm: %s", hipGetErrorString(flash_status));
         std::exit(EXIT_FAILURE);

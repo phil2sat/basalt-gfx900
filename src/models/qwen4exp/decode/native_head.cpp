@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/platform/memory.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include <climits>
 #include <cstdio>

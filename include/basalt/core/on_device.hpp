@@ -3,6 +3,7 @@
 // streams, graphs and buffers on one device (a verify stage, the drafter) wraps its public calls in this, so the
 // caller's thread may be on any device.  A negative device, or the device already current, does nothing.
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 namespace basalt::core {

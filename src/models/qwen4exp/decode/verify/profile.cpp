@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -10,7 +11,6 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <set>
 #include <string>

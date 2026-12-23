@@ -9,6 +9,7 @@
 
 #include "models/mistral5/model.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdint>

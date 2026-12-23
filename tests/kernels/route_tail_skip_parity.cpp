@@ -13,10 +13,10 @@
 
 #include "basalt/kernels/route_lossy.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

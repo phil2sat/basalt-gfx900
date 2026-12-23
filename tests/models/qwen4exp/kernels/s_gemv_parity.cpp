@@ -20,6 +20,7 @@
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>
@@ -27,7 +28,6 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
-#include <chrono>
 #include <random>
 #include <string>
 #include <vector>

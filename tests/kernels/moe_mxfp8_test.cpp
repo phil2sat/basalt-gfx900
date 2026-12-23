@@ -8,6 +8,7 @@
 #if !defined(BASALT_HIP)
 #include <cuda_fp8.h>
 #endif
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

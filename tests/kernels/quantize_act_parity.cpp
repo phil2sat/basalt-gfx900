@@ -14,6 +14,7 @@
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

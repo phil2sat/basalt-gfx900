@@ -13,9 +13,9 @@
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "basalt/core/weights.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
-#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>

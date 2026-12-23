@@ -17,6 +17,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 
 #include <cuda_fp16.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"

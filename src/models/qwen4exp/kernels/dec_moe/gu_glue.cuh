@@ -134,7 +134,7 @@ template<int TG, int TU = TG> int dm_glue_blocks() {
     if (b[dev] == 0) {
         int sms = 0, per = 0;
         if (hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_glue_gu_kernel<TG, TU>, 256, 0) != hipSuccess) {
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, reinterpret_cast<const void*>(dm_glue_gu_kernel<TG, TU>), 256, 0) != hipSuccess) {
             (void) hipGetLastError();
             return 0;
         }

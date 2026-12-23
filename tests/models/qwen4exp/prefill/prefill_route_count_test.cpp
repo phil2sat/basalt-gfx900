@@ -4,9 +4,9 @@
 // chunks.  Prints the kernel's time and the id bytes read per second.  Exit 77 without a CUDA device.
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <random>

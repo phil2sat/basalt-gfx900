@@ -368,7 +368,7 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hip
             opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(q5k_head_kernel<NC, BPR>),
                                                    hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
                          "q5k_head shared memory");
-            opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>,
+            opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(q5k_head_kernel<NC, BPR>),
                                                                       WPB * WARP, smem),
                          "q5k_head occupancy");
             grid_max[dev].store((sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1), std::memory_order_relaxed);
@@ -409,7 +409,7 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
         int sms = 0, per_sm = 0;
         opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev),
                      "q5k_head_top1 multiprocessor query");
-        opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_top1_kernel, WPB * WARP, 0),
+        opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(q5k_head_top1_kernel), WPB * WARP, 0),
                      "q5k_head_top1 occupancy");
         grid_max[dev] = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (grid_max[dev] > 4096) grid_max[dev] = 4096;

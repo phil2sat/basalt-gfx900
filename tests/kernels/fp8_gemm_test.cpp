@@ -5,6 +5,7 @@
 #include "basalt/prefill/fp8_gemm.hpp"
 
 #include <cuda_fp8.h>
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cmath>

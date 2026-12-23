@@ -16,6 +16,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/program/flag_rules.hpp"
 
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

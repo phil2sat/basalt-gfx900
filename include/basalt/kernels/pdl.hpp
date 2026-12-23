@@ -38,6 +38,7 @@ private:
 }  // namespace basalt::kernels
 
 #if defined(__HIPCC__)
+#include <chrono>
 #include <hip/hip_runtime.h>
 
 namespace basalt::kernels {
