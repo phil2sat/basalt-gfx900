@@ -16,7 +16,7 @@
 // with nothing written past the run's rows.  Edge activations: zero sub-blocks
 // next to non-zero ones, tokens scaled by 1e-30 and 1e30, one huge sub-block in a tiny token: finite, zero stays zero,
 // and the gate/up product follows the A4 reference.  Then a microbench line (--no-bench skips it).  Exit 77 without a
-// CUDA device.
+// HIP device.
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
@@ -907,7 +907,7 @@ void bench(hipStream_t s) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("no CUDA device: skipped\n");
+        std::printf("no HIP device: skipped\n");
         return 77;
     }
     bool do_bench = true;

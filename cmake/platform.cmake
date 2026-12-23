@@ -16,7 +16,7 @@ if(WERROR)
 endif()
 
 # Linux file, memory and process calls used by the engine.
-# Host-only: no CUDA runtime, which is why the header-only `artifact` target, the vision library, the bench and the
+# Host-only: no GPU runtime, which is why the header-only `artifact` target, the vision library, the bench and the
 # standalone test programs can all link it.
 add_library(platform STATIC
   ${BASALT_CMAKE_ROOT}/src/platform/file.cpp ${BASALT_CMAKE_ROOT}/src/platform/memory.cpp

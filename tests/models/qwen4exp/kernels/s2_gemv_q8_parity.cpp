@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     auto act_val = [&](long long i) {
         const uint8_t* blk = &h_act[(size_t) (i / 32) * 34];
         const uint16_t dbits = (uint16_t) (blk[0] | (blk[1] << 8));
-        // fp16 -> f32 without a CUDA header: 0x3C00 = 1.0, and the block scales here are normal
+        // fp16 -> f32 without a HIP header: 0x3C00 = 1.0, and the block scales here are normal
         float d;
         const uint32_t sign = (uint32_t) (dbits & 0x8000) << 16;
         uint32_t ex = (dbits >> 10) & 0x1F, man = dbits & 0x3FF;

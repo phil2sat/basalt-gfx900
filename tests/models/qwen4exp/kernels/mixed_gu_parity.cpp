@@ -47,7 +47,7 @@ int g_fail = 0;
 
 void ck(hipError_t e, const char* what) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -380,7 +380,7 @@ int main() {
     cpu_part(ex, rng);
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("  no CUDA device: the GPU part is skipped\n");
+        std::printf("  no HIP device: the GPU part is skipped\n");
     } else {
         gpu_part(ex, rng);
     }

@@ -69,7 +69,7 @@ int cache_size(Context& context) {
     const uint64_t cache_slot_bytes = profile.empty() ? max_cache_blob : (max_cache_blob + 255) / 256 * 256;
     const bool auto_cache = o.expert_cache < 0;
     if (o.expert_cache < 0) {
-        // the prompt path's cuBLAS handle is made now, so the free figure below already has its device memory out
+        // the prompt path's hipBLAS handle is made now, so the free figure below already has its device memory out
         if (o.serve && o.prefill_chunk > 0 && !basalt::prefill::Gemm::prepare_handle(err)) return fatal_start_error(err);
         size_t free_b = 0, total_b = 0;
         (void) basalt::core::gpu_mem_info(&free_b, &total_b);

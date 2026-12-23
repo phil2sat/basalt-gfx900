@@ -24,7 +24,7 @@ namespace {
 
 void ck(hipError_t e, const char* w) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", w, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", w, hipGetErrorString(e));
         std::exit(2);
     }
 }

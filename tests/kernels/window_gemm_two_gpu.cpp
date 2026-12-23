@@ -144,7 +144,7 @@ int main() {
     }
     int sms[2] = {};
     for (int d = 0; d < 2; ++d) hipDeviceGetAttribute(&sms[d], hipDeviceAttributeMultiprocessorCount, d);
-    std::printf("CUDA0 %d SMs, CUDA1 %d SMs\n", sms[0], sms[1]);
+    std::printf("ROCM0 %d SMs, ROCM1 %d SMs\n", sms[0], sms[1]);
     std::mt19937 rng(11);
     std::normal_distribution<float> nd;
     int fails = 0, own_diff = 0, own_total = 0;
@@ -177,15 +177,15 @@ int main() {
             const uint64_t h2 = run(c, cs, x, resid, T);
             match += h0 == h1;
             own += h0 != h2;
-            if (h0 != h1) std::printf("  %s T=%d: CUDA0 %016llx, CUDA1 planned as CUDA0 %016llx  FAIL\n", cs.name, T,
+            if (h0 != h1) std::printf("  %s T=%d: ROCM0 %016llx, ROCM1 planned as ROCM0 %016llx  FAIL\n", cs.name, T,
                                       (unsigned long long) h0, (unsigned long long) h1);
         }
-        std::printf("%-36s planned as CUDA0: %2d of %d windows bitwise; own plan differs in %d\n", cs.name, match, R, own);
+        std::printf("%-36s planned as ROCM0: %2d of %d windows bitwise; own plan differs in %d\n", cs.name, match, R, own);
         fails += R - match;
         own_diff += own;
         own_total += R;
     }
-    std::printf("CUDA1 on its own plan: %d of %d windows differ from CUDA0\n", own_diff, own_total);
+    std::printf("ROCM1 on its own plan: %d of %d windows differ from ROCM0\n", own_diff, own_total);
     std::printf("%s\n", fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
 }

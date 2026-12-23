@@ -7,7 +7,7 @@
 //   - every column of a T-column dense_tc call is bitwise equal to the same column of the 8-column call (T = 1..8);
 //   - the error against native_mmvq's single-column outputs (the current numerics): max |diff| / max |ref| and the
 //     RMS of the diff over the RMS of ref, per case; it fails above 1e-3 RMS.
-// --bench: native_mmvq and dense_tc timed per T as CUDA graphs over enough weight copies that the L2 holds none
+// --bench: native_mmvq and dense_tc timed per T as HIP graphs over enough weight copies that the L2 holds none
 // (launched as programmatic dependents under PDL=1).
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -78,7 +78,7 @@ uint16_t sane_half(std::mt19937& rng) {
 
 bool ck(hipError_t e, const char* what) {
     if (e == hipSuccess) return true;
-    std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e));
+    std::printf("HIP: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 

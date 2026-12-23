@@ -41,7 +41,7 @@ struct Alloc {
 };
 
 constexpr int64_t GEMM_SCRATCH = 32ll << 20;        // FP16 elements for the largest dequantized dense weight
-constexpr size_t GEMM_WS = 32u << 20;               // cuBLAS workspace
+constexpr size_t GEMM_WS = 32u << 20;               // hipBLAS workspace
 
 // Which layers' experts go through MMQ (both weight types covered; the Q2_0 pack always - its blob
 // is converted to GGUF Q2_0 blocks on the gather), whether any layer keeps the FP16 path (IQ1_M), and the largest

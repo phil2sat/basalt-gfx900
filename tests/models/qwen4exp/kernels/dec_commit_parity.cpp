@@ -5,7 +5,7 @@
 // GDN: gdn_commit_layers against gdn_conv_commit + gdn_step_norm_multi (state-only commit) per layer; QSA:
 // native_qsa_indexer_commit_layers against the tail restore + n_tok native_qsa_indexer_append calls per layer.
 // Every state, conv history and indexer buffer must match bit for bit for n_keep = 0..7 at the model's geometry.
-// Inputs random normal.  --bench: both as CUDA graphs over a window's layers (36 GDN, 12 QSA), in microseconds; the
+// Inputs random normal.  --bench: both as HIP graphs over a window's layers (36 GDN, 12 QSA), in microseconds; the
 // grid-stride GDN form per block count, alone and beside a chain of small copies on another stream.
 // --finisher: the commit with its items claimed from a counter (begin kernel, indexer + PLE commits, GDN kernel on one
 // stream) against the per-layer calls, with the finisher (the first node of the next window) on another stream before,
@@ -15,7 +15,7 @@
 // --lazy: gdn_commit_lazy against the commit kernel (bit for bit) and a CPU reference (within rounding), for n_keep 1..8:
 // one launch owing every layer, one launch per layer with and without further items, a stop word turned mid-launch, two
 // epochs in a row, nothing owed before the first epoch or after an epoch is done, and the read-ahead (waiting for the
-// pool or the peers, never waiting, every entry on CUDA0).  With --bench: its throughput against the commit kernel, the
+// pool or the peers, never waiting, every entry on ROCM0).  With --bench: its throughput against the commit kernel, the
 // cost of a launch with nothing owed and the read-ahead's rate.
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
@@ -52,7 +52,7 @@ constexpr float EPS = 1e-6f;
     do {                                                                                         \
         const hipError_t e_ = (x);                                                              \
         if (e_ != hipSuccess) {                                                                 \
-            std::printf("CUDA %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
+            std::printf("HIP %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
             std::exit(1);                                                                        \
         }                                                                                        \
     } while (0)
@@ -263,7 +263,7 @@ void bench(hipStream_t s) {
 }
 
 // The segment commit against one gdn_commit_layers launch per segment: the whole window's GDN layers (36) over S
-// segments of one row each (the batch window), as CUDA graphs, in microseconds; bitwise equal states first.
+// segments of one row each (the batch window), as HIP graphs, in microseconds; bitwise equal states first.
 void bench_seg(hipStream_t s) {
     std::mt19937 rng(17);
     constexpr int NL = 36;
@@ -904,7 +904,7 @@ bool lazy_tests(hipStream_t s) {
         CK(hipStreamDestroy(o));
     }
     // the read-ahead: weights read into L2 only while the stop word says the combine waits (its ring with the top bit),
-    // only for a layer with entries off CUDA0, and the launch ends once the word turns; the state stays the commit's
+    // only for a layer with entries off ROCM0, and the launch ends once the word turns; the state stays the commit's
     {
         set_commit(z.commit, 3, 100);
         reset();
@@ -925,7 +925,7 @@ bool lazy_tests(hipStream_t s) {
         hipStream_t o;
         CK(hipStreamCreateWithFlags(&o, hipStreamNonBlocking));
         for (int form = 0; form < 4; ++form) {   // 0: waiting for the pool, then turned; 1: never waiting; 2: every entry
-                                                 // on CUDA0; 3: waiting for the peers' rows, then turned
+                                                 // on ROCM0; 3: waiting for the peers' rows, then turned
             std::vector<unsigned long long> hp(512, form == 2 ? 1ull : 0ull);
             CK(hipMemcpy(ptab, hp.data(), 512 * 8, hipMemcpyHostToDevice));
             GdnLazyPf pf;

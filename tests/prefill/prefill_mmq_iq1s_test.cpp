@@ -2,7 +2,7 @@
 // model's geometry (5120 -> 2 x 2304 and 2304 -> 5120), against a double-precision reference: the weights dequantized by
 // ggml's own to_float times the FP32 activations. MMQ rounds the activations to int8 per 32 values, so the check is a
 // relative RMS bound (2e-2), not equality. Three experts with 200, 0 and 57 rows in one launch. Prints a microbench line
-// (microseconds per product, achieved int8 TOP/s). Exit 77 without a CUDA device.
+// (microseconds per product, achieved int8 TOP/s). Exit 77 without a HIP device.
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"

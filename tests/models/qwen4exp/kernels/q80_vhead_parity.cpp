@@ -10,7 +10,7 @@
 //   4. A share of the head on another card (the last fifth of the rows on a copy of their own, screened there against
 //      the first head's published thresholds, its scored entries listed and merged): the same K largest entries and
 //      sampler draws as the exact head; K = 0 (batch windows, the exact pass) is the exact head, bitwise.  Two splits:
-//      the last fifth, and the share the verify plan sizes for a peer of about a quarter of CUDA0's bandwidth.
+//      the last fifth, and the share the verify plan sizes for a peer of about a quarter of ROCM0's bandwidth.
 //   5. A cold microbench at the head's shape (L2 flushed before each launch), with the split's two sides timed alone.
 // Random Q8_0 rows (ggml's rounding of Gaussian weights) with 64 rows per column leaned towards it, so each column has
 // a head's spread of near-top logits, and random columns quantized by native_quantize_q8_1.
@@ -19,7 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/sampler.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 

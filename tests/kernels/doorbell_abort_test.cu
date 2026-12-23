@@ -26,11 +26,11 @@ __device__ __forceinline__ uint32_t ld_sys_u32(const uint32_t* p) {
     return __hip_atomic_load(const_cast<uint32_t*>(p), __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM);
 }
 #else
-using SystemWord = cuda::atomic_ref<uint32_t, cuda::thread_scope_system>;
-inline uint32_t host_load_relaxed(uint32_t& r) { return SystemWord(r).load(cuda::memory_order_relaxed); }
-inline uint32_t host_load_acquire(uint32_t& r) { return SystemWord(r).load(cuda::memory_order_acquire); }
-inline void host_store_relaxed(uint32_t& r, uint32_t v) { SystemWord(r).store(v, cuda::memory_order_relaxed); }
-inline void host_store_release(uint32_t& r, uint32_t v) { SystemWord(r).store(v, cuda::memory_order_release); }
+using SystemWord = HIP::atomic_ref<uint32_t, HIP::thread_scope_system>;
+inline uint32_t host_load_relaxed(uint32_t& r) { return SystemWord(r).load(HIP::memory_order_relaxed); }
+inline uint32_t host_load_acquire(uint32_t& r) { return SystemWord(r).load(HIP::memory_order_acquire); }
+inline void host_store_relaxed(uint32_t& r, uint32_t v) { SystemWord(r).store(v, HIP::memory_order_relaxed); }
+inline void host_store_release(uint32_t& r, uint32_t v) { SystemWord(r).store(v, HIP::memory_order_release); }
 __device__ __forceinline__ uint32_t ld_sys_u32(const uint32_t* p) { return __ldcv(p); }
 #endif
 
@@ -103,7 +103,7 @@ public:
     }
 
 private:
-    // Protects the bell's lifetime and whole-bell resets without locking across CUDA calls.
+    // Protects the bell's lifetime and whole-bell resets without locking across HIP calls.
     std::mutex mutex_;
     std::condition_variable wake_;
     Bell* bell_ = nullptr;

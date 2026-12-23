@@ -16,7 +16,7 @@
 // common layers, with the grouping checked and a sample of rows against the reference.  The v2 kernels
 // (the v2 kernels: IQ3_XXS gate/up, IQ4_NL down) in both parts where a pair has them: against the reference as
 // above, within a tenth of the fused path's own error of its outputs, and timed next to it.  --no-ref, --no-timing,
-// --only=NAME, --chunks=A,B.  Exit 77 without a CUDA device with int8 tensor cores.
+// --only=NAME, --chunks=A,B.  Exit 77 without a HIP device with int8 tensor cores.
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
@@ -611,7 +611,7 @@ void timing_part(const Pair& p, int T, hipStream_t s) {
 int main(int argc, char** argv) {
     try {
         int n = 0;
-        if (hipGetDeviceCount(&n) != hipSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+        if (hipGetDeviceCount(&n) != hipSuccess || n == 0) { std::printf("no HIP device: skipped\n"); return 77; }
         if (!fused::available()) { std::printf("the fused kernels need int8 tensor cores: skipped\n"); return 77; }
         if (!mmq::built()) { std::printf("no MMQ in this build\n"); return 1; }
         const std::vector<Pair> pairs = {

@@ -254,7 +254,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "ple_parity: --check-fixtures is CPU-only; use it separately from --selftest\n");
         return 2;
     }
-    // Required self-test fixtures are checked before the first CUDA call, so
+    // Required self-test fixtures are checked before the first HIP call, so
     // missing files cannot become an apparent pass or a misleading GPU error.
     k::PleTable table;
     std::string err;
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (!k::ple_block_available()) {
-            std::fprintf(stderr, "ple_parity: --selftest requires a CUDA device for block checks\n");
+            std::fprintf(stderr, "ple_parity: --selftest requires a HIP device for block checks\n");
             return 2;
         }
     }
@@ -570,7 +570,7 @@ int main(int argc, char** argv) {
     }
 
     if (!k::ple_block_available()) {
-        std::printf("  no CUDA device; the block SKIPPED, not passed.\n");
+        std::printf("  no HIP device; the block SKIPPED, not passed.\n");
         std::printf("\nple_parity: %d failures, BLOCK SKIPPED\n", bad);
         return selftest || bad ? 1 : 0;
     }
@@ -840,7 +840,7 @@ int main(int argc, char** argv) {
         if (t == 0) {
             // This checks native-projection wiring and graph lifetime, independently
             // of the CPU/F32 structural capture. Actual Q2_0 arithmetic is
-            // checked separately by native_mmvq_parity against the pinned CUDA DLL.
+            // checked separately by native_mmvq_parity against the pinned HIP DLL.
             const size_t blocks = n_scales, native_bytes = blocks * 18, guard = 64;
             const size_t qbytes = k::native_q8_1_bytes(k::NG_N_EMBD);
             std::vector<uint8_t> native_key(native_bytes);

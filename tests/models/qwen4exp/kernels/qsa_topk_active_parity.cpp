@@ -14,7 +14,7 @@ namespace k = basalt::kernels;
 namespace {
 void ck(hipError_t e) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA: %s\n", hipGetErrorString(e));
+        std::fprintf(stderr, "HIP: %s\n", hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -75,7 +75,7 @@ bool check(Case c) {
 int main() {
     int devices = 0;
     if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
-        std::puts("SKIP: no CUDA device");
+        std::puts("SKIP: no HIP device");
         return 77;
     }
     const Case cases[] = {

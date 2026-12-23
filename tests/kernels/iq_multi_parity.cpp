@@ -51,7 +51,7 @@ int g_fail = 0;
 
 void ck(hipError_t e, const char* w) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", w, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", w, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -691,7 +691,7 @@ void check_q8_1_finite(hipStream_t s, std::mt19937& rng) {
                 uint8_t want[36];
                 std::memcpy(want, &od, 2);
                 std::memcpy(want + 2, &os, 2);
-                for (int i = 0; i < 32; ++i)   // CUDA's roundf: half away from zero, as std::round
+                for (int i = 0; i < 32; ++i)   // HIP's roundf: half away from zero, as std::round
                     want[4 + i] = (uint8_t) (int8_t) (amax == 0.0f ? 0.0f : std::round(v[i] / d));
                 // native_mmvq.cu is built with --use_fast_math (its divisions are approximate): there the sum must be
                 // the same bits, the scale within one fp16 step and each value within one step

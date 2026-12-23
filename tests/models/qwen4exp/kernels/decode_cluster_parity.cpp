@@ -9,7 +9,7 @@
 // Inputs: random scores like a real indexer's, and adversarial ones - all equal, a few distinct values (ties at the
 // threshold across the CTAs of a cluster), NaN, +-inf, -0.0 against +0.0, denormals, monotone rows, all NaN; contexts
 // from below the selection width (the identity) to 262,144 cells, every tail weight (n_kv mod 4), 1-16 queries; and
-// one CUDA graph that captures both cluster launches, replayed with new inputs.
+// one HIP graph that captures both cluster launches, replayed with new inputs.
 //
 //   decode_cluster_parity --selftest     parity (exit 0 = identical everywhere); skipped (exit 0) without cluster support
 //   decode_cluster_parity --bench        per-call times, old vs new, at 32K / 128K / 262K

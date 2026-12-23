@@ -46,7 +46,7 @@ constexpr int N = 2560, HC = 4, D = N * HC, LR = 320, NE = 512, KT = 10, S = 128
 constexpr int C = 2 * HK * S + HV * S, ZV = HV * S, NQ = 10240, NZ = 6144, NO_IN = 6144, TM = K::kMidChainMaxT;
 constexpr size_t XQ_BYTES = (size_t) TM * (ZV / 32) * 36;   // holds the read's rows and the recurrence's output rows
 
-#define CK(x) do { hipError_t e_ = (x); if (e_) { std::printf("CUDA %s @%d\n", hipGetErrorString(e_), __LINE__); std::exit(1); } } while (0)
+#define CK(x) do { hipError_t e_ = (x); if (e_) { std::printf("HIP %s @%d\n", hipGetErrorString(e_), __LINE__); std::exit(1); } } while (0)
 
 uint16_t bf16(float x) { uint32_t u; std::memcpy(&u, &x, 4); return (uint16_t) ((u + 0x7fff + ((u >> 16) & 1)) >> 16); }
 uint16_t sane_half(std::mt19937& r) { const uint32_t v = r(); return (uint16_t) (((v >> 31) << 15) | ((5u + (v >> 10) % 5u) << 10) | (v & 0x3ffu)); }

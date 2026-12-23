@@ -12,7 +12,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 

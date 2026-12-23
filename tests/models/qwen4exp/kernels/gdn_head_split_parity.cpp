@@ -15,7 +15,7 @@
 // output equals the whole layer's bit for bit.  Real geometry, random weights (random bytes, sane fp16 scales), random activations and state.  With one
 // card both ranks run on it.
 //
-// --bench: per card, the whole layer and each share's slice as CUDA graphs over eight layers' distinct weights, in
+// --bench: per card, the whole layer and each share's slice as HIP graphs over eight layers' distinct weights, in
 // microseconds per layer.
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -52,7 +52,7 @@ constexpr size_t Q81 = 36;   // bytes per 32 q8_1 values
     do {                                                                                         \
         const hipError_t e_ = (x);                                                              \
         if (e_ != hipSuccess) {                                                                 \
-            std::printf("CUDA %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
+            std::printf("HIP %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
             std::exit(1);                                                                        \
         }                                                                                        \
     } while (0)
@@ -355,7 +355,7 @@ V* hmap(size_t n) {
 }
 
 // The peer's mixer item: dm_peer_kernel over one ring with a mixer doorbell and no expert entries, on a slice card's
-// layer (its q8_1 and fp32 rows as CUDA0 publishes them); returns the item's out-projection partial, T rows of N
+// layer (its q8_1 and fp32 rows as ROCM0 publishes them); returns the item's out-projection partial, T rows of N
 std::vector<float> run_peer_item(const Card& k, int T, hipStream_t s, bool& ok, std::vector<uint8_t>& yq_out) {
     CK(hipSetDevice(k.dev));
     const size_t xq_stride = (size_t) kVerifyMaxT * (N / 32) * Q81;

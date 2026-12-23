@@ -905,7 +905,7 @@ bool read_pack_expert(const std::string& path, int layer, int e, const cpu::Nati
 }
 
 // The Q5_1 min term.  Activations x = d * (q + 0.45) round to q, so each q8_1 block's sum of the ORIGINAL values
-// (`ds.y`, what llama.cpp CUDA multiplies the min by) exceeds d * sum(q) by 0.45 * 32 * d.  The GPU dot must take
+// (`ds.y`, what llama.cpp HIP multiplies the min by) exceeds d * sum(q) by 0.45 * 32 * d.  The GPU dot must take
 // the quantized sum, as ggml-cpu's vec_dot does: equal to ggml-cpu on the same blocks with s = d * sum(q), and far
 // from the ds.y variant.  Weights with large mins make the difference visible.
 int check_q5_1_min(hipStream_t s) {
@@ -962,7 +962,7 @@ int check_q5_1_min(hipStream_t s) {
     const bool ok = e_q < 1e-3 && e_s > 10 * e_q && shift > 0.0;
     std::printf("q5_1 min   row 0: GPU %.6g, ggml-cpu (quantized sum) %.6g, (stored sum) %.6g\n", gpu[0], want[0],
                 stored[0]);
-    std::printf("q5_1 min   GPU vs ggml-cpu with s = d*sum(q): rel %.2e; vs s = sum(x) (llama.cpp CUDA's): rel %.2e "
+    std::printf("q5_1 min   GPU vs ggml-cpu with s = d*sum(q): rel %.2e; vs s = sum(x) (llama.cpp HIP's): rel %.2e "
                 "(largest per-block sum shift %.3g)  %s\n", e_q, e_s, shift, ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }

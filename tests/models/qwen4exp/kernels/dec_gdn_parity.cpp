@@ -16,7 +16,7 @@
 // device table of segments (1, 2, 5 or 8 segments, mixed tokens per segment, windows past kVerifyMaxT rows) against the
 // current kernels called once per segment (bitwise) and a CPU reference (tolerance).
 //
-// --bench: the reference and the three modes timed as CUDA graphs over enough layers' distinct weights that the L2
+// --bench: the reference and the three modes timed as HIP graphs over enough layers' distinct weights that the L2
 // holds none of them, per stage and whole, in microseconds per layer and GB/s over the bytes each must move.
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -47,7 +47,7 @@ constexpr float EPS = 1e-6f;
     do {                                                                                         \
         const hipError_t e_ = (x);                                                              \
         if (e_ != hipSuccess) {                                                                 \
-            std::printf("CUDA %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
+            std::printf("HIP %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
             std::exit(1);                                                                        \
         }                                                                                        \
     } while (0)

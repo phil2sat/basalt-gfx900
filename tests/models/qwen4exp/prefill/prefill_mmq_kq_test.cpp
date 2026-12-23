@@ -11,7 +11,7 @@
 // by rounding (MMQ's stream-k split and tile width follow the launch's size, for every format; H's int8 rounding can
 // carry that to one int8 step of an H value), at most a tenth of MMQ's worst-row error against the reference.  Part 2 (timing, --bench): one group of 16 experts at 64-640 rows each, the FP16 path against MMQ
 // (with its gathers, and its products alone), microseconds per expert and the achieved int8/fp16 TFLOP/s.
-// --no-ref, --bench.  Exit 77 without a CUDA device.
+// --no-ref, --bench.  Exit 77 without a HIP device.
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
@@ -551,7 +551,7 @@ int main(int argc, char** argv) {
     try {
         int n_dev = 0;
         if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
-            std::printf("no CUDA device - skipped\n");
+            std::printf("no HIP device - skipped\n");
             return 77;
         }
         bool ref = true, bench = false;

@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
         hipMemsetAsync(dout, 0xff, got.size() * 4, s);
         run(mode, 0);
         hipMemcpyAsync(got.data(), dout, got.size() * 4, hipMemcpyDeviceToHost, s);
-        if (hipStreamSynchronize(s) != hipSuccess) { std::printf("layer %d: CUDA error\n", l); return 1; }
+        if (hipStreamSynchronize(s) != hipSuccess) { std::printf("layer %d: HIP error\n", l); return 1; }
         size_t ndiff = 0;
         double worst = 0;
         for (size_t i = 0; i < ref.size(); ++i)

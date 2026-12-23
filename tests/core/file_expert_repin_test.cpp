@@ -2,7 +2,7 @@
 // around a sleep: dropped (`unpin_complement`), registered again at the same
 // addresses (`repin_start` / `repin_wait` / `repin_finish`), twice, with the device alias still mapping the
 // same bytes and the bytes unchanged; then a copy out of it into the GPU cache and back.  A synthetic expert file and a
-// small GPU expert cache; needs a CUDA device (exits 77 without one).
+// small GPU expert cache; needs a HIP device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/loader.hpp"
@@ -192,7 +192,7 @@ int run() {
 int main() {
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no HIP device: skipped");
         return 77;
     }
     try {

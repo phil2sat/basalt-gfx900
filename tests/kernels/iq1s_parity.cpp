@@ -336,7 +336,7 @@ namespace kg = basalt::kernels;
 
 void ck(hipError_t e, const char* what) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }

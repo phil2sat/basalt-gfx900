@@ -1153,7 +1153,7 @@ int main(int argc, char** argv) {
         }
         report("qsa_gate_apply vs the double reference", gnum / gden, "rel (f16 out quant ~2.4e-4)");
         if (!(gnum / gden <= 1e-3)) { std::printf("    *** over 1e-3 ***\n"); ++g_bad; }
-        std::printf("  %-48s      %d of %lld (CUDA's double exp vs libm's, in the last bits)\n",
+        std::printf("  %-48s      %d of %lld (HIP's double exp vs libm's, in the last bits)\n",
                     "fp16 gate bits differing from the reference", gbits, (long long) gwant.size());
 
         auto sep_gate = [&](const std::string& name, const Alt& a) {
@@ -1288,7 +1288,7 @@ int main(int argc, char** argv) {
     // ================= 6. indexer_key_append IS CAPTURABLE =================
     //
     // THE PROPERTY THE DEVICE-POSITION REFACTOR WAS FOR, TESTED DIRECTLY rather than argued.  `indexer_key_append`
-    // took `int64_t pos` as a host scalar, which a CUDA graph bakes in at capture time - so a captured call
+    // took `int64_t pos` as a host scalar, which a HIP graph bakes in at capture time - so a captured call
     // would replay the first token's position forever: `slot = pos % r` never advances, no block completes, and
     // the indexer keeps pooling cells 0-3 for the whole sequence.
     //

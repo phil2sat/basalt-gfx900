@@ -761,7 +761,7 @@ endif()
 
 # `basalt` (generate.cpp): the engine program that composes the components into a token.  The prompt arrives as
 # ids, so a tokenizer is never on one side of a logit comparison.
-# The prompt path: batched prompt processing (tensor-core GEMMs through cuBLAS).
+# The prompt path: batched prompt processing (GEMMs through hipBLAS).
 
 add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/serve/batch_round.cpp
@@ -1642,7 +1642,7 @@ endif()
 # The GPU test runs ON THE TARGET PC. `--selftest` allocates
 # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
 # which is correct: an engine that targets one GPU should not report a pass for having no GPU.
-basalt_gpu_test(NAME cuda_device_selftest COMMAND basalt-device --selftest)
+basalt_gpu_test(NAME device_selftest COMMAND basalt-device --selftest)
 endif()
 
 # ---- kernels_cpu ----
@@ -1831,8 +1831,8 @@ if(BUILD_TESTING)
     basalt_gpu_test(NAME prefill_layout_${_mode} COMMAND prefill_layout_test ${_mode})
     set_tests_properties(prefill_layout_${_mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endforeach()
-  # MMQ for the K-quant experts against the FP16 dequant + cuBLAS path and a double-precision reference (--bench: timings)
-  add_executable(prefill_mmq_iq1s_test tests/cuda/prefill_mmq_iq1s_test.cpp)
+  # MMQ for the K-quant experts against the FP16 dequant + hipBLAS path and a double-precision reference (--bench: timings)
+  add_executable(prefill_mmq_iq1s_test tests/prefill/prefill_mmq_iq1s_test.cpp)
   target_link_libraries(prefill_mmq_iq1s_test PRIVATE model_qwen4exp_prefill mmq kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_mmq_iq1s_test COMMAND prefill_mmq_iq1s_test)
   set_tests_properties(prefill_mmq_iq1s_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
@@ -1852,7 +1852,7 @@ if(BUILD_TESTING)
 endif()
 if(BASALT_MODEL_QWEN4EXP)
 if(BUILD_TESTING)
-  # the hc up product fused with the mix against cuBLAS + gr_mix_r (bitwise) and a double-precision reference
+  # the hc up product fused with the mix against hipBLAS + gr_mix_r (bitwise) and a double-precision reference
   add_executable(prefill_hc_up_mix_test tests/models/qwen4exp/prefill/prefill_hc_up_mix_test.cpp)
   target_link_libraries(prefill_hc_up_mix_test PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_hc_up_mix_test COMMAND prefill_hc_up_mix_test --no-bench)

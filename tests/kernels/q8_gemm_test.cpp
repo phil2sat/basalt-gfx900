@@ -1,7 +1,7 @@
 // tests/kernels/q8_gemm_test.cpp - parity, invariance, and microbench for prefill::q8 (2-CTA TMA block-32 Q8_0 GEMM).
 #include "basalt/prefill/q8_gemm.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 
@@ -26,7 +26,7 @@ static_assert(sizeof(block_q8_0) == 34);
 
 void ck(hipError_t e, const char* what) {
     if (e != hipSuccess) {
-        std::printf("CUDA error at %s: %s\n", what, hipGetErrorString(e));
+        std::printf("HIP error at %s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }

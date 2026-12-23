@@ -1,4 +1,4 @@
-// GFX900 HIP compatibility regression tests for CUDA-style device intrinsics.
+// GFX900 HIP compatibility regression tests for HIP-style device intrinsics.
 #include "basalt/kernels/dp4a.hpp"
 
 #include <hip/hip_runtime.h>
@@ -171,14 +171,14 @@ bool test_default_stream_async_copy() {
         return true;
     };
 
-    // CUDA's four-argument overload uses the default stream.
+    // HIP's four-argument overload uses the default stream.
     if (ok) ok = check(hipMemset(device_src, 0x5a, kBytes), "hipMemset four-argument source") &&
                  check(hipMemcpyAsync(device_dst, device_src, kBytes, hipMemcpyDeviceToDevice),
                        "hipMemcpyAsync four-argument overload") &&
                  check(hipDeviceSynchronize(), "four-argument copy synchronize") &&
                  verify(0x5a, "four-argument copy result");
 
-    // CUDA also accepts integer literal zero as an explicit null stream.
+    // HIP also accepts integer literal zero as an explicit null stream.
     if (ok) ok = check(hipMemset(device_src, 0xa5, kBytes), "hipMemset integer-zero source") &&
                  check(hipMemcpyAsync(device_dst, device_src, kBytes, hipMemcpyDeviceToDevice, 0),
                        "hipMemcpyAsync with integer null stream") &&

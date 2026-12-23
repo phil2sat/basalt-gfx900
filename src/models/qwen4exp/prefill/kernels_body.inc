@@ -128,7 +128,7 @@ __global__ void gr_mix_r_kernel(const float* __restrict__ R, const float* __rest
 }
 // The up product and gr_mix_r in one pass (gr_up_mix): a block takes UM_BM tokens and UM_BD columns d of all HC
 // streams (rows c * N + d of w_up), so the FP32 gate rows stay in registers.  Every gate value is one m16n8k16 chain
-// over k in order from zero, the chain cuBLAS runs for this product, and the mix is gr_mix_r_kernel's arithmetic.
+// over k in order from zero, the chain hipBLAS runs for this product, and the mix is gr_mix_r_kernel's arithmetic.
 
 // F-2: gr_write_kernel for one row (t, c), then gr_norm_rs_kernel's reduction over it with the next half's norm
 // weights - the same thread-to-element mapping (256 threads, stride 256) and block_sum, so rs and the BF16 image are

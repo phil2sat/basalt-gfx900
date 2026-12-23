@@ -4,9 +4,9 @@
 #define GGML_COMMON_DECL_CPP
 #include "basalt/ggml/ggml_common.h"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #if !defined(BASALT_HIP)
-#include <cuda_fp8.h>
+#include <hip/hip_fp8.h>
 #endif
 #include <chrono>
 #include <hip/hip_runtime.h>

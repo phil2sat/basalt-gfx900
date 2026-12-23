@@ -6,7 +6,7 @@
 //      still gets its native upload.
 //   2. A quantized key row (a shape-only row) + a Q8_0 source key: the key stays skipped and is served natively.
 //   3. index_code_bits on a missing row and a missing index.
-// Synthetic files at small dimensions; needs a CUDA device for the arena (exits 77 without one).
+// Synthetic files at small dimensions; needs a HIP device for the arena (exits 77 without one).
 #include "basalt/models/builtin.hpp"
 #include "gguf_fixture.hpp"
 
@@ -110,7 +110,7 @@ int main() {
     basalt::models::register_builtin_models();
     int devices = 0;
     if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
-        std::printf("native_dense_ple_key_test: no CUDA device, skipped\n");
+        std::printf("native_dense_ple_key_test: no HIP device, skipped\n");
         return 77;
     }
     TempDir tmp;

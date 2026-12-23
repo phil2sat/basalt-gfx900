@@ -998,7 +998,7 @@ int main(int argc, char** argv) {
         sweep(hash2);
         bool det_ok = true;
         for (int i = 0; i < 4; ++i) det_ok = det_ok && hash[i] == hash2[i];
-        std::printf("decode kernel bits against CUDA frozen hashes: skipped on HIP (deterministic on HIP: %s)\n",
+        std::printf("decode kernel bits against HIP frozen hashes: skipped on HIP (deterministic on HIP: %s)\n",
                     det_ok ? "identical" : "DIFFERENT");
         if (!det_ok) ++fails;
         (void) frozen;

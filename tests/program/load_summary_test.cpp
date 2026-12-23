@@ -30,7 +30,7 @@ int main() {
         LoadSummary s("basalt-bench", false, 0.0);
         is(s.feed("basalt: some other line", 0.1), "", "an unrelated line prints nothing");
         is(s.feed(gb("total", 52.5), 0.2), "", "the total alone prints nothing");
-        is(s.feed("basalt load: kv cuda0 1000 4096 1000", 0.3), "", "a kv line is skipped");
+        is(s.feed("basalt load: kv hip0 1000 4096 1000", 0.3), "", "a kv line is skipped");
         is(s.feed("basalt load: ngram 1000 3000", 0.3), "", "the n-gram table lock is not the weights");
         is(s.feed(ld(0, 52.5), 0.5), "basalt-bench: loading 52.5 GiB\n",
            "the first weights line prints the header with the total");
@@ -42,7 +42,7 @@ int main() {
            "the end prints a done line with the duration");
         is(s.feed(ld(52.5, 52.5), 21.1), "", "a repeated final line prints nothing more");
         is(s.tick(40.0), "", "no periodic line once done");
-        is(s.feed("basalt error: out of memory on cuda0", 34.0), "basalt-bench: engine: out of memory on cuda0\n",
+        is(s.feed("basalt error: out of memory on hip0", 34.0), "basalt-bench: engine: out of memory on hip0\n",
            "an error line is shown at once without its prefix");
         is(s.feed("basalt generate: error: the weight arena failed", 34.5), "basalt-bench: engine: the weight arena failed\n",
            "a line of any area marked error is shown the same way");

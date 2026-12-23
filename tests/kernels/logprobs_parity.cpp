@@ -30,7 +30,7 @@ int g_fail = 0;
 #define CU(x)                                                                                       \
     do {                                                                                            \
         hipError_t e_ = (x);                                                                       \
-        if (e_ != hipSuccess) { std::printf("CUDA %s at %s:%d\n", hipGetErrorString(e_), __FILE__, __LINE__); return 1; } \
+        if (e_ != hipSuccess) { std::printf("HIP %s at %s:%d\n", hipGetErrorString(e_), __FILE__, __LINE__); return 1; } \
     } while (0)
 
 uint64_t g_rng = 11;

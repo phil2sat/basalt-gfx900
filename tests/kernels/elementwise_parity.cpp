@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
     }
 
     // Packed embedding rows: every code width, scale-group size, optional offset,
-    // row boundary and partial CUDA block. Compare bits with a scalar CPU decoder.
+    // row boundary and partial HIP block. Compare bits with a scalar CPU decoder.
     // Volatile materializes the multiply so this oracle cannot silently use FMA.
     {
         hipStream_t stream;

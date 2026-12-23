@@ -207,7 +207,7 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     // a range the session does not hold is refused
     CHECK(!conversation_checkpoint_save_layers(w, ps, g, lb - 4, g.n_layers, err));
     CHECK(!session_copy_state(ss, ps, g, lb - 4, g.n_layers, a0, c1, copy_back, err));
-    std::printf("prompt_split_state_test: %s KV%s, tier card CUDA%d: %s\n", name, streamed ? " streamed" : "", dst_dev,
+    std::printf("prompt_split_state_test: %s KV%s, tier card HIP%d: %s\n", name, streamed ? " streamed" : "", dst_dev,
                 g_fail ? "FAILED" : "ok");
     hipSetDevice(dst_dev);
     hipStreamDestroy(st);

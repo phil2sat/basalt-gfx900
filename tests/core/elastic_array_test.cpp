@@ -1,5 +1,5 @@
 // core::ElasticArray: growing by steps keeps every byte already backed at its address, zeroes the new bytes, and `growth`
-// names exactly what a grow maps; a trim followed by a grow zeroes again. Needs a CUDA device; skips (77) without one.
+// names exactly what a grow maps; a trim followed by a grow zeroes again. Needs a HIP device; skips (77) without one.
 #include "basalt/core/elastic_array.hpp"
 #include "basalt/core/vmm.hpp"
 
@@ -34,7 +34,7 @@ int main() {
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n == 0 || !basalt::core::vmm::supported()) {
         hipGetLastError();
-        std::puts("no CUDA device with virtual memory management: skipped");
+        std::puts("no HIP device with virtual memory management: skipped");
         return 77;
     }
     using basalt::core::ElasticArray;

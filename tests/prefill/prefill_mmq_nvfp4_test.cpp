@@ -14,7 +14,7 @@
 //     fp16, fp32 accumulation).  Tolerance: MMQ vs fp16 RMS 2e-2.
 // The per-expert gather and the grouped gather must give bitwise equal outputs.  An all-zero token stays exactly 0.
 // Then a microbench line: one layer at a 2048-token chunk (512 experts, top 10) - gathers plus products - in us and
-// TFLOP/s.  --no-bench.  Exit 77 without a CUDA device.
+// TFLOP/s.  --no-bench.  Exit 77 without a HIP device.
 #include "basalt/prefill/moe_mmq.hpp"
 
 #include "basalt/ggml/ggml.h"
@@ -401,7 +401,7 @@ void bench(hipStream_t s) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("no CUDA device: skipped\n");
+        std::printf("no HIP device: skipped\n");
         return 77;
     }
     bool do_bench = true;

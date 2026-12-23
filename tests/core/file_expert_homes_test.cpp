@@ -1,6 +1,6 @@
 // RAM homes of the resident expert copy (--vram-elastic): taking, releasing, reclaiming and compacting them after an
 // adaptive swap has happened, the refusals while an exchange is in flight, and the RAM reserve.  A synthetic expert
-// file and a small GPU expert cache; needs a CUDA device (exits 77 without one).
+// file and a small GPU expert cache; needs a HIP device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/ggml/ggml.h"
@@ -147,7 +147,7 @@ int run() {
 int main() {
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no HIP device: skipped");
         return 77;
     }
     try {

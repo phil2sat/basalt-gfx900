@@ -29,10 +29,10 @@ int main() {
     is(render(Level::error, "basalt generate", "cannot open %s", "x.basalt"),
        "basalt generate: error: cannot open x.basalt\n", "error marker after the tag");
     is(render(Level::error, "basalt", "kernel: %s", "bad"), "basalt: error: kernel: bad\n", "a line of no area");
-    is(render(Level::warning, "basalt-bench", "NVML is unavailable"), "basalt-bench: warning: NVML is unavailable\n",
+    is(render(Level::warning, "basalt-bench", "AMD SMI is unavailable"), "basalt-bench: warning: AMD SMI is unavailable\n",
        "a tool's own tag");
-    is(render(Level::info, "basalt load", "plan %s%s %llu", "copy ", "cuda1", 4096ull),
-       "basalt load: plan copy cuda1 4096\n", "a parsed progress line is unchanged");
+    is(render(Level::info, "basalt load", "plan %s%s %llu", "copy ", "hip1", 4096ull),
+       "basalt load: plan copy hip1 4096\n", "a parsed progress line is unchanged");
     is(render(Level::info, "basalt serve", "%.0f%% of %lld", 12.0, 7ll), "basalt serve: 12% of 7\n", "percent signs");
     is(render(Level::info, "basalt", "%s", ""), "basalt: \n", "an empty message");
     const std::string longer(1500, 'x');
@@ -50,13 +50,13 @@ int main() {
     };
     is(parsed("basalt generate: error: no GPU"), "error|basalt generate|no GPU", "parse: error");
     is(parsed("basalt serve: warning: low RAM"), "warning|basalt serve|low RAM", "parse: warning");
-    is(parsed("basalt load: cuda0 1 2"), "info|basalt load|cuda0 1 2", "parse: info");
+    is(parsed("basalt load: hip0 1 2"), "info|basalt load|hip0 1 2", "parse: info");
     is(parsed("basalt: error: kernel: bad"), "error|basalt|kernel: bad", "parse: no area");
-    is(parsed("basalt-bench: warning: NVML"), "warning|basalt-bench|NVML", "parse: a tool's tag");
+    is(parsed("basalt-bench: warning: AMD SMI"), "warning|basalt-bench|AMD SMI", "parse: a tool's tag");
     is(parsed("basalt error: old form"), "error|basalt|old form", "parse: older error form");
     is(parsed("basalt warning: old form"), "warning|basalt|old form", "parse: older warning form");
     is(parsed("basalt serve: no error here"), "info|basalt serve|no error here", "parse: the word error is no marker");
-    is(parsed("CUDA error: out of memory"), "not a log line", "parse: a line of another writer");
+    is(parsed("HIP error: out of memory"), "not a log line", "parse: a line of another writer");
     is(parsed("basalt (ms/window): x"), "not a log line", "parse: odd characters in the tag");
     return failures == 0 ? 0 : 1;
 }

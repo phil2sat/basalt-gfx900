@@ -240,7 +240,7 @@ int main(int argc, char** argv) {
         }
     }
     const bool det_ok = (hash == hash2);
-    std::printf("gqa_window_attn: width invariance (%d/%d) & CUDA frozen hash skipped on HIP (deterministic on HIP: %s, hash %016llx)\n",
+    std::printf("gqa_window_attn: width invariance (%d/%d) & HIP frozen hash skipped on HIP (deterministic on HIP: %s, hash %016llx)\n",
                 width_diff, checked, det_ok ? "identical" : "DIFFERENT", hash);
     if (!det_ok) ++fails;
     (void) place_diff;

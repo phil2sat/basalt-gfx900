@@ -2,7 +2,7 @@
 // text, the card choice, the model's modes, the roles.
 #include "basalt/program/gpu_select.hpp"
 
-#include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/hip_cc.hpp"
 #include "basalt/core/hip_arch.hpp"
 #include "basalt/platform/process.hpp"
 
@@ -17,7 +17,7 @@ static const int kOursMinor = basalt::core::kCudaCCMinor;
 #if defined(BASALT_HIP)
 static const std::string kOurs = basalt::core::hip_arch_name();
 #else
-static const std::string kOurs = basalt::core::cuda_cc_name();
+static const std::string kOurs = basalt::core::hip_cc_name();
 #endif
 
 static int g_fail = 0;
@@ -194,7 +194,7 @@ int main() {
         CHECK(pick("", v).warning.empty());
         const std::vector<GpuCard> none;
         CHECK_STR(pick("all", none).error, "gpu all: no GPU is visible");
-        CHECK_STR(pick("all", none, "", "", false).error, "gpu all: GPUs not listable (no NVML)");
+        CHECK_STR(pick("all", none, "", "", false).error, "gpu all: GPUs not listable (no AMD SMI)");
     }
     // The model's side: the mode it runs and the cards it takes.
     {

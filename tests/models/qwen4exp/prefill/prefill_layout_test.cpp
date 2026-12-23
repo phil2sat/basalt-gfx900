@@ -5,7 +5,7 @@
 // chunk sizes around every threshold (the FP4 minimum, the streamed walk, the largest chunk), with and without an
 // expert source, a resident and a streamed KV, and the ring depths.  The expert layout is process-wide, so the layout
 // is the argument: nvfp4 (every layer NVFP4 with a tail: the FP4 path), mixed (NVFP4 and K-quant layers),
-// kquant (Q4_K / Q5_1) and q2 (no native layout, as in the IQ and Q2_0 packs).  Needs a CUDA device for the MMQ plan (exit 77 without).
+// kquant (Q4_K / Q5_1) and q2 (no native layout, as in the IQ and Q2_0 packs).  Needs a HIP device for the MMQ plan (exit 77 without).
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -49,7 +49,7 @@ bool load_layout(const std::string& mode, int64_t layers, std::string& err) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("no CUDA device: skipped\n");
+        std::printf("no HIP device: skipped\n");
         return 77;
     }
     const std::string mode = argc > 1 ? argv[1] : "nvfp4";

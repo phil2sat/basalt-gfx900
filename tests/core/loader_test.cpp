@@ -138,7 +138,7 @@ void shares_by_target() {
     add(nullptr, 0, host.data() + 2000, 20000, 500, 0, Conv::Copy);              // a RAM image counted elsewhere
     add(fake_dev[3], 1, nullptr, 30000, 100, LoadItem::kOut, Conv::Copy);
     const auto got = plan.counted_by_target(1);
-    const std::vector<std::pair<std::string, uint64_t>> want = {{"cuda1", 300}, {"cuda2", 200}, {"cuda3", 0}, {"ram", 1000}};
+    const std::vector<std::pair<std::string, uint64_t>> want = {{"hip1", 300}, {"hip2", 200}, {"hip3", 0}, {"ram", 1000}};
     check(got == want, "shares: per destination, the main card first, then by ordinal, then ram");
     uint64_t sum = 0;
     for (const auto& [t, b] : got) sum += b;
@@ -149,7 +149,7 @@ void shares_by_target() {
     it.bytes = 10;
     it.dev = fake_dev[0];
     cards_only.add(it);
-    check(cards_only.counted_by_target(0) == std::vector<std::pair<std::string, uint64_t>>{{"cuda0", 10}},
+    check(cards_only.counted_by_target(0) == std::vector<std::pair<std::string, uint64_t>>{{"hip0", 10}},
           "shares: no ram share when the plan writes no host memory");
 }
 
@@ -543,7 +543,7 @@ void descriptor(const TestFile& f) {
 
 void device(const TestFile& f) {
     if (!has_device()) {
-        std::printf("loader_test: no CUDA device, the device cases are not run\n");
+        std::printf("loader_test: no HIP device, the device cases are not run\n");
         return;
     }
     {   // more pieces than workers: the staging slots are reused and each copy is waited for before its slot is read into
@@ -716,7 +716,7 @@ void device(const TestFile& f) {
 }
 
 // A start's pass reads the card's share first though the plan queued its RAM item first: one worker, so the order is the
-// order the bytes land in, read back from the bar's lines (`into cuda0`, `weights`, `into ram`).  Last: it announces a
+// order the bytes land in, read back from the bar's lines (`into hip0`, `weights`, `into ram`).  Last: it announces a
 // start's total, which every later placement would count against.
 void cards_first(const TestFile& f) {
     if (!has_device()) return;
@@ -752,21 +752,21 @@ void cards_first(const TestFile& f) {
               std::memcmp(back.data(), f.bytes.data() + card.off, kLen) == 0 && std::memcmp(h, f.bytes.data() + ram.off, kLen) == 0,
           "cards first: bytes");
     std::ifstream in(path);
-    std::vector<std::string> seq;   // "cuda0", "ram" and the weights counts, in order
+    std::vector<std::string> seq;   // "hip0", "ram" and the weights counts, in order
     std::vector<std::string> shares;   // the share lines, as printed
     for (std::string l; std::getline(in, l);) {
         unsigned long long a = 0, b = 0;
         char into[32] = {};
         if (l.rfind("basalt load: share ", 0) == 0) shares.push_back(l.substr(19));
-        else if (l == "basalt load: stages cuda0 ram") seq.push_back("stages");
+        else if (l == "basalt load: stages hip0 ram") seq.push_back("stages");
         else if (std::sscanf(l.c_str(), "basalt load: into %31s", into) == 1) seq.push_back(into);
         else if (std::sscanf(l.c_str(), "basalt load: weights %llu %llu", &a, &b) == 2) seq.push_back(std::to_string(a));
     }
     in.close();
-    const std::vector<std::string> want = {"0", "stages", "cuda0", std::to_string(kLen), "ram", std::to_string(2 * kLen)};
+    const std::vector<std::string> want = {"0", "stages", "hip0", std::to_string(kLen), "ram", std::to_string(2 * kLen)};
     check(seq == want, "cards first: the card's bytes land first, then the bar reads ram");
     const std::string k = std::to_string(kLen);
-    check(shares == std::vector<std::string>{"cuda0 0 " + k, "ram 0 " + k, "cuda0 " + k + " " + k, "ram " + k + " " + k},
+    check(shares == std::vector<std::string>{"hip0 0 " + k, "ram 0 " + k, "hip0 " + k + " " + k, "ram " + k + " " + k},
           "cards first: each share announced at 0, then once at its own total");
     std::error_code ec;
     std::filesystem::remove(path, ec);

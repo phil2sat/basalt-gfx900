@@ -14,7 +14,7 @@
 // exactly 0.  Every error line reports the max absolute error and the max absolute reference next to the rms and
 // the worst-row relative error.
 // Then a microbench line: one layer at a 512-token chunk (128 experts, top 6) - gathers plus products - in us and
-// TFLOP/s.  --no-bench.  Exit 77 without a CUDA device.
+// TFLOP/s.  --no-bench.  Exit 77 without a HIP device.
 #include "basalt/prefill/moe_mmq.hpp"
 
 #include "basalt/ggml/ggml.h"
@@ -422,7 +422,7 @@ void bench(hipStream_t s, const Gate& gate) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("no CUDA device: skipped\n");
+        std::printf("no HIP device: skipped\n");
         return 77;
     }
     bool do_bench = true;

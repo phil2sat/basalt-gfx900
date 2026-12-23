@@ -18,8 +18,8 @@
 //               glue's and the stage kernel's kinds vs a CPU reference of the split, the staged lists and bytes, and the
 //               tail against the same window with those experts resident in VRAM
 // All bitwise. The mixed i-quant / Q5_1 pairs also check group width and a dequantized CPU reference.
-// --bench adds: the VRAM share's grouped call (us, GB/s of expert bytes), and per ring on CUDA0 the route + wait
-// with and without peer entries, alone and behind the VRAM call (what CUDA0 waits for the peer), and the staged
+// --bench adds: the VRAM share's grouped call (us, GB/s of expert bytes), and per ring on ROCM0 the route + wait
+// with and without peer entries, alone and behind the VRAM call (what ROCM0 waits for the peer), and the staged
 // share's copy (us, GB/s over the link).
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/ggml/ggml.h"
@@ -55,7 +55,7 @@ constexpr int64_t H = 2560, FF = 640, NE = 512, KK = 10, MT = 8;
 
 void ck(hipError_t e, const char* what) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -249,7 +249,7 @@ double time_us(hipStream_t s, int iters, const std::function<void()>& f) {
 }
 
 // --stress N: N peer windows (48 rings each) of random routings - T 1..8, rings with no, few, many or only peer
-// entries, back to back, rung by CUDA0's route kernel or by the host, some abandoned midway - each under a watchdog:
+// entries, back to back, rung by ROCM0's route kernel or by the host, some abandoned midway - each under a watchdog:
 // a window that does not finish within 5 s is a hang (the words and the kernel's abort record are printed).  Every
 // finished window's last ring is checked bitwise against native_expert_grouped on the peer.  `dup` (--stress-dup) also
 // routes tokens with repeated expert ids and ids past n_expert (the route kernel must keep them off the peer).
@@ -282,7 +282,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
     std::vector<float> xh((size_t) MT * H);
     for (auto& v : xh) v = nd(rng);
     const size_t xq_stride = (size_t) MT * H / 32 * 36;
-    // experts 0..NX0-1 on CUDA0, NX0..NX0+NP-1 on the peer (slot rotating with the layer), the rest on the CPU
+    // experts 0..NX0-1 on ROCM0, NX0..NX0+NP-1 on the peer (slot rotating with the layer), the rest on the CPU
     std::vector<int32_t> res0(NE, -1), res1(NE, -1);
     for (int e = 0; e < NX0; ++e) res0[e] = e;
     for (int e = NX0; e < NX0 + NP; ++e) res1[e] = e - NX0;
@@ -368,7 +368,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < sec) {}
         ck(hipSetDevice(0), "dev0");
         if (q != hipErrorNotReady && q != hipSuccess) {
-            std::printf("CUDA error on device %d: %s\n", dev, hipGetErrorString(q));
+            std::printf("HIP error on device %d: %s\n", dev, hipGetErrorString(q));
             std::exit(2);
         }
         return q == hipSuccess;
@@ -384,7 +384,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
         *(volatile uint32_t*) (h_words + 16) = UINT32_MAX;
         *(volatile uint32_t*) (h_words + 32) = UINT32_MAX;
         const bool p = stream_wait(1, s1, 2.0), c = stream_wait(0, s0, 2.0);
-        std::printf("  after the release: peer kernel %s, CUDA0 %s; %s\n", p ? "exited" : "STILL RUNNING",
+        std::printf("  after the release: peer kernel %s, ROCM0 %s; %s\n", p ? "exited" : "STILL RUNNING",
                     c ? "finished" : "STILL RUNNING", diag_line().c_str());
         std::fflush(stdout);
         std::_Exit(3);
@@ -417,7 +417,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
         }
         ck(hipMemcpy(d_ids, ids.data(), ids.size() * 4, hipMemcpyHostToDevice), "ids");
     };
-    // CUDA0's rings (route, the VRAM share, the wait), the peer launched first or after the first rings
+    // ROCM0's rings (route, the VRAM share, the wait), the peer launched first or after the first rings
     auto routed = [&](int T, int w, int abandon_at) {
         std::memset(h_words, 0, 256);
         h_words[48] = 0xfffffff0u;   // the CPU tier: never waited for
@@ -439,13 +439,13 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
             if (late && r == 2) peer_launch(RINGS);
         }
         if (late && abandon_at >= 0 && abandon_at <= 2) peer_launch(RINGS);
-        if (!stream_wait(0, s0, 5.0)) hang("routed, CUDA0", w);
+        if (!stream_wait(0, s0, 5.0)) hang("routed, ROCM0", w);
         if (abandon_at >= 0) *(volatile uint32_t*) (h_words + 16) = UINT32_MAX;   // the peer stops at its next doorbell
         if (!stream_wait(1, s1, 5.0)) hang(abandon_at >= 0 ? "abandoned, peer" : "routed, peer", w);
     };
     // the peer alone, rung by the host over the rings the last routed window left (each doorbell right after the
     // previous ring landed, the first one before the kernel starts)
-    // an earlier entry of a peer expert routed again in a later token moves to the CPU or CUDA0 tier
+    // an earlier entry of a peer expert routed again in a later token moves to the CPU or ROCM0 tier
     auto tear = [&](int T) {
         const int n = T * (int) KK;
         for (int r = 0; r < RINGS; ++r) {
@@ -739,7 +739,7 @@ int main(int argc, char** argv) {
         }
         ck(hipSetDevice(0), "dev0");
 
-        // ---- route + tail on CUDA0, T = 1, 3, 8
+        // ---- route + tail on ROCM0, T = 1, 3, 8
         int32_t* d_res0 = dmal<int32_t>(NE);
         int32_t* d_res1 = dmal<int32_t>(NE);
         std::vector<int32_t> res0(NE), res1(NE);
@@ -1236,7 +1236,7 @@ int main(int argc, char** argv) {
                 std::printf("  glue: skipped (DEC_GU2=2 not set or formats)\n");
             }
 
-            // the staged share (no peers): the last stage_k[m] of a layer's m distinct CPU misses go to CUDA0, their blobs
+            // the staged share (no peers): the last stage_k[m] of a layer's m distinct CPU misses go to ROCM0, their blobs
             // copied from host RAM into staging (dec_moe_stage) and computed by its grouped kernel.  The route's, the
             // ring's, the glue's and the stage kernel's kinds against a CPU reference, the staged lists and bytes, and
             // the tail against the same window with those experts resident in VRAM (the same bits)
@@ -1261,7 +1261,7 @@ int main(int argc, char** argv) {
                 int32_t* d_kt = dmal<int32_t>(K::kDmCap + 1);
                 ck(hipMemcpy(d_kt, kt.data(), kt.size() * 4, hipMemcpyHostToDevice), "stage k");
                 uint8_t* d_stg = dmal<uint8_t>((size_t) K::kDmStageMax * stride);
-                // the reference: CUDA0's kinds, then the last stage_k[m] distinct misses with a host address, every
+                // the reference: ROCM0's kinds, then the last stage_k[m] distinct misses with a host address, every
                 // entry of theirs
                 std::vector<int32_t> rk(n);
                 for (int i = 0; i < n; ++i) rk[i] = res0[ids[i]] >= 0 ? 0 : -1;
@@ -1321,7 +1321,7 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < n; ++i) bst += (rk[i] == 1) != (sseen[i] == 1);
                 std::snprintf(what, sizeof what, "staged split T=%d (%d of %d misses)", T, (int) staged.size(), m);
                 report(what, l, bst, (size_t) n);
-                // the tail: CUDA0's groups and the staged ones into parts, then the combine, against the window with the
+                // the tail: ROCM0's groups and the staged ones into parts, then the combine, against the window with the
                 // staged experts resident at the slots of their blobs
                 std::vector<int32_t> res2 = res0;
                 for (int e : staged) res2[(size_t) e] = e % NX;
@@ -1418,7 +1418,7 @@ int main(int argc, char** argv) {
             // that holds one takes it); the route in one launch, split in two and inside the glue launch, against a
             // CPU reference; the combine reading their rows as it reads the first peer's
             {
-                // CUDA0 keeps every other expert it held, so the peers see enough entries
+                // ROCM0 keeps every other expert it held, so the peers see enough entries
                 std::vector<int32_t> rr0(NE, -1), rx0(NE, -1), rx1(NE, -1);
                 for (int e = 0; e < NE; ++e) {
                     if (res0[e] >= 0 && e % 2 == 0) rr0[e] = res0[e];
@@ -1946,7 +1946,7 @@ int main(int argc, char** argv) {
                     ck(hipSetDevice(0), "dev0");
                 }
                 const double a0 = wall(false, false), a1 = wall(true, false), b0 = wall(false, true), b1 = wall(true, true);
-                std::printf("  bench: per ring on CUDA0 (T=%d, %d peer entries, %d peer blocks): route+wait %.1f us, "
+                std::printf("  bench: per ring on ROCM0 (T=%d, %d peer entries, %d peer blocks): route+wait %.1f us, "
                             "+peer %.1f us | route+VRAM+wait %.1f us, +peer %.1f us\n",
                             T, np, pblocks, a0, a1, b0, b1);
             }

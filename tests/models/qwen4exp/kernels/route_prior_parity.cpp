@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     int nd = 0;
     if (hipGetDeviceCount(&nd) != hipSuccess || nd < 1) {
         hipGetLastError();
-        std::printf("route_prior_parity: no CUDA device, skipped\n");
+        std::printf("route_prior_parity: no HIP device, skipped\n");
         return 77;
     }
     constexpr int NE = 512, K = 10, MAXT = kVerifyMaxT;

@@ -1,5 +1,5 @@
 // tests/model/adapter_builtin_test.cpp - the program's own registration: every adapter the build holds, once each, DeepSeek's
-// load error and the flags each model reports as lossy. Linking the models needs the CUDA runtime, so this runs where
+// load error and the flags each model reports as lossy. Linking the models needs the HIP runtime, so this runs where
 // that is installed; no GPU work.
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/flags.hpp"

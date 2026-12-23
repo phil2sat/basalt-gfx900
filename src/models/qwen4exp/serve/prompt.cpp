@@ -466,7 +466,7 @@ int QfnRuntime::init_prompt() {
             // a split stage whose card still has room for the chunk's buffers (its cache already holds every
             // expert of its layers, so auto stopped short of its VRAM) keeps them as its own instead of borrowing
             // cache slots: nothing of it is lent, streamed during the prompt or refilled after it.  Room = the
-            // buffers + 1.5 GiB (the verify windows, the draft head, cuBLAS workspaces made after this).  Layer
+            // buffers + 1.5 GiB (the verify windows, the draft head, the hipBLAS workspaces made after this).  Layer
             // splits only - one GPU keeps its loan.
             if (pf_parts.size() > 1) {
                 for (PfPart& p : pf_parts) {

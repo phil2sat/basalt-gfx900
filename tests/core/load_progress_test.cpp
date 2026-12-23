@@ -21,8 +21,8 @@ int main() {
     if (std::freopen(path.c_str(), "w", stderr) == nullptr) return 1;
     LoadProgress::placed(7);   // outside a start
     LoadProgress::announce_total(100);
-    LoadProgress::shares({{"cuda0", 60}, {"cuda1", 0}, {"ram", 40}});
-    LoadProgress::into("cuda0");
+    LoadProgress::shares({{"hip0", 60}, {"hip1", 0}, {"ram", 40}});
+    LoadProgress::into("hip0");
     LoadProgress::placed(30, 0);
     LoadProgress::placed(30, 0);
     LoadProgress::into("ram");
@@ -90,8 +90,8 @@ int main() {
             ++fails;
         }
     }
-    if (share_order != std::vector<std::string>{"cuda0", "cuda1", "ram"} || shares["cuda0"].front().second != 60 ||
-        shares["cuda1"].size() != 1 || shares["ram"].front().second != 40 || share_sum != 100) {
+    if (share_order != std::vector<std::string>{"hip0", "hip1", "ram"} || shares["hip0"].front().second != 60 ||
+        shares["hip1"].size() != 1 || shares["ram"].front().second != 40 || share_sum != 100) {
         std::fprintf(out, "FAIL the shares as announced, in order, summing to the total\n");
         ++fails;
     }

@@ -52,7 +52,7 @@ private:
 int main() {
     using namespace basalt::model;
     if (hipFree(nullptr) != hipSuccess) {
-        std::printf("skip: no CUDA device\n");
+        std::printf("skip: no HIP device\n");
         return 77;
     }
     hipStream_t st;

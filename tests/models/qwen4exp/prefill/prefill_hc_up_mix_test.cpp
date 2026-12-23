@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const bool bench = !(argc > 1 && std::string(argv[1]) == "--no-bench");
     int ndev = 0;
-    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) { std::printf("no HIP device: skipped\n"); return 77; }
     const int64_t TM = 27798;   // one chunk of a long prompt
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
             expect(bad == 0, "bitwise vs the two steps at T=" + std::to_string(T));
         }
     }
-    expect(hipGetLastError() == hipSuccess, "no CUDA error");
+    expect(hipGetLastError() == hipSuccess, "no HIP error");
 
     // ---------------------------------------------------------------- 2. CPU reference (sampled tokens of the last run)
     {

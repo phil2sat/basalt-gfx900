@@ -17,7 +17,7 @@ void require(bool ok, const char* what) {
     if (!ok) { std::printf("FAIL: %s\n", what); std::exit(1); }
 }
 void checked(hipError_t e, int line) {
-    if (e != hipSuccess) { std::printf("CUDA at line %d: %s\n", line, hipGetErrorString(e)); std::exit(1); }
+    if (e != hipSuccess) { std::printf("HIP at line %d: %s\n", line, hipGetErrorString(e)); std::exit(1); }
 }
 #define ck(call) checked((call), __LINE__)
 void roundtrip(uint8_t* host, size_t bytes, int cards) {

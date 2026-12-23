@@ -7,7 +7,7 @@
 //   - the query half then the gate half (on the launcher's grids, 64, 33 and 1 blocks) give dense_tc's output bit for
 //     bit, T = 1..8, and each half writes only its own rows;
 //   - the error of both against a double reference over the dequantized weights and the q8_1 columns.
-// --bench: dense_tc, the query half and the gate half on the launcher's grids, per T, timed as CUDA graphs over enough
+// --bench: dense_tc, the query half and the gate half on the launcher's grids, per T, timed as HIP graphs over enough
 // weight copies that the L2 holds none.
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
@@ -47,7 +47,7 @@ uint16_t sane_half(std::mt19937& rng) {
     return (uint16_t) (((r >> 31) << 15) | ((5u + (r >> 10) % 5u) << 10) | (r & 0x3ffu));
 }
 void ck(hipError_t e, const char* what) {
-    if (e != hipSuccess) { std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e)); std::exit(2); }
+    if (e != hipSuccess) { std::printf("HIP: %s: %s\n", what, hipGetErrorString(e)); std::exit(2); }
 }
 double h2d(uint16_t h) {
     const int e = (h >> 10) & 31, m = h & 1023;
@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n < 1) {
-        std::printf("qsa_mid_parity: no CUDA device\n");
+        std::printf("qsa_mid_parity: no HIP device\n");
         return 77;
     }
     hipDeviceProp_t pr;

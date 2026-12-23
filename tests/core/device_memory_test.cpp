@@ -1,5 +1,5 @@
 // core::device_memory and devices_allocate: a card the runtime cannot serve is reported with the call, the error and the
-// card, and leaves no error behind. Needs a CUDA device; skips (77) without one.
+// card, and leaves no error behind. Needs a HIP device; skips (77) without one.
 #include "basalt/core/device.hpp"
 
 #include <chrono>
@@ -22,13 +22,13 @@ int main() {
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
         hipGetLastError();
-        std::puts("no CUDA device: skipped");
+        std::puts("no HIP device: skipped");
         return 77;
     }
     std::string why;
     uint64_t f = 0, t = 0;
     check(!basalt::core::device_memory(99, f, t, why), "a card that does not exist has no memory to read");
-    check(why.rfind("cuda", 0) == 0 && why.find("(code ") != std::string::npos && why.find("device 99 of ") != std::string::npos,
+    check(why.rfind("HIP", 0) == 0 && why.find("(code ") != std::string::npos && why.find("device 99 of ") != std::string::npos,
           "the failure names the call, the error code and the card");
     why.clear();
     check(!basalt::core::devices_allocate({99}, why) && why.find("device 99 of ") != std::string::npos, "an unserved card fails the allocation check");

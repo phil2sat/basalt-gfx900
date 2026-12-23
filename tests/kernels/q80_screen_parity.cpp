@@ -14,7 +14,7 @@
 #include "basalt/kernels/q80_screen.hpp"
 #include "basalt/kernels/sampler.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 

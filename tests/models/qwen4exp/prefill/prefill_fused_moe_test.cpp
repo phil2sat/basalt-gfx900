@@ -8,7 +8,7 @@
 // Part 1 (reference): 256 tokens over 64 experts, skewed routing - experts with 0 rows, with one, with several 64-row
 // tiles - an all-zero token, per-expert blobs at unrelated addresses, three launches of different expert ranges.
 // Part 2 (timing): one layer at a real chunk (2048 tokens, 512 experts, top 10) on both paths, with their agreement.
-// Exit 77 without a CUDA device with int8 tensor cores.
+// Exit 77 without a HIP device with int8 tensor cores.
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
@@ -404,7 +404,7 @@ void timing_part(hipStream_t s) {
 int main(int argc, char** argv) {
     try {
         int n = 0;
-        if (hipGetDeviceCount(&n) != hipSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+        if (hipGetDeviceCount(&n) != hipSuccess || n == 0) { std::printf("no HIP device: skipped\n"); return 77; }
         if (!fused::available()) { std::printf("the fused kernels need int8 tensor cores: skipped\n"); return 77; }
         if (!mmq::built()) { std::printf("no MMQ in this build\n"); return 1; }
         hipStream_t s = nullptr;

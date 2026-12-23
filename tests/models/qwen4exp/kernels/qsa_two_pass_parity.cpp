@@ -34,7 +34,7 @@ namespace tp = basalt::kernels::two_pass;
 namespace {
 void ck(hipError_t e) {
     if (e != hipSuccess) {
-        std::printf("FAIL CUDA: %s\n", hipGetErrorString(e));
+        std::printf("FAIL HIP: %s\n", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -333,7 +333,7 @@ int main(int argc, char** argv) {
     const bool do_bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     int devices = 0;
     if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
-        std::printf("SKIP: no CUDA device\n");
+        std::printf("SKIP: no HIP device\n");
         return 0;
     }
     {   // the 3xTF32 scorer is the reference: without it there is nothing to compare

@@ -4,7 +4,7 @@
 // 2048 rows, and the segmented products.  Exit 77 without a GPU.
 #include "basalt/prefill/fp8_gemm.hpp"
 
-#include <cuda_fp8.h>
+#include <hip/hip_fp8.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 

@@ -16,7 +16,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 
@@ -262,7 +262,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
 int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
-        std::printf("no CUDA device: skipped\n");
+        std::printf("no HIP device: skipped\n");
         return 77;
     }
     const int64_t ctx = argc > 1 ? std::atoll(argv[1]) : 32768;

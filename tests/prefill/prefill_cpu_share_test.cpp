@@ -6,7 +6,7 @@
 // bitwise test: the CPU path's error against the reference has to be at most 1.5x MMQ's RMS and worst row (3x when
 // the activations carry a few large values, which cost the coarser Q8_K blocks more).  A
 // token's output must not depend on how many tokens share its expert's job: every row is also run alone and must match
-// bitwise.  Prints the pool's time per expert and the bytes it read per second.  Exit 77 without a CUDA device.
+// bitwise.  Prints the pool's time per expert and the bytes it read per second.  Exit 77 without a HIP device.
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -380,7 +380,7 @@ int main(int argc, char** argv) {
     try {
         int n_dev = 0;
         if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
-            std::printf("no CUDA device - skipped\n");
+            std::printf("no HIP device - skipped\n");
             return 77;
         }
         (void) argc; (void) argv;

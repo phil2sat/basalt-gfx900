@@ -90,7 +90,7 @@ constexpr int COINCIDE_MAX_T = 4;
 
 bool ck(hipError_t e, const char* what) {
     if (e == hipSuccess) return true;
-    std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e));
+    std::printf("HIP: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 

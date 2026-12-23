@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     int nd = 0;
     if (hipGetDeviceCount(&nd) != hipSuccess || nd < 1) {
         hipGetLastError();
-        std::printf("route_tail_skip_parity: no CUDA device, skipped\n");
+        std::printf("route_tail_skip_parity: no HIP device, skipped\n");
         return 77;
     }
     std::mt19937 rng(20261030);

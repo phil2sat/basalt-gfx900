@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
     int ndev = 0;
     if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
         hipGetLastError();
-        std::printf("dm_table_put_parity: no CUDA device, skipped\n");
+        std::printf("dm_table_put_parity: no HIP device, skipped\n");
         return 77;
     }
     std::mt19937_64 rng(20261024);

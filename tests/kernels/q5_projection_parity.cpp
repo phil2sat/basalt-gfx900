@@ -1,4 +1,4 @@
-// Q5_1 shared-expert projection: CUDA dequantization vs ggml.
+// Q5_1 shared-expert projection: HIP dequantization vs ggml.
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/ggml/ggml.h"
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     if (hipMalloc(&dweight, weight_bytes) != hipSuccess ||
         hipMalloc(&dfloat, elements * sizeof(float)) != hipSuccess ||
         hipMalloc(&dbf16, elements * sizeof(uint16_t)) != hipSuccess) {
-        std::fprintf(stderr, "CUDA allocation failed\n");
+        std::fprintf(stderr, "HIP allocation failed\n");
         return 1;
     }
     hipMemcpy(dweight, source, weight_bytes, hipMemcpyHostToDevice);

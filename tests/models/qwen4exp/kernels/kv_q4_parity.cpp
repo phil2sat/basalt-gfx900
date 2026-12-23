@@ -1,6 +1,6 @@
 // tests/models/qwen4exp/kernels/kv_q4_parity.cpp - Parity test for Q4_0 KV cache with orthonormal Walsh-Hadamard rotation.
 // Validates:
-// 1. FWHT 256 CUDA kernel vs exact mathematical orthonormal Walsh-Hadamard transform.
+// 1. FWHT 256 HIP kernel vs exact mathematical orthonormal Walsh-Hadamard transform.
 //    (H * H * x == x, H is symmetric and orthonormal with scale 1/sqrt(256) = 1/16).
 // 2. Q4_0 quantization and packing (32 values per block, 18 bytes) bitwise vs host reference.
 // 3. kv_append_q4_step and kv_gather_q4_step through paged pool against host reference.
@@ -29,7 +29,7 @@ int g_fail = 0;
 
 void ck(hipError_t e, const char* w) {
     if (e != hipSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", w, hipGetErrorString(e));
+        std::fprintf(stderr, "HIP error in %s: %s\n", w, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -98,7 +98,7 @@ int main() {
     // -------------------------------------------------------------
     // Test 1: Orthonormal Fast Walsh-Hadamard Transform (D=256)
     // -------------------------------------------------------------
-    std::printf("[1/4] Verifying FWHT-256 CUDA kernel vs exact mathematical reference...\n");
+    std::printf("[1/4] Verifying FWHT-256 HIP kernel vs exact mathematical reference...\n");
     constexpr int n_vectors = 64;
     std::vector<float> h_in(n_vectors * 256);
     std::vector<float> h_ref(n_vectors * 256);
@@ -117,8 +117,8 @@ int main() {
     float* d_dst = dalloc<float>(n_vectors * 256);
     ck(hipMemcpy(d_src, h_in.data(), h_in.size() * sizeof(float), hipMemcpyHostToDevice), "memcpy H2D");
 
-    k::fwht256_cuda(d_src, d_dst, n_vectors, nullptr);
-    ck(hipDeviceSynchronize(), "fwht256_cuda");
+    k::fwht256(d_src, d_dst, n_vectors, nullptr);
+    ck(hipDeviceSynchronize(), "fwht256");
 
     std::vector<float> h_out(n_vectors * 256);
     ck(hipMemcpy(h_out.data(), d_dst, h_out.size() * sizeof(float), hipMemcpyDeviceToHost), "memcpy D2H");
@@ -136,8 +136,8 @@ int main() {
     }
 
     // Self-inverse property: H * (H * x) == x
-    k::fwht256_inplace_cuda(d_dst, n_vectors, nullptr);
-    ck(hipDeviceSynchronize(), "fwht256_inplace_cuda");
+    k::fwht256_inplace(d_dst, n_vectors, nullptr);
+    ck(hipDeviceSynchronize(), "fwht256_inplace");
     ck(hipMemcpy(h_out.data(), d_dst, h_out.size() * sizeof(float), hipMemcpyDeviceToHost), "memcpy D2H");
 
     double max_inv_diff = 0.0;

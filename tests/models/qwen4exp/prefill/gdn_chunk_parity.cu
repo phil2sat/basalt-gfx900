@@ -1,5 +1,5 @@
 // tests/models/qwen4exp/prefill/gdn_chunk_parity.cu - the prompt path's chunked DeltaNet recurrence (gdn_recurrence,
-// src/kernels/cuda/gdn_prompt.cu) against the token-serial FP32 kernel it replaced and a double-precision CPU reference.
+// src/kernels/HIP/gdn_prompt.cu) against the token-serial FP32 kernel it replaced and a double-precision CPU reference.
 //
 // Synthetic inputs of the model's shape (16 key heads, 48 value heads, head size 128, q/k not yet normalized), a
 // non-zero state as after an earlier chunk.  Checked: the output before the norm and the state after the chunk, for
@@ -12,7 +12,7 @@
 //   gdn_chunk_parity --bench         and the timings at T = 4096, 16384 and 32768 (one layer), old and new alternating
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 
-#include <cuda_fp16.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>

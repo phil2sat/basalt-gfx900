@@ -9,8 +9,8 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 
-#include <cuda_bf16.h>
-#include <cuda_fp8.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp8.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 
