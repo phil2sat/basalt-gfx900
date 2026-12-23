@@ -246,6 +246,7 @@ __global__ void __launch_bounds__(UP_THREADS) hc8_up_kernel(Hc8Gr p) { hc8_up(p,
 }  // namespace
 
 
+namespace {
 
 // Pack four signed activation values into one word for the GFX900 DP4A emulation.
 __device__ __forceinline__ int hc8_pack_s8x4(float x0, float x1, float x2, float x3, float scale) {
@@ -456,6 +457,7 @@ bool hc8_dp4a_enabled() {
     return enabled;
 }
 
+}  // namespace
 
 bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream) {
     if (!hc8_enabled() || n_tok < 1 || a == nullptr) return false;
