@@ -2092,9 +2092,9 @@ class Service:
                                             dl, hit_rate, pcie_share, ssd_share, st.get("passes") or 1),
                                   flush=True)
                             if finish == "length" and parser.state == "reasoning":
-                                print("[server] warning: max tokens reached while thinking, no answer "
-                                      "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
-                                      flush=True)
+                                print(f"[server] warning: the request's max_tokens ({n - written}) were spent on "
+                                      "thinking, no answer: raise max_tokens, or set a reserve the thinking is closed "
+                                      "at (--answer-room N, or --answer-room auto)", flush=True)
                             if DEBUG and raw_ids:
                                 print(f"[server] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                         st["busy"] = False
