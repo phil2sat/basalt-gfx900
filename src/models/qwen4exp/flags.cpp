@@ -139,8 +139,11 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
             const size_t eq = kv.find('=');
             if (eq == std::string::npos || eq == 0) { basalt::log::error("basalt generate", "--exp needs NAME=VALUE"); { code = 2; return true; } }
             basalt::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
-            if (kv.compare(0, eq, "decode_timing") == 0)
-                basalt::core::diagnostics().decode_timing = basalt::core::diagnostics().exp[kv.substr(0, eq)] != 0;
+            const std::string name = kv.substr(0, eq);
+            const double val = basalt::core::diagnostics().exp[name];
+            if (name == "decode_timing") basalt::core::diagnostics().decode_timing = val != 0;
+            else if (name == "profile") basalt::core::diagnostics().profile = val != 0;
+            else if (name == "wait_stats") basalt::core::diagnostics().wait_stats = val != 0;
         }
     }
     else return false;
