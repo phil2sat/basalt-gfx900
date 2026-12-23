@@ -228,7 +228,7 @@ template <int HD, bool I8, bool F4, int NTL, bool FP8_SC = false>
 // (launched through launch_pdl: q and the cache come from the kernels before, read after pdl_wait, so not __restrict__;
 // three blocks an SM at head width 128)
 // F4 (with I8): the quantized cache is NVFP4 (KvInt8::fp4), each 8 values from 4 code bytes and their group's scale byte
-__global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
+__global__ void __launch_bounds__(128)
     decode_mma_kernel(const float* q_all, int n_head, int n_kv, const DecSegs segs, int n_chunks, float scale, float* part_all) {
     constexpr int LD = HD + 8;          // padded rows (halves): ldmatrix without bank conflicts
     constexpr int NT = HD / 32;         // P V: a warp's 8-dim tiles
@@ -1437,7 +1437,7 @@ __device__ __forceinline__ void io_st1(float* p, float v) { *p = v; }
 __device__ __forceinline__ void io_st1(__hip_bfloat16* p, float v) { *p = __float2bfloat16(v); }
 
 template <int W, bool Split, class IO = float>
-__global__ void __launch_bounds__(W * 32, 1) prompt_i8_kernel(const IO* __restrict__ q, int n_head, int n_kv, int pos0,
+__global__ void __launch_bounds__(W * 32) prompt_i8_kernel(const IO* __restrict__ q, int n_head, int n_kv, int pos0,
                                                               int T, IO* __restrict__ out, KvInt8 q8,
                                                               float* __restrict__ part_rows, float2* __restrict__ part_stats,
                                                               KvFar far_kv) {

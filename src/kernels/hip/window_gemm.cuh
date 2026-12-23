@@ -138,7 +138,7 @@ __device__ __forceinline__ void e2m1x8_bf16x2_scaled_from_e4m3_hip(unsigned w, u
 }
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW>
-__global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wgemm_kernel(const Args a) {
+__global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW)) wgemm_kernel(const Args a) {
     using C = Cfg<F, RS, NM, CH, ST>;
     constexpr bool kBf16 = F == (int) Format::Bf16, kQ8 = F == (int) Format::Q8;
     constexpr int KB = CH / 64;                       // 64-value blocks per chunk
@@ -543,7 +543,7 @@ f32x8_to_f16x8_hip(float __attribute__((__vector_size__(16))) lo,
 //   NM=2: warps 0,1 = gate K-split-2, warps 2,3 = up K-split-2 -> 1 single 2 KB LDS reduce + SwiGLU.
 // ACT_MODE: 0 = BF16 uint16_t*, 1 = FP16 uint16_t*, 2 = FP32 float* (inlined pack_f16).
 template <int RS, int NM, int NT, int ACT_MODE = 0, bool SPLIT_K = false, bool FUSE_NORM = false>
-__global__ void __launch_bounds__(128, (NT == 1 ? 6 : (NT == 2 ? 4 : 2)))
+__global__ void __launch_bounds__(128)
 wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
     static_assert(RS == 16 && (NM == 1 || NM == 2), "wgemm_nvfp4_rs16_k4_hip_kernel expects RS == 16, NM in {1, 2}");
     static_assert(!FUSE_NORM || (NM == 1 && NT == 1), "FUSE_NORM requires NM == 1 and NT == 1");

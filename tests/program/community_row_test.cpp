@@ -203,17 +203,17 @@ int main(int argc, char** argv) {
     check(cpu_label("Intel Pentium Dual-Cores", 2) == "Intel Pentium Duals, 2 cores", "cpu_label: plural s kept without a count");
     check(cpu_label("AMD Phenom II X6 Hexa-Core", 6) == "AMD Phenom II X6 Hexa, 6 cores" &&
               cpu_label("Foo Hexa-Corex", 6) == "Foo Hexax, 6 cores", "cpu_label: tag without a count");
-    check(pack_quant_label("Qwen3.8-Flash-Next NVIDIA-NVFP4") == "NVFP4" && pack_quant_label("DeepSeek-V4.1-Flash-1017 UD-IQ1_M") == "IQ1_M" &&
+    check(pack_quant_label("Qwen3.8-Flash-Next UD-NVFP4") == "NVFP4" && pack_quant_label("DeepSeek-V4.1-Flash-1017 UD-IQ1_M") == "IQ1_M" &&
               pack_quant_label("") == "unknown", "pack_quant_label");
     check(pack_quant_label("Qwen3.8-Flash-Next") == "unknown" && pack_quant_label("Qwen3.8-Flash-Next UD-Q4_K_XL") == "Q4_K_XL" &&
               pack_quant_label("Qwen3.8-Flash-Next UD-IQ3_XXS") == "IQ3_XXS", "pack_quant_label: a name without a space is unknown");
     check(pack_quant_label("Qwen3.8-Flash-Next ud-q4_k_m") == "q4_k_m" &&
               pack_quant_label("Qwen3.8-Flash-Next Q4_K_M ") == "Q4_K_M" &&
-              pack_quant_label("Qwen3.8-Flash-Next nvidia-NVFP4-DQ8") == "NVFP4-DQ8" &&
+              pack_quant_label("Qwen3.8-Flash-Next UD-NVFP4-DQ8") == "NVFP4-DQ8" &&
               pack_quant_label(" Qwen3.8-Flash-Next Huihui-Abliterated-V2\t") == "Huihui-Abliterated-V2" &&
               pack_quant_label("  Qwen3.8-Flash-Next  ") == "unknown",
           "pack_quant_label: edge spaces trimmed, prefixes stripped in any case, the label keeps its own case");
-    check(pack_quant_label("Qwen3.8-Flash-Next UD-NVIDIA-Q4_K_XL") == "Q4_K_XL" &&
+    check(pack_quant_label("Qwen3.8-Flash-Next UD-Q4_K_XL") == "Q4_K_XL" &&
               pack_quant_label("Qwen3.8-Flash-Next UD-UD-Q4") == "Q4",
           "pack_quant_label: prefixes stripped repeatedly in any order");
     check(pack_quant_label("Inkling 2 Mini") == "unknown" && pack_quant_label("Hy4-flash NVFP4") == "NVFP4" &&

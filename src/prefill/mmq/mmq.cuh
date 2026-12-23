@@ -438,7 +438,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 // The mul_mat_q kernel implements "stream-k" work partitioning as described in https://arxiv.org/abs/2301.03598
 
 template <ggml_type type, int J, bool fallback>
-__launch_bounds__(ggml_mmq_get_nthreads(type, J, fallback), ggml_mmq_get_occupancy(type, J, fallback))
+__launch_bounds__(ggml_mmq_get_nthreads(type, J, fallback))
 static __global__ void mul_mat_q(
         const char * __restrict__ x, const char * const * __restrict__ x_ptrs,
         const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
@@ -690,7 +690,7 @@ static __global__ void mul_mat_q(
 }
 
 template <ggml_type type, int J, bool fallback>
-__launch_bounds__(ggml_mmq_get_nthreads(type, J, fallback)/2, 1)
+__launch_bounds__(ggml_mmq_get_nthreads(type, J, fallback)/2)
 static __global__ void mul_mat_q_stream_k_fixup(
         const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds, float * __restrict__ dst,
         float * __restrict__ tmp_last_tile, const uint3 blocks_per_ne00, const int nrows_x, const int ncols_dst,

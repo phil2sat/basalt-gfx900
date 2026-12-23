@@ -141,7 +141,7 @@ __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32
     return mine;
 }
 template <int REG, int KT, bool NORM>
-__launch_bounds__(64, 1)
+__launch_bounds__(64)
 __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ ids,
                       float* __restrict__ weights) {
     pdl_wait();
@@ -154,7 +154,7 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
 // The window's rows routed by the warps of one block (warp w takes rows w, w + 32, ...), then the block plans them
 // (resident_plan's kernel, the same plan): one launch where there were two
 template <int REG, int KT, bool NORM>
-__launch_bounds__(kResidentPlanMax, 1)
+__launch_bounds__(kResidentPlanMax)
 __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                            int n_tok, ResidentPlanArgs p) {
     pdl_wait();
@@ -169,7 +169,7 @@ __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict
 // and one group: entry j is group j (pointer of its slot, start j), dst j, token 0; the same bits as resident_plan_block's
 // plan, with no block barrier and no shared memory
 template <int REG, int KT, bool NORM>
-__launch_bounds__(64, 1)
+__launch_bounds__(64)
 __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                             ResidentPlanArgs p) {
     pdl_wait();
@@ -213,7 +213,7 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
 // Fewer entries than a group holds, so each expert has one group; groups follow their experts' first entries and an
 // expert's entries keep their order: the same plan as resident_plan_block's, with one block barrier
 template <int REG, int KT, bool NORM>
-__launch_bounds__(512, 1)
+__launch_bounds__(512)
 __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                                int n_tok, ResidentPlanArgs p) {
     pdl_wait();
@@ -277,7 +277,7 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
 // The residency-biased router: the weights are `route`'s, the selection ranks the resident experts' probabilities times
 // `boost`. One warp a token.  `logits` (the router kernel's output) is not __restrict__: hipcc may hoist a restrict
 // const pointer's loads (ld.global.nc) above pdl_wait.
-__launch_bounds__(64, 1)
+__launch_bounds__(64)
 __global__ void route_prior(const float* logits, ResidentTabs held, float boost, int32_t* __restrict__ ids,
                             float* __restrict__ weights, unsigned long long* counts) {
     pdl_wait();

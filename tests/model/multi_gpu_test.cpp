@@ -28,11 +28,11 @@ static int g_fail = 0;
 
 static constexpr uint64_t GiB = 1ull << 30;
 
-// an RTX 5090 (main) and an RTX 5060 Ti, as nvidia-smi 0 and 1, with their free memory at start
+// a Radeon Pro WX 9100 (main) and a second one, as rocm-smi 0 and 1, with their free memory at start
 static GpuCards two(GpuMode mode, uint64_t free0 = 31 * GiB, uint64_t free1 = 15 * GiB) {
     GpuCards c;
     c.mode = mode;
-    const char* names[2] = {"RTX 5090", "RTX 5060 Ti"};
+    const char* names[2] = {"Radeon Pro WX 9100", "Radeon Pro WX 9100"};
     const double gbps[2] = {1792, 448};
     const uint64_t free[2] = {free0, free1};
     for (int i = 0; i < 2; ++i) {
@@ -146,21 +146,21 @@ int main() {
         // a card whose share is less than a layer would hold nothing
         GpuCards c = two(GpuMode::Split);
         c.given = {0.99, 0.01};
-        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 1 (RTX 5060 Ti) would hold nothing: its share 0.01 (gpu-share) is "
+        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 1 (Radeon Pro WX 9100) would hold nothing: its share 0.01 (gpu-share) is "
                                            "less than a layer; raise its gpu-share or leave it out of gpu");
         c.given = {0.001, 0.999};
-        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 0 (RTX 5090) would hold nothing: its share 0.00 (gpu-share) is "
+        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 0 (Radeon Pro WX 9100) would hold nothing: its share 0.00 (gpu-share) is "
                                            "less than a layer; raise its gpu-share or leave it out of gpu");
     }
     {
         // a part that does not fit its card is refused with its numbers
         GpuCards c = two(GpuMode::Split);
         c.given = {0.4, 0.6};
-        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 1 (RTX 5060 Ti) takes layers 18-47 at share 0.60 and needs 16.0 GiB, "
+        CHECK_EQ(split_cut(c, spec).error, "gpu-mode split: GPU 1 (Radeon Pro WX 9100) takes layers 18-47 at share 0.60 and needs 16.0 GiB, "
                                            "14.0 GiB free; lower its gpu-share, max-context or parallel");
     }
     {
-        // the RTX 5090 + RTX 5060 Ti case that used to put one layer on the second card: with free-VRAM shares a third
+        // the Radeon Pro WX 9100 + Radeon Pro WX 9100 case that used to put one layer on the second card: with free-VRAM shares a third
         SplitSpec s = spec;
         s.layer.assign(24, GiB);
         s.fixed = {4 * GiB, 2 * GiB};
@@ -198,14 +198,14 @@ int main() {
         // the refusal of a peer that would hold nothing
         GpuCards c = two(GpuMode::Peer);
         CHECK_EQ(peer_holds_nothing(c, 1, "the main card holds every expert"),
-                 "gpu-mode peer: GPU 1 (RTX 5060 Ti) would hold nothing: the main card holds every expert; use gpu 0");
+                 "gpu-mode peer: GPU 1 (Radeon Pro WX 9100) would hold nothing: the main card holds every expert; use gpu 0");
         c.cards.push_back(c.cards[1]);
-        c.cards[2].label = "GPU 2 (RTX 5060 Ti)";
+        c.cards[2].label = "GPU 2 (Radeon Pro WX 9100)";
         CHECK_EQ(peer_holds_nothing(c, 2, "no room for an expert"),
-                 "gpu-mode peer: GPU 2 (RTX 5060 Ti) would hold nothing: no room for an expert; leave it out of gpu");
+                 "gpu-mode peer: GPU 2 (Radeon Pro WX 9100) would hold nothing: no room for an expert; leave it out of gpu");
     }
     {
-        // prompt stages: bandwidth 1792:448 gives the RTX 5060 Ti the last fifth of 48 layers; gpu-share moves it; a stage
+        // prompt stages: bandwidth 1792:448 gives the Radeon Pro WX 9100 the last fifth of 48 layers; gpu-share moves it; a stage
         // stays within the layers its weights may hold, and every card reads one layer at least
         GpuCards c = two(GpuMode::Peer);
         CHECK(stage_cuts(c, 48, 2) == std::vector<int>({0, 38}));
@@ -238,7 +238,7 @@ int main() {
         CHECK(err.empty() && p.homes == 8);
         // two peers: the blocks follow the rooms, or each peer's gpu-share of them
         c.cards.push_back(c.cards[1]);
-        c.cards[2].label = "GPU 2 (RTX 5060 Ti)";
+        c.cards[2].label = "GPU 2 (Radeon Pro WX 9100)";
         p = deal_peers(c, s, {0, 50 + 2 * 700, 50 + 2 * 300}, err);
         CHECK(err.empty() && p.homes == 2 && p.end[1] == 7 && p.first[2] == 7 && p.end[2] == 10);
         CHECK_EQ(peer_part(p, 2, 0), "6 experts, layers 7-9");
@@ -250,11 +250,11 @@ int main() {
         // a peer whose block cannot take one expert a layer is refused, named
         c.given.clear();
         p = deal_peers(c, s, {0, 50 + 2000, 40}, err);
-        CHECK_EQ(err, "gpu-mode peer: GPU 2 (RTX 5060 Ti) would hold nothing: no room for an expert; leave it out of gpu");
+        CHECK_EQ(err, "gpu-mode peer: GPU 2 (Radeon Pro WX 9100) would hold nothing: no room for an expert; leave it out of gpu");
         err.clear();
         s.main_holds_all = true;
         p = deal_peers(two(GpuMode::Peer), s, {0, 40}, err);
-        CHECK_EQ(err, "gpu-mode peer: GPU 1 (RTX 5060 Ti) would hold nothing: the main card holds every expert; use gpu 0");
+        CHECK_EQ(err, "gpu-mode peer: GPU 1 (Radeon Pro WX 9100) would hold nothing: the main card holds every expert; use gpu 0");
     }
     {
         // one by one: the experts outside the main card dealt within each peer's room less its reserve; a peer dealt none
@@ -269,7 +269,7 @@ int main() {
         CHECK_EQ(peer_part(p, 1, 0), "3 experts (3.0 GiB)");
         s.unit.clear();
         p = deal_peers(two(GpuMode::Peer), s, {0, 4 * GiB}, err);
-        CHECK_EQ(err, "gpu-mode peer: GPU 1 (RTX 5060 Ti) would hold nothing: the main card holds every expert; use gpu 0");
+        CHECK_EQ(err, "gpu-mode peer: GPU 1 (Radeon Pro WX 9100) would hold nothing: the main card holds every expert; use gpu 0");
     }
     {
         // the driver: every peer card opened, then the rooms, the deal and the placement; each card's part after; stages
@@ -298,7 +298,7 @@ int main() {
         none.opened.clear();
         none.rooms = {0, 40};
         CHECK(!none.peer_open(two(GpuMode::Peer), err) && !none.placed &&
-              err == "gpu-mode peer: GPU 1 (RTX 5060 Ti) would hold nothing: no room for an expert; use gpu 0");
+              err == "gpu-mode peer: GPU 1 (Radeon Pro WX 9100) would hold nothing: no room for an expert; use gpu 0");
     }
 
     // ---- the split hooks' driver: the cut by the shares, --diag-gpu-same, a refusal, the parts
@@ -329,7 +329,7 @@ int main() {
         GpuCards d = two(GpuMode::Split);
         d.given = {0.5, 0.5};
         CHECK(!big.split_open(d, err) && !big.placed &&
-              err == "gpu-mode split: GPU 1 (RTX 5060 Ti) takes layers 24-47 at share 0.50 and needs 24.0 GiB, 14.0 GiB free; lower "
+              err == "gpu-mode split: GPU 1 (Radeon Pro WX 9100) takes layers 24-47 at share 0.50 and needs 24.0 GiB, 14.0 GiB free; lower "
                      "its gpu-share, max-context or parallel");
         // not split mode: nothing happens
         FakeSplit idle;
@@ -340,17 +340,17 @@ int main() {
     // ---- the start lines
     {
         GpuCards c = two(GpuMode::Peer);
-        CHECK_EQ(gpu_start_line(c), "gpus: peer; RTX 5090 (nvidia-smi 0) main, share 0.80; RTX 5060 Ti (nvidia-smi 1) peer, share 0.20 "
+        CHECK_EQ(gpu_start_line(c), "gpus: peer; Radeon Pro WX 9100 (rocm-smi 0) main, share 0.80; Radeon Pro WX 9100 (rocm-smi 1) peer, share 0.20 "
                                     "(bandwidth)");
         c.mode = GpuMode::Split;
         c.given = {0.75, 0.25};
-        CHECK_EQ(gpu_start_line(c), "gpus: split; RTX 5090 (nvidia-smi 0) main, share 0.75; RTX 5060 Ti (nvidia-smi 1) split, share 0.25 "
+        CHECK_EQ(gpu_start_line(c), "gpus: split; Radeon Pro WX 9100 (rocm-smi 0) main, share 0.75; Radeon Pro WX 9100 (rocm-smi 1) split, share 0.25 "
                                     "(gpu-share)");
-        CHECK_EQ(gpu_parts_line(c, {"layers 0-35", "layers 36-47"}), "gpus: RTX 5090 layers 0-35; RTX 5060 Ti layers 36-47");
+        CHECK_EQ(gpu_parts_line(c, {"layers 0-35", "layers 36-47"}), "gpus: Radeon Pro WX 9100 layers 0-35; Radeon Pro WX 9100 layers 36-47");
         CHECK_EQ(gpu_parts_line(c, {"", ""}), "");
         GpuCards one = two(GpuMode::One);
         one.cards.pop_back();
-        CHECK_EQ(gpu_start_line(one), "gpus: RTX 5090 (nvidia-smi 0)");
+        CHECK_EQ(gpu_start_line(one), "gpus: Radeon Pro WX 9100 (rocm-smi 0)");
         CHECK(one.peers().empty() && c.peers() == std::vector<int>({1}));
     }
     if (g_fail) return 1;

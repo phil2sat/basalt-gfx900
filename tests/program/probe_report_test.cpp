@@ -25,7 +25,7 @@ int main() {
         ProbeRates pr;
         const std::vector<std::string> block = {
             "PROBE begin rates v1",
-            "PROBE gpu dev=0 name=\"NVIDIA GeForce RTX 5090\" sm=170",
+            "PROBE gpu dev=0 name=\"AMD Radeon Pro WX 9100\" sm=170",
             "PROBE host pool_workers=15 active_workers=15",
             "PROBE cpu_expert workers=8 entries=8 median_us=400.0 per_entry_us=50.0 gbps=55.0",
             "PROBE cpu_expert workers=15 entries=1 median_us=53.5 per_entry_us=53.5 gbps=51.6",
@@ -49,8 +49,8 @@ int main() {
     // the rates block
     std::vector<std::string> block = {
         "PROBE begin rates v1",
-        "PROBE gpu dev=0 name=\"NVIDIA GeForce RTX 5090\" sm=170 vram_total_mib=32146",
-        "PROBE gpu dev=1 name=\"NVIDIA GeForce RTX 5060 Ti\" sm=36 vram_total_mib=16311",
+        "PROBE gpu dev=0 name=\"AMD Radeon Pro WX 9100\" sm=170 vram_total_mib=32146",
+        "PROBE gpu dev=1 name=\"AMD Radeon Pro WX 9100\" sm=36 vram_total_mib=16311",
         "PROBE host ram_total_mib=124114 pool_workers=15 active_workers=15",
         "PROBE link dev=0 h2d_gbps=28.9 d2h_gbps=28.7 burst_mib=64",
         "PROBE link dev=1 h2d_gbps=27.0 d2h_gbps=26.0 burst_mib=64",

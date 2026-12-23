@@ -67,12 +67,12 @@ int main() {
 
     const std::string os = host_os_name();
     check(gpu_memory_pages() == (os == "Windows" || os == "WSL2"), "gpu_memory_pages: only the Windows driver pages");
-    const DynLib nvml = DynLib::open_nvml();
-    if (nvml) {
-        check(nvml.sym<void*>("nvmlInit_v2") != nullptr, "the management library, when present, exports nvmlInit_v2");
-        check(nvml.sym<void*>("basalt_no_such_symbol") == nullptr, "and a missing symbol is null");
-    } else {
-        std::printf("system: no GPU management library here; the loader returned empty\n");
+    for (const char* lib : {"libamd_smi.so.27", "libamd_smi.so"}) {
+        const DynLib smi = DynLib::open_app(lib);
+        if (!smi) continue;
+        check(smi.sym<void*>("amdsmi_init") != nullptr, "AMD SMI exports amdsmi_init");
+        check(smi.sym<void*>("basalt_no_such_symbol") == nullptr, "and a missing symbol is null");
+        break;
     }
     DynLib moved = DynLib();
     check(!moved, "an empty DynLib is false");

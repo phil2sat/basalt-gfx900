@@ -66,7 +66,7 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
 }
 
 template<int TG>
-__global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
+__global__ void __launch_bounds__(256) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
                                                              float* __restrict__ gate, float* __restrict__ up,
                                                              block_q8_1* __restrict__ hq) {
     (void) hq;

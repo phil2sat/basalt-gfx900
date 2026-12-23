@@ -19,7 +19,7 @@ union DmPeerShared {
 // Q2: Q2_0 gate/up rows two a warp as well (a build of its own, so the other formats' kernel stays as it was)
 // MIX: the GDN mixer split's item (a build of its own, so the window without the split keeps its kernel)
 template<bool Q2, bool MIX>
-__global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
+__global__ void __launch_bounds__(kDmThreads) dm_peer_kernel(DmPeerArgs a) {
     __shared__ DmPeerShared su;
     DmShared& sm = su.d;
     __shared__ uint32_t s_seq;
