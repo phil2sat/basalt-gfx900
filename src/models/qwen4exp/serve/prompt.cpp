@@ -77,8 +77,8 @@ bool QfnRuntime::split_region(PromptStage& st, int64_t cells, int64_t chunk, int
 // (split in two halves so a layer split can queue every stage's copies before it waits for any)
 void RefillBounce::free() {
     for (int i = 0; i < kRing; ++i) {
-        if (ev[i]) { hipEventDestroy(ev[i]); ev[i] = nullptr; }
-        if (buf[i]) { hipHostFree(buf[i]); buf[i] = nullptr; }
+        if (ev[i]) { (void) hipEventDestroy(ev[i]); ev[i] = nullptr; }
+        if (buf[i]) { (void) hipHostFree(buf[i]); buf[i] = nullptr; }
     }
     cap = 0;
     next = 0;
@@ -112,7 +112,7 @@ void QfnRuntime::prepare_refill_bounces() {
     const size_t room = (size_t) basalt::kernels::cpu::expert_layout().max_blob +
                         2 * (size_t) basalt::platform::kDirectAlign;
     int cur = 0;
-    hipGetDevice(&cur);
+    (void) hipGetDevice(&cur);
     for (RefillBounce* b : {&refill_bounce, &refill_vis_bounce}) {
         std::string be;
         if (b->fit(room, cur, be)) continue;
@@ -130,7 +130,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
     const basalt::core::OnDevice on(p.dev);
     std::lock_guard<std::mutex> lock(bounce.mu);
     int cur = 0;
-    hipGetDevice(&cur);
+    (void) hipGetDevice(&cur);
     const int direct = srcp->file_direct_fd();
     for (const auto& [i, slot] : p.lent) {   // queued, one wait
         const int64_t layer = i / g.n_expert, expert = i % g.n_expert;
@@ -153,7 +153,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
         }
         if (direct >= 0 && !bounce.unavailable && srcp->file_extent(layer, expert, fd, off)) {
             k = (int) (bounce.next++ % (unsigned) RefillBounce::kRing);
-            hipEventSynchronize(bounce.ev[k]);   // the copy queued from this buffer before
+            (void) hipEventSynchronize(bounce.ev[k]);   // the copy queued from this buffer before
             const int64_t lead = basalt::platform::pread_unbuffered(direct, bounce.buf[k], bounce.cap, off, (uint64_t) nb);
             if (lead >= 0) {
                 b = bounce.buf[k] + lead;
@@ -167,7 +167,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
         if (b == nullptr) b = srcp->blob(layer, expert);
         if (b == nullptr || !(p.cache->fill_slot_queued(slot, b, e, nb)))
             return false;
-        if (k >= 0) hipEventRecord(bounce.ev[k], (hipStream_t) 0);
+        if (k >= 0) (void) hipEventRecord(bounce.ev[k], (hipStream_t) 0);
         if (assign) host_res[(size_t) i] = slot;
     }
     return true;
@@ -531,7 +531,7 @@ int QfnRuntime::init_prompt() {
                 const int dev = i == 0 ? -1 : stages[i - 1]->dev;
                 const basalt::core::OnDevice on(dev);
                 size_t fb = 0, tb = 0;
-                basalt::core::gpu_mem_info(&fb, &tb);
+                (void) basalt::core::gpu_mem_info(&fb, &tb);
                 const int64_t need = (int64_t) basalt::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
                 if (need + kHeadroom > (int64_t) fb) {
                     dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;
@@ -633,7 +633,7 @@ int QfnRuntime::init_prompt() {
         PromptStage& st = *pstages[j];
         const basalt::core::OnDevice on(st.dev);
         size_t fb0 = 0, tb0 = 0;
-        basalt::core::gpu_mem_info(&fb0, &tb0);
+        (void) basalt::core::gpu_mem_info(&fb0, &tb0);
         uint8_t *w_at = nullptr, *s_at = nullptr, *b_at = nullptr;
         // (a read of the longest prompt the start sizes the regions for must fit; a longer one checks its own fit)
         bool ok = split_chunk_max >= 1024 &&

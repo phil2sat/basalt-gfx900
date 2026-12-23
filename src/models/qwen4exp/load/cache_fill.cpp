@@ -157,7 +157,7 @@ int cache_fill(Context& context) {
         const basalt::core::OnDevice on(st.dev);
         {
             size_t fb = 0, tb = 0;
-            basalt::core::gpu_mem_info(&fb, &tb);
+            (void) basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "layer split, CUDA%d: %.2f GiB free of %.2f, room for experts %.2f GiB",
                          st.dev, (double) fb / 1073741824.0, (double) tb / 1073741824.0, (double) room / 1073741824.0);
         }

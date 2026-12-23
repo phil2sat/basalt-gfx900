@@ -59,9 +59,9 @@ int weights(Context& context) {
     if (const hipError_t ce = hipMalloc(&arena, pool_bytes); ce != hipSuccess) {
         // the arena is the first large allocation and its size does not depend on the context, so what is
         // missing is held by something else: say how much was free
-        hipGetLastError();
+        (void) hipGetLastError();
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        (void) basalt::core::gpu_mem_info(&free_b, &total_b);
         basalt::log::error("basalt generate", "hipMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
                              "MiB VRAM free on this GPU. The arena is allocated first, before the KV and expert "
                              "caches: another program (or an engine that is still exiting) holds the rest - "

@@ -131,7 +131,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             }
             rows_mapped_ = mapped;
             if (mapped) {
-                basalt::core::device_copy(dvocab_, map.data(), map.size() * 4, hipMemcpyHostToDevice);
+                (void) basalt::core::device_copy(dvocab_, map.data(), map.size() * 4, hipMemcpyHostToDevice);
                 vram_ += map.size() * 4;
                 basalt::log::info("basalt mtp", "draft head over %lld tokens (rows read from the main head)",
                              (long long) n_dvocab_);
@@ -139,11 +139,11 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 // unused context rows read the first row's weights for the gather, then take their id -1
                 std::vector<int32_t> gmap = map;
                 for (int32_t& v : gmap) if (v < 0) v = ids[0];
-                basalt::core::device_copy(dvocab_, gmap.data(), gmap.size() * 4, hipMemcpyHostToDevice);
+                (void) basalt::core::device_copy(dvocab_, gmap.data(), gmap.size() * 4, hipMemcpyHostToDevice);
                 basalt::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dvocab_, n_dvocab_, dhead_,
                                              nullptr);
-                hipDeviceSynchronize();
-                basalt::core::device_copy(dvocab_, map.data(), map.size() * 4, hipMemcpyHostToDevice);
+                (void) hipDeviceSynchronize();
+                (void) basalt::core::device_copy(dvocab_, map.data(), map.size() * 4, hipMemcpyHostToDevice);
                 vram_ += (uint64_t) (n_dvocab_ * row_bytes) + map.size() * 4 + (uint64_t) n_xcap_ * 4;
                 basalt::log::info("basalt mtp", "draft head over %lld tokens (%.1f MiB)", (long long) n_dvocab_,
                              (double) (n_dvocab_ * row_bytes) / 1048576.0);
@@ -154,18 +154,18 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 const size_t pb = basalt::kernels::q5k_proxy_bytes(n_tier1_);
                 const size_t sb = basalt::kernels::q5k_proxy_scratch_bytes(n_tier1_);
                 if (hipMalloc((void**) &proxy_, pb) == hipSuccess && hipMalloc(&proxy_scratch_, sb) == hipSuccess) {
-                    hipMemset(proxy_, 0, pb);
+                    (void) hipMemset(proxy_, 0, pb);
                     if (head->type() == 13) basalt::kernels::q5k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
                     else if (head->type() == GGML_Q8_0)   // the context rows (id -1 for now) are packed as they fill
                         basalt::kernels::q80_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
                     else if (mapped)
                         basalt::kernels::q6k_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
                     else basalt::kernels::q6k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
-                    hipDeviceSynchronize();
+                    (void) hipDeviceSynchronize();
                     vram_ += pb + sb;
                 } else {
-                    hipGetLastError();
-                    if (proxy_) hipFree(proxy_);
+                    (void) hipGetLastError();
+                    if (proxy_) (void) hipFree(proxy_);
                     proxy_ = nullptr;
                 }
             }
@@ -194,8 +194,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     if (top_scratch_ == nullptr) {
         const size_t b = basalt::kernels::q5k_head_top1_scratch_bytes();
         if (hipMalloc(&top_scratch_, b) != hipSuccess) { err = "mtp: the draft head's argmax scratch does not fit"; return false; }
-        hipMemset(top_scratch_, 0, b);
-        hipDeviceSynchronize();
+        (void) hipMemset(top_scratch_, 0, b);
+        (void) hipDeviceSynchronize();
         vram_ += b;
     }
     return true;

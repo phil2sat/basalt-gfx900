@@ -400,7 +400,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
-            hipEventRecord((hipEvent_t) d.hit_done, cs);
+            (void) hipEventRecord((hipEvent_t) d.hit_done, cs);
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
             (void) hipEventQuery((hipEvent_t) d.hit_done);

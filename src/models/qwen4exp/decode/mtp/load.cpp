@@ -30,7 +30,7 @@ bool mapped(size_t bytes, void** h, void** d) {
 
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
                       int64_t window) {
-    hipGetDevice(&device_);   // a layer split's last stage on another GPU: the drafter lives there
+    (void) hipGetDevice(&device_);   // a layer split's last stage on another GPU: the drafter lives there
     g_ = &g;
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
@@ -184,8 +184,8 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
         if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
         basalt::log::warn("basalt mtp", "no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM");
-        hipGetLastError();
-        hipFree(state_arena_);
+        (void) hipGetLastError();
+        (void) hipFree(state_arena_);
         st_ = QsaState{};
         ring = -1;   // fully resident
         sb = qsa_state_bytes(g, max_cells, false, ring);
@@ -197,7 +197,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     qsa_set_kv_elastic(kv_elastic_was);
     if (st_.kv_arena != nullptr) ss.kv_extra.push_back(st_.kv_arena);
     qsa_state_zero(st_, g, nullptr);
-    hipDeviceSynchronize();
+    (void) hipDeviceSynchronize();
     vram_ += sb;
     cur_ = n_stores_;
     uint64_t draft_kv_bytes = sb;
@@ -222,7 +222,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
                     auto& st = stores_[id];
                     const uint64_t bytes = (uint64_t) store_ring_[id] * lay[i].page_bytes;
                     if (hipMalloc(&st[(size_t) i], bytes) != hipSuccess) { err = "mtp: the slots' K/V do not fit"; return false; }
-                    hipMemset(st[(size_t) i], 0, bytes);
+                    (void) hipMemset(st[(size_t) i], 0, bytes);
                     vram_ += bytes;
                     draft_kv_bytes += bytes;
                 }
@@ -285,7 +285,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     Bump count;
     carve(count);
     if (hipMalloc(&arena_, count.used) != hipSuccess) { err = "mtp: buffers do not fit"; return false; }
-    hipMemset(arena_, 0, count.used);
+    (void) hipMemset(arena_, 0, count.used);
     Bump real;
     real.base = (uint8_t*) arena_;
     carve(real);
@@ -307,7 +307,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         std::vector<int32_t> id((size_t) (T * (uint64_t) cap_));
         for (uint64_t t = 0; t < T; ++t)
             for (int64_t i = 0; i < cap_; ++i) id[(size_t) (t * (uint64_t) cap_ + (uint64_t) i)] = (int32_t) i;
-        basalt::core::device_copy(ident_, id.data(), id.size() * 4, hipMemcpyHostToDevice);
+        (void) basalt::core::device_copy(ident_, id.data(), id.size() * 4, hipMemcpyHostToDevice);
     }
     const int prio = 0;
     if (hipStreamCreateWithPriority(&cs_, hipStreamNonBlocking, prio) != hipSuccess) { err = "mtp: stream"; return false; }
@@ -343,7 +343,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         }
     }
     if (basalt::core::diagnostics().profile && hipMalloc((void**) &gstamp_, 16) == hipSuccess)
-        hipMemset(gstamp_, 0, 16);
+        (void) hipMemset(gstamp_, 0, 16);
     const double files_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_files).count();
     basalt::log::info("basalt mtp", "draft layer loaded, %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in %.2f s (%.0f MiB/s)",
                  (double) vram_ / 1048576.0, (double) g.n_expert * (double) blob_bytes_ / 1048576.0,

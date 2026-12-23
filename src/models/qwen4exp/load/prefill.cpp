@@ -62,7 +62,7 @@ int prefill(Context& context) {
                         lent.emplace_back((int32_t) i, host_res[i]);
                         host_res[i] = basalt::core::kNotResident;
                     }
-                res_put(d_res);
+                (void) res_put(d_res);
                 borrow = xcache.device_slot(first);
                 borrow_bytes = xcache.slot_offsets() ? (uint64_t) (xcache.bytes() - (int64_t) xcache.slot_offsets()[first])
                                                      : (uint64_t) k * (uint64_t) blob;
@@ -110,7 +110,7 @@ int prefill(Context& context) {
                 basalt::log::error("basalt generate", "refilling the lent slots failed: %s", err.c_str());
                 return 1;
             }
-            res_put(d_res);
+            (void) res_put(d_res);
             basalt::log::info("basalt generate", "%zu lent slots refilled in %.1f ms", lent.size(),
                          std::chrono::duration<double, std::milli>(Clock::now() - tr).count());
         }

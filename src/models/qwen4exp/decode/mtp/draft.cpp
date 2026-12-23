@@ -157,7 +157,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
     decode_gaps().mark(9);
     if (gstamp_ != nullptr) {   // --profile: the GPU's idle time before the round and the draft's span
         unsigned long long st[2] = {0, 0};
-        basalt::core::device_copy(st, gstamp_, 16, hipMemcpyDeviceToHost);
+        (void) basalt::core::device_copy(st, gstamp_, 16, hipMemcpyDeviceToHost);
         DecodeGaps& dg = decode_gaps();
         if (dg.verify_end != 0 && st[0] > dg.verify_end && st[1] > st[0]) {
             dg.v2d += (double) (st[0] - dg.verify_end);
@@ -178,7 +178,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
 hipEvent_t MtpDrafter::done_event() {
     const OnDevice on_device(device_);
     if (ev_done_ == nullptr && hipEventCreateWithFlags(&ev_done_, hipEventDisableTiming) != hipSuccess) return nullptr;
-    hipEventRecord(ev_done_, cs_);
+    (void) hipEventRecord(ev_done_, cs_);
     return ev_done_;
 }
 

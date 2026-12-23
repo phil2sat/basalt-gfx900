@@ -64,8 +64,8 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
             else
                 mmq::gather_q2(bd, grp + q * gub, grp_d + q * db, stream);
         }
-        hipMemsetAsync(grp + blobs.size() * gub, 0, MMQ_TAIL, (hipStream_t) stream);
-        hipMemsetAsync(grp_d + blobs.size() * db, 0, MMQ_TAIL, (hipStream_t) stream);
+        (void) hipMemsetAsync(grp + blobs.size() * gub, 0, MMQ_TAIL, (hipStream_t) stream);
+        (void) hipMemsetAsync(grp_d + blobs.size() * db, 0, MMQ_TAIL, (hipStream_t) stream);
     };
     L.act = [native, tail, down_at](const float* gu, float* h, const PeerShare::Launch& lv, void* stream) {
         const float* sc = native && tail ? grp_scales((uint8_t*) lv.stage + down_at) + 4 * lv.q0 : nullptr;

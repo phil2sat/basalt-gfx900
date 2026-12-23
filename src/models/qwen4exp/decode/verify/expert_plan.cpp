@@ -205,7 +205,7 @@ bool Verifier::dm_fence(hipStream_t s) {
     if (dm_ == nullptr) return true;
     const OnDevice on_device(device_);
     if (fence_ev_ == nullptr && hipEventCreateWithFlags(&fence_ev_, hipEventDisableTiming) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         fence_ev_ = nullptr;
         return false;
     }

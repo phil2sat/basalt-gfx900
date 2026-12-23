@@ -291,7 +291,7 @@ int prompt_split(Context& context) {
                                                                    (err.empty() ? std::string("no memory") : err), true);
         err.clear();
         for (auto& x : pstages)
-            if (x->image != nullptr) hipHostFree(x->image);
+            if (x->image != nullptr) (void) hipHostFree(x->image);
         pstages.clear();
         split_stages = 0;
     }

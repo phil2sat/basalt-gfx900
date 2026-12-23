@@ -49,7 +49,7 @@ void KvArena::set_contents(size_t i, std::vector<uint8_t> bytes) {
 }
 
 void KvArena::close() {
-    if (!arrays_.empty()) hipDeviceSynchronize();
+    if (!arrays_.empty()) (void) hipDeviceSynchronize();
     for (Array& a : arrays_) {
         for (const Extent& x : a.extents) vmm::unmap(a.base + x.off, x.bytes, x.handle);
         vmm::release_range(a.base, a.reserved);

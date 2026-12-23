@@ -28,7 +28,7 @@ bool Prefill::Run::Chunk::publish_route(int64_t layer) {
         return false;
     }
     if (hipEventRecord(route_snapshot.ready[(size_t) layer], cs) != hipSuccess) {
-        hipStreamSynchronize(cs);  // the copy still owns the host row until it finishes
+        (void) hipStreamSynchronize(cs);  // the copy still owns the host row until it finishes
         err = "prefill: could not record routing readiness";
         return false;
     }
@@ -52,7 +52,7 @@ bool Prefill::Run::Chunk::start_stream() {
             }
             // A missing hint leaves the original streaming path available.
             if (ready) route_snapshot.counts = counts;
-            else hipHostFree(counts);
+            else (void) hipHostFree(counts);
         }
     }
     if (stream_all) {
@@ -104,30 +104,30 @@ bool Prefill::Run::Chunk::start_stream() {
                 const int sl = (int) (idx % (size_t) m.ring);
                 const auto th = Clock::now();
                 const bool skip = pinned_copy.skip(en, route_snapshot.counts != nullptr, m.stage_live[sl],
-                    [&] { hipEventSynchronize(m.used[m.used_of[sl]]); },
+                    [&] { (void) hipEventSynchronize(m.used[m.used_of[sl]]); },
                     [&] { return route_snapshot.recorded.load(std::memory_order_acquire); },
                     [&](int32_t layer) -> const uint32_t* {
                         if (hipEventQuery(route_snapshot.ready[(size_t) layer]) != hipSuccess) return nullptr;
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_bytes(en.l);
-                if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+                if (m.stage_live[sl]) (void) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
                 if (!skip) {
                     if (en.pdev != nullptr) {
                         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], en.pdev, bytes, m.copy);
-                        else hipMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy);
+                        else (void) hipMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy);
                         ++iss_dma;
                     } else if (en.job < 0) {
-                        hipMemcpyAsync(m.stage_dev[sl], en.blob, bytes, hipMemcpyHostToDevice, m.copy);
+                        (void) hipMemcpyAsync(m.stage_dev[sl], en.blob, bytes, hipMemcpyHostToDevice, m.copy);
                         ++iss_dma;
                     } else {
                         const uint8_t* hb = m.stager->wait(en.job);
-                        hipMemcpyAsync(m.stage_dev[sl], hb, bytes, hipMemcpyHostToDevice, m.copy);
+                        (void) hipMemcpyAsync(m.stage_dev[sl], hb, bytes, hipMemcpyHostToDevice, m.copy);
                         m.stager->issued_one(en.job, m.copy);
                     }
                 }
                 // Preserve the ring dependency even when routing proves the copy is unnecessary.
-                hipEventRecord(m.copied[sl], m.copy);
+                (void) hipEventRecord(m.copied[sl], m.copy);
                 m.stage_live[sl] = true;
                 iss_ms += ms_since(th);
                 if (!skip) ++iss_streamed;

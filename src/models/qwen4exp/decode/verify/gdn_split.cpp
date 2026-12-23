@@ -297,7 +297,7 @@ void Verifier::gs_init() {
         own_bytes += (size_t) max_t_ * (s0.c() + s0.zv()) * 4;
     }
     if (!ok) {
-        hipGetLastError();
+        (void) hipGetLastError();
         gs_free();
         basalt::log::warn("basalt verify", "the GDN mixer stays whole on HIP device 0: no room for the peer's share");
         return;
@@ -314,21 +314,21 @@ void Verifier::gs_free() {
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv, L.wz, L.wo, (void*) L.conv_w, (void*) L.dt, (void*) L.ssm_a, (void*) L.gamma,
                             (void*) L.wa, (void*) L.wb})
-                if (p) hipFree(p);
-        if (gs_state_) hipFree(gs_state_);
-        if (gs_mix_) hipFree(gs_mix_);
-        if (gs_pxq_) hipFree(gs_pxq_);
-        if (gs_mixl_) hipFree(gs_mixl_);
-        if (gs_pscr_) hipFree(gs_pscr_);
+                if (p) (void) hipFree(p);
+        if (gs_state_) (void) hipFree(gs_state_);
+        if (gs_mix_) (void) hipFree(gs_mix_);
+        if (gs_pxq_) (void) hipFree(gs_pxq_);
+        if (gs_mixl_) (void) hipFree(gs_mixl_);
+        if (gs_pscr_) (void) hipFree(gs_pscr_);
         const OnDevice on0(device_);
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv0, L.wz0, L.wo0})
-                if (p) hipFree(p);
-        if (gs_qkv0_) hipFree(gs_qkv0_);
-        if (gs_z0_) hipFree(gs_z0_);
+                if (p) (void) hipFree(p);
+        if (gs_qkv0_) (void) hipFree(gs_qkv0_);
+        if (gs_z0_) (void) hipFree(gs_z0_);
     }
     for (void* h : {(void*) gs_h_xq_, (void*) gs_h_x_, (void*) gs_h_part_, (void*) gs_h_full_, (void*) gs_h_slice_})
-        if (h) hipHostFree(h);
+        if (h) (void) hipHostFree(h);
     gs_h_full_ = gs_h_slice_ = nullptr;
     gs_h_x_ = gs_m_x_ = gs_h_part_ = gs_m_part_ = nullptr;
     gs_mixl_ = nullptr; gs_pscr_ = nullptr; gs_qkv0_ = gs_z0_ = nullptr;

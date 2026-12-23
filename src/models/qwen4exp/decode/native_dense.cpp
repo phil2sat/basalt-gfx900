@@ -39,7 +39,7 @@ bool eligible(const basalt::TensorInfo& tensor, bool include_ple_key) {
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
-struct DeviceFree { void operator()(void* p) const { if (p) hipFree(p); } };
+struct DeviceFree { void operator()(void* p) const { if (p) (void) hipFree(p); } };
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
@@ -160,8 +160,8 @@ bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const 
 }
 
 NativeDense::~NativeDense() {
-    if (scratch_) hipFree(scratch_);
-    for (void* p : allocs_) hipFree(p);
+    if (scratch_) (void) hipFree(scratch_);
+    for (void* p : allocs_) (void) hipFree(p);
 }
 
 namespace {

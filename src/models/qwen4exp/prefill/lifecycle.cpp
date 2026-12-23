@@ -35,26 +35,26 @@ void Prefill::reset() {
 void Prefill::release() {
     if (!impl_) return;
     if (impl_->warm.fut.valid()) impl_->warm.fut.wait();
-    if (impl_->cs) hipStreamSynchronize(impl_->cs);
-    if (impl_->copy) hipStreamSynchronize(impl_->copy);
+    if (impl_->cs) (void) hipStreamSynchronize(impl_->cs);
+    if (impl_->copy) (void) hipStreamSynchronize(impl_->copy);
     for (int i = 0; i < RING_MAX; ++i) {
-        if (impl_->copied[i]) hipEventDestroy(impl_->copied[i]);
-        if (impl_->used[i]) hipEventDestroy(impl_->used[i]);
+        if (impl_->copied[i]) (void) hipEventDestroy(impl_->copied[i]);
+        if (impl_->used[i]) (void) hipEventDestroy(impl_->used[i]);
     }
     for (int b = 0; b < 2; ++b) {
-        if (impl_->hand[b]) hipHostFree(impl_->hand[b]);
-        if (impl_->ple_copied[b]) hipEventDestroy(impl_->ple_copied[b]);
-        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) hipHostFree(impl_->ple_emb_host[b]);
+        if (impl_->hand[b]) (void) hipHostFree(impl_->hand[b]);
+        if (impl_->ple_copied[b]) (void) hipEventDestroy(impl_->ple_copied[b]);
+        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) (void) hipHostFree(impl_->ple_emb_host[b]);
     }
-    if (impl_->copy) hipStreamDestroy(impl_->copy);
-    if (impl_->grp_host) hipHostFree(impl_->grp_host);
+    if (impl_->copy) (void) hipStreamDestroy(impl_->copy);
+    if (impl_->grp_host) (void) hipHostFree(impl_->grp_host);
     for (float* p : {impl_->cpu_x, impl_->cpu_rows})
-        if (p) hipHostFree(p);
-    if (impl_->cpu_s) hipStreamDestroy(impl_->cpu_s);
+        if (p) (void) hipHostFree(p);
+    if (impl_->cpu_s) (void) hipStreamDestroy(impl_->cpu_s);
     for (hipEvent_t e : {impl_->cpu_ev_in, impl_->cpu_ev_x, impl_->cpu_gev[0], impl_->cpu_gev[1], impl_->ahead_ev})
-        if (e) hipEventDestroy(e);
-    if (impl_->guess_host) hipHostFree(impl_->guess_host);
-    for (void* p : impl_->owned) hipFree(p);
+        if (e) (void) hipEventDestroy(e);
+    if (impl_->guess_host) (void) hipHostFree(impl_->guess_host);
+    for (void* p : impl_->owned) (void) hipFree(p);
 }
 
 void Prefill::set_session(core::SessionState& ss) { impl_->ss = &ss; }
@@ -70,7 +70,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
-    hipGetDevice(&m.device);
+    (void) hipGetDevice(&m.device);
     if (stage_le_ < 0) stage_le_ = g.n_layers;
     if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
         err = "prefill: the stage's layer range is wrong";
@@ -111,7 +111,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     {
         const size_t need = 3 * T * K + (size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2));
         if (m.grp_n < need) {
-            if (m.grp_host) hipHostFree(m.grp_host);
+            if (m.grp_host) (void) hipHostFree(m.grp_host);
             m.grp_host = m.grp_dev = nullptr;
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
@@ -122,8 +122,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
                 m.grp_n = need;
                 m.grp_tk = T * K;
             } else {                              // the copies, as before
-                if (h) hipHostFree(h);
-                hipGetLastError();
+                if (h) (void) hipHostFree(h);
+                (void) hipGetLastError();
             }
         }
     }
@@ -131,7 +131,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     for (int b = 0; stage_lb_ <= 1 && 1 < stage_le_ && b < 2; ++b) {
         if (!m.ple_emb_host[b] &&
             core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, hipHostMallocDefault) != hipSuccess) {
-            hipGetLastError();
+            (void) hipGetLastError();
             m.ple_pageable[b].resize(T * N);          // pageable: the upload is staged before it returns
             m.ple_emb_host[b] = m.ple_pageable[b].data();
         }
@@ -153,7 +153,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
             m.guess_host_dev = (int32_t*) hd;
             m.guess_cap = rows;
         } else {
-            hipGetLastError();   // no guess: no copies ahead
+            (void) hipGetLastError();   // no guess: no copies ahead
         }
         for (int b = 0; b < 2; ++b) m.ahead_slot[b].assign((size_t) m.g->n_expert, -1);
     }

@@ -94,10 +94,10 @@ bool resident_spare_swaps(basalt::core::FileExpertSource& src, const std::vector
 // a layer split's later stages keep a copy of the residency table on their devices, and swap on their own
 void QfnRuntime::res_upload() {
     if (d_res != nullptr)
-        res_put(d_res);
+        (void) res_put(d_res);
     for (auto& st : stages) {
         const basalt::core::OnDevice on(st->dev);
-        res_put(st->d_res);
+        (void) res_put(st->d_res);
     }
 }
 
@@ -322,12 +322,12 @@ bool QfnRuntime::adapt() {
         pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
         if (peer.valid() && peer.has(s.layer, s.in)) promoted.push_back({s.layer, s.in, s.out});
     }
-    if (!swaps.empty()) hipEventRecord(adapt_ev, adapt_stream);
+    if (!swaps.empty()) (void) hipEventRecord(adapt_ev, adapt_stream);
     (void) main_live;
     for (auto& st : stages)
         if (st->adapt_live) {
             const basalt::core::OnDevice on(st->dev);
-            hipEventRecord(st->adapt_ev, st->adapt_stream);
+            (void) hipEventRecord(st->adapt_ev, st->adapt_stream);
         }
     // the routing counted since the start (each count adds up to 1 / (1 - --adapt-decay) over its decays: the
     // sum is proportional to the routing itself) - only with --expert-profile-save, else `heat` is empty
@@ -440,7 +440,7 @@ bool QfnRuntime::xq_round(std::vector<Swap>* ranked) {
     xq_swapped += (int64_t) xq.size();
     xq_noplace += (int64_t) n_noplace;
     if (!xq.empty()) {
-        hipEventRecord(adapt_ev, adapt_stream);
+        (void) hipEventRecord(adapt_ev, adapt_stream);
         xq_stage = 1;
     }
     for (float& v : drive.d.usage) v *= fast_decay;
@@ -481,7 +481,7 @@ bool QfnRuntime::xq_advance(bool wait) {
             }
             deferred = true;
         }
-        if (p2p) hipEventRecord(p2p_ev, adapt_stream);
+        if (p2p) (void) hipEventRecord(p2p_ev, adapt_stream);
         const uint32_t* pw = nullptr;   // this round's landed words and number
         xq_words = xq_pin != nullptr && ver.landed_ok();
         if (xq_words) {
@@ -520,7 +520,7 @@ bool QfnRuntime::xq_advance(bool wait) {
                         basalt::log::warn("basalt serve", "the landed word's copy failed (layer %d): %s", (int) x.layer,
                                      hipGetErrorString(hipGetLastError()));
                 }
-                hipEventRecord(adapt_ev, adapt_stream);
+                (void) hipEventRecord(adapt_ev, adapt_stream);
             };
             // a copy from pageable RAM holds the calling thread until the copy runs, and a window launched ahead of it
             // waits for that thread to serve its rings: such a round's copies are queued here, before the window
@@ -529,7 +529,7 @@ bool QfnRuntime::xq_advance(bool wait) {
             else
                 copies();
         } else {
-            hipEventRecord(adapt_ev, adapt_stream);
+            (void) hipEventRecord(adapt_ev, adapt_stream);
         }
         xq_stage = 2;
         return true;
@@ -593,7 +593,7 @@ int QfnRuntime::init_tiers() {
     }
 
     adapt_ev = nullptr;
-    hipEventCreateWithFlags(&adapt_ev, hipEventDisableTiming);
+    (void) hipEventCreateWithFlags(&adapt_ev, hipEventDisableTiming);
 
     // the peer's swaps land a window after their copies are queued, so no window waits for a copy
     peer_landing = false;
@@ -639,11 +639,11 @@ int QfnRuntime::init_tiers() {
     if (ver.landed_words() != nullptr &&
         hipHostMalloc((void**) &xq_pin, (size_t) kXqPinRounds * (size_t) (g.n_layers + 1) * 4, hipHostMallocPortable) !=
             hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         xq_pin = nullptr;
     }
     p2p_ev = nullptr;   // the copies out of the peer's slots, which a promotion's reassign refills
-    hipEventCreateWithFlags(&p2p_ev, hipEventDisableTiming);
+    (void) hipEventCreateWithFlags(&p2p_ev, hipEventDisableTiming);
     // a round made resident before its copies were done: the bookkeeping that waits for them (the next round or
     // a drain), and the RAM pages of its experts
     xq_unsettled = false;

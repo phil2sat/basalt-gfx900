@@ -80,7 +80,7 @@ struct DevBuf {
     ~DevBuf() {
         if (p == nullptr) return;
         core::OnDevice od(dev);
-        hipFree(p);
+        (void) hipFree(p);
     }
 };
 
@@ -98,7 +98,7 @@ struct HostBuf {
         p = nullptr;
         return false;
     }
-    ~HostBuf() { if (p != nullptr) hipHostFree(p); }
+    ~HostBuf() { if (p != nullptr) (void) hipHostFree(p); }
 };
 
 struct Stream {
@@ -115,8 +115,8 @@ struct Stream {
     ~Stream() {
         if (s == nullptr) return;
         core::OnDevice od(dev);
-        hipStreamSynchronize(s);
-        hipStreamDestroy(s);
+        (void) hipStreamSynchronize(s);
+        (void) hipStreamDestroy(s);
     }
 };
 

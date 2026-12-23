@@ -28,8 +28,8 @@ void Prefill::route_hist_reset() {
             else m.owned.push_back(m.hist);
         }
         if (m.hist != nullptr) {
-            hipStreamSynchronize(m.cs);
-            hipMemset(m.hist, 0, (size_t) m.hist_n * 4);
+            (void) hipStreamSynchronize(m.cs);
+            (void) hipMemset(m.hist, 0, (size_t) m.hist_n * 4);
         }
         m.hist_tokens = 0;
         m.hist_on = m.hist != nullptr;
@@ -43,7 +43,7 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
     m.hist_on = false;
     {
         const core::OnDevice od(m.device);
-        hipStreamSynchronize(m.cs);
+        (void) hipStreamSynchronize(m.cs);
         std::vector<uint32_t> h((size_t) m.hist_n);
         if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (out.size() != h.size()) out.assign(h.size(), 0u);

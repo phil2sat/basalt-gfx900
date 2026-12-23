@@ -70,14 +70,14 @@ Flow QfnRequest::prepare_image() {
                     runtime_.row_ptr[(size_t) (i + j)] = runtime_.img_rows.data() + im.off + (size_t) j * (size_t) runtime_.g.n_embd;
             }
         }
-        hipDeviceSynchronize();
+        (void) hipDeviceSynchronize();
         // GPU0's table and, with a layer split, every later stage's (each device reads its own)
         auto upload_mrope = [&]() -> bool {
             bool ok = basalt::core::device_copy(runtime_.d_mrope, runtime_.mrope_host.data(), runtime_.mrope_host.size() * sizeof(int32_t),
                                  hipMemcpyHostToDevice) == hipSuccess;
             for (auto& st : runtime_.stages) {
                 const basalt::core::OnDevice on(st->dev);
-                hipDeviceSynchronize();
+                (void) hipDeviceSynchronize();
                 ok = ok && basalt::core::device_copy(st->mrope, runtime_.mrope_host.data(), runtime_.mrope_host.size() * sizeof(int32_t),
                                       hipMemcpyHostToDevice) == hipSuccess;
             }

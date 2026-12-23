@@ -154,7 +154,7 @@ bool router_codes(const WeightTable& wt, const ModelGeometry& g, std::vector<int
         const WeightRef* w = LayerView(wt, l).get("ffn_gate_inp.weight");
         if (w == nullptr || w->bytes != (uint64_t) (NE * N * 2)) return false;
         if (basalt::core::device_copy(src.data(), w->data, (size_t) w->bytes, hipMemcpyDefault) != hipSuccess) {
-            hipGetLastError();
+            (void) hipGetLastError();
             return false;
         }
         for (int64_t r = 0; r < NE; ++r)
@@ -191,9 +191,9 @@ bool warm_router(const std::vector<int8_t>& q, const std::vector<float>& sc, int
     if (hipMalloc((void**) rq, q.size()) != hipSuccess || hipMalloc((void**) rs, sc.size() * 4) != hipSuccess ||
         basalt::core::device_copy(*rq, q.data(), q.size(), hipMemcpyHostToDevice) != hipSuccess ||
         basalt::core::device_copy(*rs, sc.data(), sc.size() * 4, hipMemcpyHostToDevice) != hipSuccess) {
-        hipGetLastError();
-        if (*rq) hipFree(*rq);
-        if (*rs) hipFree(*rs);
+        (void) hipGetLastError();
+        if (*rq) (void) hipFree(*rq);
+        if (*rs) (void) hipFree(*rs);
         *rq = nullptr;
         *rs = nullptr;
         return false;

@@ -213,11 +213,11 @@ void QfnRequest::retain_image() {
 
 bool QfnRequest::session_reset() {
         basalt::core::session_zero(*runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs);
-        hipStreamSynchronize(runtime_.main_stream);
+        (void) hipStreamSynchronize(runtime_.main_stream);
         for (auto& st : runtime_.stages) {
             const basalt::core::OnDevice on(st->dev);
             basalt::core::session_zero(st->ss, runtime_.g, nullptr, (void*) st->stream);
-            hipStreamSynchronize(st->stream);
+            (void) hipStreamSynchronize(st->stream);
         }
     return true;
 }

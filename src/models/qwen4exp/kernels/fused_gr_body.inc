@@ -579,7 +579,7 @@ int down_chunk(bool staged, int* tile_out) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!attr[dev].load(std::memory_order_relaxed)) {
             int optin = 0;
-            hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, dev);
+            (void) hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, dev);
             // the down kernel stages n_tok*TILEV floats of dynamic shared memory, 80 KB at the full 8 tokens.  A card
             // whose opt-in is below that (or that reports none) slices the tokens; the down kernel's outputs (lo,
             // inject_out) are strictly per-token, so the chunk boundaries are safe, and the up kernel below still sees
@@ -601,9 +601,9 @@ int down_chunk(bool staged, int* tile_out) {
             gr_opt_in(gr_down_staged_deep_kernel<6, 3>, want_staged, optin);
             gr_opt_in(gr_down_staged_deep_kernel<6, 4>, want_staged, optin);
             gr_opt_in(gr_down_staged_deep_kernel<6, 5>, want_staged, optin);
-            hipGetLastError();      // drop any error of a card that reports no opt-in
+            (void) hipGetLastError();      // drop any error of a card that reports no opt-in
             int per_block = 0;
-            hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
+            (void) hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
             const int usable = optin > 0 ? optin : per_block;
             const int capacity = usable / (int) (tv * sizeof(float));
             chunk[dev] = capacity < 1 ? 1 : (capacity > kFusedGrMaxT ? kFusedGrMaxT : capacity);
@@ -739,7 +739,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
                          (h_norm.size() + h_R.size() + h_bo.size() + h_ip.size() + NV * n_set) * 4 + 32 * 256;
     uint8_t* base = nullptr;
     if (hipMalloc((void**) &base, bytes) != hipSuccess) {
-        hipGetLastError();
+        (void) hipGetLastError();
         why[0] = "no room for the check (" + std::to_string(bytes >> 20) + " MiB)";
         return false;
     }
@@ -841,11 +841,11 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        hipStreamSynchronize(st);
-        hipStreamDestroy(st);
+        (void) hipStreamSynchronize(st);
+        (void) hipStreamDestroy(st);
     }
-    hipFree(base);
-    hipGetLastError();
+    (void) hipFree(base);
+    (void) hipGetLastError();
     if (!ok) ok_variant[2] = ok_variant[3] = false;
     return ok;
 }
@@ -854,7 +854,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
 
 int fused_gr_variant() {
     int dev = 0;
-    hipGetDevice(&dev);
+    (void) hipGetDevice(&dev);
     const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
     if (v > 0) return v;
     return kHcPlain;   // not checked on this card
@@ -862,7 +862,7 @@ int fused_gr_variant() {
 
 void fused_gr_check() {
     int dev = 0;
-    hipGetDevice(&dev);
+    (void) hipGetDevice(&dev);
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
     const int want = kHcStaged;
     bool okv[4];

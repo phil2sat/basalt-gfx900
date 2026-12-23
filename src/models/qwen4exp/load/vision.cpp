@@ -165,7 +165,7 @@ int vision(Context& context) {
         basalt::vision::patchify(planar, sz, geo, patches);
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
-        hipFree(tmp);
+        (void) hipFree(tmp);
         if (!warm) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;

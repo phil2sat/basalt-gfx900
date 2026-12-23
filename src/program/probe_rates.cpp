@@ -45,7 +45,7 @@ struct Event {
     ~Event() {
         if (e == nullptr) return;
         core::OnDevice od(dev);
-        hipEventDestroy(e);
+        (void) hipEventDestroy(e);
     }
 };
 
@@ -136,8 +136,8 @@ void step_facts(Probe& P) {
             (void) basalt::core::gpu_mem_info(&fr, &tot);
         }
         int mclk = 0, bus = 0;
-        hipDeviceGetAttribute(&mclk, hipDeviceAttributeMemoryClockRate, d);
-        hipDeviceGetAttribute(&bus, hipDeviceAttributeMemoryBusWidth, d);
+        (void) hipDeviceGetAttribute(&mclk, hipDeviceAttributeMemoryClockRate, d);
+        (void) hipDeviceGetAttribute(&bus, hipDeviceAttributeMemoryBusWidth, d);
         const Nvml::Info n = nvml.info(d);
         P.line("gpu", "dev=%d name=\"%s\" sm=%d cc=%d.%d vram_total_mib=%zu vram_free_mib=%zu mem_peak_gbps=%.0f "
                       "link_gen=%d link_width=%d link_max_gen=%d link_max_width=%d power_limit_w=%.0f sm_mhz=%d",
@@ -176,15 +176,15 @@ void step_links(Probe& P) {
         for (int dir = 0; dir < 2; ++dir) {
             const hipMemcpyKind kind = dir == 0 ? hipMemcpyHostToDevice : hipMemcpyDeviceToHost;
             auto copy = [&] {
-                if (dir == 0) hipMemcpyAsync(dv.p, h.p, kBytes, kind, st.s);
-                else hipMemcpyAsync(h.p, dv.p, kBytes, kind, st.s);
+                if (dir == 0) (void) hipMemcpyAsync(dv.p, h.p, kBytes, kind, st.s);
+                else (void) hipMemcpyAsync(h.p, dv.p, kBytes, kind, st.s);
             };
             copy();   // the context and the copy engine up
-            hipStreamSynchronize(st.s);
-            hipEventRecord(ev[0].e, st.s);
+            (void) hipStreamSynchronize(st.s);
+            (void) hipEventRecord(ev[0].e, st.s);
             for (int b = 0; b < kBursts; ++b) {
                 copy();
-                hipEventRecord(ev[b + 1].e, st.s);
+                (void) hipEventRecord(ev[b + 1].e, st.s);
             }
             if (hipEventSynchronize(ev[kBursts].e) != hipSuccess) { (void) hipGetLastError(); continue; }
             for (int b = 0; b < kBursts; ++b) {
@@ -209,15 +209,15 @@ void step_gpu_mem(Probe& P) {
             P.line("gpu_mem", "dev=%d copy_gbps=n/a", d);
             continue;
         }
-        hipMemsetAsync(a.p, 1, kBytes, st.s);
-        hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);   // clocks up
-        hipStreamSynchronize(st.s);
+        (void) hipMemsetAsync(a.p, 1, kBytes, st.s);
+        (void) hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);   // clocks up
+        (void) hipStreamSynchronize(st.s);
         double best = -1.0;
         for (int rep = 0; rep < 10; ++rep) {
-            hipEventRecord(e0.e, st.s);
-            hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);
-            hipEventRecord(e1.e, st.s);
-            hipEventSynchronize(e1.e);
+            (void) hipEventRecord(e0.e, st.s);
+            (void) hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);
+            (void) hipEventRecord(e1.e, st.s);
+            (void) hipEventSynchronize(e1.e);
             float ms = 0.f;
             if (hipEventElapsedTime(&ms, e0.e, e1.e) == hipSuccess && ms > 0.01f)
                 best = std::max(best, 2.0 * (double) kBytes / (ms * 1e-3) / 1e9);
@@ -378,10 +378,10 @@ void step_peer_and_copies(Probe& P) {
         }
         std::vector<double> us;
         for (int i = 0; i < 22; ++i) {
-            hipEventRecord(e0.e, st.s);
-            hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, st.s);
-            hipEventRecord(e1.e, st.s);
-            hipEventSynchronize(e1.e);
+            (void) hipEventRecord(e0.e, st.s);
+            (void) hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, st.s);
+            (void) hipEventRecord(e1.e, st.s);
+            (void) hipEventSynchronize(e1.e);
             float ms = 0.f;
             if (i >= 2 && hipEventElapsedTime(&ms, e0.e, e1.e) == hipSuccess) us.push_back(ms * 1e3);
         }
@@ -406,13 +406,13 @@ void step_peer_and_copies(Probe& P) {
             busy_at[(size_t) r] = active ? 1 : 0;
             if (r == 4) {
                 core::OnDevice od(d);
-                hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, cs.s);
-                hipEventRecord(ce.e, cs.s);
+                (void) hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, cs.s);
+                (void) hipEventRecord(ce.e, cs.s);
                 active = true;
             }
         }, rt, err);
         for (size_t r = 2; r < rt.size() && peer_ok; ++r) (busy_at[r] ? during : idle).push_back(rt[r]);
-        { core::OnDevice od(d); hipStreamSynchronize(cs.s); }
+        { core::OnDevice od(d); (void) hipStreamSynchronize(cs.s); }
     }
     if (peer_ok && !during.empty())
         P.line("copy", "peer_rings_beside_copy entries=3 idle_median_us=%.1f during_median_us=%.1f during_rings=%zu",
@@ -424,10 +424,10 @@ void step_peer_and_copies(Probe& P) {
 bool probe_rates(const ProbeEnv& env, std::FILE* out, std::string& err) {
     if (env.pool == nullptr || !env.ram_blob) { err = "PROBE: no CPU pool or expert source"; return false; }
     const auto t_all = ProbeClock::now();
-    hipDeviceSynchronize();   // between requests: nothing of the engine's is in flight
+    (void) hipDeviceSynchronize();   // between requests: nothing of the engine's is in flight
     Probe P{env, out, {}, false, {}, {}, {}};
     int cur = 0;
-    hipGetDevice(&cur);
+    (void) hipGetDevice(&cur);
     P.devs.push_back(cur);
     if (env.peer_device >= 0) P.devs.push_back(env.peer_device);
 
@@ -466,7 +466,7 @@ bool probe_rates(const ProbeEnv& env, std::FILE* out, std::string& err) {
     env.pool->set_active_workers(original);
     timed("peer_copies", [&] { step_peer_and_copies(P); });
     env.pool->set_active_workers(original);
-    hipSetDevice(cur);
+    (void) hipSetDevice(cur);
     (void) hipGetLastError();
     std::fprintf(out, "PROBE end ms=%.0f workers_restored=%d\n", us_since(t_all) / 1e3, env.pool->active_workers());
     std::fflush(out);

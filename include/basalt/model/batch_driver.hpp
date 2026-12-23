@@ -102,7 +102,7 @@ public:
         BatchShared& sh = batch_shared();
         if (!batch_captured()) {
             if (!batch_forward(v, err)) {
-                hipStreamSynchronize(st);
+                (void) hipStreamSynchronize(st);
                 return {Status::Error, who + ": " + err};
             }
         } else if (core::CapturedGraph* g = sh.graphs.find(key)) {
@@ -120,9 +120,9 @@ public:
             if (!fresh.begin(st, err)) return {Status::Error, who + ": " + err};
             const auto drop = [&] {   // the stream leaves the capture before the window's end syncs it
                 hipGraph_t dropped = nullptr;
-                hipStreamEndCapture(st, &dropped);
-                if (dropped) hipGraphDestroy(dropped);
-                hipGetLastError();
+                (void) hipStreamEndCapture(st, &dropped);
+                if (dropped) (void) hipGraphDestroy(dropped);
+                (void) hipGetLastError();
             };
             bool ok = false;
             try {

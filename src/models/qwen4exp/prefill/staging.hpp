@@ -76,13 +76,13 @@ struct Stager {
         for (int i = 0; i < kRing; ++i) {
             pinned[i] = hipHostMalloc((void**) &buf[i], cap, hipHostMallocDefault) == hipSuccess;
             if (!pinned[i]) {
-                hipGetLastError();
+                (void) hipGetLastError();
                 pageable[(size_t) i].resize(cap);
                 buf[i] = pageable[(size_t) i].data();
             }
             if (hipEventCreateWithFlags(&dma_done[i], hipEventDisableTiming) != hipSuccess) return false;
         }
-        hipGetDevice(&device);
+        (void) hipGetDevice(&device);
         for (int t = 0; t < nthreads; ++t) threads.emplace_back([this] { work(); });
         return true;
     }
@@ -95,12 +95,12 @@ struct Stager {
         cv.notify_all();
         for (auto& t : threads) t.join();
         for (int i = 0; i < kRing; ++i) {
-            if (dma_done[i]) hipEventDestroy(dma_done[i]);
-            if (buf[i] && pinned[i]) hipHostFree(buf[i]);
+            if (dma_done[i]) (void) hipEventDestroy(dma_done[i]);
+            if (buf[i] && pinned[i]) (void) hipHostFree(buf[i]);
         }
     }
     void work() {
-        hipSetDevice(device);
+        (void) hipSetDevice(device);
         uint32_t seen = 0;
         for (;;) {
             {
@@ -119,7 +119,7 @@ struct Stager {
                 // and done - for a generation's first kRing jobs that is the previous generation's last DMA from
                 // the buffer, which nothing else waits for when a chunk ends without a sync (no MTP) or the DMA
                 // was a ring entry the routing skipped (an event never recorded returns at once)
-                hipEventSynchronize(dma_done[b]);
+                (void) hipEventSynchronize(dma_done[b]);
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
                     shift[(size_t) b] = read_blob(jb, buf[b]);
@@ -197,7 +197,7 @@ struct Stager {
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
     void issued_one(int j, hipStream_t copy) {
-        hipEventRecord(dma_done[j % kRing], copy);
+        (void) hipEventRecord(dma_done[j % kRing], copy);
         issued.store(j + 1, std::memory_order_release);
     }
     /// No job is running after this (the end of a layer, or an early return in the middle of one).

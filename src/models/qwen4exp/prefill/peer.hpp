@@ -68,7 +68,7 @@ struct PeerStage {
         dev = peer_dev;
         bytes = blob_bytes;
         for (int i = 0; i < kBufs; ++i)
-            if (hipHostMalloc((void**) &buf[i], bytes, hipHostMallocDefault) != hipSuccess) { hipGetLastError(); release(); return false; }
+            if (hipHostMalloc((void**) &buf[i], bytes, hipHostMallocDefault) != hipSuccess) { (void) hipGetLastError(); release(); return false; }
         // h2d is recorded on the primary's copy stream, so it belongs to the current (primary) device; the rest to the peer
         for (int i = 0; i < kBufs; ++i)
             if (hipEventCreateWithFlags(&h2d[i], hipEventDisableTiming) != hipSuccess) { release(); return false; }
@@ -95,13 +95,13 @@ struct PeerStage {
     void release() {
         ok = false;
         for (int i = 0; i < kBufs; ++i) {
-            if (buf[i]) hipHostFree(buf[i]);
+            if (buf[i]) (void) hipHostFree(buf[i]);
             buf[i] = nullptr;
-            if (d2h[i]) hipEventDestroy(d2h[i]);
-            if (h2d[i]) hipEventDestroy(h2d[i]);
+            if (d2h[i]) (void) hipEventDestroy(d2h[i]);
+            if (h2d[i]) (void) hipEventDestroy(h2d[i]);
             d2h[i] = h2d[i] = nullptr;
         }
-        if (stream) { const core::OnDevice od(dev); hipStreamDestroy(stream); }
+        if (stream) { const core::OnDevice od(dev); (void) hipStreamDestroy(stream); }
         stream = nullptr;
     }
     ~PeerStage() { release(); }

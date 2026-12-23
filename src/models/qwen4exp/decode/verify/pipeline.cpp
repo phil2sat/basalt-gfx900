@@ -133,7 +133,7 @@ bool Verifier::pl_commit_opt(int n_keep, std::string& err) {
         err = "verify: event create failed";
         return false;
     }
-    hipEventRecord(ev_opt_, cs_);
+    (void) hipEventRecord(ev_opt_, cs_);
     (void) hipStreamQuery(cs_);
     if (ple_stage())
         for (int t = 0; t < n_keep; ++t) {

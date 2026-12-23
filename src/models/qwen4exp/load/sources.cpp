@@ -28,7 +28,7 @@ int sources(Context& context) {
         int dev = 0;
         hipDeviceProp_t p{};
         const bool named = hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&p, dev) == hipSuccess;
-        if (!named) hipGetLastError();
+        if (!named) (void) hipGetLastError();
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
         basalt::log::info("basalt generate", "GPU %d: %s, compute capability %d.%d", dev, name,
                      p.major, p.minor);

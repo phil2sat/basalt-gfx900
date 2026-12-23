@@ -20,9 +20,9 @@
 namespace basalt::core {
 
 NativeHead::~NativeHead() {
-    if (vproxy_) hipFree(vproxy_);
-    if (scratch_) hipFree(scratch_);
-    if (weights_) hipFree(weights_);
+    if (vproxy_) (void) hipFree(vproxy_);
+    if (scratch_) (void) hipFree(scratch_);
+    if (weights_) (void) hipFree(weights_);
 }
 
 bool NativeHead::plan_bytes(const std::vector<std::string>& shards, uint64_t& out, std::string& err) {
@@ -78,8 +78,8 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         if (status == hipSuccess)
             status = hipMalloc(&scratch, basalt::kernels::native_q8_1_bytes((int) n_in, 1));
         if (status != hipSuccess) {
-            if (scratch) hipFree(scratch);
-            if (weights) hipFree(weights);
+            if (scratch) (void) hipFree(scratch);
+            if (weights) (void) hipFree(weights);
             err = std::string("native head upload: ") + hipGetErrorString(status);
             return false;
         }
@@ -99,7 +99,7 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         // the verify head's 2-bit copy (packed by finish(); without it the exact head runs), held now with the rows
         if (type_ == 14 && basalt::kernels::q6k_vhead_supported((int) n_in, (int) n_out, 1)) {
             if (hipMalloc(&vproxy_, basalt::kernels::q6k_vproxy_bytes(n_out)) != hipSuccess) vproxy_ = nullptr;
-            hipGetLastError();
+            (void) hipGetLastError();
         }
         return true;
     } catch (const std::exception& error) {
@@ -122,10 +122,10 @@ bool NativeHead::finish(std::string& err) {
     if (vproxy_ != nullptr) {   // packed once from the landed rows
         basalt::kernels::q6k_vproxy_pack(weights_, n_out_, vproxy_, nullptr);
         if (hipDeviceSynchronize() != hipSuccess) {
-            hipFree(vproxy_);
+            (void) hipFree(vproxy_);
             vproxy_ = nullptr;
         }
-        hipGetLastError();
+        (void) hipGetLastError();
     }
     return true;
 }
@@ -166,9 +166,9 @@ void set_native_embed(const NativeEmbed* e) { g_embed = e; }
 const NativeEmbed* native_embed() { return g_embed; }
 
 NativeEmbed::~NativeEmbed() {
-    if (hot_) hipFree(hot_);
-    if (host_) hipHostFree(host_);
-    else if (dev_) hipFree(const_cast<void*>(dev_));   // the VRAM fallback below
+    if (hot_) (void) hipFree(hot_);
+    if (host_) (void) hipHostFree(host_);
+    else if (dev_) (void) hipFree(const_cast<void*>(dev_));   // the VRAM fallback below
 }
 
 bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, int64_t n_vocab, LoadPlan& reads, std::string& err) {
@@ -202,16 +202,16 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             // Under WSL2 the driver's pinned/mapped host budget (~1 GiB) can be spent by the GPU contexts
             // themselves (three cards). The table is only gathered from, so keep it in the current device's VRAM
             // instead: it costs its size there and reads faster than over PCIe.
-            hipGetLastError();
+            (void) hipGetLastError();
             host_ = nullptr;
             void* d = nullptr;
             if (hipMalloc(&d, bytes_) != hipSuccess) {
-                hipGetLastError();
+                (void) hipGetLastError();
                 err = "native embedding: cannot pin " + std::to_string(bytes_ >> 20) + " MiB, nor place it in VRAM";
                 return false;
             }
             it.dev = d;
-            hipGetDevice(&it.device);
+            (void) hipGetDevice(&it.device);
             reads.add(it);
             basalt::log::warn("basalt", "native embedding: cannot pin %llu MiB, kept in VRAM instead",
                          (unsigned long long) (bytes_ >> 20));
@@ -229,7 +229,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             const int64_t n_hot = kHotRows < n_vocab ? kHotRows : n_vocab;
             if (hipMalloc(&hot_, (size_t) n_hot * row_) == hipSuccess) {
                 n_hot_ = n_hot;
-                hipGetDevice(&hot_device_);
+                (void) hipGetDevice(&hot_device_);
                 LoadItem hot;   // copied from the table once it has landed
                 hot.from = (const uint8_t*) host_;
                 hot.bytes = (uint64_t) n_hot * row_;
@@ -238,9 +238,9 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
                 hot.count = 0;
                 reads.add(hot);
             } else {
-                if (hot_) hipFree(hot_);
+                if (hot_) (void) hipFree(hot_);
                 hot_ = nullptr;
-                hipGetLastError();
+                (void) hipGetLastError();
             }
         }
         type_ = (int) t->type;
@@ -255,7 +255,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
 
 void NativeEmbed::gather_dev(const int32_t* tokens, int64_t n_tok, float* out, void* stream) const {
     int dev = 0;
-    hipGetDevice(&dev);
+    (void) hipGetDevice(&dev);
     const bool hot = dev == hot_device_;
     basalt::kernels::iq_embed_rows(type_, dev_, row_, tokens, n_tok, n_embd_, out, stream, hot ? hot_ : nullptr,
                                    hot ? n_hot_ : 0);
@@ -263,7 +263,7 @@ void NativeEmbed::gather_dev(const int32_t* tokens, int64_t n_tok, float* out, v
 
 void NativeEmbed::gather_one(int64_t token, float* out, void* stream) const {
     int dev = 0;
-    hipGetDevice(&dev);
+    (void) hipGetDevice(&dev);
     const uint8_t* table = (const uint8_t*) (token < n_hot_ && dev == hot_device_ ? hot_ : dev_);
     basalt::kernels::iq_dequant_f32(type_, table + (size_t) token * row_, n_embd_, out, stream);
 }

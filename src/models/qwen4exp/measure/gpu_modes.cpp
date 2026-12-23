@@ -219,7 +219,7 @@ int run_gpu_modes(const GpuModeContext& c) {
         std::printf("  three sum slightly above it because each launch carries the driver's gap.\n");
         basalt::core::session_graphs_free(gr);
         basalt::core::doorbell_free(db);
-        hipFree(d_next);
+        (void) hipFree(d_next);
         return 0;
     }
 

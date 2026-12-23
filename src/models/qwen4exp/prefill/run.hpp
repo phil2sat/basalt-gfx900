@@ -162,9 +162,9 @@ struct Prefill::Run::Chunk {
         std::vector<hipEvent_t> ready;
         std::atomic<int64_t> recorded{-1};
         ~RouteSnapshot() {
-            if (recorded.load() >= 0) hipStreamSynchronize(stream);
-            for (hipEvent_t event : ready) if (event) hipEventDestroy(event);
-            if (counts) hipHostFree(counts);
+            if (recorded.load() >= 0) (void) hipStreamSynchronize(stream);
+            for (hipEvent_t event : ready) if (event) (void) hipEventDestroy(event);
+            if (counts) (void) hipHostFree(counts);
         }
     } route_snapshot;
     std::thread issuer;

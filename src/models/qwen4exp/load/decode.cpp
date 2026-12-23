@@ -103,11 +103,11 @@ int decode(Context& context) {
         // swaps in flight - (residency index, slot) admitted when adapt_ev has completed
         std::vector<std::pair<int32_t, int32_t>> pending;
         hipEvent_t adapt_ev = nullptr;
-        hipEventCreateWithFlags(&adapt_ev, hipEventDisableTiming);
+        (void) hipEventCreateWithFlags(&adapt_ev, hipEventDisableTiming);
         int64_t adapt_rounds = 0;   // counted here: `rounds` is declared below the adapt lambda
         auto apply_pending = [&](bool wait) {
             if (pending.empty()) return;
-            if (wait) hipEventSynchronize(adapt_ev);
+            if (wait) (void) hipEventSynchronize(adapt_ev);
             else if (hipEventQuery(adapt_ev) != hipSuccess) {
                 return;
             }
@@ -118,7 +118,7 @@ int decode(Context& context) {
             }
             pending.clear();
             if (d_res != nullptr)
-                res_put(d_res);
+                (void) res_put(d_res);
         };
         // The VRAM tier follows the conversation.  Candidates are missing experts routed at least twice (decayed); each
         // is paired with its layer's least-routed resident expert and swapped when it was routed clearly more often.
@@ -178,7 +178,7 @@ int decode(Context& context) {
                 srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
                 pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
             }
-            if (!swaps.empty()) hipEventRecord(adapt_ev, adapt_stream);
+            if (!swaps.empty()) (void) hipEventRecord(adapt_ev, adapt_stream);
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             swaps_total += (int64_t) swaps.size();
             ms_adapt += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
@@ -347,12 +347,12 @@ int decode(Context& context) {
 
     basalt::core::session_graphs_free(gr);
     basalt::core::doorbell_free(db);
-    hipFree(d_next);
-    hipFree(d_logits);
-    hipFree(d_emb);
-    hipFree(d_parts);
-    hipFree(sbuf);
-    hipFree(arena);
+    (void) hipFree(d_next);
+    (void) hipFree(d_logits);
+    (void) hipFree(d_emb);
+    (void) hipFree(d_parts);
+    (void) hipFree(sbuf);
+    (void) hipFree(arena);
     return 0;
 }
 

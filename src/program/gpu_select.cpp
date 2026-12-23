@@ -79,7 +79,7 @@ NvmlCards read_nvml() {
 #if defined(BASALT_HIP)
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n < 0) {
-        hipGetLastError();
+        (void) hipGetLastError();
         return out;
     }
     for (int i = 0; i < n; ++i) {

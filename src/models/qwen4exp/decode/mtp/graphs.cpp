@@ -15,30 +15,30 @@ bool finish_capture(hipStream_t cs, bool ok, hipGraphExec_t& exec, const char* w
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs, &graph);
     if (!ok) {   // the recording itself failed: `err` is its reason (record_forward's)
-        if (graph) hipGraphDestroy(graph);
+        if (graph) (void) hipGraphDestroy(graph);
         if (status != nullptr) *status = ce;
         return false;
     }
     if (ce != hipSuccess) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) (void) hipGraphDestroy(graph);
         err = std::string("mtp: ") + what + " end capture: " + hipGetErrorString(ce);
         if (status != nullptr) *status = ce;
         return false;
     }
     const hipError_t ie = hipGraphInstantiateWithFlags(&exec, graph, 0);
     if (ie != hipSuccess) {
-        hipGraphDestroy(graph);
+        (void) hipGraphDestroy(graph);
         exec = nullptr;
         err = std::string("mtp: ") + what + " instantiate: " + hipGetErrorString(ie);
         if (status != nullptr) *status = ie;
         return false;
     }
-    hipGraphDestroy(graph);
+    (void) hipGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
     const hipError_t ue = hipGraphUpload(exec, cs);
     const hipError_t se = ue != hipSuccess ? ue : hipStreamSynchronize(cs);
     if (se != hipSuccess) {
-        hipGraphExecDestroy(exec);
+        (void) hipGraphExecDestroy(exec);
         exec = nullptr;
         err = std::string("mtp: ") + what + " upload: " + hipGetErrorString(se);
         if (status != nullptr) *status = se;
@@ -72,7 +72,7 @@ bool MtpDrafter::capture_prefill_dev(int T, std::string& err) {
     if (status == hipErrorMemoryAllocation) {
         (void) hipGetLastError();
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        (void) basalt::core::gpu_mem_info(&free_b, &total_b);
         basalt::log::warn("basalt mtp",
                           "the %d-row prompt graph found no device memory (%zu MiB free of %zu MiB): its rows run "
                           "without a graph from here on", T, free_b >> 20, total_b >> 20);

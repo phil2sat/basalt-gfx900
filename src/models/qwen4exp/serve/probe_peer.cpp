@@ -90,7 +90,7 @@ public:
         std::memset(diag.p, 0, K::kDmDiagWords * 4);
         {
             core::OnDevice od(dev);
-            hipMemsetAsync(arr.p, 0, 64, st.s);
+            (void) hipMemsetAsync(arr.p, 0, 64, st.s);
             K::DmPeerArgs pa;
             pa.rings_m = (const K::DmRing*) ring_buf.p; pa.xq_m = (const uint8_t*) xq.p; pa.xq_stride = xq_stride;
             pa.seq_m = (const volatile uint32_t*) ((uint32_t*) words.p + 16);
@@ -118,7 +118,7 @@ public:
             err = "peer ring hang: " + K::dec_moe_peer_diag((const uint32_t*) diag.p);
         }
         core::OnDevice od(dev);
-        hipStreamSynchronize(st.s);
+        (void) hipStreamSynchronize(st.s);
         return ok;
     }
 };

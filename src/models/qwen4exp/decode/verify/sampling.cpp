@@ -60,7 +60,7 @@ void Verifier::set_head_keep(int keep) {
     const bool on = head_keep_d_ != nullptr && le_ >= g_->n_layers && (hs_rows_ == 0 || hs_two_);
     head_screened_ = on && keep > 0;
     if (!on || keep == head_keep_set_) return;
-    hipMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
+    (void) hipMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
     head_keep_set_ = keep;
 }
 
@@ -147,7 +147,7 @@ bool Verifier::row_logprobs(int t0, int n, const int32_t* picks, int top, float*
     const OnDevice on_device(device_);
     if (head_screened_ && !head_exact_again()) return false;
     if (lp_cap_ < (size_t) n) {
-        if (lp_buf_ != nullptr) hipFree(lp_buf_);
+        if (lp_buf_ != nullptr) (void) hipFree(lp_buf_);
         lp_buf_ = nullptr;
         lp_cap_ = 0;
         const size_t floats = basalt::kernels::row_logprobs_scratch_floats(n, (int) n_vocab_) + (size_t) n * (kLogprobStride + 1);

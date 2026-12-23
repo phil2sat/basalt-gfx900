@@ -27,7 +27,7 @@ void MtpDrafter::begin_request(const int64_t* prompt, int64_t n) {
     const OnDevice on_device(device_);
     for (int32_t t : xlist_) in_sub_[(size_t) t] = 0;
     for (int32_t t : xpend_) in_sub_[(size_t) t] = 0;
-    if (n_xused_ > 0) hipMemsetAsync(dvocab_ + xbase_, 0xff, (size_t) n_xused_ * 4, cs_);   // ids -1
+    if (n_xused_ > 0) (void) hipMemsetAsync(dvocab_ + xbase_, 0xff, (size_t) n_xused_ * 4, cs_);   // ids -1
     if (!diag_map_.empty()) std::fill(diag_map_.begin() + xbase_, diag_map_.begin() + xbase_ + n_xcap_, -1);
     xlist_.clear();
     xpend_.clear();
@@ -53,15 +53,15 @@ void MtpDrafter::ctx_flush(hipStream_t cs) {
     if (xpend_.empty()) return;
     const int64_t n = (int64_t) xpend_.size();
     const int64_t at = xbase_ + n_xused_;
-    hipMemcpyAsync(dxids_, xpend_.data(), (size_t) n * 4, hipMemcpyHostToDevice, cs);
+    (void) hipMemcpyAsync(dxids_, xpend_.data(), (size_t) n * 4, hipMemcpyHostToDevice, cs);
     if (rows_mapped_) {   // a Q8_0 head: the rows are read through the map, so the ids and their 2-bit rows only
-        hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
+        (void) hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
         if (proxy_ != nullptr) basalt::kernels::q80_proxy_pack(head_->weights(), at, n, proxy_, n_tier1_, cs, dvocab_);
     } else {
         const int64_t row_bytes = (int64_t) head_->row_bytes();
         basalt::kernels::gather_rows((const uint8_t*) head_->weights(), row_bytes, dxids_, n, dhead_ + at * row_bytes, cs);
         if (proxy_ != nullptr) basalt::kernels::q5k_proxy_pack(dhead_, at, n, proxy_, n_tier1_, cs);
-        hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
+        (void) hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
     }
     if (!diag_map_.empty()) std::copy(xpend_.begin(), xpend_.end(), diag_map_.begin() + at);
     xlist_.insert(xlist_.end(), xpend_.begin(), xpend_.end());

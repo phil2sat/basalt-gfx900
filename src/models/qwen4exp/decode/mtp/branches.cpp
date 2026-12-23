@@ -15,8 +15,8 @@ void MtpDrafter::pf_fork(hipStream_t from) {
     const int64_t N = g.n_embd, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     auto q8_bytes = [&](int64_t rows, int64_t cols) { return (size_t) (rows * (cols / 32) * 34); };
     auto pf = [&](const void* w, size_t bytes) { basalt::kernels::dense_tc_l2_prefetch(w, bytes, cs3_); };
-    hipEventRecord(ev_pf_, from);
-    hipStreamWaitEvent(cs3_, ev_pf_, 0);
+    (void) hipEventRecord(ev_pf_, from);
+    (void) hipStreamWaitEvent(cs3_, ev_pf_, 0);
     pf(q8("fc_embedding.weight"), q8_bytes(N, N));
     pf(q8("self_attn.k_proj.weight"), q8_bytes(NKV * HD, N));
     pf(q8("self_attn.v_proj.weight"), q8_bytes(NKV * HD, N));
@@ -26,8 +26,8 @@ void MtpDrafter::pf_fork(hipStream_t from) {
 
 void MtpDrafter::prefetch_end(hipStream_t cs) {
     if (!pf_open_) return;
-    hipEventRecord(ev_pfj_, cs3_);
-    hipStreamWaitEvent(cs, ev_pfj_, 0);
+    (void) hipEventRecord(ev_pfj_, cs3_);
+    (void) hipStreamWaitEvent(cs, ev_pfj_, 0);
     pf_open_ = false;
 }
 

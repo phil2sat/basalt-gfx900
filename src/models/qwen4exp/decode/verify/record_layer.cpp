@@ -64,19 +64,19 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         hipStream_t pside = v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_;
         const bool ple_fork = pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
         if (ple_side) {
-            hipStreamWaitEvent(cs, v_.ev_ple_join_, 0);
+            (void) hipStreamWaitEvent(cs, v_.ev_ple_join_, 0);
             ple_open = false;
         } else {
             try {
                 if (ple_fork) {
-                    hipEventRecord(v_.ev_fork_, cs);
-                    hipStreamWaitEvent(pside, v_.ev_fork_, 0);
+                    (void) hipEventRecord(v_.ev_fork_, cs);
+                    (void) hipStreamWaitEvent(pside, v_.ev_fork_, 0);
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
-                    hipEventRecord(v_.ev_join_, pside);
+                    (void) hipEventRecord(v_.ev_join_, pside);
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
-                if (ple_fork) hipStreamWaitEvent(cs, v_.ev_join_, 0);
+                if (ple_fork) (void) hipStreamWaitEvent(cs, v_.ev_join_, 0);
                 else bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                                v_.z_, N, N, N, n, cs);
             } catch (const std::exception& e) {
@@ -193,7 +193,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
     if (lazy_layer(l)) {   // the layer's commit, forked in the previous post
-        hipStreamWaitEvent(cs, v_.lz_join_, 0);
+        (void) hipStreamWaitEvent(cs, v_.lz_join_, 0);
         lz_open = false;
     }
     if (mid_ok && (ple_open || lz_open)) {   // the mid chain needs every SM: no side branch may run beside it
@@ -272,9 +272,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         }
     }
     if (sh_fork) {
-        hipEventRecord(v_.ev_fork_, cs);
-        hipStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
-        if (sh_read) hipStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
+        (void) hipEventRecord(v_.ev_fork_, cs);
+        (void) hipStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
+        if (sh_read) (void) hipStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
     }
     // the window's rows routed in 2 launches (one router GEMV reading the weight once, one top-10) instead of 2
     // per token; every row's arithmetic is the single-token call's
@@ -347,25 +347,25 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
         } else if (pk_ring) {   // the ring beside, HIP device 0's plan and rows here
-            hipEventRecord(v_.ev_ring_, cs);
-            hipStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
+            (void) hipEventRecord(v_.ev_ring_, cs);
+            (void) hipStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
             DmRouteArgs rp = ra;
             rp.mode = 2; rp.xq_pub = v_.dm_->xq_pub; rp.kinds = glue_on;
             {
                 PdlScope pp(false);
                 dec_moe_route(rp, v_.ring_hi_);
             }
-            hipEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+            (void) hipEventRecord(v_.ev_ring_join_, v_.ring_hi_);
             ra.mode = 1;
         }
         if (!glue_on) dec_moe_route(ra, cs);
         if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and HIP device 0's own experts
-            hipEventRecord(v_.dm_->st_fork, cs);
-            hipStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
+            (void) hipEventRecord(v_.dm_->st_fork, cs);
+            (void) hipStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
             PdlScope pst(false);
             dec_moe_stage(ra, v_.staging_, v_.dm_->stage_stride,
                           (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(l), v_.dm_->stage_blocks, v_.dm_->st_s);
-            hipEventRecord(v_.dm_->st_join, v_.dm_->st_s);
+            (void) hipEventRecord(v_.dm_->st_join, v_.dm_->st_s);
         }
     } else if (v_.ar_on()) {
         resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
@@ -408,7 +408,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) hipEventRecord(v_.ev_join_, sh_stream);
+        if (sh_fork) (void) hipEventRecord(v_.ev_join_, sh_stream);
         }
     }
     if (dm) {}   // the route kernel wrote nat_xq_
