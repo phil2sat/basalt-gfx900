@@ -42,6 +42,13 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
   message(FATAL_ERROR "This branch supports Linux x86-64 only (found '${CMAKE_SYSTEM_PROCESSOR}').")
 endif()
 add_compile_definitions(BASALT_VERSION="${PROJECT_VERSION}")
+# The interpreter `basalt serve` runs the HTTP server with when the caller names none: the TheRock environment's own
+# python (the one the build's SDK sits in), so a service that starts the binary without the login shell's PATH
+# (`llama-swap`) still finds the server's packages.
+get_filename_component(_basalt_sdk_python "${BASALT_ROCM_PATH}/../../../../bin/python" ABSOLUTE)
+if(EXISTS "${_basalt_sdk_python}")
+  add_compile_definitions(BASALT_PYTHON_DEFAULT="${_basalt_sdk_python}")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

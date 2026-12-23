@@ -33,17 +33,21 @@ AMDSMI_MAX_NUM_FREQUENCIES = 33
 AMDSMI_MAX_STRING_LENGTH = 256
 
 def _amdsmi_paths():
-    """Every place libamd_smi is looked for: the ROCm SDK the engine is built against, then the loader's own search."""
-    roots = [os.environ.get("ROCM_PATH"), os.environ.get("THEROCK_ROOT", "") and
-             os.path.join(os.environ["THEROCK_ROOT"], ".venv/lib/python3.12/site-packages/_rocm_sdk_devel"),
-             "/opt/rocm"]
+    """Every place libamd_smi is looked for: the ROCm SDK of this Python environment (its site-packages, the SDK the
+    engine was built against), the ROCm roots the environment names, then the loader's own search."""
     names = ("libamd_smi.so.27", "libamd_smi.so")
-    paths = []
-    for root in roots:
+    dirs = []
+    for entry in sys.path:
+        if not entry:
+            continue
+        for sdk in ("_rocm_sdk_devel", "_rocm_sdk_core"):
+            dirs.append(os.path.join(entry, sdk, "lib"))
+            dirs.append(os.path.join(entry, sdk, "lib64"))
+    for root in (os.environ.get("BASALT_ROCM_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm"):
         if not root:
             continue
-        for sub in ("lib", "lib64"):
-            paths += [os.path.join(root, sub, n) for n in names]
+        dirs += [os.path.join(root, "lib"), os.path.join(root, "lib64")]
+    paths = [os.path.join(d, n) for d in dirs for n in names]
     paths += list(names)
     return paths
 

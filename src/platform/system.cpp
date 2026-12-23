@@ -61,8 +61,17 @@ std::string host_os_name() {
 }
 
 std::string python_interpreter(const std::string& root) {
+    if (const char* given = std::getenv("BASALT_PYTHON"); given != nullptr && *given != 0 && path_executable(given)) return given;
     const std::string venv = root + "/.venv/bin/python";
-    return path_executable(venv) ? venv : "python3";
+    if (path_executable(venv)) return venv;
+    if (const char* active = std::getenv("VIRTUAL_ENV"); active != nullptr && *active != 0) {
+        const std::string in_venv = std::string(active) + "/bin/python";
+        if (path_executable(in_venv)) return in_venv;
+    }
+#if defined(BASALT_PYTHON_DEFAULT)
+    if (path_executable(BASALT_PYTHON_DEFAULT)) return BASALT_PYTHON_DEFAULT;
+#endif
+    return "python3";
 }
 
 void prefer_oom_victim() {

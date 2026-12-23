@@ -68,7 +68,7 @@ __device__ __forceinline__ uint32_t ordered_bits(float v) {
 }
 // the float of ordered_bits' key
 __device__ __forceinline__ float ordered_float(uint32_t k) { return __uint_as_float((k & 0x80000000u) != 0 ? k ^ 0x80000000u : ~k); }
-// REG = experts / 64 (16: 512 experts, 8: 256), KT = experts picked
+// REG = experts / 64 (8: 512 experts, 4: 256), KT = experts picked
 // one token's selection by one warp (`lane` its lane)
 template <int REG, int KT, bool NORM>
 __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32_t* __restrict__ ids,
@@ -377,33 +377,33 @@ bool overlap(const void* a, size_t an, const void* b, size_t bn) {
 // the kernel for (experts, picks, normalised); null when it is not built
 using RouteFn = void (*)(const float*, int32_t*, float*);
 RouteFn route_fn(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route<16, 10, true> : route<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route<8, 8, true> : route<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route<16, 8, true> : route<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route<8, 10, true> : route<8, 10, false>;
+    if (n_expert == 512 && k == 10) return norm ? route<8, 10, true> : route<8, 10, false>;
+    if (n_expert == 256 && k == 8) return norm ? route<4, 8, true> : route<4, 8, false>;
+    if (n_expert == 512 && k == 8) return norm ? route<8, 8, true> : route<8, 8, false>;
+    if (n_expert == 256 && k == 10) return norm ? route<4, 10, true> : route<4, 10, false>;
     return nullptr;
 }
 using RoutePlanFn = void (*)(const float*, int32_t*, float*, int, ResidentPlanArgs);
 RoutePlanFn route_plan_fn(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route_plan<16, 10, true> : route_plan<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route_plan<8, 8, true> : route_plan<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route_plan<16, 8, true> : route_plan<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route_plan<8, 10, true> : route_plan<8, 10, false>;
+    if (n_expert == 512 && k == 10) return norm ? route_plan<8, 10, true> : route_plan<8, 10, false>;
+    if (n_expert == 256 && k == 8) return norm ? route_plan<4, 8, true> : route_plan<4, 8, false>;
+    if (n_expert == 512 && k == 8) return norm ? route_plan<8, 8, true> : route_plan<8, 8, false>;
+    if (n_expert == 256 && k == 10) return norm ? route_plan<4, 10, true> : route_plan<4, 10, false>;
     return nullptr;
 }
 RoutePlanFn route_plan_few_fn(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route_plan_few<16, 10, true> : route_plan_few<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route_plan_few<8, 8, true> : route_plan_few<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route_plan_few<16, 8, true> : route_plan_few<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route_plan_few<8, 10, true> : route_plan_few<8, 10, false>;
+    if (n_expert == 512 && k == 10) return norm ? route_plan_few<8, 10, true> : route_plan_few<8, 10, false>;
+    if (n_expert == 256 && k == 8) return norm ? route_plan_few<4, 8, true> : route_plan_few<4, 8, false>;
+    if (n_expert == 512 && k == 8) return norm ? route_plan_few<8, 8, true> : route_plan_few<8, 8, false>;
+    if (n_expert == 256 && k == 10) return norm ? route_plan_few<4, 10, true> : route_plan_few<4, 10, false>;
     return nullptr;
 }
 using RoutePlan1Fn = void (*)(const float*, int32_t*, float*, ResidentPlanArgs);
 RoutePlan1Fn route_plan1_fn(int n_expert, int k, bool norm) {
-    if (n_expert == 512 && k == 10) return norm ? route_plan1<16, 10, true> : route_plan1<16, 10, false>;
-    if (n_expert == 256 && k == 8) return norm ? route_plan1<8, 8, true> : route_plan1<8, 8, false>;
-    if (n_expert == 512 && k == 8) return norm ? route_plan1<16, 8, true> : route_plan1<16, 8, false>;
-    if (n_expert == 256 && k == 10) return norm ? route_plan1<8, 10, true> : route_plan1<8, 10, false>;
+    if (n_expert == 512 && k == 10) return norm ? route_plan1<8, 10, true> : route_plan1<8, 10, false>;
+    if (n_expert == 256 && k == 8) return norm ? route_plan1<4, 8, true> : route_plan1<4, 8, false>;
+    if (n_expert == 512 && k == 8) return norm ? route_plan1<8, 8, true> : route_plan1<8, 8, false>;
+    if (n_expert == 256 && k == 10) return norm ? route_plan1<4, 10, true> : route_plan1<4, 10, false>;
     return nullptr;
 }
 }
