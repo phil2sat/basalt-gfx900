@@ -160,7 +160,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     }
 }
 
-// gdn_ab_multi_kernel for rows of exactly 32 * NJ uint4: every weight load issued before the sums and the token loop
+// gdn_ab_multi_kernel for rows of exactly kVerifyWave * NJ uint4 (2560 values: 5 uint4 a lane in a wave64): every weight load issued before the sums and the token loop
 // unrolled, so a warp waits for memory once instead of once per step.  The same sums in the same order: the same bits.
 template <int MAX_T, int NJ>
 __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* __restrict__ x, const uint16_t* __restrict__ wa,
@@ -989,13 +989,13 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
     const unsigned blocks = (unsigned) (2 * h_v);
     if (n_embd == 32 * 8 * 10) {   // rows of 2560 take the unrolled kernel (the same bits)
         if (n_tok <= 4)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else if (n_tok <= 6)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else
-            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else if (n_tok <= 4) {
         launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
