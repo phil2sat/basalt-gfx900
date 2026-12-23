@@ -123,16 +123,16 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             if (pub && s_ncpu > 0) a.x_m[i] = xi;
         }
         if (plan && a.sh_gw != nullptr) {   // the shared expert's gate: this block's 256 products, warps summed in order
-            __shared__ float s_gp[kDmThreads / 32];
+            __shared__ float s_gp[kDmThreads / 64];
             float pr = 0.0f;
             if (i < nv) pr = __fmul_rn(a.x[i], __uint_as_float((uint32_t) a.sh_gw[i % a.n_embd] << 16));
-            pr = warp_sum(pr);
-            if ((tid & 31) == 0) s_gp[tid >> 5] = pr;
+            pr = warp_sum(pr);                        // one full wave64
+            if ((tid & 63) == 0) s_gp[tid >> 6] = pr;  // one partial per wave, not per half wave
             __syncthreads();
             if (tid == 0) {
                 float gs = s_gp[0];
 #pragma unroll
-                for (int w = 1; w < kDmThreads / 32; ++w) gs += s_gp[w];
+                for (int w = 1; w < kDmThreads / 64; ++w) gs += s_gp[w];
                 a.sh_part[blockIdx.x - 1] = gs;
             }
         }
