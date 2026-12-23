@@ -20,6 +20,7 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
@@ -118,6 +119,16 @@ const MmqPlan& mmq_plan() {
         const int64_t layers = lay.native ? (int64_t) lay.fmt.size() : lay.n_layers;
         p.layer.assign((size_t) std::max<int64_t>(layers, 0), 0);
         p.fallback = !on || layers <= 0;
+        if (!on && lay.native) {
+            // a build that runs the FP16 path still has no Q6_K dequant kernel: say so instead of crashing
+            for (size_t l = 0; l < lay.fmt.size(); ++l) {
+                const auto& f = lay.fmt[l];
+                if (f.gu_type == 14 || f.up_type == 14 || f.d_type == 14) {
+                    basalt::log::error("basalt", "prefill: layer %zu has Q6_K experts and MMQ is off", l);
+                    std::exit(1);
+                }
+            }
+        }
         for (int64_t l = 0; on && l < layers; ++l) {
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
             const int ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <type_traits>
 #include "basalt/log.hpp"
+#include "basalt/core/diag.hpp"
 
 namespace basalt::prefill::mmq {
 namespace {
@@ -173,7 +174,12 @@ void with_type(ggml_type t, F&& f) {
 }  // namespace
 
 bool built() {
-    return true;
+    // gfx900 has no int8 dot instruction, so MMQ emulates its DP4A (4 v_mul_i32_i24 + 2 v_add3_u32 per 4 bytes)
+    // and loses to the hipBLAS FP16 GEMM in the engine: a 2758-token prefill (256 experts, ~64 rows each) runs
+    // moe in 6342 ms on MMQ vs 5746 ms on the FP16 path, 211 vs 229 t/s end to end, and the FP16 path needs no
+    // Xq/H/Hq group buffers.  --exp mmq=1 forces MMQ back on.
+    static const bool on = basalt::core::exp_flag("mmq", 0) != 0;
+    return on;
 }
 
 bool supported(int t) {
