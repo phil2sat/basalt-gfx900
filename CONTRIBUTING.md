@@ -1,14 +1,14 @@
 # Contributing to Basalt
 
-This branch is a focused WIP for AMD GFX900 (Vega 10) with ROCm/HIP and the local TheRock SDK. It is not a multi-platform or release branch.
+This branch targets Linux x86-64 and one AMD GFX900 (Vega 10) GPU with ROCm/HIP 10.2 from [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900). It is not a multi-platform branch.
 
 ## Scope
 
 - **GFX900 only.** No CUDA backend, NVIDIA/Blackwell code paths, RDNA/gfx1201 paths, or other GPU targets.
 - **HIP only.** Production GPU code uses HIP runtime types and functions directly. Do not add CUDA aliases, wrapper headers, compatibility macros, or a CUDA-to-HIP shim.
-- The existing absolute TheRock SDK path in CMake is intentional for this private WIP. Do not turn it into a portable SDK-discovery layer unless that is explicitly requested.
+- Use the TheRock SDK selected by `source ~/therock/activate`. CMake reads `ROCM_PATH` from that environment; do not introduce a separate ROCm installation or another toolkit.
 - Keep CPU reference implementations and CPU expert execution where they are required for validation or runtime fallback.
-- Do not spend time on release packaging, public distribution, Windows support, or cross-platform build configuration.
+- Do not add Windows, Arm64, macOS, CUDA, RDNA, other GPU targets, or cross-platform build configuration.
 
 ## Architecture
 
