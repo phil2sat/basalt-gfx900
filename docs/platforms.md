@@ -1,24 +1,26 @@
-# Target platform
+# Supported platform
 
-This WIP branch targets one GPU architecture only:
+This branch supports exactly one host and accelerator combination:
 
-- AMD GFX900 (Vega 10).
 - Linux x86-64.
-- ROCm/HIP from the repository's configured local TheRock SDK.
-- hipBLAS for the supported dense matrix operations.
+- AMD GFX900 / Vega 10 (MI25 or Radeon Pro WX 9100).
+- TheRock ROCm/HIP 10.2 SDK installed by [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900).
+- An AVX2-capable host CPU.
 
-There is no supported CUDA/NVIDIA backend and no support target for gfx1201, RDNA, or other AMD architectures in this branch. The hardcoded TheRock SDK location in CMake is intentional for this private development setup.
+Windows, Windows on Arm, Linux Arm64, macOS, NVIDIA/CUDA, RDNA GPUs, other AMD GPU architectures and multi-GPU execution are not supported. CMake rejects non-Linux and non-x86-64 hosts and fixes the HIP target to `gfx900`.
 
-## Runtime model
+## Build
 
-Production GPU code uses the HIP runtime directly. GFX900-specific instructions and wave behavior live in the GFX900 backend layer. The hardware uses wave64, so code that depends on logical 32-lane behavior must use an explicit, tested helper rather than assuming that a HIP wave has 32 lanes.
-
-## Validation
-
-The GFX900 build and GPU parity tests must be run on the target machine with the configured TheRock SDK. Hosted CI that builds a different architecture or only runs CPU tests does not establish GFX900 correctness.
+Activate the shared TheRock environment before configuring:
 
 ```sh
-cmake -S . -B build-gfx900 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBASALT_BACKEND=HIP -DBASALT_HIP_ARCH=gfx900 -DBASALT_MODELS=qwen4exp
-cmake --build build-gfx900 -j
-ctest --test-dir build-gfx900 -L cpu --output-on-failure
+source ~/therock/activate
+cmake --preset gfx900
+cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
+
+The preset builds the `qwen4exp` and `mistral5` model adapters and the HIP vision encoder. The HIP compiler, headers, hipBLAS and device libraries are taken from the activated `ROCM_PATH`.
+
+## Runtime
+
+The application requires the AMDGPU kernel driver, accessible `/dev/kfd` and `/dev/dri/renderD*` devices, and membership in the `video` and `render` groups. User-space ROCm libraries come from the same TheRock environment used for the build.
