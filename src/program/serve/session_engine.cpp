@@ -767,7 +767,7 @@ public:
 private:
     bool memory_reply(long long reserve, int64_t slots, std::string* reply) {
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        (void) basalt::core::gpu_mem_info(&free_b, &total_b);
         char line[160];
         char held[48] = "";   // a session with no cache names no slots
         if (slots >= 0) std::snprintf(held, sizeof held, " expert_slots=%lld", (long long) slots);
