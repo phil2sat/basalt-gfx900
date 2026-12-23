@@ -16,6 +16,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
@@ -25,9 +27,9 @@ constexpr int MT = kFusedGrMaxT;
 constexpr int MAX_HC = 4;
 constexpr int MAX_LR = 512;
 constexpr int G8 = 32;
-constexpr int DOWN_ROWS = 4;      // rows per down CTA
-constexpr int DOWN_THREADS = 192;
-constexpr int UP_THREADS = 256;
+constexpr int DOWN_ROWS = 1;      // rows per down CTA (swept: 1 of {1,2,4,8})
+constexpr int DOWN_THREADS = 64;  // (swept: 64 of 64..512)
+constexpr int UP_THREADS = 512;   // (swept: 512 of 64..512)
 constexpr int kHcWave = 64;
 constexpr unsigned long long kHcMask = 0xffffffffffffffffull;
 
@@ -89,26 +91,27 @@ __device__ void hc8_norm(const Hc8Gr& p, int c, int t) {
 __global__ void hc8_norm_kernel(Hc8Gr p) { hc8_norm(p, blockIdx.x, blockIdx.y); }
 
 // DOWN_ROWS rows of [q_down; q_inject] per CTA; a thread takes whole scale groups
+template <int ROWS>
 __device__ void hc8_down(const Hc8Gr& p, int blk) {
-    __shared__ float red[DOWN_THREADS / kHcWave][DOWN_ROWS][MT];
+    __shared__ float red[8][ROWS][MT];
     const int D = p.n * p.hc, gpr = D / G8, nrows = p.lr + p.ninj;
-    const int8_t* q[DOWN_ROWS];
-    const uint16_t* s[DOWN_ROWS];
+    const int8_t* q[ROWS];
+    const uint16_t* s[ROWS];
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r) {
-        const int k = min(blk * DOWN_ROWS + r, nrows - 1);
+    for (int r = 0; r < ROWS; ++r) {
+        const int k = min(blk * ROWS + r, nrows - 1);
         if (k < p.lr) { q[r] = p.qd + (size_t) k * D; s[r] = p.sd + (size_t) k * p.sd_row; }
         else { q[r] = p.qi + (size_t) (k - p.lr) * D; s[r] = p.si + (size_t) (k - p.lr) * p.si_row; }
     }
-    float acc[DOWN_ROWS][MT];
+    float acc[ROWS][MT];
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r)
+    for (int r = 0; r < ROWS; ++r)
 #pragma unroll
         for (int t = 0; t < MT; ++t) acc[r][t] = 0.0f;
     for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
         const int col0 = g * G8, c = col0 / p.n;
-        float wq[DOWN_ROWS][G8];
-        float sc[DOWN_ROWS];
+        float wq[ROWS][G8];
+        float sc[ROWS];
         {
             float wn[G8];
             const float4* w4 = reinterpret_cast<const float4*>(p.w_norm + col0);
@@ -118,7 +121,7 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
                 wn[4 * j] = v.x; wn[4 * j + 1] = v.y; wn[4 * j + 2] = v.z; wn[4 * j + 3] = v.w;
             }
 #pragma unroll
-            for (int r = 0; r < DOWN_ROWS; ++r) {
+            for (int r = 0; r < ROWS; ++r) {
                 const uint4 a = reinterpret_cast<const uint4*>(q[r] + col0)[0];
                 const uint4 b = reinterpret_cast<const uint4*>(q[r] + col0)[1];
                 const uint32_t w[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
@@ -131,14 +134,14 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
         for (int t = 0; t < MT; ++t) {
             if (t < p.T) {
                 const float4* x4 = reinterpret_cast<const float4*>(src_of(p, t) + col0);
-                float d[DOWN_ROWS];
+                float d[ROWS];
 #pragma unroll
-                for (int r = 0; r < DOWN_ROWS; ++r) d[r] = 0.0f;
+                for (int r = 0; r < ROWS; ++r) d[r] = 0.0f;
 #pragma unroll
                 for (int j = 0; j < G8 / 4; ++j) {
                     const float4 v = x4[j];
 #pragma unroll
-                    for (int r = 0; r < DOWN_ROWS; ++r) {
+                    for (int r = 0; r < ROWS; ++r) {
                         d[r] = fmaf(wq[r][4 * j], v.x, d[r]);
                         d[r] = fmaf(wq[r][4 * j + 1], v.y, d[r]);
                         d[r] = fmaf(wq[r][4 * j + 2], v.z, d[r]);
@@ -147,13 +150,13 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
                 }
                 const float rs = p.rs[t][c];
 #pragma unroll
-                for (int r = 0; r < DOWN_ROWS; ++r) acc[r][t] = fmaf(sc[r] * rs, d[r], acc[r][t]);
+                for (int r = 0; r < ROWS; ++r) acc[r][t] = fmaf(sc[r] * rs, d[r], acc[r][t]);
             }
         }
     }
     const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r)
+    for (int r = 0; r < ROWS; ++r)
 #pragma unroll
         for (int t = 0; t < MT; ++t) {
             if (t < p.T) {
@@ -163,8 +166,8 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
             }
         }
     __syncthreads();
-    if (threadIdx.x < DOWN_ROWS * MT) {
-        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * DOWN_ROWS + r;
+    if (threadIdx.x < ROWS * MT) {
+        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * ROWS + r;
         if (t < p.T && k < nrows) {
             float v = 0.0f;
             for (int w = 0; w < (int) (blockDim.x / kHcWave); ++w) v += red[w][r][t];
@@ -177,7 +180,8 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
         }
     }
 }
-__global__ void __launch_bounds__(DOWN_THREADS) hc8_down_kernel(Hc8Gr p) { hc8_down(p, blockIdx.x); }
+template <int ROWS>
+__global__ void __launch_bounds__(64) hc8_down_kernel(Hc8Gr p) { hc8_down<ROWS>(p, blockIdx.x); }
 
 // one native wave64 per output column d: the hc rows c*n + d, lo staged in shared memory; a lane takes 4-value chunks
 __device__ void hc8_up(const Hc8Gr& p, int blk) {
@@ -186,7 +190,7 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
     for (int i = threadIdx.x; i < p.T * lr; i += blockDim.x) slo[i] = p.lo[i / lr][i % lr];
     __syncthreads();
     const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
-    const int d = blk * (UP_THREADS / kHcWave) + wave;
+    const int d = blk * (int) (blockDim.x / kHcWave) + wave;
     if (d >= p.n) return;
     const int nch = lr / 4;   // chunks of 4 per row
     float part[MAX_HC][MT];
@@ -245,7 +249,7 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
         }
     }
 }
-__global__ void __launch_bounds__(UP_THREADS) hc8_up_kernel(Hc8Gr p) { hc8_up(p, blockIdx.x); }
+__global__ void __launch_bounds__(512) hc8_up_kernel(Hc8Gr p) { hc8_up(p, blockIdx.x); }
 
 }  // namespace
 
@@ -299,15 +303,16 @@ __global__ void hc8_qact_up_kernel(Hc8Gr p, int ng) {
 }
 
 // One CTA per (stream, token). Activations are quantized per 32 values and reused by both rows in the CTA.
+template <int ROWS>
 __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
-    __shared__ float red[DOWN_THREADS / kHcWave][DOWN_ROWS][MT];
+    __shared__ float red[8][ROWS][MT];
     const int D = p.n * p.hc, gpr = D / G8, nrows = p.lr + p.ninj;
-    const int8_t* q[DOWN_ROWS];
-    const uint16_t* s[DOWN_ROWS];
-    const int* qw[DOWN_ROWS];
+    const int8_t* q[ROWS];
+    const uint16_t* s[ROWS];
+    const int* qw[ROWS];
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r) {
-        const int k = min(blk * DOWN_ROWS + r, nrows - 1);
+    for (int r = 0; r < ROWS; ++r) {
+        const int k = min(blk * ROWS + r, nrows - 1);
         if (k < p.lr) {
             q[r] = p.qd + (size_t) k * D;
             s[r] = p.sd + (size_t) k * p.sd_row;
@@ -318,18 +323,18 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
         qw[r] = reinterpret_cast<const int*>(q[r]);
     }
 
-    float acc[DOWN_ROWS][MT];
+    float acc[ROWS][MT];
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r)
+    for (int r = 0; r < ROWS; ++r)
 #pragma unroll
         for (int t = 0; t < MT; ++t) acc[r][t] = 0.0f;
 
     for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
         const int col0 = g * G8;
         const int c = col0 / p.n;
-        float weight_scale[DOWN_ROWS];
+        float weight_scale[ROWS];
 #pragma unroll
-        for (int r = 0; r < DOWN_ROWS; ++r) {
+        for (int r = 0; r < ROWS; ++r) {
             qw[r] = reinterpret_cast<const int*>(q[r] + col0);
             weight_scale[r] = f16f(s[r][g]);
         }
@@ -340,7 +345,7 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
                 const int* qx = p.qxd + (size_t) (t * gpr + g) * (G8 / 4);
                 const float stream_scale = p.sxd[t * gpr + g];
 #pragma unroll
-                for (int r = 0; r < DOWN_ROWS; ++r) {
+                for (int r = 0; r < ROWS; ++r) {
                     int dot = 0;
 #pragma unroll
                     for (int j = 0; j < G8 / 4; ++j) dot = dp4a(qw[r][j], qx[j], dot);
@@ -352,7 +357,7 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
 
     const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
 #pragma unroll
-    for (int r = 0; r < DOWN_ROWS; ++r)
+    for (int r = 0; r < ROWS; ++r)
 #pragma unroll
         for (int t = 0; t < MT; ++t) {
             if (t < p.T) {
@@ -362,8 +367,8 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
             }
         }
     __syncthreads();
-    if (threadIdx.x < DOWN_ROWS * MT) {
-        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * DOWN_ROWS + r;
+    if (threadIdx.x < ROWS * MT) {
+        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * ROWS + r;
         if (t < p.T && k < nrows) {
             float v = 0.0f;
             for (int w = 0; w < (int) (blockDim.x / kHcWave); ++w) v += red[w][r][t];
@@ -376,9 +381,8 @@ __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
         }
     }
 }
-__global__ void __launch_bounds__(DOWN_THREADS) hc8_down_dp4a_kernel(Hc8Gr p) {
-    hc8_down_dp4a(p, blockIdx.x);
-}
+template <int ROWS>
+__global__ void __launch_bounds__(64) hc8_down_dp4a_kernel(Hc8Gr p) { hc8_down_dp4a<ROWS>(p, blockIdx.x); }
 
 // The 64-lane wave is split into eight independent 8-lane groups. Each group quantizes 32 lo values,
 // then reuses that activation pack against all hyper-connection streams for the current output column.
@@ -387,7 +391,7 @@ __device__ void hc8_up_dp4a(const Hc8Gr& p, int blk) {
 
     const int lane = threadIdx.x % kHcWave;
     const int wave = threadIdx.x / kHcWave;
-    const int d = blk * (UP_THREADS / kHcWave) + wave;
+    const int d = blk * (int) (blockDim.x / kHcWave) + wave;
     if (d >= p.n) return;
 
     const int nch = lr / 4;
@@ -464,8 +468,19 @@ __device__ void hc8_up_dp4a(const Hc8Gr& p, int blk) {
         }
     }
 }
-__global__ void __launch_bounds__(UP_THREADS) hc8_up_dp4a_kernel(Hc8Gr p) {
-    hc8_up_dp4a(p, blockIdx.x);
+__global__ void __launch_bounds__(512) hc8_up_dp4a_kernel(Hc8Gr p) { hc8_up_dp4a(p, blockIdx.x); }
+
+// launch-geometry knobs for the sweep (read once; the defaults are the constants above)
+int hc8_knob(const char* name, int def) {
+    static std::mutex mu;
+    static std::unordered_map<const char*, int> cache;
+    std::lock_guard<std::mutex> lk(mu);
+    const auto it = cache.find(name);
+    if (it != cache.end()) return it->second;
+    const char* v = std::getenv(name);
+    const int out = v != nullptr && *v != 0 ? std::atoi(v) : def;
+    cache[name] = out;
+    return out;
 }
 
 bool hc8_dp4a_enabled() {
@@ -567,16 +582,46 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             dp4a_ok = false;
         }
     }
+    const int dth = hc8_knob("BASALT_HC8_DTHREADS", DOWN_THREADS);
+    const int uth = hc8_knob("BASALT_HC8_UTHREADS", UP_THREADS);
+    const int drows = hc8_knob("BASALT_HC8_DROWS", DOWN_ROWS);
+    auto down_launch = [&](bool dp4a) {
+        const unsigned g = (unsigned) ((p.lr + p.ninj + drows - 1) / drows);
+        switch (drows) {
+        case 1: dp4a ? hc8_down_dp4a_kernel<1><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<1><<<g, (unsigned) dth, 0, st>>>(p); break;
+        case 2: dp4a ? hc8_down_dp4a_kernel<2><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<2><<<g, (unsigned) dth, 0, st>>>(p); break;
+        case 4: dp4a ? hc8_down_dp4a_kernel<4><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<4><<<g, (unsigned) dth, 0, st>>>(p); break;
+        default: dp4a ? hc8_down_dp4a_kernel<8><<<g, (unsigned) dth, 0, st>>>(p) : hc8_down_kernel<8><<<g, (unsigned) dth, 0, st>>>(p); break;
+        }
+    };
+    const unsigned ug = (unsigned) ((n_embd + (uth / kHcWave) - 1) / (uth / kHcWave));
     if (dp4a_ok) {
         const unsigned tb = 256;
         hc8_qact_down_kernel<<<(unsigned) ((qact_groups[0] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_gpr);
-        hc8_down_dp4a_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
+        down_launch(true);
         // after the down kernel wrote lo, before up reads it
         hc8_qact_up_kernel<<<(unsigned) ((qact_groups[1] + (int) tb - 1) / (int) tb), tb, 0, st>>>(p, qact_ng);
-        hc8_up_dp4a_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
+        hc8_up_dp4a_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
     } else {
-        hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
-        hc8_up_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
+        if (hc8_knob("BASALT_HC8_TIMING", 0) != 0) {
+            hipEvent_t e0, e1, e2, e3;
+            (void) hipEventCreate(&e0); (void) hipEventCreate(&e1); (void) hipEventCreate(&e2); (void) hipEventCreate(&e3);
+            (void) hipEventRecord(e1, st);
+            down_launch(false);
+            (void) hipEventRecord(e2, st);
+            hc8_up_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
+            (void) hipEventRecord(e3, st);
+            (void) hipEventSynchronize(e3);
+            float d = 0, u = 0;
+            (void) hipEventElapsedTime(&d, e1, e2);
+            (void) hipEventElapsedTime(&u, e2, e3);
+            basalt::log::info("basalt hc8", "read T=%d: down %.1f us, up %.1f us (norm before the first record)", n_tok,
+                              d * 1000.0, u * 1000.0);
+            (void) hipEventDestroy(e0); (void) hipEventDestroy(e1); (void) hipEventDestroy(e2); (void) hipEventDestroy(e3);
+        } else {
+            down_launch(false);
+            hc8_up_kernel<<<ug, (unsigned) uth, 0, st>>>(p);
+        }
     }
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {
