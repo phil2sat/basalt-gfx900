@@ -66,8 +66,18 @@ typedef __half2 ggml_half2;
 // QR = QK / number of values before dequantization
 // QI = number of 32 bit integers before dequantization
 
+#define QI1_0 (QK1_0 / 32)
+#define QR1_0 1
 #define QI2_0 (QK2_0 / 32)
 #define QR2_0 1
+#define QI4_1 (QK4_1 / (4 * QR4_1))
+#define QR4_1 2
+#define QI_TQ1_0 (QK_K / 32)
+#define QR_TQ1_0 1
+#define QI_TQ2_0 (QK_K / 32)
+#define QR_TQ2_0 1
+#define QI_PTQ1_0 (QK_PTQ1_0 / 32)
+#define QR_PTQ1_0 1
 
 #define QI_NVFP4 (QK_NVFP4 / (4 * QR_NVFP4))
 #define QR_NVFP4 2
@@ -138,6 +148,13 @@ typedef __half2 ggml_half2;
 #define GGML_EXTENSION
 #endif
 
+#define QK1_0 128
+typedef struct {
+    ggml_half d;
+    uint8_t qs[QK1_0 / 8];
+} block_q1_0;
+static_assert(sizeof(block_q1_0) == sizeof(ggml_half) + QK1_0 / 8, "wrong q1_0 block size/padding");
+
 #define QK2_0 64
 typedef struct {
     ggml_half d;              // delta (scale)
@@ -184,6 +201,19 @@ typedef struct {
 } block_q4_0;
 static_assert(sizeof(block_q4_0) == sizeof(ggml_half) + QK4_0 / 2, "wrong q4_0 block size/padding");
 
+#define QK4_1 32
+typedef struct {
+    GGML_EXTENSION union {
+        struct {
+            ggml_half d;
+            ggml_half m;
+        } GGML_COMMON_AGGR_S;
+        ggml_half2 dm;
+    } GGML_COMMON_AGGR_U;
+    uint8_t qs[QK4_1 / 2];
+} block_q4_1;
+static_assert(sizeof(block_q4_1) == 2 * sizeof(ggml_half) + QK4_1 / 2, "wrong q4_1 block size/padding");
+
 #define QK5_0 32
 typedef struct {
     ggml_half d;           // delta
@@ -225,6 +255,31 @@ typedef struct {
     int8_t qs[QK8_1]; // quants
 } block_q8_1;
 static_assert(sizeof(block_q8_1) == 2*sizeof(ggml_half) + QK8_1, "wrong q8_1 block size/padding");
+
+// Ternary quantization. Five trits are packed into each byte; qh stores the trailing four trits.
+typedef struct {
+    uint8_t qs[(QK_K - 4 * QK_K / 64) / 5];
+    uint8_t qh[QK_K / 64];
+    ggml_half d;
+} block_tq1_0;
+static_assert(sizeof(block_tq1_0) == sizeof(ggml_half) + QK_K / 64 + (QK_K - 4 * QK_K / 64) / 5,
+              "wrong tq1_0 block size/padding");
+
+typedef struct {
+    uint8_t qs[QK_K / 4];
+    ggml_half d;
+} block_tq2_0;
+static_assert(sizeof(block_tq2_0) == sizeof(ggml_half) + QK_K / 4, "wrong tq2_0 block size/padding");
+
+#define QK_PTQ1_0 128
+typedef struct {
+    uint8_t qs[(QK_PTQ1_0 - 4 * QK_PTQ1_0 / 64) / 5];
+    uint8_t qh[QK_PTQ1_0 / 64];
+    ggml_half d;
+} block_ptq1_0;
+static_assert(sizeof(block_ptq1_0) == sizeof(ggml_half) + QK_PTQ1_0 / 64 +
+                  (QK_PTQ1_0 - 4 * QK_PTQ1_0 / 64) / 5,
+              "wrong ptq1_0 block size/padding");
 
 //
 // Super-block quantization structures
