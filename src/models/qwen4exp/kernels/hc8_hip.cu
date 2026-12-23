@@ -171,7 +171,14 @@ void hc8_fatal(const char* operation, hipError_t status) {
 
 }  // namespace
 
-bool hc8_enabled() { return true; }
+// BASALT_HC8=0 keeps the pack's bf16 hyper-connection matrices and the bf16 reader (the A/B switch); default on.
+bool hc8_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("BASALT_HC8");
+        return v == nullptr || std::atoi(v) != 0;
+    }();
+    return on;
+}
 
 void hc8_prepare(const uint16_t* weights, int rows, int cols) {
     if (weights == nullptr || rows <= 0 || cols <= 0 || cols % kHc8Group != 0) return;
@@ -275,7 +282,7 @@ size_t hc8_bytes() {
     return g_hc8_total_bytes;
 }
 
-bool hc8_only() { return true; }
+bool hc8_only() { return hc8_enabled(); }
 
 bool hc8_view(const void* weights, Hc8View& view) {
     view = {};
