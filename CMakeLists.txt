@@ -35,7 +35,12 @@ if(NOT DEFINED CMAKE_HIP_COMPILER)
 endif()
 list(PREPEND CMAKE_PREFIX_PATH "${BASALT_ROCM_PATH}")
 project(basalt VERSION 0.5.7 LANGUAGES C CXX)
-set(BASALT_ARM64 OFF)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "This branch supports Linux x86-64 only.")
+endif()
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  message(FATAL_ERROR "This branch supports Linux x86-64 only (found '${CMAKE_SYSTEM_PROCESSOR}').")
+endif()
 add_compile_definitions(BASALT_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -116,18 +121,6 @@ endfunction()
   set(_gpu_blas_target ${BASALT_HIPBLAS_LIBRARY})
   set(_gpu_include_directories ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/hip_shim ${BASALT_ROCM_PATH}/include)
 
-# MSVC reports __cplusplus as 199711L unless /Zc:__cplusplus is given. cuda.h applies alignas(TENSOR_MAP_ALIGN) to
-# CUtensorMap only when __cplusplus says C++11 or later, so without the option the type keeps the 8-byte alignment
-# of its single array member and the TMA descriptors inside a __grid_constant__ kernel-argument struct fault on a
-# misaligned address. The option has to be global: the alignment is decided in the translation unit that reads the
-# header, which is not necessarily one that links the target carrying a compile option.
-if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-  add_compile_options($<$<COMPILE_LANGUAGE:C>:/Zc:__cplusplus>)
-endif()
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
-endif()
-
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
 
@@ -139,44 +132,16 @@ foreach(_model IN LISTS BASALT_MODELS)
   endif()
 endforeach()
 
-# The application manifest, for every program that names a file path in its command line. Windows decodes argv and
-# the CRT's narrow opens in the machine's ANSI code page unless the image says otherwise, so the same pack path
-# opens at one call site and fails at another. The manifest says the process code page is UTF-8 and that long paths
-# are in use; `link.exe` merges the file into the RT_MANIFEST resource it already writes, so there is no mt.exe step
-# and no external .manifest beside the exe. Nothing changes on Linux, where a path is bytes.
-set(_basalt_manifest ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/basalt.exe.manifest)
+# Windows executable manifests are not part of the Linux-only GFX900 build.
 function(basalt_embed_manifest target)
-  if(MSVC)
-    target_link_options(${target} PRIVATE "/MANIFEST:EMBED" "/MANIFESTINPUT:${_basalt_manifest}")
-    # a manifest edit has to relink the program, and the link command is the only thing that reads the file
-    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${_basalt_manifest})
-  endif()
 endfunction()
 
-# The vector-extension flags per file, in each compiler's spelling. MSVC has no per-feature ISA switches: /arch:
-# turns on the whole rung (and a TU built with it may use those instructions anywhere in itself, exactly as the
-# GNU flags do), so the run-time probe still decides which of these objects runs.
-#
-# /arch:AVX512 predefines __AVX__, __AVX2__ and __AVX512F/BW/VL/DQ__ but leaves __F16C__, __AVX512VNNI__ and
-# __AVX512VBMI__ undefined, while accepting the intrinsics of all three. The sources branch on those macros (the
-# ggml dot products pick their VNNI form by __AVX512VNNI__), so they are defined to match what the GNU flags give:
-# without it a file compiles down its no-VNNI path and runs slower than the same build on Linux. __BMI2__ is left
-# alone because -mavx2 and -mavx512* do not enable BMI2 either, so that branch is out on both platforms.
-if(MSVC)
-  set(_isa_avx512_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1;-D__AVX512VBMI__=1")
-  set(_isa_avx2_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnni_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avx1_flags "/arch:AVX")
-else()
-  set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
-  set(_isa_avx2_flags "-mavx2;-mfma;-mf16c")
-  set(_isa_avxvnni_flags "-mavx2;-mfma;-mf16c;-mavxvnni;-mbmi2")
-  # -mno-avx512f keeps the file below EVEX under a global -march=native: there vpdpbssd lands on ymm16+, which
-  # only its AVX10.2 form encodes, so the assembler refuses it or emits an instruction AVX-512 CPUs do not run.
-  set(_isa_avxvnniint8_flags "-mavx2;-mfma;-mf16c;-mavxvnniint8;-mno-avx512f")
-  set(_isa_avx1_flags "-mavx")
-endif()
+# CPU kernel feature flags for Linux x86-64. Runtime dispatch keeps each ISA-specific object isolated.
+set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
+set(_isa_avx2_flags "-mavx2;-mfma;-mf16c")
+set(_isa_avxvnni_flags "-mavx2;-mfma;-mf16c;-mavxvnni;-mbmi2")
+set(_isa_avxvnniint8_flags "-mavx2;-mfma;-mf16c;-mavxvnniint8;-mno-avx512f")
+set(_isa_avx1_flags "-mavx")
 
 # ---- artifact -------------------------------------------------------
 # Header-only, and that is a deliberate property rather than an unfinished split: the GGUF reader and the
@@ -1118,14 +1083,9 @@ else()
   if(Python3_Interpreter_FOUND)
     list(APPEND _iq_candidates ${Python3_EXECUTABLE})
   endif()
-  if(WIN32)
-    list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts/python.exe"
-                                python)
-  else()
-    list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python"
-                                /usr/bin/python3
-                                python3)
-  endif()
+  list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python"
+                              /usr/bin/python3
+                              python3)
 endif()
 foreach(_cand IN LISTS _iq_candidates)
   if(_cand STREQUAL "")
@@ -1861,13 +1821,8 @@ target_sources(kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels
                                          src/kernels/cpu/kq_avx2.cpp
                                          src/kernels/cpu/kq_avx1.cpp src/kernels/cpu/ggml/ggml_cpu_dispatch.cpp
                                          $<TARGET_OBJECTS:ggml_dots_avx2> $<TARGET_OBJECTS:ggml_dots_avx512>)
-# the i-quant rows also use BMI2 (pdep/pext for the sign masks; cpu_avx512_ok requires it). MSVC compiles the
-# intrinsics without a switch.
-if(MSVC)
-  set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx512_flags}")
-else()
-  set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx512_flags};-mbmi2")
-endif()
+# the i-quant rows also use BMI2 (pdep/pext for the sign masks; cpu_avx512_ok requires it).
+set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx512_flags};-mbmi2")
 set_source_files_properties(src/kernels/cpu/nvfp4_avx512.cpp PROPERTIES COMPILE_OPTIONS
                             "${_isa_avx512_flags}")
 set_source_files_properties(src/kernels/cpu/iq_avx2.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx2_flags}")
@@ -1884,11 +1839,6 @@ set_source_files_properties(src/kernels/cpu/kq_avx2.cpp PROPERTIES COMPILE_OPTIO
 # the router lookahead's AVX1 dot (called behind cpu_avx1_ok)
 set_source_files_properties(src/kernels/cpu/kq_avx1.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx1_flags}")
 target_link_libraries(kernels_cpu PUBLIC ggml_quants)
-if(BASALT_ARM64)
-  basalt_arm64_kernels_cpu()   # the NEON kernels in place of the x86 ones (cmake/arm64.cmake)
-  # deferred to the end of this file, when every target and test exists: the x86 kernels' own tests are not built
-  cmake_language(DEFER CALL basalt_arm64_disable avx_bench iq_avx2_test iq_avx512_test nvfp4_cpu_rows_test router_dot_parity)
-endif()
 if(BUILD_TESTING)
   # the router lookahead's dot on each rung this CPU has (AVX2, the older CPUs' AVX1) against a double reference
   add_executable(router_dot_parity tests/kernels/cpu/router_dot_parity.cpp)
@@ -2102,11 +2052,7 @@ if(BUILD_TESTING)
   add_executable(mxfp8_cpu_rows_test tests/kernels/cpu/mxfp8_cpu_rows_test.cpp)
   target_link_libraries(mxfp8_cpu_rows_test PRIVATE kernels_cpu)
   basalt_cpu_test(NAME mxfp8_cpu_rows_test COMMAND mxfp8_cpu_rows_test)
-  if(BASALT_ARM64)
-    set_tests_properties(mxfp8_cpu_rows_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;neon")
-  else()
-    set_tests_properties(mxfp8_cpu_rows_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
-  endif()
+  set_tests_properties(mxfp8_cpu_rows_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
 
   # Both tests run on a synthetic expert fixture by default; --file experts.bin (the pack's experts section) checks real blobs.
 
