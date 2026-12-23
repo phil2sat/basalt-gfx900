@@ -315,10 +315,15 @@ class _AmdSmi:
 
     def rocm_version(self):
         """The ROCm release of the toolkit the engine runs on, else AMD SMI's own version."""
-        for root in (os.environ.get("ROCM_PATH"),
-                     os.environ.get("THEROCK_ROOT", "") and
-                     os.path.join(os.environ["THEROCK_ROOT"], ".venv/lib/python3.12/site-packages/_rocm_sdk_devel"),
-                     "/opt/rocm"):
+        roots = [os.environ.get("BASALT_ROCM_PATH"), os.environ.get("ROCM_PATH"),
+                 os.environ.get("THEROCK_ROOT", "") and
+                 os.path.join(os.environ["THEROCK_ROOT"], ".venv/lib/python3.12/site-packages/_rocm_sdk_devel"),
+                 "/opt/rocm"]
+        # the SDK shipped inside this Python environment (site-packages/_rocm_sdk_devel): its version file is the release
+        for entry in sys.path:
+            if entry:
+                roots.append(os.path.join(entry, "_rocm_sdk_devel"))
+        for root in roots:
             if not root:
                 continue
             path = os.path.join(root, ".info/version")

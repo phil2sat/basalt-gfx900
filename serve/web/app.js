@@ -580,7 +580,15 @@ function sbTable(G, H, names) {
 function labelledBar(parts, T, px) {
   let at = 0, end = -1;
   const segs = parts.map(p => { const w = p[2] / T * 100, c = { ...p, at, w }; at += w; return c; });
-  segs.forEach(c => { const need = (Math.max(c[0].length, 4) * 7 + 10) / px * 100; c.show = c.at >= end && c.at + need <= 101; c.right = !c.show && c.at + c.w >= 99.9 && 100 - need >= end; if (c.show) end = c.at + need; });
+  // a segment of no width has nowhere to put its label: it would sit on the neighbour's
+  segs.forEach(c => {
+    const need = (Math.max(c[0].length, 4) * 7 + 10) / px * 100;
+    const fits = c.w > 0 && c.at + need <= 101;
+    c.show = fits && c.at >= end;
+    c.right = !c.show && fits && c.at + c.w >= 99.9 && 100 - need >= end;
+    if (c.show) end = c.at + need;
+    else if (c.right) end = 100;
+  });
   return `<div class="lbar"><div class="sbar">${segs.map(c => `<i style="width:${c.w.toFixed(2)}%;background:${c[1]}" title="${c[0]} ${gib(c[2])} GiB"></i>`).join("")}</div>`
     + `<div class="lb">${segs.filter(c => c.show || c.right).map(c => `<span style="${c.right ? "right:0;align-items:flex-end" : `left:${c.at.toFixed(2)}%`}"><em>${c[0]}</em><b>${gib(c[2])}</b></span>`).join("")}</div></div>`;
 }
