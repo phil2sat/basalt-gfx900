@@ -8,17 +8,14 @@
   "configurePresets": [
     {
       "name": "gfx900",
-      "displayName": "TheRock gfx900 (MI25)",
-      "description": "Release HIP build for one AMD gfx900 GPU using the repository's TheRock SDK defaults.",
+      "displayName": "TheRock ROCm 10.2 gfx900",
+      "description": "Release HIP build for AMD GFX900 using the SDK activated by phil2sat/triton-gfx900.",
       "binaryDir": "${sourceDir}/build-gfx900",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_HIP_COMPILER": "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel/bin/amdclang++",
-        "CMAKE_PREFIX_PATH": "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel",
         "BASALT_BACKEND": "HIP",
         "BASALT_HIP_ARCH": "gfx900",
-        "BASALT_MODELS": "qwen4exp",
-        "BASALT_ROCM_PATH": "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel",
+        "BASALT_MODELS": "qwen4exp;mistral5",
         "BUILD_TESTING": "OFF"
       }
     }
@@ -26,10 +23,11 @@
   "buildPresets": [
     {
       "name": "gfx900",
-      "displayName": "Build basalt for gfx900",
+      "displayName": "Build basalt for AMD GFX900",
       "configurePreset": "gfx900",
       "targets": [
-        "basalt"
+        "basalt",
+        "basalt-vision"
       ]
     }
   ]
