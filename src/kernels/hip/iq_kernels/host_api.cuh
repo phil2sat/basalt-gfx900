@@ -24,6 +24,7 @@ size_t iq_row_bytes(int t, int64_t n) noexcept {
         case 34: return (size_t) (n / 256) * sizeof(block_tq1_0);
         case 35: return (size_t) (n / 256) * sizeof(block_tq2_0);
         case 143: return (size_t) (n / 128) * sizeof(block_ptq1_0);
+        case 43: return (size_t) n;
         case 16: return (size_t) (n / 256) * sizeof(block_iq2_xxs);
         case 17: return (size_t) (n / 256) * sizeof(block_iq2_xs);
         case 18: return (size_t) (n / 256) * sizeof(block_iq3_xxs);
