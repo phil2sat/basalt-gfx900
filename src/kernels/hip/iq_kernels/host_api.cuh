@@ -18,6 +18,12 @@ bool embed_type_supported(int t) noexcept { return is_iq(t) || t == 14 || t == 3
 
 size_t iq_row_bytes(int t, int64_t n) noexcept {
     switch (t) {
+        case 41: return (size_t) (n / 128) * sizeof(block_q1_0);
+        case 2: return (size_t) (n / 32) * sizeof(block_q4_0);
+        case 3: return (size_t) (n / 32) * sizeof(block_q4_1);
+        case 34: return (size_t) (n / 256) * sizeof(block_tq1_0);
+        case 35: return (size_t) (n / 256) * sizeof(block_tq2_0);
+        case 143: return (size_t) (n / 128) * sizeof(block_ptq1_0);
         case 16: return (size_t) (n / 256) * sizeof(block_iq2_xxs);
         case 17: return (size_t) (n / 256) * sizeof(block_iq2_xs);
         case 18: return (size_t) (n / 256) * sizeof(block_iq3_xxs);
