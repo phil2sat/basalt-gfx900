@@ -273,41 +273,20 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
     return c->w + (size_t) (set * 4 + which) * kCtlWords;
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
-#if defined(__HIP_PLATFORM_AMD__)
     return __scoped_atomic_load_n(p, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
-#else
-    uint32_t v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
-    return v;
-#endif
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
-#if defined(__HIP_PLATFORM_AMD__)
     __scoped_atomic_store_n(p, v, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
-#else
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
-#endif
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
-#if defined(__HIP_PLATFORM_AMD__)
     return wall_clock64();
-#else
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-#endif
 }
 __device__ __forceinline__ unsigned long long timer_elapsed_ns(unsigned long long begin, unsigned long long end,
                                                                int wall_clock_rate_khz) {
-#if defined(__HIP_PLATFORM_AMD__)
     if (wall_clock_rate_khz <= 0) return ~0ull;
     const unsigned long long ticks = end - begin;
     const unsigned long long rate = (unsigned) wall_clock_rate_khz;
     return (ticks / rate) * 1000000ull + ((ticks % rate) * 1000000ull) / rate;
-#else
-    (void) wall_clock_rate_khz;
-    return end - begin;
-#endif
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
 // wait falls through instead of hanging.

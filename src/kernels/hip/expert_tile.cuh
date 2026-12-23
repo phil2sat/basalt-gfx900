@@ -327,59 +327,8 @@ __device__ __forceinline__ float chains(const float (&a)[4][4], int i) {
 template<int TY, int K, class C>
 __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    extern __shared__ __align__(128) uint8_t smem[];
-    __shared__ int s_t[3];
-    __shared__ int s_arow[C::TT];
-    __shared__ const uint8_t* s_rowp[C::ROWS];
-    const int nblk = 2 * (int) L.n_ff / C::ROWS;
-    const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
-    pdl_wait();   // the plan
-    pdl_launch_dependents();
-    if (threadIdx.x < 32) find_tile<C::TT>(P, tile, s_t);
-    __syncthreads();
-    const int gi = s_t[0];
-    if (gi < 0) return;
-    const int e0 = s_t[1], n = s_t[2], i0 = rblk * C::ROWS / 2;
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
-    for (int r = threadIdx.x; r < C::ROWS; r += C::NT) {
-        const bool up = r >= C::ROWS / 2;
-        s_rowp[r] = blob + (up ? L.up_off : 0) + (size_t) (i0 + (up ? r - C::ROWS / 2 : r)) * C::ROWB;
-    }
-    if (threadIdx.x < C::TT) s_arow[threadIdx.x] = (int) threadIdx.x < n ? P.tok[e0 + threadIdx.x] : 0;
-    __syncthreads();
-    const uint64_t pol = evict_first_policy();
-    const float sg = expert_scale<TY>(blob, L, 0), su = expert_scale<TY>(blob, L, 1);
-    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, g = lane >> 2, c = lane & 3;
-    const int i = i0 + 8 * w + g, pos = xh_pos(i);
-    const bool hbf = L.d_type == kMxfp8;
-    const auto run = [&](auto nbc) {
-        constexpr int NB = decltype(nbc)::value;
-        float acc[NB][4][4];
-        item_loop<TY, K, true, C, NB>(smem, s_rowp, n, s_arow, X, acc, pol, false);
-#pragma unroll
-        for (int nb = 0; nb < NB; ++nb)
-#pragma unroll
-            for (int p = 0; p < 2; ++p) {
-                const int t = nb * 8 + 2 * c + p;
-                if (t >= n) continue;
-                const float hv = swiglu(L, __fmul_rn(chains(acc[nb], p), sg), __fmul_rn(chains(acc[nb], 2 + p), su));
-                const size_t at = (size_t) (e0 + t) * L.n_ff + pos;
-                if (hbf) H[at] = __bfloat16_as_ushort(__float2bfloat16_rn(hv));
-                else H[at] = __half_as_ushort(__float2half_rn(hv));
-            }
-    };
-    // the n8 blocks as a template constant (a runtime bound leaves predicated MMAs in the pipe)
-    switch ((n + 7) >> 3) {
-        case 1: run(std::integral_constant<int, 1>{}); break;
-        case 2: if constexpr (C::TT >= 16) run(std::integral_constant<int, 2>{}); break;
-        case 3: if constexpr (C::TT >= 24) run(std::integral_constant<int, 3>{}); break;
-        default: if constexpr (C::TT >= 32) run(std::integral_constant<int, 4>{}); break;
-    }
-#else
     (void) P; (void) L; (void) X; (void) H;
     __trap();
-#endif
 }
 
 /// What down_kernel's finish reads beside the plan. F provides, on the device:
@@ -402,98 +351,8 @@ __device__ __forceinline__ void run_finishes(const F& f, const int* s_fin, int n
 template<int TY, int K, class C, class F>
 __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    extern __shared__ __align__(128) uint8_t smem[];
-    __shared__ int s_t[3];
-    __shared__ int s_arow[C::TT];
-    __shared__ const uint8_t* s_rowp[C::ROWS];
-    __shared__ int s_fin[2 * C::TT];   // an item's runs x its tickets
-    __shared__ int s_nfin;
-    const int ncb = (int) L.n_embd / kTicketCh;
-    const int tid = threadIdx.x;
-    const int nblk = (int) L.n_embd / C::ROWS;
-    const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
-    if (tid < 32) find_tile<C::TT>(P, tile, s_t);   // the plan came before gate/up
-    __syncthreads();
-    const int gi = s_t[0];
-    if (gi < 0) return;
-    const int e0 = s_t[1], n = s_t[2], n0 = rblk * C::ROWS;
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
-    for (int r = tid; r < C::ROWS; r += C::NT) s_rowp[r] = blob + L.down_off + (size_t) (n0 + r) * C::ROWB;
-    if (tid < C::TT) s_arow[tid] = e0 + tid;
-    __syncthreads();
-    const uint64_t pol = evict_first_policy();
-    // the first chunks' weights before the wait (constant data)
-    for (int q = 0; q < C::NS - 1; ++q) {
-        uint8_t* ws = smem + q * C::SLOT;
-        for (int id = tid; id < C::ROWS * C::WP; id += C::NT) {
-            const int r = id / C::WP, p = id - r * C::WP;
-            const uint8_t* a = s_rowp[r] + q * C::CB;
-            const uint8_t* a8 = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(a) & ~(uintptr_t) 7);
-            cp_async8(ws + r * C::WSZ + 8 * p, a8 + 8 * p, pol);
-        }
-    }
-    pdl_wait();   // gate/up's h
-    pdl_launch_dependents();
-    const float sd = expert_scale<TY>(blob, L, 2);
-    const int lane = tid & 31, w = tid >> 5, g = lane >> 2, c = lane & 3;
-    const int ch = n0 + 16 * w + 2 * g;
-    const auto run = [&](auto nbc) {
-        constexpr int NB = decltype(nbc)::value;
-        float acc[NB][4][4];
-        item_loop<TY, K, false, C, NB>(smem, s_rowp, n, s_arow, H, acc, pol, true);
-#pragma unroll
-        for (int nb = 0; nb < NB; ++nb)
-#pragma unroll
-            for (int p = 0; p < 2; ++p) {
-                const int t = nb * 8 + 2 * c + p;
-                if (t >= n) continue;
-                const float2 v = make_float2(__fmul_rn(chains(acc[nb], p), sd), __fmul_rn(chains(acc[nb], 2 + p), sd));
-                *reinterpret_cast<float2*>(out + (size_t) P.dst[e0 + t] * L.n_embd + ch) = v;
-            }
-    };
-    switch ((n + 7) >> 3) {
-        case 1: run(std::integral_constant<int, 1>{}); break;
-        case 2: if constexpr (C::TT >= 16) run(std::integral_constant<int, 2>{}); break;
-        case 3: if constexpr (C::TT >= 24) run(std::integral_constant<int, 3>{}); break;
-        default: if constexpr (C::TT >= 32) run(std::integral_constant<int, 4>{}); break;
-    }
-    if (!fin) return;
-    // the tickets, a lane an entry of warp 0 (TT <= 32): the item's entries are in row order, so its segments come as
-    // runs; each run's first lane counts it
-    static_assert(C::TT <= 32, "an item's entries fit a warp");
-    __threadfence();
-    __syncthreads();
-    if (tid < 32) {
-        const int lane = tid;
-        const int sg = lane < n ? f.seg(P.tok[e0 + lane]) : -1;
-        const int before = __shfl_up_sync(0xffffffffu, sg, 1);
-        const bool head = lane < n && (lane == 0 || before != sg);
-        const unsigned heads = __ballot_sync(0xffffffffu, head);
-        if (lane == 0) s_nfin = 0;
-        __syncwarp();
-        if (head) {
-            const unsigned later = heads & ~((2u << lane) - 1u);
-            const int m = (later ? __ffs((int) later) - 1 : n) - lane;
-            const int tgt = f.target(sg);
-            for (int cb = n0 / kTicketCh; cb < (n0 + C::ROWS) / kTicketCh; ++cb) {
-                const int old = atomicAdd(&f.tickets[sg * ncb + cb], m);
-                if (old + m == tgt) {
-                    f.tickets[sg * ncb + cb] = 0;
-                    s_fin[atomicAdd(&s_nfin, 1)] = sg << 8 | cb;
-                }
-            }
-        }
-        __syncwarp();
-        if (lane == 0 && s_nfin) __threadfence();
-    }
-    __syncthreads();
-    const int nf = s_nfin;
-    if (nf) run_finishes(f, s_fin, nf, tid, C::NT);
-#else
     (void) P; (void) L; (void) H; (void) out; (void) f; (void) fin;
     __trap();
-#endif
 }
 
 /// Tiles a call of `pairs` entries over at most `groups` groups can have.

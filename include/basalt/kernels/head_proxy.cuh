@@ -121,7 +121,6 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     const int tid = threadIdx.x, wave = tid / kWaveSize, lane = tid % kWaveSize;
     const size_t base = ((size_t) tile * kNw4 + wave * NW) * kTileRows + lane;
     const int row = tile * kTileRows + lane;
-#if defined(__HIP_PLATFORM_AMD__)
     const int32_t id = (MAPPED && wave == 0 && row < n_rows) ? __ldg(map + row) : 0;
     pdl_wait();
     for (int i = tid; i < N_IN / 4; i += 256) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
@@ -158,50 +157,6 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
             acc += sg * (xdd[g] * (float) P - 1.5f * xs[g]);
         }
     }
-#else
-    uint4 w[NW];
-    uint32_t s[NW];
-#pragma unroll
-    for (int j = 0; j < NW; ++j) {
-        w[j] = __ldcs(wq + base + (size_t) j * kTileRows);
-        s[j] = __ldcs(sc + base + (size_t) j * kTileRows);
-    }
-    const int32_t id = (MAPPED && wave == 0 && row < n_rows) ? __ldg(map + row) : 0;
-    pdl_wait();
-    for (int i = tid; i < N_IN / 4; i += 256) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
-    if (tid < NB) {
-        const int* q = reinterpret_cast<const int*>(x[tid].qs);
-        int sum = 0;
-#pragma unroll
-        for (int i = 0; i < 8; ++i) sum = DP4A(0x01010101, q[i], sum);
-        const float d8 = __low2float(x[tid].ds);
-        xdd[tid] = d8;
-        xs[tid] = d8 * (float) sum;
-    }
-    __syncthreads();
-    float acc = 0.0f;
-#pragma unroll
-    for (int j = 0; j < NW; ++j) {
-        const int w4 = wave * NW + j;
-        const uint32_t ww[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
-#pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            const int g = 2 * w4 + h;
-            int P = 0;
-#pragma unroll
-            for (int cc = 0; cc < 2; ++cc) {
-                const uint32_t v = ww[2 * h + cc];
-                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + cc * 4]);
-                P = DP4A((int) (v & 0x03030303u), x0.x, P);
-                P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
-                P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
-                P = DP4A((int) ((v >> 6) & 0x03030303u), x0.w, P);
-            }
-            const float sg = __half2float(__ushort_as_half((unsigned short) (h ? (s[j] >> 16) : (s[j] & 0xffff))));
-            acc += sg * (xdd[g] * (float) P - 1.5f * xs[g]);
-        }
-    }
-#endif
     red[wave][lane] = acc;
     __syncthreads();
     if (wave != 0) return;

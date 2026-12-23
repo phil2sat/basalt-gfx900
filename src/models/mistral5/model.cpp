@@ -172,11 +172,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (const hipError_t status = hipGetDevice(&device_); status != hipSuccess) {
         return {model::Status::Error, std::string("mistral5: hipGetDevice: ") + hipGetErrorString(status)};
     }
-#if defined(__HIP_PLATFORM_AMD__)
     kv_ = KvFmt::Bf16;
-#else
-    kv_ = req.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
-#endif
     const Geometry& g = pack_.geo;
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "mistral5: " + e}; };
     if (req.gpus.cards.size() > 1 && req.gpus.mode != program::GpuMode::Peer)

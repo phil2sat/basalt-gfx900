@@ -19,9 +19,7 @@
 #include "basalt/kernels/narrow_bf16.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
-#if defined(__HIP_PLATFORM_AMD__)
 #include "basalt/kernels/hip_wmma.cuh"
-#endif
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -48,13 +46,11 @@ struct Args {
     uint16_t* act_out;     // SwiGLU: h as the next product's bf16 rows ([16][rows]), or null
     float* partial;
     int32_t* tickets;
-#if defined(__HIP_PLATFORM_AMD__)
     const float* norm_w;
     uint16_t* norm_act_out;
     float* norm_ss;
     int32_t* norm_done;
     float norm_eps;
-#endif
 };
 
 template <int F, int RS, int NM, int CH, int ST>
@@ -80,7 +76,6 @@ template <int F, int P> __device__ __forceinline__ int swz(int r) {
     else return 0;
 }
 
-#if defined(__HIP_PLATFORM_AMD__)
 __device__ __forceinline__ void lds_barrier() {
 #if defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__)
     asm volatile("s_wait_dscnt 0x0\n\ts_barrier_signal -1\n\ts_barrier_wait 0xffff" ::: "memory");
@@ -140,41 +135,6 @@ __device__ __forceinline__ void e2m1x8_bf16x2_scaled_from_e4m3_hip(unsigned w, u
         h[i] = __builtin_amdgcn_perm(__float_as_uint(f1), __float_as_uint(f0), 0x07060302u);
     }
 }
-#else
-template <int N> __device__ __forceinline__ void cp_async(void* smem, const void* gmem) {
-    const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    if constexpr (N == 16) asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
-    else asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"(s), "l"(gmem), "n"(N));
-}
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
-
-__device__ __forceinline__ void mma(float (&d)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
-                                    unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
-                 "{%0, %1, %2, %3};"
-                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-}
-// two int8 (the low 16 bits of x, the low byte the lower half) as bf16x2, exact
-__device__ __forceinline__ unsigned s8x2_bf16(unsigned x) {
-    const float f0 = __int_as_float(0x4B000000 | ((x ^ 0x80u) & 0xffu)) - 8388736.0f;
-    const float f1 = __int_as_float(0x4B000000 | (((x >> 8) ^ 0x80u) & 0xffu)) - 8388736.0f;
-    unsigned h;
-    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(h) : "f"(f1), "f"(f0));
-    return h;
-}
-__device__ __forceinline__ unsigned bf16x2_mul(unsigned a, unsigned b) {
-    unsigned d;
-    asm("mul.rn.bf16x2 %0, %1, %2;" : "=r"(d) : "r"(a), "r"(b));
-    return d;
-}
-__device__ __forceinline__ uint4 ld_nc16(const void* p) {
-    uint4 v;
-    asm volatile("ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
-    return v;
-}
-#endif
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW>
 __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wgemm_kernel(const Args a) {
@@ -283,7 +243,6 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
             for (int t = 0; t < NT; ++t) acc[mt][t][0] = acc[mt][t][1] = acc[mt][t][2] = acc[mt][t][3] = 0.0f;
 
         // the activations of chunk i + 1 load while chunk i computes (not at NT 4: no registers to spare)
-#if defined(__HIP_PLATFORM_AMD__)
         for (int i = 0; i < n; ++i, ++q) {
             issue_next();
             cp_wait<ST - 1>();
@@ -367,121 +326,6 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
             }
             lds_barrier();
         }
-#else
-        // the activations of chunk i + 1 load while chunk i computes (NT <= 2), per-chunk (NT == 4), or per-subchunk (NT == 8)
-        constexpr bool kAhead = NT <= 2;
-        constexpr int kHoldB = NT <= 4 ? KB : 1;
-        uint4 na[kHoldB][NT], nb[kHoldB][NT];
-        auto load_x = [&](int i) {
-#pragma unroll
-            for (int b = 0; b < kHoldB; ++b)
-#pragma unroll
-                for (int t = 0; t < NT; ++t) {
-                    const uint16_t* xp = xcol[t] + k0 + i * CH + b * 64;
-                    na[b][t] = live[t] ? ld_nc16(xp) : make_uint4(0, 0, 0, 0);
-                    nb[b][t] = live[t] ? ld_nc16(xp + 8) : make_uint4(0, 0, 0, 0);
-                }
-        };
-        if constexpr (kAhead) load_x(0);
-        for (int i = 0; i < n; ++i, ++q) {
-            issue_next();
-            if constexpr (!kAhead && NT <= 4) load_x(i);
-            uint4 xa[kHoldB][NT], xb[kHoldB][NT];
-            if constexpr (NT <= 4) {
-#pragma unroll
-                for (int b = 0; b < kHoldB; ++b)
-#pragma unroll
-                    for (int t = 0; t < NT; ++t) {
-                        xa[b][t] = na[b][t];
-                        xb[b][t] = nb[b][t];
-                    }
-            }
-            if (kAhead && i + 1 < n) load_x(i + 1);
-            cp_wait<ST - 1>();
-            __syncthreads();
-            const uint8_t* sm = smem + (q % ST) * C::kStage + wm * C::MB;
-#pragma unroll
-            for (int mt = 0; mt < MW; ++mt) {
-                const int r0l = (rw * MW + mt) * 16 + g, r1l = r0l + 8;
-                const uint8_t* q0 = sm + r0l * C::CB;
-                const uint8_t* q1 = sm + r1l * C::CB;
-#pragma unroll
-                for (int b = 0; b < KB; ++b) {
-                    unsigned a0[4], a1[4], a2[4], a3[4];   // step s: rows g, g + 8 at k-slots 2c.., then 2c + 8..
-                    if constexpr (kBf16) {   // values 16c .. 16c + 15 as eight bf16 pairs, two 16-byte pieces
-                        const int pc = 8 * b + 2 * c;
-                        const uint4 p0 = *(const uint4*) (q0 + ((pc ^ swz<F, C::P>(r0l)) << 4));
-                        const uint4 p1 = *(const uint4*) (q0 + (((pc + 1) ^ swz<F, C::P>(r0l)) << 4));
-                        const uint4 p2 = *(const uint4*) (q1 + ((pc ^ swz<F, C::P>(r1l)) << 4));
-                        const uint4 p3 = *(const uint4*) (q1 + (((pc + 1) ^ swz<F, C::P>(r1l)) << 4));
-                        const unsigned w0[8] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
-                        const unsigned w1[8] = {p2.x, p2.y, p2.z, p2.w, p3.x, p3.y, p3.z, p3.w};
-#pragma unroll
-                        for (int s = 0; s < 4; ++s) {
-                            a0[s] = w0[2 * s];
-                            a1[s] = w1[2 * s];
-                            a2[s] = w0[2 * s + 1];
-                            a3[s] = w1[2 * s + 1];
-                        }
-                    } else if constexpr (kQ8) {   // values 16c .. 16c + 15: half of 32-value block 2b + c / 2
-                        const int pc = 4 * b + c;
-                        const uint4 w0 = *(const uint4*) (q0 + ((pc ^ swz<F, C::P>(r0l)) << 4));
-                        const uint4 w1 = *(const uint4*) (q1 + ((pc ^ swz<F, C::P>(r1l)) << 4));
-                        const __half* ss = (const __half*) (sm + RS * C::CB);
-                        const int jb = 2 * b + (c >> 1);
-                        const unsigned short s0 = __bfloat16_as_ushort(__float2bfloat16_rn(__half2float(ss[r0l * (CH / 32) + jb])));
-                        const unsigned short s1 = __bfloat16_as_ushort(__float2bfloat16_rn(__half2float(ss[r1l * (CH / 32) + jb])));
-                        const unsigned sc0 = s0 | ((unsigned) s0 << 16), sc1 = s1 | ((unsigned) s1 << 16);
-                        const unsigned u0[4] = {w0.x, w0.y, w0.z, w0.w}, u1[4] = {w1.x, w1.y, w1.z, w1.w};
-#pragma unroll
-                        for (int s = 0; s < 4; ++s) {
-                            a0[s] = bf16x2_mul(s8x2_bf16(u0[s]), sc0);
-                            a1[s] = bf16x2_mul(s8x2_bf16(u1[s]), sc1);
-                            a2[s] = bf16x2_mul(s8x2_bf16(u0[s] >> 16), sc0);
-                            a3[s] = bf16x2_mul(s8x2_bf16(u1[s] >> 16), sc1);
-                        }
-                    } else {
-                        const int pc = 2 * b + (c >> 1), half = (c & 1) * 8;
-                        const uint2 w0 = *(const uint2*) (q0 + ((pc ^ swz<F, C::P>(r0l)) << 4) + half);
-                        const uint2 w1 = *(const uint2*) (q1 + ((pc ^ swz<F, C::P>(r1l)) << 4) + half);
-                        const uint8_t* ss = sm + RS * C::CB + b * RS * 4;
-                        const unsigned s0 = ss[(r0l & 31) * C::kScalePiece + (r0l >> 5) * 4 + c];
-                        const unsigned s1 = ss[(r1l & 31) * C::kScalePiece + (r1l >> 5) * 4 + c];
-                        const unsigned sc0 = e4m3x2_bf16x2(s0 | (s0 << 8)), sc1 = e4m3x2_bf16x2(s1 | (s1 << 8));
-                        unsigned h0[8], h1[8];
-                        e2m1x8_bf16x2_scaled(w0.x, sc0, *reinterpret_cast<unsigned(*)[4]>(h0));
-                        e2m1x8_bf16x2_scaled(w0.y, sc0, *reinterpret_cast<unsigned(*)[4]>(h0 + 4));
-                        e2m1x8_bf16x2_scaled(w1.x, sc1, *reinterpret_cast<unsigned(*)[4]>(h1));
-                        e2m1x8_bf16x2_scaled(w1.y, sc1, *reinterpret_cast<unsigned(*)[4]>(h1 + 4));
-#pragma unroll
-                        for (int s = 0; s < 4; ++s) {
-                            a0[s] = h0[2 * s];
-                            a1[s] = h1[2 * s];
-                            a2[s] = h0[2 * s + 1];
-                            a3[s] = h1[2 * s + 1];
-                        }
-                    }
-                    if constexpr (NT > 4) {
-#pragma unroll
-                        for (int t = 0; t < NT; ++t) {
-                            const uint16_t* xp = xcol[t] + k0 + i * CH + b * 64;
-                            xa[0][t] = live[t] ? ld_nc16(xp) : make_uint4(0, 0, 0, 0);
-                            xb[0][t] = live[t] ? ld_nc16(xp + 8) : make_uint4(0, 0, 0, 0);
-                        }
-                    }
-                    const int bi = NT <= 4 ? b : 0;
-#pragma unroll
-                    for (int t = 0; t < NT; ++t) {
-                        const unsigned xw[8] = {xa[bi][t].x, xa[bi][t].y, xa[bi][t].z, xa[bi][t].w,
-                                                xb[bi][t].x, xb[bi][t].y, xb[bi][t].z, xb[bi][t].w};
-#pragma unroll
-                        for (int s = 0; s < 4; ++s) mma(acc[mt][t], a0[s], a1[s], a2[s], a3[s], xw[2 * s], xw[2 * s + 1]);
-                    }
-                }
-            }
-            __syncthreads();
-        }
-#endif
         // (dependents were started at the top: see the trigger before the wait)
 
         // ---- the item's epilogue: its slice's sums to the workspace, the last slice of the tile adds them in order
@@ -604,7 +448,6 @@ struct Kernel {
     int threads = 0, smem = 0, rs = 0, ch = 0, nm = 1;
 };
 
-#if defined(__HIP_PLATFORM_AMD__)
 const Kernel& nvfp4_f16(int nt);
 const Kernel& nvfp4_swiglu_f16(int nt);
 const Kernel& nvfp4_f32(int nt);
@@ -1098,6 +941,5 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
         else *dst = v;
     }
 }
-#endif
 
 }  // namespace basalt::kernels::wgemm::detail

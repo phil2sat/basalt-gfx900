@@ -162,7 +162,6 @@ router_logits_rows_kernel(const float* __restrict__ x, const W* __restrict__ gat
     }
 }
 
-#if defined(__HIP_PLATFORM_AMD__)
 template <typename W>
 __global__ void __launch_bounds__(192)
 router_logits_2304_rows1_kernel(const float* __restrict__ x, const W* __restrict__ gate, int n_expert,
@@ -251,7 +250,6 @@ router_logits_2304_rows_kernel(const float* __restrict__ x, const W* __restrict_
         logits[(size_t) (t0 + t) * n_expert + r0 + g] = s;
     }
 }
-#endif
 
 __device__ __forceinline__ float sqrt_softplus(float x) {
     const float sp = x > 20.f ? x : logf(1.f + expf(x));
@@ -356,7 +354,6 @@ __global__ void router_select_kernel(const float* __restrict__ logits, const flo
                                 weights + (size_t) t * k, sh, held, prior);
 }
 
-#if defined(__HIP_PLATFORM_AMD__)
 template <bool kPrior>
 __global__ void __launch_bounds__(64)
 router_select_128_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int k, float scale,
@@ -544,7 +541,6 @@ router_fused_2304_128_kernel(const float* __restrict__ x, const float* __restric
         }
     }
 }
-#endif
 
 // G gate rows per block for n_embd == 2304 (576 float4s = 2 * 256 + 64) with PDL overlap: a block reads its tokens'
 // activations once for G rows (2 for a decode window, 8 for a batch window, where those reads bound the launch) while
@@ -686,7 +682,6 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
     const bool rows2_2304 = n_tokens >= 2 && a.n_embd == 2304 && a.n_expert % 2 == 0;
     for (int t0 = 0; t0 < n_tokens; t0 += kLaunchTok) {
         const int nt = n_tokens - t0 < kLaunchTok ? n_tokens - t0 : kLaunchTok;
-#if defined(__HIP_PLATFORM_AMD__)
         if (a.n_embd == 2304) {
             if (nt <= kMaxTok) {
                 launch_pdl(router_logits_2304_rows1_kernel<W>, dim3(a.n_expert, 1), dim3(192), 0, st,
@@ -699,7 +694,6 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
                 continue;
             }
         }
-#endif
         if (rows4) {
             router_logits_rows_kernel<W, 3, kRowsG><<<dim3(a.n_expert / kRowsG, (nt + kMaxTok - 1) / kMaxTok), kLogitThreads, 0, st>>>(
                 x + (size_t) t0 * a.n_embd, gate, a.n_embd, a.n_expert, nt, logits + (size_t) t0 * a.n_expert);
@@ -742,7 +736,6 @@ void router_logits(const float* x, const float* gate, int n_tokens, const Router
 
 void router(const float* x, const float* gate, const float* bias, int n_tokens, const RouterArgs& a, float* logits,
             int32_t* ids, float* weights, void* stream) {
-#if defined(__HIP_PLATFORM_AMD__)
     if (n_tokens > 0 && a.n_embd == 2304 && a.n_expert == 128 && a.k <= 16 && a.gate == RouterGate::Sigmoid &&
         !(a.prior > 0.0f && a.held.n > 0) && n_tokens >= 1 && n_tokens <= 8) {
         router_fused_2304_128_kernel<<<128, 192, 0, reinterpret_cast<hipStream_t>(stream)>>>(
@@ -750,7 +743,6 @@ void router(const float* x, const float* gate, const float* bias, int n_tokens, 
         if (!stream) check_default_stream_sync("router default-stream synchronization");
         return;
     }
-#endif
     router_logits(x, gate, n_tokens, a, logits, stream);
     router_select(logits, bias, n_tokens, a, ids, weights, stream);
 }
@@ -771,7 +763,6 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     if (a.n_expert % 32 || a.n_expert > kMaxExpert || a.k < 1 || a.k > 16 || a.k > a.n_expert)
         throw std::invalid_argument("router_select: unsupported geometry");
     hipStream_t st = reinterpret_cast<hipStream_t>(stream);
-#if defined(__HIP_PLATFORM_AMD__)
     if (a.n_expert == 128 && a.k <= 16) {
         if (a.prior > 0.0f && a.held.n > 0)
             launch_pdl(router_select_128_kernel<true>, dim3(n_tokens), dim3(64), 0, st, logits, bias, a.k, a.weight_scale,
@@ -782,7 +773,6 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
         if (!stream) check_default_stream_sync("router default-stream synchronization");
         return;
     }
-#endif
     if (a.prior > 0.0f && a.held.n > 0)
         launch_pdl(router_select_kernel<true>, dim3(n_tokens), dim3(((a.n_expert + 63) / 64) * 64), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
                    (int) a.gate, ids, weights, a.held, a.prior);

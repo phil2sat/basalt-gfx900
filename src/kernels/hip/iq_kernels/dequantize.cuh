@@ -6,11 +6,9 @@ namespace {
 template<typename dst_t> __device__ __forceinline__ dst_t cvt(float v);
 template<> __device__ __forceinline__ float cvt<float>(float v) { return v; }
 template<> __device__ __forceinline__ __half cvt<__half>(float v) {
-#if defined(__HIP_PLATFORM_AMD__)
     // Prevent AMDGPU ISel from folding fptrunc(fmul(a, b)) into v_fma_mixlo_f16(a, b, +0.0),
     // which drops the sign of -0.0 and skips the f32 rounding step matching dequant_f32.
     asm("" : "+v"(v));
-#endif
     return __float2half(v);
 }
 
@@ -491,7 +489,6 @@ void launch_gu(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, cons
     if constexpr (TG == 40 || TG == 8 || TG == 46) {   // n_embd 2304 (NVFP4 rows of 144 calls, Q8_0 of 288): the unrolled row
         constexpr int kc = TG == 40 ? 144 : 288;
         if (!g_old_kernels && L.n_embd == 2304) {
-#if defined(__HIP_PLATFORM_AMD__)
             if (cap_entries > 0 && cap_entries <= 8) {
                 native_gu_multi_kernel<TG, false, kc, false, 1><<<grid, 256, 0, s>>>(
                     grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
@@ -502,9 +499,6 @@ void launch_gu(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, cons
                 native_gu_multi_kernel<TG, false, kc, false, 8><<<grid, 256, 0, s>>>(
                     grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
             }
-#else
-            native_gu_multi_kernel<TG, false, kc><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-#endif
             return;
         }
     }
@@ -547,7 +541,6 @@ void launch_down(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, co
     if constexpr (!kSplit<TD>) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (!g_grouped_v1 && down_sub8<TD>(L)) {
-#if defined(__HIP_PLATFORM_AMD__)
         if constexpr (TD == 40 || TD == 8) {
             const bool use16 = (cap_groups > 0 && cap_groups <= 12);
             const dim3 g16((unsigned) ((L.n_embd + 15) / 16), grid.y);
@@ -569,7 +562,6 @@ void launch_down(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, co
             }
             return;
         }
-#endif
         const dim3 g8((unsigned) ((L.n_embd + kDownSub8Rows - 1) / kDownSub8Rows), grid.y);
         if (dep) launch_dependent(native_down_sub8_kernel<TD, true>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         else native_down_sub8_kernel<TD><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);

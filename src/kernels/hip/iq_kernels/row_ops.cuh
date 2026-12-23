@@ -606,16 +606,11 @@ template<> struct Split<8> {   // Q8_0
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_q8_0* bq8_0 = (const block_q8_0*) vbq + kbx;
         W r;
-#if defined(__HIP_PLATFORM_AMD__)
         static_assert(VDR_Q8_0 == 2, "expected VDR_Q8_0 == 2");
         uint2 q2;
         __builtin_memcpy(&q2, bq8_0->qs + 4 * iqs, 8);
         r.q[0] = static_cast<int>(q2.x);
         r.q[1] = static_cast<int>(q2.y);
-#else
-#pragma unroll
-        for (int i = 0; i < VDR_Q8_0; ++i) r.q[i] = get_int_b2(bq8_0->qs, iqs + i);
-#endif
         r.d = __half2float(bq8_0->d);
         return r;
     }
@@ -635,7 +630,6 @@ template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expe
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
         const block_nvfp4* b = (const block_nvfp4*) vbq + kbx;
         W r;
-#if defined(__HIP_PLATFORM_AMD__)
         uint2 q2;
         __builtin_memcpy(&q2, reinterpret_cast<const uint32_t*>(b->qs) + 2 * iqs, 8);
         const uint32_t d8 = b->d[iqs];
@@ -656,11 +650,6 @@ template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expe
         r.v[0] = decode_fp4(q2.x);
         r.v[1] = decode_fp4(q2.y);
         r.d4 = nvfp4_scale_dev(d8);
-#else
-#pragma unroll
-        for (int i = 0; i < 2; ++i) r.v[i] = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#endif
         return r;
     }
     __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
@@ -741,13 +730,8 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
         }
     };
     if constexpr (KC > 0) {
-#if defined(__HIP_PLATFORM_AMD__)
 #pragma clang loop unroll(disable)
         for (int k = lane; k < KC; k += WAVE) call(k);
-#else
-#pragma unroll
-        for (int k = lane; k < KC; k += WAVE) call(k);
-#endif
     } else {
         for (int k = lane; k < nb * F::ipb; k += WAVE) call(k);
     }

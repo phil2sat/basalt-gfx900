@@ -46,25 +46,17 @@ __device__ __forceinline__ float warp_sum(float v) {
 __device__ __forceinline__ float block_sum(float v, float* red) {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nw = blockDim.x >> 5;
     v = warp_sum(v);
-#if defined(__HIP_PLATFORM_AMD__)
     detail::lds_barrier();
     if (lane == 0) red[warp] = v;
     detail::lds_barrier();
-#else
-    __syncthreads();
-    if (lane == 0) red[warp] = v;
-    __syncthreads();
-#endif
     float t = 0.0f;
     for (int i = 0; i < nw; ++i) t += red[i];
     return t;
 }
 __device__ __forceinline__ uint16_t bf16_bits(float v) { return __bfloat16_as_ushort(__float2bfloat16_rn(v)); }
-#if defined(__HIP_PLATFORM_AMD__)
 __device__ __forceinline__ uint16_t fp16_bits(float v) {
     return __half_as_ushort(__float2half_rn(fminf(fmaxf(v, -65504.0f), 65504.0f)));
 }
-#endif
 
 // The pack kernels start their dependents at once (the products stage weights meanwhile) and wait for their inputs.
 template <bool F16 = false>
@@ -75,12 +67,8 @@ __global__ void __launch_bounds__(256) pack_kernel(const float* x, int64_t ld_x,
     if (i >= n) return;
     const int64_t t = i / K, c = i - t * K;
     const float v = x[t * ld_x + c];
-#if defined(__HIP_PLATFORM_AMD__)
     if constexpr (F16) out[i] = fp16_bits(v);
     else out[i] = bf16_bits(v);
-#else
-    out[i] = bf16_bits(v);
-#endif
 }
 
 __device__ __forceinline__ float widen(float v) { return v; }
@@ -118,12 +106,8 @@ __global__ void __launch_bounds__(kPackThreads) norm_pack_kernel(const X* x, con
             if (j < n) {
                 const float v = xv[j] * inv * wv[j];
                 if (yr) yr[tid + j * bd] = v;
-#if defined(__HIP_PLATFORM_AMD__)
                 if constexpr (F16) o[tid + j * bd] = fp16_bits(v);
                 else o[tid + j * bd] = bf16_bits(v);
-#else
-                o[tid + j * bd] = bf16_bits(v);
-#endif
             }
         return;
     }
@@ -133,12 +117,8 @@ __global__ void __launch_bounds__(kPackThreads) norm_pack_kernel(const X* x, con
     for (int64_t c = tid; c < K; c += bd) {
         const float v = widen(xr[c]) * inv * w[c];
         if (yr) yr[c] = v;
-#if defined(__HIP_PLATFORM_AMD__)
         if constexpr (F16) o[c] = fp16_bits(v);
         else o[c] = bf16_bits(v);
-#else
-        o[c] = bf16_bits(v);
-#endif
     }
 }
 
@@ -202,7 +182,6 @@ const Kernel& kernel_for(const Call& c, int nt, int act_mode = 0, bool splitk = 
     if (c.fmt == Format::F8) return detail::f8(f8_warps(c), nt);
     if (c.fmt == Format::Bf16) return detail::bf16(nt);
     if (c.fmt == Format::Q8) return detail::q8(nt);
-#if defined(__HIP_PLATFORM_AMD__)
     if (fuse_norm && !swiglu && nt == 1) {
         return (act_mode == 2) ? detail::nvfp4_f32_splitk_norm(nt) : detail::nvfp4_f16_splitk_norm(nt);
     }
@@ -211,11 +190,6 @@ const Kernel& kernel_for(const Call& c, int nt, int act_mode = 0, bool splitk = 
     }
     if (act_mode == 2 && !swiglu) return detail::nvfp4_f32(nt);
     if (act_mode == 1) return swiglu ? detail::nvfp4_swiglu_f16(nt) : detail::nvfp4_f16(nt);
-#else
-    (void) act_mode;
-    (void) splitk;
-    (void) fuse_norm;
-#endif
     return swiglu ? detail::nvfp4_swiglu(nt) : detail::nvfp4(nt);
 }
 
@@ -232,7 +206,6 @@ Plan plan_for(const Call& c, int groups = 1, int act_mode = 0) {
     else
         for (int i = 0; i < c.n; ++i) p.tiles += (int) ((c.m[i].rows + rs - 1) / rs);
     p.nchunks = (int) (c.K / p.k->ch);
-#if defined(__HIP_PLATFORM_AMD__)
     if (c.fmt == Format::Nvfp4) {
         // Wave B6 R2: keep SADDR Split-K=1 across all NVFP4 GEMMs (QKV/GU/O/DN) — zero partial/atomic overhead!
         p.ks = 1;
@@ -246,13 +219,6 @@ Plan plan_for(const Call& c, int groups = 1, int act_mode = 0) {
         p.grid = p.tiles;
         return p;
     }
-#else
-    if (c.fmt == Format::F8) {   // whole K in each block: one item a tile, no slices
-        p.cps = p.nchunks;
-        p.grid = p.tiles;
-        return p;
-    }
-#endif
     const int64_t R = resident(*p.k);
     const int cb = c.fmt == Format::Q8 ? p.k->ch : c.fmt == Format::Bf16 ? 2 * p.k->ch : p.k->ch / 2;   // weight bytes per row per chunk
     const double sums = 1.0 + 64.0 / cb;   // an item's fixed cost in chunks: its pipeline turn and its slice's sums
@@ -326,7 +292,6 @@ void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, v
     check("window gemm: norm_pack");
 }
 
-#if defined(__HIP_PLATFORM_AMD__)
 void pack_f16(const float* x, int64_t ld_x, int64_t K, int T, void* act, void* stream) {
     if (T <= 0) return;
     const int64_t n = (int64_t) T * K;
@@ -339,7 +304,6 @@ void norm_pack_f16(const float* x, const float* w, float eps, int64_t K, int T, 
     launch_pdl(norm_pack_kernel<float, true>, dim3(T), dim3(kPackThreads), 0, (hipStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
     check("window gemm: norm_pack_f16");
 }
-#endif
 
 void plan_device(int device) { plan_dev.store(device, std::memory_order_relaxed); }
 
@@ -347,7 +311,6 @@ void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tic
     const Plan p = plan_for(c, 1, 0);
     partial_floats = p.ks > 1 ? (size_t) p.ks * kRows * part_rows(c) : 0;
     tickets = p.ks > 1 ? (size_t) p.tiles : 0;
-#if defined(__HIP_PLATFORM_AMD__)
     if (c.fmt == Format::Nvfp4) {
         const Plan pf = plan_for(c, 1, 1);
         if (pf.ks > 1) {
@@ -355,7 +318,6 @@ void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tic
             tickets = std::max(tickets, (size_t) pf.tiles);
         }
     }
-#endif
 }
 
 namespace {
@@ -368,7 +330,6 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
     if (c.n < 1 || c.n > kMaxMatrices || (c.epi == Epilogue::SwiGLU && (c.n != 2 || c.m[1].rows != c.m[0].rows)))
         refuse("matrices", c);
     if (c.act_out && c.epi != Epilogue::SwiGLU) refuse("bf16 rows out of a product other than SwiGLU", c);
-#if defined(__HIP_PLATFORM_AMD__)
     if (T > 32) {
         const size_t act_elem = (act_mode == 2) ? sizeof(float) : sizeof(uint16_t);
         for (int r0 = 0; r0 < T; r0 += 32) {
@@ -385,7 +346,6 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
         }
         return;
     }
-#endif
     const Plan p = plan_for(c, groups, act_mode);
     if (c.K % p.k->ch != 0) refuse("K is not a multiple of the chunk", c);
     for (int i = 0; i < c.n; ++i) {
@@ -396,11 +356,7 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
     const int64_t pr = part_rows(c);
     if (p.ks > 1 && ((size_t) groups * p.ks * kRows * pr > ws.partial_floats || (size_t) groups * p.tiles > ws.tickets_n))
         refuse("workspace too small", c);
-#if defined(__HIP_PLATFORM_AMD__)
     const int nt = T > 16 ? 4 : T > 8 ? 2 : 1;
-#else
-    const int nt = T > 32 ? 8 : T > 16 ? 4 : T > 8 ? 2 : 1;
-#endif
     const bool fuse_norm = (norm_w != nullptr && norm_act_out != nullptr && norm_ss != nullptr && norm_done != nullptr &&
                             c.fmt == Format::Nvfp4 && c.epi == Epilogue::Add && c.n == 1 && nt == 1 && act_mode >= 1);
     const bool use_splitk = (c.fmt == Format::Nvfp4 && p.ks > 1 && c.epi != Epilogue::SwiGLU && act_mode >= 1);
@@ -438,7 +394,6 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
     a.act_out = (uint16_t*) c.act_out;
     a.partial = ws.partial;
     a.tickets = ws.tickets;
-#if defined(__HIP_PLATFORM_AMD__)
     if (fuse_norm) {
         a.norm_w = norm_w;
         a.norm_act_out = (uint16_t*) norm_act_out;
@@ -446,13 +401,6 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
         a.norm_done = norm_done;
         a.norm_eps = norm_eps;
     }
-#else
-    (void) norm_w;
-    (void) norm_eps;
-    (void) norm_act_out;
-    (void) norm_ss;
-    (void) norm_done;
-#endif
     launch_pdl(k.fn, dim3((unsigned) p.grid), dim3((unsigned) k.threads), (size_t) k.smem,
                (hipStream_t) stream, a);
     check("window gemm");
@@ -463,7 +411,6 @@ void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stre
     gemm_impl(c, act, T, ws, stream, 0);
 }
 
-#if defined(__HIP_PLATFORM_AMD__)
 void gemm_f16_act(const Call& c, const void* act, int T, const Workspace& ws, void* stream) {
     gemm_impl(c, act, T, ws, stream, 1);
 }
@@ -493,6 +440,5 @@ void gemm_f32_act_norm(const Call& c, const float* act, int T, const Workspace& 
     gemm_impl(c, act, T, ws, stream, 2);
     norm_pack_f16(c.m[0].y, norm_w, norm_eps, c.m[0].rows, T, norm_act_out, nullptr, stream);
 }
-#endif
 
 }  // namespace basalt::kernels::wgemm

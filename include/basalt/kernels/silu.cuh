@@ -17,24 +17,7 @@ namespace basalt::kernels {
 /// divisor, a zero or an infinite dividend): no branch, and the compiler runs the rows' chains side by side.
 /// tests/kernels/silu_parity.cu compares the two on all 2^32 inputs.
 __device__ __forceinline__ float silu_quotient(float g) {
-#if defined(__HIP_PLATFORM_AMD__)
     return (g == 0.0f || g == INFINITY) ? g : g / (1.0f + expf(-g));
-#else
-    float t = __fmul_rn(g, -1.4426950216293334961f);
-    const bool low = t < -126.0f;
-    t = low ? __fmul_rn(t, 0.5f) : t;
-    float e;
-    asm("ex2.approx.f32 %0, %1;" : "=f"(e) : "f"(t));
-    e = low ? __fmul_rn(e, e) : e;
-    const float d = __fadd_rn(e, 1.0f);
-    float y;
-    asm("rcp.approx.f32 %0, %1;" : "=f"(y) : "f"(d));
-    y = __fmaf_rn(y, __fmaf_rn(-d, y, 1.0f), y);
-    const float q0 = __fmaf_rn(g, y, 0.0f);
-    float q = __fmaf_rn(y, __fmaf_rn(-d, q0, g), q0);
-    q = d == INFINITY ? __fmul_rn(g, 0.0f) : q;
-    return (g == 0.0f || g == INFINITY) ? g : q;
-#endif
 }
 
 }  // namespace basalt::kernels

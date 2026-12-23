@@ -364,17 +364,10 @@ constexpr int CE = 1024, CD = 64, CPAIRS = 32;   // its width, head width and ro
 // One block a patch row: the 3 x patch x patch values (channel, row, column) of patch r0 + blockIdx.x (merge order), from the
 // picture at the canvas' top left, -1 past it, normalised and rounded to bf16 as the reference makes its pixels (PixelNorm;
 // no contracted multiply-add, so the roundings are the host's).
-#if defined(__HIP_PLATFORM_AMD__)
 #define BASALT_FDIV_RN(a, b) ((a) / (b))
 #define BASALT_FADD_RN(a, b) ((a) + (b))
 #define BASALT_FSUB_RN(a, b) ((a) - (b))
 #define BASALT_FMUL_RN(a, b) ((a) * (b))
-#else
-#define BASALT_FDIV_RN(a, b) __fdiv_rn((a), (b))
-#define BASALT_FADD_RN(a, b) __fadd_rn((a), (b))
-#define BASALT_FSUB_RN(a, b) __fsub_rn((a), (b))
-#define BASALT_FMUL_RN(a, b) __fmul_rn((a), (b))
-#endif
 
 __global__ void patch_rows_k(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm nm, __hip_bfloat16* rows, int r0) {
     const int t = r0 + blockIdx.x, pp = patch * patch, vals = 3 * pp;

@@ -368,31 +368,15 @@ __global__ void __launch_bounds__(THREADS) gr_norm_split_kernel(GrMulti m) {
 }
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
-#if defined(__HIP_PLATFORM_AMD__)
     *reinterpret_cast<float4*>(smem) = *reinterpret_cast<const float4*>(gmem);
-#else
-    const unsigned sa = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(sa), "l"(gmem) : "memory");
-#endif
 }
 __device__ __forceinline__ void cp_async_commit() {
-#if !defined(__HIP_PLATFORM_AMD__)
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
-#endif
 }
 __device__ __forceinline__ void cp_async_wait1() {
-#if defined(__HIP_PLATFORM_AMD__)
     __syncthreads();
-#else
-    asm volatile("cp.async.wait_group 1;\n" ::: "memory");
-#endif
 }
 __device__ __forceinline__ void cp_async_wait0() {
-#if defined(__HIP_PLATFORM_AMD__)
     __syncthreads();
-#else
-    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
-#endif
 }
 
 // `dot8` with its 8 activations as two float4: the same eight fmaf in the same order

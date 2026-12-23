@@ -40,13 +40,8 @@ __device__ __forceinline__ unsigned long long wait_abort_code_of(unsigned who, u
 }
 // A wait that has run `elapsed` ns (>= kWaitPollNs): true when it gives up, i.e. the word is set, or `elapsed` has
 // passed `bound` (the word is then set to `code`).
-#if defined(__HIP_PLATFORM_AMD__)
 static __device__ __attribute__((noinline)) bool wait_give_up(unsigned long long* word, unsigned long long elapsed,
                                                               unsigned long long bound, unsigned long long code) {
-#else
-static __device__ __noinline__ bool wait_give_up(unsigned long long* word, unsigned long long elapsed,
-                                                 unsigned long long bound, unsigned long long code) {
-#endif
     volatile unsigned long long* w = word;
     if (*w != 0) return true;
     if (elapsed <= bound) return false;

@@ -4,7 +4,6 @@
 #include "window_gemm_kernels.hpp"
 
 namespace basalt::kernels::wgemm::detail {
-#if defined(__HIP_PLATFORM_AMD__)
 template <int RS, int NM, int NT, int ACT_MODE = 0, bool SPLIT_K = false, bool FUSE_NORM = false>
 Kernel make_nvfp4_hip_kernel() {
     Kernel k;
@@ -77,22 +76,5 @@ const Kernel& nvfp4_f32_splitk_norm(int nt) {
     static const Kernel k1 = make_nvfp4_hip_kernel<16, 1, 1, 2, true, true>();
     return k1;
 }
-#else
-namespace {
-constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
-}
-
-const Kernel& nvfp4(int nt) {
-    static const Kernel k1 = make_kernel<F, 64, 1, CH, ST, 1, MW>(), k2 = make_kernel<F, 64, 1, CH, ST, 2, MW>(),
-                        k4 = make_kernel<F, 64, 1, CH, ST, 4, MW>(), k8 = make_kernel<F, 64, 1, CH, ST, 8, MW>();
-    return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
-}
-
-const Kernel& nvfp4_swiglu(int nt) {
-    static const Kernel k1 = make_kernel<F, 32, 2, CH, ST, 1, MW>(), k2 = make_kernel<F, 32, 2, CH, ST, 2, MW>(),
-                        k4 = make_kernel<F, 32, 2, CH, ST, 4, MW>(), k8 = make_kernel<F, 32, 2, CH, ST, 8, MW>();
-    return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
-}
-#endif
 
 }  // namespace basalt::kernels::wgemm::detail
