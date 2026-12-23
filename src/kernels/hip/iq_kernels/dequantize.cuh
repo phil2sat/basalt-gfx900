@@ -258,6 +258,12 @@ __device__ void dq_ptq1_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
 }
 
 template<typename dst_t>
+__device__ void dq_f8_e4m3(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const uint8_t* x = (const uint8_t*) vx + ibs * 256 + tid * 8;
+    for (int j = 0; j < 8; ++j) yy[tid * 8 + j] = cvt<dst_t>(f8_e4m3_value(x[j]));
+}
+
+template<typename dst_t>
 __device__ void dq_q2_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     // one "superblock" = 256 values = 4 blocks of 64; thread tid writes 8 values
     const block_q2_0* x = (const block_q2_0*) vx + ibs * 4;
@@ -430,6 +436,7 @@ __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs,
         case 34: dq_tq1_0(vx, ibs, y, tid); break;
         case 35: dq_tq2_0(vx, ibs, y, tid); break;
         case 143: dq_ptq1_0(vx, ibs, y, tid); break;
+        case 43: dq_f8_e4m3(vx, ibs, y, tid); break;
         case 16: dq_iq2_xxs(vx, ibs, y, tid); break;
         case 17: dq_iq2_xs(vx, ibs, y, tid); break;
         case 18: dq_iq3_xxs(vx, ibs, y, tid); break;
@@ -474,7 +481,7 @@ __global__ void dequant_gu_kernel(int ty, int ty_u, const void* __restrict__ gat
 // the types dq_dispatch dequantizes; every host entry point accepts them for every role, and a down-only format
 // (e.g. IQ4_NL, Q5_1) is refused as gate/up by native_expert_supported's gu_qk, not here
 bool is_iq(int t) {
-    return t == 41 || t == 2 || t == 3 || t == 34 || t == 35 || t == 143 || t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
+    return t == 43 || t == 41 || t == 2 || t == 3 || t == 34 || t == 35 || t == 143 || t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
            t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 8 || t == 39 || t == 40 || t == 46;
 }
 // values per block of the types the grouped expert kernels take (0 = none)
