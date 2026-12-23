@@ -153,11 +153,22 @@ static int test_cpu_dot_registry(void) {
     CHECK(test_cpu_dot(GGML_TYPE_F16, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_BF16, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_F8_E4M3, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q2_0, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_Q1_0, 128) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_Q4_0, 32) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_Q4_1, 32) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q5_0, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q5_1, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_TQ1_0, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_TQ2_0, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q2_K, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q3_K, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q4_K, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q5_K, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q6_K, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_MXFP4, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_NVFP4, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_MXFP8, 256) == 0);
     CHECK(test_cpu_dot(GGML_TYPE_PTQ1_0, 128) == 0);
     return 0;
 }
