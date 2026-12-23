@@ -40,11 +40,12 @@ What it does today, measured on that machine (both packs in this document):
 ### 1.2 Configure and build (preset)
 
 The repository carries a `gfx900` preset (`CMakePresets.json`): Release, HIP backend, `BASALT_HIP_ARCH=gfx900`,
-`BASALT_MODELS=qwen4exp`, tests off, target `basalt` (`bin/basalt`).
+`BASALT_MODELS=qwen4exp;mistral5`, tests off, targets `basalt` and `basalt-vision`.
 
 ```sh
+source ~/therock/activate
 cmake --preset gfx900
-cmake --build --preset gfx900 -j"$(nproc)"
+cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
 
 The equivalent explicit configure is `cmake -S . -B build-gfx900` (the preset's cache variables are the same).
@@ -53,10 +54,8 @@ configure.
 
 Notes:
 
-- `BASALT_HIP_ARCH=gfx900` currently supports **`BASALT_MODELS=qwen4exp` only** — a configure with any other model id
-  stops and says so. (The `gfx1201` / RDNA4 target is the other HIP target, for `inkling2`; see
-  [rocm-gfx1201](rocm-gfx1201.md).)
-- The `gfx900` target selects native GCN5 Wave64 execution directly; there is no separate Wave32 compatibility mode or `BASALT_HIP_GFX900` compile definition.
+- `BASALT_HIP_ARCH=gfx900` supports only **`BASALT_MODELS=qwen4exp;mistral5`**. Both are enabled by the preset; any other model id is rejected during configure.
+- The `gfx900` target selects native GCN5 Wave64 execution directly. This repository does not build Wave32, RDNA, NVIDIA or multi-GPU variants.
 - The kernels use HIP's synchronized cross-lane builtins (`__shfl_*_sync`, `__ballot_sync`); CMake enables `HIP_ENABLE_WARP_SYNC_BUILTINS=1` for HIP headers where those builtins are opt-in (introduced in ROCm 6.2).
 - With `-DBUILD_TESTING=ON` the parity tests build: `gdn_parity`, `gr_parity`, `ple_parity`, `qsa_parity`,
   `hip_gfx900_compat`, `moe_mxfp8_test` (the CUDA-only prompt-attention parity tests are skipped by CMake on HIP).
@@ -402,8 +401,7 @@ basalt prefill 959 tokens in 2 chunks, 4101.6 ms (233.8 tok/s); experts streamed
 ### 4.1 Backend selection and the wave64 paths
 
 - `BASALT_BACKEND=HIP` + `BASALT_HIP_ARCH=gfx900` defines `__HIP_PLATFORM_AMD__`, `BASALT_HIP`, enables
-  `HIP_ENABLE_WARP_SYNC_BUILTINS`, and adds the compat shim (`include/basalt/hip_shim/`: `cuda_runtime.h`, `cuda_fp16.h`, `cuda_bf16.h`, `cuda_fp8.h`,
-  `cuda.h`, `cooperative_groups.h`, `PRMT`-style selects, default-stream copies, volatile loads).
+  `HIP_ENABLE_WARP_SYNC_BUILTINS`, and adds the source-compatibility layer under `include/basalt/hip_shim/`. Its CUDA-shaped names are wrappers mapped to HIP APIs; they do not include or link an NVIDIA CUDA toolkit or runtime.
 - `gfx900` is **Wave64** (GCN5) with no matrix cores: every active HIP reduction and shuffle uses 64 lanes and an
   explicit Wave64 width; 32-element quantization blocks are storage-format units, not execution waves. Every kernel uses
   the generic/portable form (no
