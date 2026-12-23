@@ -198,7 +198,12 @@ int main(int argc, char** argv) {
                 if (k == 2 && !inject) continue;
                 std::printf("  %-6s vs bf16: max abs %.3e (rel to max %.3e) | vs dequantized copy: max abs %.3e (rel %.3e)\n",
                             nm[k], e[0][k].abs, e[0][k].rel(), e[1][k].abs, e[1][k].rel());
-                expect(e[1][k].rel() < 2e-3, "the 8-bit read against the dequantized copy");
+                const char* dp4a_env = std::getenv("BASALT_HC8_DP4A");
+                const bool dp4a_enabled = dp4a_env != nullptr &&
+                    (dp4a_env[0] == '1' || dp4a_env[0] == 't' || dp4a_env[0] == 'T' ||
+                     dp4a_env[0] == 'y' || dp4a_env[0] == 'Y');
+                expect(e[1][k].rel() < (dp4a_enabled ? 2e-2 : 2e-3),
+                       "the 8-bit read against the dequantized copy");
                 expect(e[0][k].rel() < 5e-2, "the 8-bit read against bf16");
             }
             // every token's outputs the same bits whatever the token count and column
@@ -322,6 +327,10 @@ int main(int argc, char** argv) {
             return total * 1e3 / iters;
         };
         const double b8 = (double) (vd.bytes + vu.bytes + vi.bytes), b16 = (double) (wd.size() + wu.size() + wi.size()) * 2;
+        const char* dp4a_env = std::getenv("BASALT_HC8_DP4A");
+        const bool dp4a_enabled = dp4a_env != nullptr &&
+            (dp4a_env[0] == '1' || dp4a_env[0] == 't' || dp4a_env[0] == 'T' ||
+             dp4a_env[0] == 'y' || dp4a_env[0] == 'Y');
         for (int T : {1, 3, 8}) {
             K::FusedGrArgs a[2][K::kFusedGrMaxT];
             for (int w = 0; w < 2; ++w)
@@ -337,8 +346,9 @@ int main(int argc, char** argv) {
                 }
             const double u8 = time_us([&] { K::fused_gr_read_multi(a[0], T, o[0].xn, st); }, 50, true);
             const double u16 = time_us([&] { K::fused_gr_read_multi(a[1], T, o[1].xn, st); }, 50, true);
-            std::printf("read T %d (cold L2): 8-bit %.1f us (%.0f GB/s of %.1f MB) | bf16 fused_gr %.1f us (%.0f GB/s of %.1f MB)\n",
-                        T, u8, b8 / u8 / 1e3, b8 / 1e6, u16, b16 / u16 / 1e3, b16 / 1e6);
+            std::printf("read T %d (cold L2): 8-bit%s %.1f us (%.0f GB/s of %.1f MB) | bf16 fused_gr %.1f us (%.0f GB/s of %.1f MB)\n",
+                        T, dp4a_enabled ? " DP4A" : "", u8, b8 / u8 / 1e3, b8 / 1e6,
+                        u16, b16 / u16 / 1e3, b16 / 1e6);
         }
         for (int64_t T : {512, 2048, 8192}) {
             uint16_t* dX;

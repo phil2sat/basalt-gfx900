@@ -9,6 +9,7 @@
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/kernels/dp4a.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -244,6 +245,218 @@ __global__ void __launch_bounds__(UP_THREADS) hc8_up_kernel(Hc8Gr p) { hc8_up(p,
 
 }  // namespace
 
+
+
+// Pack four signed activation values into one word for the GFX900 DP4A emulation.
+__device__ __forceinline__ int hc8_pack_s8x4(float x0, float x1, float x2, float x3, float scale) {
+    if (!(scale > 0.0f)) return 0;
+    int packed = 0;
+    int8_t* bytes = reinterpret_cast<int8_t*>(&packed);
+    bytes[0] = (int8_t) max(-127, min(127, (int) rintf(x0 / scale)));
+    bytes[1] = (int8_t) max(-127, min(127, (int) rintf(x1 / scale)));
+    bytes[2] = (int8_t) max(-127, min(127, (int) rintf(x2 / scale)));
+    bytes[3] = (int8_t) max(-127, min(127, (int) rintf(x3 / scale)));
+    return packed;
+}
+
+// One CTA per (stream, token). Activations are quantized per 32 values and reused by both rows in the CTA.
+__device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
+    __shared__ float red[DOWN_THREADS / kHcWave][DOWN_ROWS][MT];
+    const int D = p.n * p.hc, gpr = D / G8, nrows = p.lr + p.ninj;
+    const int8_t* q[DOWN_ROWS];
+    const uint16_t* s[DOWN_ROWS];
+    const int* qw[DOWN_ROWS];
+#pragma unroll
+    for (int r = 0; r < DOWN_ROWS; ++r) {
+        const int k = min(blk * DOWN_ROWS + r, nrows - 1);
+        if (k < p.lr) {
+            q[r] = p.qd + (size_t) k * D;
+            s[r] = p.sd + (size_t) k * p.sd_row;
+        } else {
+            q[r] = p.qi + (size_t) (k - p.lr) * D;
+            s[r] = p.si + (size_t) (k - p.lr) * p.si_row;
+        }
+        qw[r] = reinterpret_cast<const int*>(q[r]);
+    }
+
+    float acc[DOWN_ROWS][MT];
+#pragma unroll
+    for (int r = 0; r < DOWN_ROWS; ++r)
+#pragma unroll
+        for (int t = 0; t < MT; ++t) acc[r][t] = 0.0f;
+
+    for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
+        const int col0 = g * G8;
+        const int c = col0 / p.n;
+        float weight_scale[DOWN_ROWS];
+#pragma unroll
+        for (int r = 0; r < DOWN_ROWS; ++r) {
+            qw[r] = reinterpret_cast<const int*>(q[r] + col0);
+            weight_scale[r] = f16f(s[r][g]);
+        }
+
+#pragma unroll
+        for (int t = 0; t < MT; ++t) {
+            if (t < p.T) {
+                float values[G8];
+                float amax = 0.0f;
+                const float* x = src_of(p, t) + col0;
+                const float* wn = p.w_norm + col0;
+#pragma unroll
+                for (int i = 0; i < G8; ++i) {
+                    const float value = x[i] * wn[i];
+                    values[i] = value;
+                    amax = fmaxf(amax, fabsf(value));
+                }
+                const float activation_scale = amax / 127.0f;
+                int qx[G8 / 4];
+#pragma unroll
+                for (int j = 0; j < G8 / 4; ++j) {
+                    qx[j] = hc8_pack_s8x4(values[4 * j], values[4 * j + 1],
+                                          values[4 * j + 2], values[4 * j + 3], activation_scale);
+                }
+
+                const float stream_scale = p.rs[t][c] * activation_scale;
+#pragma unroll
+                for (int r = 0; r < DOWN_ROWS; ++r) {
+                    int dot = 0;
+#pragma unroll
+                    for (int j = 0; j < G8 / 4; ++j) {
+                        dot = dp4a(qw[r][j], qx[j], dot);
+                    }
+                    acc[r][t] = fmaf(weight_scale[r] * stream_scale, (float) dot, acc[r][t]);
+                }
+            }
+        }
+    }
+
+    const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
+#pragma unroll
+    for (int r = 0; r < DOWN_ROWS; ++r)
+#pragma unroll
+        for (int t = 0; t < MT; ++t) {
+            if (t < p.T) {
+                float v = acc[r][t];
+                for (int o = kHcWave / 2; o > 0; o >>= 1) v += __shfl_xor_sync(kHcMask, v, o, kHcWave);
+                if (lane == 0) red[wave][r][t] = v;
+            }
+        }
+    __syncthreads();
+    if (threadIdx.x < DOWN_ROWS * MT) {
+        const int r = threadIdx.x / MT, t = threadIdx.x % MT, k = blk * DOWN_ROWS + r;
+        if (t < p.T && k < nrows) {
+            float v = 0.0f;
+            for (int w = 0; w < (int) (blockDim.x / kHcWave); ++w) v += red[w][r][t];
+            if (k < p.lr) {
+                const float x = v / (float) p.hc;
+                p.lo[t][k] = x / (1.0f + expf(-x));
+            } else {
+                p.inj_out[t][k - p.lr] = v;
+            }
+        }
+    }
+}
+__global__ void __launch_bounds__(DOWN_THREADS) hc8_down_dp4a_kernel(Hc8Gr p) {
+    hc8_down_dp4a(p, blockIdx.x);
+}
+
+// The 64-lane wave is split into eight independent 8-lane groups. Each group quantizes 32 lo values,
+// then reuses that activation pack against all hyper-connection streams for the current output column.
+__device__ void hc8_up_dp4a(const Hc8Gr& p, int blk) {
+    __shared__ __align__(16) float slo[MT * MAX_LR];
+    const int lr = p.lr;
+    for (int i = threadIdx.x; i < p.T * lr; i += blockDim.x) {
+        slo[i] = p.lo[i / lr][i % lr];
+    }
+    __syncthreads();
+
+    const int lane = threadIdx.x % kHcWave;
+    const int wave = threadIdx.x / kHcWave;
+    const int d = blk * (UP_THREADS / kHcWave) + wave;
+    if (d >= p.n) return;
+
+    const int nch = lr / 4;
+    float part[MAX_HC][MT];
+#pragma unroll
+    for (int c = 0; c < MAX_HC; ++c)
+#pragma unroll
+        for (int t = 0; t < MT; ++t) part[c][t] = 0.0f;
+
+#pragma unroll
+    for (int t = 0; t < MT; ++t) {
+        if (t < p.T) {
+#pragma unroll
+            for (int j = 0; j < MAX_LR / kHcWave; ++j) {
+                const int ch = lane + kHcWave * j;
+                float4 l = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (ch < nch) {
+                    l = *reinterpret_cast<const float4*>(slo + t * lr + 4 * ch);
+                }
+
+                float amax = fmaxf(fmaxf(fabsf(l.x), fabsf(l.y)),
+                                   fmaxf(fabsf(l.z), fabsf(l.w)));
+                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 4, 8));
+                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 2, 8));
+                amax = fmaxf(amax, __shfl_xor_sync(kHcMask, amax, 1, 8));
+                const float activation_scale = amax / 127.0f;
+                const int qx = hc8_pack_s8x4(l.x, l.y, l.z, l.w, activation_scale);
+
+                if (ch < nch) {
+#pragma unroll
+                    for (int c = 0; c < MAX_HC; ++c) {
+                        if (c < p.hc) {
+                            const size_t row = (size_t) c * p.n + d;
+                            const int* qr = reinterpret_cast<const int*>(p.qu + row * lr);
+                            const uint16_t* sr = p.su + row * p.su_row;
+                            const int dot = dp4a(qr[ch], qx, 0);
+                            const float scale = f16f(sr[ch / (G8 / 4)]) * activation_scale;
+                            part[c][t] = fmaf(scale, (float) dot, part[c][t]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int c = 0; c < MAX_HC; ++c)
+#pragma unroll
+        for (int t = 0; t < MT; ++t)
+            if (c < p.hc && t < p.T)
+                for (int o = kHcWave / 2; o > 0; o >>= 1)
+                    part[c][t] += __shfl_xor_sync(kHcMask, part[c][t], o, kHcWave);
+
+#pragma unroll
+    for (int t = 0; t < MT; ++t) {
+        if (t < p.T && lane == t) {
+            const float* src = src_of(p, t);
+            float m = 0.0f;
+#pragma unroll
+            for (int c = 0; c < MAX_HC; ++c) {
+                if (c < p.hc) {
+                    const size_t i = (size_t) c * p.n + d;
+                    const float xn = src[i] * p.w_norm[i] * p.rs[t][c];
+                    m = fmaf(xn, 1.0f / (1.0f + expf(-part[c][t])), m);
+                }
+            }
+            p.mixed[t][d] = m / (float) p.hc;
+        }
+    }
+}
+__global__ void __launch_bounds__(UP_THREADS) hc8_up_dp4a_kernel(Hc8Gr p) {
+    hc8_up_dp4a(p, blockIdx.x);
+}
+
+bool hc8_dp4a_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("BASALT_HC8_DP4A");
+        return value != nullptr && (value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
+                                    value[0] == 'y' || value[0] == 'Y');
+    }();
+    return enabled;
+}
+
+
 bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream) {
     if (!hc8_enabled() || n_tok < 1 || a == nullptr) return false;
     Hc8View vd, vu, vi;
@@ -284,8 +497,19 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.apply = a[0].apply; p.eps = a[0].eps;
     hipStream_t st = (hipStream_t) stream;
     hc8_norm_kernel<<<dim3((unsigned) hc, (unsigned) n_tok), 256, 0, st>>>(p);
-    hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
-    hc8_up_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
+
+    const bool dp4a_requested = hc8_dp4a_enabled();
+    const bool use_dp4a = dp4a_requested && (p.n % G8 == 0) && (p.lr % G8 == 0);
+    if (dp4a_requested && !use_dp4a) {
+        basalt::log::error("basalt", "hc8_gr_read: DP4A path needs n_embd and lr divisible by %d; using float HC8 reader", G8);
+    }
+    if (use_dp4a) {
+        hc8_down_dp4a_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
+        hc8_up_dp4a_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
+    } else {
+        hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
+        hc8_up_kernel<<<(unsigned) ((n_embd + UP_THREADS / kHcWave - 1) / (UP_THREADS / kHcWave)), UP_THREADS, 0, st>>>(p);
+    }
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {
         basalt::log::error("basalt", "hc8_gr_read: %s", hipGetErrorString(e));
