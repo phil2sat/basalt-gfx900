@@ -42,6 +42,7 @@ set(_qwen4exp_kernel_sources
   src/models/qwen4exp/kernels/qsa_select.cu
   src/models/qwen4exp/kernels/verify_kernels.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
+  src/models/qwen4exp/kernels/hc8_hip.cu
 )
 set(_qwen4exp_hip_device_sources ${_qwen4exp_kernel_sources})
 list(REMOVE_ITEM _qwen4exp_hip_device_sources src/models/qwen4exp/kernels/ngram.cpp)

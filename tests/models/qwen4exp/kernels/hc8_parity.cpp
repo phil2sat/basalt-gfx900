@@ -100,6 +100,34 @@ int main(int argc, char** argv) {
     K::Hc8View vd, vu, vi;
     expect(kd && ku && ki && K::hc8_view(kd, vd) && K::hc8_view(ku, vu) && K::hc8_view(ki, vi) && vd.owned, "adopt");
     if (g_fail) return 1;
+
+    // Exercise the same registration path used by packed HC8 tables.
+    int8_t* registered_q = nullptr;
+    uint16_t* registered_s = nullptr;
+    const void* registered_key = K::hc8_register(dwd, LR, D, &registered_q, &registered_s);
+    expect(registered_key == dwd && registered_q != nullptr && registered_s != nullptr, "register allocation");
+    if (g_fail) return 1;
+    hipMemcpy(registered_q, vd.q, wd.size(), hipMemcpyDeviceToDevice);
+    hipMemcpy(registered_s, vd.s, (size_t) LR * vd.srow * 2, hipMemcpyDeviceToDevice);
+    K::Hc8View registered_view;
+    const int8_t* looked_q = nullptr;
+    const uint16_t* looked_s = nullptr;
+    size_t looked_bytes = 0;
+    expect(K::hc8_view(dwd, registered_view) && K::hc8_lookup(dwd, &looked_q, &looked_s, &looked_bytes) &&
+           registered_view.q == registered_q && registered_view.s == registered_s &&
+           looked_q == registered_q && looked_s == registered_s && looked_bytes == registered_view.bytes,
+           "register view and lookup");
+
+    // Exercise the on-device BF16-to-HC8 quantizer independently of the packed-table registration.
+    K::hc8_prepare(dwu, D, LR);
+    const int8_t* prepared_q = nullptr;
+    const uint16_t* prepared_s = nullptr;
+    K::Hc8View prepared_view;
+    expect(K::hc8_lookup(dwu, &prepared_q, &prepared_s) && prepared_q != nullptr && prepared_s != nullptr &&
+           K::hc8_view(dwu, prepared_view) && prepared_view.q == prepared_q && prepared_view.s == prepared_s,
+           "prepare and lookup");
+    expect(K::hc8_only() && K::hc8_bytes() >= vd.bytes + vu.bytes + vi.bytes, "HC8 accounting");
+    if (g_fail) return 1;
     K::hc8_dequant_bf16(vd, 0, LR, dqd, nullptr);
     K::hc8_dequant_bf16(vu, 0, D, dqu, nullptr);
     K::hc8_dequant_bf16(vi, 0, HC, dqi, nullptr);

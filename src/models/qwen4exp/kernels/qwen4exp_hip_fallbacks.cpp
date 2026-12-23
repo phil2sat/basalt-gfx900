@@ -85,31 +85,8 @@ bool mid_chain_supported(const MidChainArgs&) { return false; }
 int mid_chain_ring_slots(int, int, int) { return 0; }
 void mid_chain(const MidChainArgs&, void*) { unsupported("mid_chain"); }
 
-bool hc8_enabled() { return false; }
 bool hc_fused_q8_rows_ok() { return false; }
 unsigned hc_fused_pub_arrivals() { return 0; }
-void hc8_prepare(const uint16_t*, int, int) {}
-const void* hc8_register(const uint16_t*, int, int, int8_t** q, uint16_t** s) {
-    if (q) *q = nullptr;
-    if (s) *s = nullptr;
-    return nullptr;
-}
-bool hc8_lookup(const void*, const int8_t** q, const uint16_t** s, size_t* bytes) {
-    if (q) *q = nullptr;
-    if (s) *s = nullptr;
-    if (bytes) *bytes = 0;
-    return false;
-}
-size_t hc8_bytes() { return 0; }
-bool hc8_only() { return false; }
-const void* hc8_adopt(const uint16_t*, int, int) { return nullptr; }
-bool hc8_view(const void*, Hc8View& view) {
-    view = {};
-    return false;
-}
-void hc8_dequant_bf16(const Hc8View&, int64_t, int64_t, uint16_t*, void*) {
-    unsupported("hc8_dequant_bf16");
-}
 void hc_fused_init() {}
 bool hc_fused_supported() { return false; }
 void hc_fused_read(const HcFusedArgs&, void*) { unsupported("hc_fused_read"); }
