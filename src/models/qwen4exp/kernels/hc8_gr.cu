@@ -302,6 +302,109 @@ __global__ void hc8_qact_up_kernel(Hc8Gr p, int ng) {
     const_cast<float*>(p.sxu)[i] = sc;
 }
 
+// Split-K down: a CTA covers RG rows x one slice of the columns, so the token vectors and w_norm of that slice
+// are read once per CTA instead of once per row block (the plain kernel re-reads them 162 times: 13 MB of traffic
+// for 2.65 MB of weights, which is what its 51 us measure).  Partials go to a raw sum by atomicAdd; the activation
+// of the `lr` rows follows in hc8_act_kernel.
+template <int RG, int TT>
+__device__ void hc8_down_split(const Hc8Gr& p, int rowb, int colb, int ncolb) {
+    __shared__ float red[8][RG][TT];
+    const int D = p.n * p.hc, nrows = p.lr + p.ninj;
+    const int cs = D / ncolb, col0s = colb * cs, gpr = cs / G8;
+    const int row0 = rowb * RG;
+    const int8_t* q[RG];
+    const uint16_t* s[RG];
+#pragma unroll
+    for (int r = 0; r < RG; ++r) {
+        const int k = min(row0 + r, nrows - 1);
+        if (k < p.lr) { q[r] = p.qd + (size_t) k * D; s[r] = p.sd + (size_t) k * p.sd_row; }
+        else { q[r] = p.qi + (size_t) (k - p.lr) * D; s[r] = p.si + (size_t) (k - p.lr) * p.si_row; }
+    }
+    float acc[RG][TT];
+#pragma unroll
+    for (int r = 0; r < RG; ++r)
+#pragma unroll
+        for (int t = 0; t < TT; ++t) acc[r][t] = 0.0f;
+    for (int g = threadIdx.x; g < gpr; g += blockDim.x) {
+        const int col0 = col0s + g * G8, c = col0 / p.n;
+        float wn[G8];
+        const float4* w4 = reinterpret_cast<const float4*>(p.w_norm + col0);
+#pragma unroll
+        for (int j = 0; j < G8 / 4; ++j) {
+            const float4 v = w4[j];
+            wn[4 * j] = v.x; wn[4 * j + 1] = v.y; wn[4 * j + 2] = v.z; wn[4 * j + 3] = v.w;
+        }
+        float wq[RG][G8], sc[RG];
+#pragma unroll
+        for (int r = 0; r < RG; ++r) {
+            const uint4 a = reinterpret_cast<const uint4*>(q[r] + col0)[0];
+            const uint4 b = reinterpret_cast<const uint4*>(q[r] + col0)[1];
+            const uint32_t w[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+#pragma unroll
+            for (int i = 0; i < G8; ++i) wq[r][i] = s8(w[i >> 2], i & 3) * wn[i];
+            sc[r] = f16f(s[r][g + col0s / G8]);
+        }
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            if (t < p.T) {
+                const float4* x4 = reinterpret_cast<const float4*>(src_of(p, t) + col0);
+                float d[RG];
+#pragma unroll
+                for (int r = 0; r < RG; ++r) d[r] = 0.0f;
+#pragma unroll
+                for (int j = 0; j < G8 / 4; ++j) {
+                    const float4 v = x4[j];
+#pragma unroll
+                    for (int r = 0; r < RG; ++r) {
+                        d[r] = fmaf(wq[r][4 * j], v.x, d[r]);
+                        d[r] = fmaf(wq[r][4 * j + 1], v.y, d[r]);
+                        d[r] = fmaf(wq[r][4 * j + 2], v.z, d[r]);
+                        d[r] = fmaf(wq[r][4 * j + 3], v.w, d[r]);
+                    }
+                }
+                const float rs = p.rs[t][c];
+#pragma unroll
+                for (int r = 0; r < RG; ++r) acc[r][t] = fmaf(sc[r] * rs, d[r], acc[r][t]);
+            }
+        }
+    }
+    const int wave = threadIdx.x / kHcWave, lane = threadIdx.x % kHcWave;
+#pragma unroll
+    for (int r = 0; r < RG; ++r)
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            if (t < p.T) {
+                float v = acc[r][t];
+                for (int o = kHcWave / 2; o > 0; o >>= 1) v += __shfl_xor_sync(kHcMask, v, o, kHcWave);
+                if (lane == 0) red[wave][r][t] = v;
+            }
+        }
+    __syncthreads();
+    if (threadIdx.x < RG * TT) {
+        const int r = threadIdx.x / TT, t = threadIdx.x % TT, k = row0 + r;
+        if (t < p.T && k < nrows) {
+            float v = 0.0f;
+            for (int w = 0; w < (int) (blockDim.x / kHcWave); ++w) v += red[w][r][t];
+            atomicAdd(k < p.lr ? p.lo[t] + k : p.inj_out[t] + (k - p.lr), v);
+        }
+    }
+}
+
+template <int RG, int TT, int THREADS>
+__global__ void __launch_bounds__(THREADS) hc8_down_split_kernel(Hc8Gr p, int ncolb) {
+    hc8_down_split<RG, TT>(p, blockIdx.x, blockIdx.y, ncolb);
+}
+
+// the raw sums of the first `lr` rows into the activated lo
+template <int TT>
+__global__ void hc8_act_kernel(Hc8Gr p) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= p.T * p.lr) return;
+    const int t = i / p.lr, k = i % p.lr;
+    const float x = p.lo[t][k];
+    p.lo[t][k] = x / (1.0f + expf(-x));
+}
+
 // One CTA per (stream, token). Activations are quantized per 32 values and reused by both rows in the CTA.
 template <int ROWS>
 __device__ void hc8_down_dp4a(const Hc8Gr& p, int blk) {
@@ -575,7 +678,11 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
     p.apply = a[0].apply; p.eps = a[0].eps;
     hipStream_t st = (hipStream_t) stream;
+    const bool prof = hc8_knob("BASALT_HC8_TIMING", 0) != 0;
+    hipEvent_t en0 = nullptr, en1 = nullptr;
+    if (prof) { (void) hipEventCreate(&en0); (void) hipEventCreate(&en1); (void) hipEventRecord(en0, st); }
     hc8_norm_kernel<<<dim3((unsigned) hc, (unsigned) n_tok), 256, 0, st>>>(p);
+    if (prof) { (void) hipEventRecord(en1, st); }
 
     const bool dp4a_requested = hc8_dp4a_enabled();
     const bool use_dp4a = dp4a_requested && (p.n % G8 == 0) && (p.lr % G8 == 0);
@@ -634,6 +741,30 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             case 2: hc8_down_dp4a_kernel<2><<<g, (unsigned) dth, 0, st>>>(p); break;
             case 4: hc8_down_dp4a_kernel<4><<<g, (unsigned) dth, 0, st>>>(p); break;
             default: hc8_down_dp4a_kernel<8><<<g, (unsigned) dth, 0, st>>>(p); break;
+            }
+            return;
+        }
+        const int ncolb = hc8_knob("BASALT_HC8_SPLIT", 1);
+        if (ncolb > 1 && (p.n * p.hc) % (ncolb * G8) == 0) {
+            // split-K: zero the raw sums, RG rows x one column slice a CTA, then the activation of the lr rows
+            for (int t = 0; t < n_tok; ++t) {
+                (void) hipMemsetAsync(p.lo[t], 0, (size_t) p.lr * 4, st);
+                if (p.ninj > 0) (void) hipMemsetAsync(p.inj_out[t], 0, (size_t) p.ninj * 4, st);
+            }
+            const int rg = 4;
+            const unsigned gy = (unsigned) ncolb, gx = (unsigned) ((p.lr + p.ninj + rg - 1) / rg);
+            auto go = [&](auto tag) {
+                constexpr int TT = decltype(tag)::value;
+                hc8_down_split_kernel<rg, TT, 64><<<dim3(gx, gy), 64, 0, st>>>(p, ncolb);
+                const int n = n_tok * p.lr;
+                hc8_act_kernel<TT><<<(unsigned) ((n + 255) / 256), 256, 0, st>>>(p);
+            };
+            switch (n_tok) {
+            case 1: go(std::integral_constant<int, 1>{}); break;
+            case 2: go(std::integral_constant<int, 2>{}); break;
+            case 3: go(std::integral_constant<int, 3>{}); break;
+            case 4: go(std::integral_constant<int, 4>{}); break;
+            default: go(std::integral_constant<int, MT>{}); break;
             }
             return;
         }
@@ -714,10 +845,13 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         up_launch();
         (void) hipEventRecord(e3, st);
         (void) hipEventSynchronize(e3);
-        float d = 0, u = 0;
+        float d = 0, u = 0, nm = 0;
         (void) hipEventElapsedTime(&d, e1, e2);
         (void) hipEventElapsedTime(&u, e2, e3);
-        basalt::log::info("basalt hc8", "read T=%d: down %.1f us, up %.1f us", n_tok, d * 1000.0, u * 1000.0);
+        if (prof) (void) hipEventElapsedTime(&nm, en0, en1);
+        basalt::log::info("basalt hc8", "read T=%d: norm %.1f us, down %.1f us, up %.1f us", n_tok, nm * 1000.0,
+                          d * 1000.0, u * 1000.0);
+        if (prof) { (void) hipEventDestroy(en0); (void) hipEventDestroy(en1); }
         (void) hipEventDestroy(e1); (void) hipEventDestroy(e2); (void) hipEventDestroy(e3);
     } else {
         down_launch(false);
