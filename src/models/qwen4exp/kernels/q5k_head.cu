@@ -365,7 +365,8 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hip
         if (smem > smem_set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, per_sm = 0;
             opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "q5k_head device query");
-            opt_in_check(hipFuncSetAttribute(q5k_head_kernel<NC, BPR>, hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
+            opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(q5k_head_kernel<NC, BPR>),
+                                                   hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
                          "q5k_head shared memory");
             opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>,
                                                                       WPB * WARP, smem),
