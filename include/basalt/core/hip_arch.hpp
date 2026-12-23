@@ -6,11 +6,10 @@
 
 namespace basalt::core {
 
-#if defined(BASALT_HIP_GFX900)
-inline constexpr std::string_view kHipTargetArch = "gfx900";
-#else
-inline constexpr std::string_view kHipTargetArch = "gfx1201";
+#if !defined(BASALT_HIP_GFX900)
+#error "This source tree must be compiled for AMD GFX900 only."
 #endif
+inline constexpr std::string_view kHipTargetArch = "gfx900";
 
 // HIP may append feature flags such as ":sramecc+:xnack-" to the architecture name.
 inline std::string hip_arch_base(std::string_view runtime_arch) {
