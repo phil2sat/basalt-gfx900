@@ -86,6 +86,35 @@ __global__ void moe_combine_kernel(const float* __restrict__ parts, const float*
 }  // namespace
 
 namespace {
+// the per-token gate and the multiply in one launch: the block computes g = sigmoid(x . gate_inp) itself (2048
+// values, the same dot in every block: 8 blocks read 4 KB of x and the gate row from L2) and scales its rows of
+// out.  Replaces bf16_gemv_fp32_mmvf(..., n_out = 1) (a single-block launch) plus sigmoid_scale_rows_kernel.
+__global__ void gate_scale_rows_kernel(float* __restrict__ out, const float* __restrict__ x,
+                                       const uint16_t* __restrict__ gate_inp, int n_embd, int n) {
+    __shared__ float part[8];
+    const int t = (int) threadIdx.x, lane = t & 31, warp = t >> 5;
+    float acc = 0.0f;
+    for (int i = t; i < n_embd; i += (int) blockDim.x) {
+        const uint16_t w = gate_inp[i];
+        acc = fmaf(x[i], __uint_as_float((uint32_t) w << 16), acc);
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffull, acc, o);
+    if (lane == 0) part[warp] = acc;
+    __syncthreads();
+    if (t == 0) {
+        float g = 0.0f;
+        for (int w = 0; w < (int) (blockDim.x / 32); ++w) g += part[w];
+        part[0] = 1.0f / (1.0f + __expf(-g));
+    }
+    __syncthreads();
+    const float gs = part[0];
+    const int row = (int) blockIdx.y;
+    if (row >= n) return;
+    for (int i = (int) blockIdx.x * (int) blockDim.x + t; i < n_embd; i += (int) gridDim.x * (int) blockDim.x)
+        out[(size_t) row * n_embd + i] *= gs;
+}
+
 __global__ void sigmoid_scale_rows_kernel(float* __restrict__ out, const float* __restrict__ g, int n) {
     pdl_launch_dependents();
     pdl_wait();
@@ -116,10 +145,10 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
         launch_pdl(sigmoid_scale_rows_kernel, dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), (unsigned) n_tok),
                    dim3(THREADS), 0, cs, out, g, (int) n_embd);
-    } else {
-        bf16_gemv_fp32_mmvf(x, gate_inp_bf16, g, n_embd, 1, stream);
-        sigmoid_scale_rows_kernel<<<dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), 1u), THREADS, 0, cs>>>(
-            out, g, (int) n_embd);
+    } else {   // one launch: the gate dot (per block) and the scale
+        (void) g;
+        gate_scale_rows_kernel<<<dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), 1u), THREADS, 0, cs>>>(
+            out, x, gate_inp_bf16, (int) n_embd, 1);
     }
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + hipGetErrorString(e));
@@ -262,8 +291,9 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
 
     // the per-token scalar gate, then the multiply.  Note the gate is computed from `x`, the ORIGINAL hidden
     // state, not from anything the expert produced.  The dot is the FP32-activation BF16 MMVF.
-    bf16_gemv_fp32_mmvf(x_f32, gate_inp_bf16, g, n_embd, 1, stream);
-    sigmoid_scale_rows_kernel<<<dim3(g_embd, 1u), THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(out, g, (int) n_embd);
+    (void) g;
+    gate_scale_rows_kernel<<<dim3(g_embd, (unsigned) 1u), THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        out, x_f32, gate_inp_bf16, (int) n_embd, 1);
 
     if (stream == nullptr) {
         const hipError_t e = hipDeviceSynchronize();
