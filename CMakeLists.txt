@@ -112,8 +112,6 @@ endfunction()
   include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/hip_shim)
   include_directories(${BASALT_ROCM_PATH}/include)
   add_compile_definitions(BASALT_HIP=1 __HIP_PLATFORM_AMD__=1)
-  add_compile_options(
-    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/include/basalt/platform/hip_host_prelude.hpp>")
   if(BASALT_HIP_ARCH STREQUAL "gfx900")
     add_compile_definitions(BASALT_HIP_GFX900=1)
   endif()
