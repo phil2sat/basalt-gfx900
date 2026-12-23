@@ -122,7 +122,7 @@ __device__ __forceinline__ int route_row(const float* __restrict__ logits, int32
         // here is a softmax probability or -FLT_MAX, never a NaN or a denormal, so the bits order as the floats)
         const uint32_t head = (uint32_t) (key[0] >> 32);
         const uint32_t top = warp_max_u32(head);
-        const int expert = (int) warp_min_u32(head == top ? ~(uint32_t) key[0] : 0xffffffffffffffffull);
+        const int expert = (int) warp_min_u32(head == top ? ~(uint32_t) key[0] : 0xffffffffu);
         const float best = ordered_float(top);
         if ((expert & 63) == lane) {
 #pragma unroll

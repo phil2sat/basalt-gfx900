@@ -366,11 +366,11 @@ int sessions(Context& context) {
         if (o.batch > 0) mtp.set_stores(o.batch, slot_cap);   // a draft K/V per batch slot
         // the draft layer's geometry: the pack's own when its drafter is the pack's next-n block, else the canonical
         // Flash-Next MTP head (512 experts), which a pruned target's geometry would not fit
-        const basalt::core::ModelGeometry& draft_geometry =
-            basalt::core::mtp_geometry(basalt::core::MtpFiles::from(srcs), g);
+        const basalt::core::MtpFiles mtp_files = basalt::core::MtpFiles::from(srcs);
+        const basalt::core::ModelGeometry& draft_geometry = basalt::core::mtp_geometry(mtp_files, g);
         // with a layer split across GPUs the drafter stays on CUDA0 (the fastest card) and reads the last stage's
         // residual rows through a relay
-        if (!o.mtp.empty() && !mtp.load(basalt::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
+        if (!o.mtp.empty() && !mtp.load(mtp_files, draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
         mtp.set_ple_session(&ss);
     }
     basalt::core::qsa_set_kv_elastic(0);   // every later state: whole
