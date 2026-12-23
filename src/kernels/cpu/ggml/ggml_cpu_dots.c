@@ -2255,6 +2255,25 @@ static void ggml_cpu_quantize_ptq1_0(const float * GGML_RESTRICT x, void * GGML_
     quantize_row_ptq1_0_ref(x, (block_ptq1_0 *) vy, k);
 }
 
+#define DEFINE_GGML_REF_QUANTIZER(name, type) \
+static void name(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) { \
+    (void) ggml_quantize_chunk(type, x, vy, 0, 1, k); \
+}
+
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q2_0, GGML_TYPE_Q2_0)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q5_0, GGML_TYPE_Q5_0)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q5_1, GGML_TYPE_Q5_1)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q2_K, GGML_TYPE_Q2_K)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q3_K, GGML_TYPE_Q3_K)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q4_K, GGML_TYPE_Q4_K)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q5_K, GGML_TYPE_Q5_K)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_q6_K, GGML_TYPE_Q6_K)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_mxfp4, GGML_TYPE_MXFP4)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_nvfp4, GGML_TYPE_NVFP4)
+DEFINE_GGML_REF_QUANTIZER(ggml_cpu_quantize_mxfp8, GGML_TYPE_MXFP8)
+
+#undef DEFINE_GGML_REF_QUANTIZER
+
 static float ggml_cpu_activation_value(const void * vy, enum ggml_type activation_type, int64_t index) {
     switch (activation_type) {
         case GGML_TYPE_Q8_0: {
@@ -2381,16 +2400,16 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_Q1_0]    = {ggml_cpu_quantize_q1_0, ggml_vec_dot_q1_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_Q4_0]    = {ggml_cpu_quantize_q4_0, ggml_vec_dot_q4_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_Q4_1]    = {ggml_cpu_quantize_q4_1, ggml_vec_dot_q4_1_q8_1, GGML_TYPE_Q8_1, 1},
-    [GGML_TYPE_Q2_0]    = {NULL, ggml_vec_dot_q2_0_q8_0, GGML_TYPE_Q8_0, 1},
-    [GGML_TYPE_Q5_0]    = {NULL, ggml_vec_dot_q5_0_q8_0, GGML_TYPE_Q8_0, 1},
-    [GGML_TYPE_Q5_1]    = {NULL, ggml_vec_dot_q5_1_q8_1, GGML_TYPE_Q8_1, 1},
+    [GGML_TYPE_Q2_0]    = {ggml_cpu_quantize_q2_0, ggml_vec_dot_q2_0_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_Q5_0]    = {ggml_cpu_quantize_q5_0, ggml_vec_dot_q5_0_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_Q5_1]    = {ggml_cpu_quantize_q5_1, ggml_vec_dot_q5_1_q8_1, GGML_TYPE_Q8_1, 1},
     [GGML_TYPE_Q8_0]    = {quantize_row_q8_0, ggml_vec_dot_q8_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_Q8_1]    = {quantize_row_q8_1, NULL, GGML_TYPE_Q8_1, 1},
-    [GGML_TYPE_Q2_K]    = {NULL, ggml_vec_dot_q2_K_q8_K, GGML_TYPE_Q8_K, 1},
-    [GGML_TYPE_Q3_K]    = {NULL, ggml_vec_dot_q3_K_q8_K, GGML_TYPE_Q8_K, 1},
-    [GGML_TYPE_Q4_K]    = {NULL, ggml_vec_dot_q4_K_q8_K, GGML_TYPE_Q8_K, 1},
-    [GGML_TYPE_Q5_K]    = {NULL, ggml_vec_dot_q5_K_q8_K, GGML_TYPE_Q8_K, 1},
-    [GGML_TYPE_Q6_K]    = {NULL, ggml_vec_dot_q6_K_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_Q2_K]    = {ggml_cpu_quantize_q2_K, ggml_vec_dot_q2_K_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_Q3_K]    = {ggml_cpu_quantize_q3_K, ggml_vec_dot_q3_K_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_Q4_K]    = {ggml_cpu_quantize_q4_K, ggml_vec_dot_q4_K_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_Q5_K]    = {ggml_cpu_quantize_q5_K, ggml_vec_dot_q5_K_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_Q6_K]    = {ggml_cpu_quantize_q6_K, ggml_vec_dot_q6_K_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_Q8_K]    = {quantize_row_q8_K, NULL, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_IQ2_XXS] = {NULL, ggml_vec_dot_iq2_xxs_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_IQ2_XS]  = {NULL, ggml_vec_dot_iq2_xs_q8_K, GGML_TYPE_Q8_K, 1},
@@ -2404,11 +2423,11 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_BF16]    = {ggml_cpu_quantize_bf16, ggml_vec_dot_bf16, GGML_TYPE_BF16, 1},
     [GGML_TYPE_TQ1_0]   = {ggml_cpu_quantize_tq1_0, ggml_vec_dot_tq1_0_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_TQ2_0]   = {ggml_cpu_quantize_tq2_0, ggml_vec_dot_tq2_0_q8_K, GGML_TYPE_Q8_K, 1},
-    [GGML_TYPE_MXFP4]   = {NULL, ggml_vec_dot_mxfp4_q8_0, GGML_TYPE_Q8_0, 1},
-    [GGML_TYPE_NVFP4]   = {NULL, ggml_vec_dot_nvfp4_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_MXFP4]   = {ggml_cpu_quantize_mxfp4, ggml_vec_dot_mxfp4_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_NVFP4]   = {ggml_cpu_quantize_nvfp4, ggml_vec_dot_nvfp4_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_F8_E4M3] = {ggml_cpu_quantize_f8_e4m3, ggml_vec_dot_f8_e4m3_f32, GGML_TYPE_F32, 1},
     [GGML_TYPE_PTQ1_0]  = {ggml_cpu_quantize_ptq1_0, ggml_vec_dot_ptq1_0_q8_0, GGML_TYPE_Q8_0, 1},
-    [GGML_TYPE_MXFP8]   = {NULL, ggml_vec_dot_mxfp8_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_MXFP8]   = {ggml_cpu_quantize_mxfp8, ggml_vec_dot_mxfp8_q8_0, GGML_TYPE_Q8_0, 1},
 };
 
 const struct ggml_type_traits_cpu * ggml_get_type_traits_cpu(enum ggml_type type) {
