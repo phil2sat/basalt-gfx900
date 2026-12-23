@@ -2092,9 +2092,12 @@ class Service:
                                             dl, hit_rate, pcie_share, ssd_share, st.get("passes") or 1),
                                   flush=True)
                             if finish == "length" and parser.state == "reasoning":
-                                print(f"[server] warning: the request's max_tokens ({n - written}) were spent on "
-                                      "thinking, no answer: raise max_tokens, or set a reserve the thinking is closed "
-                                      "at (--answer-room N, or --answer-room auto)", flush=True)
+                                room = (getattr(self.engine, "max_context", 0) or 0) - CTX_SLACK - seen
+                                why = (f"the context room ({max(0, room)} tokens left of {self.engine.max_context})"
+                                       if 0 < room <= max_new else f"the request's max_tokens ({max_new})")
+                                print(f"[server] warning: {why} were spent on thinking, no answer "
+                                      f"({n - written} generated): raise max_tokens or the context, or set a reserve "
+                                      "the thinking is closed at (--answer-room N, or --answer-room auto)", flush=True)
                             if DEBUG and raw_ids:
                                 print(f"[server] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                         st["busy"] = False
