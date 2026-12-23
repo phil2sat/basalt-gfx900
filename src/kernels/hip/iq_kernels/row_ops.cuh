@@ -729,11 +729,33 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
             s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
         }
     };
+    const auto load_at = [&](int k) {
+        const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
+        return S::template load<STAGE_GRID>(row, kbx, iqs, s_grid);
+    };
+    const auto apply_at = [&](const typename S::W& w, int k) {
+        const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            if constexpr (!EXACT_N) {
+                if (c >= n) break;
+            }
+            s[c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
+        }
+    };
     if constexpr (KC > 0) {
 #pragma clang loop unroll(disable)
         for (int k = lane; k < KC; k += WAVE) call(k);
     } else {
-        for (int k = lane; k < nb * F::ipb; k += WAVE) call(k);
+        // four weight loads in flight per lane, applied in the same ascending order (the same bits)
+        const int kend = nb * F::ipb;
+        int k = lane;
+        for (; k + 3 * WAVE < kend; k += 4 * WAVE) {
+            const typename S::W w0 = load_at(k), w1 = load_at(k + WAVE), w2 = load_at(k + 2 * WAVE),
+                                   w3 = load_at(k + 3 * WAVE);
+            apply_at(w0, k); apply_at(w1, k + WAVE); apply_at(w2, k + 2 * WAVE); apply_at(w3, k + 3 * WAVE);
+        }
+        for (; k < kend; k += WAVE) call(k);
     }
 #pragma unroll
     for (int c = 0; c < NC; ++c)

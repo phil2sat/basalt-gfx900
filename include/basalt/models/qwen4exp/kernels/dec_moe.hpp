@@ -127,6 +127,8 @@ struct DmGlueArgs {
     const unsigned int* landed = nullptr;
     const unsigned int* landed_need = nullptr;
     const unsigned int* landed_stop = nullptr;   ///< mapped: UINT32_MAX ends the wait (a released window)
+    /// 0: work-stealing off the launch's counter; 1: fixed stride over the blocks; 2: one item a block (grid = items)
+    int item_mode = 0;
 };
 /// Whether dec_moe_glue covers L (the DEC_GU2=2 chain's formats and settings).
 bool dec_moe_glue_ok(const NativeExpertLayout& L);

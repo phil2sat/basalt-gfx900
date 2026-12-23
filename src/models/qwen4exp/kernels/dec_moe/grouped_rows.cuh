@@ -7,7 +7,7 @@ namespace {
 // native_gu_multi_kernel's body for block row `rb` of one group (entries [e0, e1)): the same calls in the same order.
 // gate/up row `row` (0 .. 2 n_ff: gate rows, then up rows) at `wr`, for entries [e0, e1)
 // `blob` is the expert's blob (its output scales: expert_out_scale).
-template<int TG, bool STAGE_GRID>
+template<int TG, bool STAGE_GRID, int WAVE = 32>
 __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, int e1, const int32_t* __restrict__ ent_tok,
                                           const block_q8_1* __restrict__ xq, const NativeExpertLayout& L,
                                           float* __restrict__ gate, float* __restrict__ up, const uint32_t* s_grid,
@@ -22,13 +22,13 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
         if (n == 1) {
             const int off1[1] = { ent_tok[e] * xb };
             float s1[1];
-            row_dot_multi<TG, 1, true, STAGE_GRID, 0, 32>(wr, xq, off1, 1, nb, lane, s1, s_grid);
+            row_dot_multi<TG, 1, true, STAGE_GRID, 0, WAVE>(wr, xq, off1, 1, nb, lane, s1, s_grid);
             tail_scale<TG>(s1, sc);
             if (lane == 0) dst[(size_t) e * L.n_ff + r] = s1[0];
         } else if (n == 2) {
             const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
             float s2[2];
-            row_dot_multi<TG, 2, true, STAGE_GRID, 0, 32>(wr, xq, off2, 2, nb, lane, s2, s_grid);
+            row_dot_multi<TG, 2, true, STAGE_GRID, 0, WAVE>(wr, xq, off2, 2, nb, lane, s2, s_grid);
             tail_scale<TG>(s2, sc);
             if (lane < 2) dst[(size_t) (e + lane) * L.n_ff + r] = s2[lane];
         } else {
@@ -36,7 +36,7 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c) off[c] = ent_tok[e + min(c, n - 1)] * xb;
             float s[GRP_NC];
-            row_dot_multi<TG, GRP_NC, false, STAGE_GRID, 0, 32>(wr, xq, off, n, nb, lane, s, s_grid);
+            row_dot_multi<TG, GRP_NC, false, STAGE_GRID, 0, WAVE>(wr, xq, off, n, nb, lane, s, s_grid);
             tail_scale<TG>(s, sc);
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c)
@@ -46,23 +46,23 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
 }
 
 // TU: the up rows' type; a mixed layer's up rows read their grid from the device table (s_grid is the gate's)
-template<int TG, bool STAGE_GRID, int TU = TG>
+template<int TG, bool STAGE_GRID, int TU = TG, int ROWS = DM_GU_ROWS, int WAVE = 32>
 __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, const int32_t* __restrict__ ent_tok,
                                            const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, int rb,
                                            float* __restrict__ gate, float* __restrict__ up, const uint32_t* s_grid,
                                            int warp, int lane) {
-    const int row = rb * DM_GU_ROWS + warp;
+    const int row = rb * ROWS + warp;
     if (row >= 2 * L.n_ff) return;
     if constexpr (TG != TU) {
         if (row >= L.n_ff) {
-            dm_gu_row<TU, false>(blob + L.up_off + (size_t) (row - L.n_ff) * L.up_row, row, e0, e1, ent_tok, xq, L,
-                                 gate, up, nullptr, lane, (unsigned long long) blob);
+            dm_gu_row<TU, false, WAVE>(blob + L.up_off + (size_t) (row - L.n_ff) * L.up_row, row, e0, e1, ent_tok, xq, L,
+                                       gate, up, nullptr, lane, (unsigned long long) blob);
             return;
         }
     }
     // a uniform layer's gate and up rows are contiguous in the blob: row `row` is at row * gu_row
-    dm_gu_row<TG, STAGE_GRID>(blob + (size_t) row * L.gu_row, row, e0, e1, ent_tok, xq, L, gate, up, s_grid, lane,
-                              (unsigned long long) blob);
+    dm_gu_row<TG, STAGE_GRID, WAVE>(blob + (size_t) row * L.gu_row, row, e0, e1, ent_tok, xq, L, gate, up, s_grid,
+                                    lane, (unsigned long long) blob);
 }
 
 template<int TG>
@@ -192,20 +192,22 @@ __global__ void __launch_bounds__(256) dm_glue_gu1_kernel(DmGlueArgs a, NativeEx
         __syncthreads();
         pdl_trigger();
     }
-    const int nx = (int) (2 * L.n_ff + DM_GU_ROWS - 1) / DM_GU_ROWS;
+    constexpr int kGu1Rows = 256 / kIqWave;              // one wave64 a row (llama.cpp's GCN moe geometry)
+    const int nx = (int) (2 * L.n_ff + kGu1Rows - 1) / kGu1Rows;
     const int items = nx * ng;   // one (row block, group) item each
     const auto* xq = (const block_q8_1*) a.xq;
     // the first item is the block's own, the rest are taken off the launch's counter as blocks free up; the
     // last block to finish zeroes the counters for the next launch
     __shared__ int s_next[2];
-    int it = wb;
-    for (int i = 0; it < items; ++i) {
-        if (tid == 0) s_next[i & 1] = nwork + (int) atomicAdd(&g_dm_glue1_work[0], 1u);
+    const int imode = a.item_mode;
+    for (int i = 0, it = wb; it < items; ++i) {
+        if (imode == 0 && tid == 0) s_next[i & 1] = nwork + (int) atomicAdd(&g_dm_glue1_work[0], 1u);
         const int bx = it % nx, g = it / nx;
-        dm_gu_item<TG, false>((const uint8_t*) s_ptr[g], s_start[g], s_start[g + 1], s_tok, xq, L, bx, gate, up, nullptr,
-                              warp, lane);
+        dm_gu_item<TG, false, TG, kGu1Rows, kIqWave>((const uint8_t*) s_ptr[g], s_start[g], s_start[g + 1], s_tok, xq,
+                                                      L, bx, gate, up, nullptr, (int) (threadIdx.x / kIqWave),
+                                                      (int) (threadIdx.x % kIqWave));
         __syncthreads();
-        it = s_next[i & 1];
+        it = imode == 0 ? s_next[i & 1] : it + nwork;
     }
     finish();
 }

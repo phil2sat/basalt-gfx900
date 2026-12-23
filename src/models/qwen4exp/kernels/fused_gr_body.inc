@@ -650,6 +650,128 @@ void launch_multi(const GrMulti& m, int variant, hipStream_t st, unsigned long l
 }
 
 
+// ---------------------------------------------------------------- the gemv read
+// llama.cpp's qwen4exp decomposition (src/models/qwen4exp.cpp + ggml-cuda/mmvf.cu), the same arithmetic:
+//   grouped rms_norm (per token and stream) -> gemv(w_down|w_inject) + silu -> gemv(w_up) -> mix
+// The fused read's own kernels are latency-bound at these widths: the down projection ran 32 blocks of 8 rows
+// (47 us of 4.26 MB, 91 GB/s), the up 128 blocks of 64 rows (37 us of 4.19 MB, 113 GB/s), the norm as its own
+// launch 20 us.  mmvf's rule is one block a row with the reduction strided over the block; the same shapes through
+// this tree's bf16_gemv (measured 190 GB/s at 8192x260, 234 GB/s at 256x8192) is 22 + 18 us.
+bool gr_gemv_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("BASALT_GR_GEMV");
+        return v == nullptr || v[0] != '0';
+    }();
+    return on;
+}
+
+__device__ __forceinline__ float dot8bf(const uint4 w, const uint4 x) {
+    float acc = 0.0f;
+    const uint32_t wv[4] = {w.x, w.y, w.z, w.w}, xv[4] = {x.x, x.y, x.z, x.w};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        acc = fmaf(__uint_as_float(wv[j] << 16), __uint_as_float(xv[j] << 16), acc);
+        acc = fmaf(__uint_as_float(wv[j] & 0xffff0000u), __uint_as_float(xv[j] & 0xffff0000u), acc);
+    }
+    return acc;
+}
+
+// the grouped norm of gr_norm_split_kernel (one block per token and stream), its activations written as bf16
+__global__ void __launch_bounds__(THREADS) gr_gemm_norm_kernel(GrMulti m, uint16_t* __restrict__ xnb) {
+    pdl_wait();
+    __shared__ float part[WARPS];
+    __shared__ float s_rs;
+    const FusedGrArgs& a = m.a[blockIdx.x];
+    const int c = (int) blockIdx.y;
+    uint16_t* dst = xnb + (size_t) blockIdx.x * D + (size_t) c * N;
+    const int t = (int) threadIdx.x, lane = t & 31, warp = t >> 5;
+    const float gw = a.apply ? 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC) : 0.0f;
+    float ss = 0.0f;
+    for (int i = t * 4; i < N; i += THREADS * 4) {
+        const float4 r = *reinterpret_cast<const float4*>(a.R + (size_t) c * N + i);
+        float4 v = r;
+        if (a.apply) {
+            const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + i);
+            v.x = fmaf(b.x, gw, r.x); v.y = fmaf(b.y, gw, r.y);
+            v.z = fmaf(b.z, gw, r.z); v.w = fmaf(b.w, gw, r.w);
+        }
+        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+    }
+    const float v = warp_sum(ss);
+    if (lane == 0) part[warp] = v;
+    __syncthreads();
+    if (t == 0) {
+        float s = 0.0f;
+        for (int w = 0; w < WARPS; ++w) s += part[w];
+        s_rs = rsqrtf(s / (float) N + a.eps);
+        a.rs[c] = s_rs;
+    }
+    __syncthreads();
+    const float rs = s_rs;
+    for (int i = t * 4; i < N; i += THREADS * 4) {
+        const float4 r = *reinterpret_cast<const float4*>(a.R + (size_t) c * N + i);
+        float4 v = r;
+        if (a.apply) {
+            const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + i);
+            v.x = fmaf(b.x, gw, r.x); v.y = fmaf(b.y, gw, r.y);
+            v.z = fmaf(b.z, gw, r.z); v.w = fmaf(b.w, gw, r.w);
+        }
+        const float4 g = *reinterpret_cast<const float4*>(a.w_norm + (size_t) c * N + i);
+        dst[i + 0] = bf16_from_f32(v.x * g.x * rs);
+        dst[i + 1] = bf16_from_f32(v.y * g.y * rs);
+        dst[i + 2] = bf16_from_f32(v.z * g.z * rs);
+        dst[i + 3] = bf16_from_f32(v.w * g.w * rs);
+    }
+}
+
+// silu(lo/HC) into the down kernel's own output: the fp32 view stays for the tests, the bf16 copy feeds the up
+__global__ void gr_gemm_silu_kernel(float* __restrict__ lo, uint16_t* __restrict__ lob) {
+    const int i = (int) threadIdx.x;
+    if (i >= LR) return;
+    const float x = lo[i] / (float) HC;
+    const float v = x / (1.0f + __expf(-x));
+    lo[i] = v;
+    lob[i] = bf16_from_f32(v);
+}
+
+// the mix, one thread a column: the up kernel's epilogue (R_out, norm scale, sigmoid gate, /HC over the streams)
+__global__ void gr_gemm_mix_kernel(GrMulti m, const float* __restrict__ gate) {
+    const int d = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (d >= N) return;
+    for (int k = 0; k < m.T; ++k) {
+        const FusedGrArgs& a = m.a[k];
+        float acc = 0.0f;
+        for (int c = 0; c < HC; ++c) {
+            const int i = c * N + d;
+            float rv = a.R[i];
+            if (a.apply) {
+                rv = fmaf(a.bo_prev[d], 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC), rv);
+                a.R_out[i] = rv;
+            }
+            acc += (rv * a.w_norm[i] * a.rs[c]) * sigmoidf_(gate[(size_t) k * D + i]);
+        }
+        a.mixed[d] = acc / (float) HC;
+    }
+}
+
+void gemv_multi(const GrMulti& m, hipStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
+    const int T = m.T;
+    uint16_t* xnb = reinterpret_cast<uint16_t*>(m.xn);                     // [T][D] bf16
+    uint16_t* lob = xnb + (size_t) T * D;                                  // [T][LR] bf16
+    float* gate = reinterpret_cast<float*>(reinterpret_cast<char*>(lob + (size_t) T * LR) + 16);   // [T][D] fp32
+    launch_pdl(gr_gemm_norm_kernel, dim3((unsigned) T, HC), dim3(THREADS), 0, st, m, xnb);
+    if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
+    for (int t = 0; t < T; ++t) {
+        const FusedGrArgs& a = m.a[t];
+        bf16_gemv(xnb + (size_t) t * D, a.w_down, a.lo, D, LR, (void*) st);
+        if (a.w_inject != nullptr) bf16_gemv_split(xnb + (size_t) t * D, a.w_inject, a.inject_out, D, HC, 64, (void*) st);
+    }
+    if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
+    for (int t = 0; t < T; ++t) gr_gemm_silu_kernel<<<1, 256, 0, st>>>(m.a[t].lo, lob + (size_t) t * LR);
+    for (int t = 0; t < T; ++t) bf16_gemv(lob + (size_t) t * LR, m.a[t].w_up, gate + (size_t) t * D, LR, D, (void*) st);
+    gr_gemm_mix_kernel<<<(unsigned) ((N + 255) / 256), 256, 0, st>>>(m, gate);
+}
+
 // per device: the variant `fused_gr_check` chose (0 = not checked yet)
 std::atomic<int> g_variant[64];
 
@@ -680,6 +802,15 @@ void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
     m.xn = xn_scratch;
     m.T = n_tok;
     hipStream_t st = (hipStream_t) stream;
+    if (gr_gemv_on()) {
+        gemv_multi(m, st, stamp_buf, stamp_i0);
+        const hipError_t ge = hipGetLastError();
+        if (ge != hipSuccess) {
+            basalt::log::error("basalt", "fused_gr_read_multi (gemv): %s", hipGetErrorString(ge));
+            std::exit(1);
+        }
+        return;
+    }
     // v1, or the bitwise-equal v2 / v3 this card's check accepted
     launch_multi(m, fused_gr_variant(), st, stamp_buf, stamp_i0);
     const hipError_t e = hipGetLastError();
