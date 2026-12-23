@@ -38,8 +38,28 @@ __global__ void bf16_gemv_wave_kernel(const uint16_t* __restrict__ x, const uint
     const long long o = (long long) blockIdx.x * waves_per_block + wave;
     if (o >= n_out) return;
     const uint16_t* row = w + o * n_in;
-    float acc = 0.0f;
-    for (long long i = lane; i < n_in; i += kGemvWave)
+    // 8 bf16 a lane a step (16 bytes, one load): the scalar loop moved 2 bytes a lane, eight loads for the same
+    // 128 bytes, and measured 63 GB/s at 2048 x 2048 against the card's ~300.  Four accumulators so the fma
+    // chain does not bind; the summation order changes, the tolerance (1e-5 against fp64) holds.
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    const long long nvec = n_in & ~7ll;                    // whole 8-value groups
+    const uint4* xv = (const uint4*) x;
+    const uint4* rv = (const uint4*) row;
+    const int groups = (int) (nvec / 8);
+    for (int g = lane; g < groups; g += kGemvWave) {
+        const uint4 xq = xv[g], wq = rv[g];
+        const uint32_t xw[4] = {xq.x, xq.y, xq.z, xq.w}, ww[4] = {wq.x, wq.y, wq.z, wq.w};
+        a0 += f32_from_bf16((uint16_t) (xw[0] & 0xffffu)) * f32_from_bf16((uint16_t) (ww[0] & 0xffffu));
+        a1 += f32_from_bf16((uint16_t) (xw[0] >> 16)) * f32_from_bf16((uint16_t) (ww[0] >> 16));
+        a2 += f32_from_bf16((uint16_t) (xw[1] & 0xffffu)) * f32_from_bf16((uint16_t) (ww[1] & 0xffffu));
+        a3 += f32_from_bf16((uint16_t) (xw[1] >> 16)) * f32_from_bf16((uint16_t) (ww[1] >> 16));
+        a0 += f32_from_bf16((uint16_t) (xw[2] & 0xffffu)) * f32_from_bf16((uint16_t) (ww[2] & 0xffffu));
+        a1 += f32_from_bf16((uint16_t) (xw[2] >> 16)) * f32_from_bf16((uint16_t) (ww[2] >> 16));
+        a2 += f32_from_bf16((uint16_t) (xw[3] & 0xffffu)) * f32_from_bf16((uint16_t) (ww[3] & 0xffffu));
+        a3 += f32_from_bf16((uint16_t) (xw[3] >> 16)) * f32_from_bf16((uint16_t) (ww[3] >> 16));
+    }
+    float acc = (a0 + a1) + (a2 + a3);
+    for (long long i = nvec + lane; i < n_in; i += kGemvWave)
         acc += f32_from_bf16(x[i]) * f32_from_bf16(row[i]);
     for (int off = kGemvWave / 2; off > 0; off >>= 1)
         acc += __shfl_down_sync(kGemvMask, acc, off, kGemvWave);
@@ -95,10 +115,17 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
     // `bf16_gemv_wave_kernel` is checked against it by `bf16_gemv_parity` and is coalesced -
     // consecutive lanes touch consecutive addresses - which is the property `gr_read`'s comment records.  The threshold below is where wave64-per-row has enough rows to
     // fill the machine: 4 native waves per block, so 64 rows is 8 blocks and 128 is 16, against 48 SMs.
-    if (n_out >= 64) {
+    if (n_out >= 64 && (n_in & 7) == 0) {
+        // The same 512-block cliff the Q8_0 mmvq showed (54 us against 18 us at 2048 rows): where the four-wave
+        // block would land in it, two waves a block instead.
         const int waves = THREADS / kGemvWave;
-        const unsigned grid = (unsigned) ((n_out + waves - 1) / waves);
-        bf16_gemv_wave_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
+        unsigned grid = (unsigned) ((n_out + waves - 1) / waves);
+        int threads = THREADS;
+        if (grid >= 480u && grid <= 540u) {
+            threads = 2 * kGemvWave;
+            grid = (unsigned) ((n_out + 1) / 2);
+        }
+        bf16_gemv_wave_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w, y, n_in, n_out);
         finish(stream, "bf16_gemv(warp)");
         return;
     }
