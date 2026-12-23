@@ -35,6 +35,15 @@ static inline unsigned short ggml_cpu_fp32_to_fp16(float x) {
 
 void quantize_row_q8_K_ref(const float * GGML_RESTRICT x, block_q8_K * GGML_RESTRICT y, int64_t k);
 
+void quantize_row_q1_0_ref(const float * GGML_RESTRICT x, block_q1_0 * GGML_RESTRICT y, int64_t k);
+void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k);
+void quantize_row_q4_1_ref(const float * GGML_RESTRICT x, block_q4_1 * GGML_RESTRICT y, int64_t k);
+void quantize_row_tq1_0_ref(const float * GGML_RESTRICT x, block_tq1_0 * GGML_RESTRICT y, int64_t k);
+void quantize_row_tq2_0_ref(const float * GGML_RESTRICT x, block_tq2_0 * GGML_RESTRICT y, int64_t k);
+void quantize_row_ptq1_0_ref(const float * GGML_RESTRICT x, block_ptq1_0 * GGML_RESTRICT y, int64_t k);
+void quantize_row_f8_e4m3_ref(const float * GGML_RESTRICT x, ggml_fp8_e4m3_t * GGML_RESTRICT y, int64_t k);
+
+
 // some compilers don't provide _mm256_set_m128i, e.g. gcc 7
 #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
 
@@ -2205,7 +2214,173 @@ static void ggml_vec_dot_mxfp8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, c
     *s = sumf[0][0];
 }
 
+
+static void ggml_cpu_quantize_f32(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    memcpy(vy, x, (size_t) k * sizeof(float));
+}
+
+static void ggml_cpu_quantize_f16(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    ggml_fp32_to_fp16_row(x, (ggml_fp16_t *) vy, k);
+}
+
+static void ggml_cpu_quantize_bf16(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    ggml_fp32_to_bf16_row_ref(x, (ggml_bf16_t *) vy, k);
+}
+
+static void ggml_cpu_quantize_f8_e4m3(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_f8_e4m3_ref(x, (ggml_fp8_e4m3_t *) vy, k);
+}
+
+static void ggml_cpu_quantize_q1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_q1_0_ref(x, (block_q1_0 *) vy, k);
+}
+
+static void ggml_cpu_quantize_q4_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_q4_0_ref(x, (block_q4_0 *) vy, k);
+}
+
+static void ggml_cpu_quantize_q4_1(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_q4_1_ref(x, (block_q4_1 *) vy, k);
+}
+
+static void ggml_cpu_quantize_tq1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_tq1_0_ref(x, (block_tq1_0 *) vy, k);
+}
+
+static void ggml_cpu_quantize_tq2_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_tq2_0_ref(x, (block_tq2_0 *) vy, k);
+}
+
+static void ggml_cpu_quantize_ptq1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    quantize_row_ptq1_0_ref(x, (block_ptq1_0 *) vy, k);
+}
+
+static float ggml_cpu_activation_value(const void * vy, enum ggml_type activation_type, int64_t index) {
+    switch (activation_type) {
+        case GGML_TYPE_Q8_0: {
+            const block_q8_0 * y = (const block_q8_0 *) vy + index / QK8_0;
+            return GGML_CPU_FP16_TO_FP32(y->d) * y->qs[index % QK8_0];
+        }
+        case GGML_TYPE_Q8_1: {
+            const block_q8_1 * y = (const block_q8_1 *) vy + index / QK8_1;
+            return GGML_CPU_FP16_TO_FP32(y->d) * y->qs[index % QK8_1];
+        }
+        case GGML_TYPE_Q8_K: {
+            const block_q8_K * y = (const block_q8_K *) vy + index / QK_K;
+            return y->d * y->qs[index % QK_K];
+        }
+        case GGML_TYPE_F32:
+            return ((const float *) vy)[index];
+        case GGML_TYPE_BF16:
+            return ggml_bf16_to_fp32(((const ggml_bf16_t *) vy)[index]);
+        default:
+            assert(false && "unsupported activation format in scalar GGML fallback");
+            return 0.0f;
+    }
+}
+
+static void ggml_vec_dot_dequantized(
+        int n, float * GGML_RESTRICT s, size_t bs,
+        const void * GGML_RESTRICT vx, size_t bx,
+        const void * GGML_RESTRICT vy, size_t by, int nrc,
+        enum ggml_type weight_type, enum ggml_type activation_type) {
+    UNUSED(bs);
+    UNUSED(bx);
+    UNUSED(by);
+    assert(nrc == 1);
+    UNUSED(nrc);
+
+    const struct ggml_type_traits * traits = ggml_get_type_traits(weight_type);
+    assert(traits != NULL && traits->to_float != NULL);
+    assert(n % traits->blck_size == 0);
+
+    float decoded[QK_K];
+    float sum = 0.0f;
+    for (int64_t base = 0; base < n; base += traits->blck_size) {
+        const size_t block_index = (size_t) (base / traits->blck_size);
+        const uint8_t * weight_block = (const uint8_t *) vx + block_index * traits->type_size;
+        traits->to_float(weight_block, decoded, traits->blck_size);
+        for (int64_t j = 0; j < traits->blck_size; ++j) {
+            sum += decoded[j] * ggml_cpu_activation_value(vy, activation_type, base + j);
+        }
+    }
+    *s = sum;
+}
+
+#define DEFINE_GGML_DEQUANT_DOT(name, weight_type, activation_type) \
+static void name(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, \
+                 const void * GGML_RESTRICT vy, size_t by, int nrc) { \
+    ggml_vec_dot_dequantized(n, s, bs, vx, bx, vy, by, nrc, weight_type, activation_type); \
+}
+
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_q1_0_q8_0, GGML_TYPE_Q1_0, GGML_TYPE_Q8_0)
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_q4_0_q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0)
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_q4_1_q8_1, GGML_TYPE_Q4_1, GGML_TYPE_Q8_1)
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_tq1_0_q8_K, GGML_TYPE_TQ1_0, GGML_TYPE_Q8_K)
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_tq2_0_q8_K, GGML_TYPE_TQ2_0, GGML_TYPE_Q8_K)
+DEFINE_GGML_DEQUANT_DOT(ggml_vec_dot_ptq1_0_q8_0, GGML_TYPE_PTQ1_0, GGML_TYPE_Q8_0)
+
+#undef DEFINE_GGML_DEQUANT_DOT
+
+static void ggml_vec_dot_f32(int n, float * GGML_RESTRICT s, size_t bs,
+                             const void * GGML_RESTRICT vx, size_t bx,
+                             const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by);
+    assert(nrc == 1); UNUSED(nrc);
+    const float * x = (const float *) vx;
+    const float * y = (const float *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) sum += x[i] * y[i];
+    *s = sum;
+}
+
+static void ggml_vec_dot_f16_f32(int n, float * GGML_RESTRICT s, size_t bs,
+                                 const void * GGML_RESTRICT vx, size_t bx,
+                                 const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by);
+    assert(nrc == 1); UNUSED(nrc);
+    const ggml_fp16_t * x = (const ggml_fp16_t *) vx;
+    const float * y = (const float *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) sum += GGML_CPU_FP16_TO_FP32(x[i]) * y[i];
+    *s = sum;
+}
+
+static void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs,
+                              const void * GGML_RESTRICT vx, size_t bx,
+                              const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by);
+    assert(nrc == 1); UNUSED(nrc);
+    const ggml_bf16_t * x = (const ggml_bf16_t *) vx;
+    const ggml_bf16_t * y = (const ggml_bf16_t *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) sum += ggml_bf16_to_fp32(x[i]) * ggml_bf16_to_fp32(y[i]);
+    *s = sum;
+}
+
+static void ggml_vec_dot_f8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs,
+                                     const void * GGML_RESTRICT vx, size_t bx,
+                                     const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by);
+    assert(nrc == 1); UNUSED(nrc);
+    const ggml_fp8_e4m3_t * x = (const ggml_fp8_e4m3_t *) vx;
+    const float * y = (const float *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float value;
+        ggml_f8_e4m3_to_fp32_row(x + i, &value, 1);
+        sum += value * y[i];
+    }
+    *s = sum;
+}
+
+
 static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
+    [GGML_TYPE_F32]     = {ggml_cpu_quantize_f32, ggml_vec_dot_f32, GGML_TYPE_F32, 1},
+    [GGML_TYPE_F16]     = {ggml_cpu_quantize_f16, ggml_vec_dot_f16_f32, GGML_TYPE_F32, 1},
+    [GGML_TYPE_Q1_0]    = {ggml_cpu_quantize_q1_0, ggml_vec_dot_q1_0_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_Q4_0]    = {ggml_cpu_quantize_q4_0, ggml_vec_dot_q4_0_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_Q4_1]    = {ggml_cpu_quantize_q4_1, ggml_vec_dot_q4_1_q8_1, GGML_TYPE_Q8_1, 1},
     [GGML_TYPE_Q2_0]    = {NULL, ggml_vec_dot_q2_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_Q5_0]    = {NULL, ggml_vec_dot_q5_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_Q5_1]    = {NULL, ggml_vec_dot_q5_1_q8_1, GGML_TYPE_Q8_1, 1},
@@ -2226,8 +2401,13 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     [GGML_TYPE_IQ4_XS]  = {NULL, ggml_vec_dot_iq4_xs_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_IQ1_S]   = {NULL, ggml_vec_dot_iq1_s_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_IQ1_M]   = {NULL, ggml_vec_dot_iq1_m_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_BF16]    = {ggml_cpu_quantize_bf16, ggml_vec_dot_bf16, GGML_TYPE_BF16, 1},
+    [GGML_TYPE_TQ1_0]   = {ggml_cpu_quantize_tq1_0, ggml_vec_dot_tq1_0_q8_K, GGML_TYPE_Q8_K, 1},
+    [GGML_TYPE_TQ2_0]   = {ggml_cpu_quantize_tq2_0, ggml_vec_dot_tq2_0_q8_K, GGML_TYPE_Q8_K, 1},
     [GGML_TYPE_MXFP4]   = {NULL, ggml_vec_dot_mxfp4_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_NVFP4]   = {NULL, ggml_vec_dot_nvfp4_q8_0, GGML_TYPE_Q8_0, 1},
+    [GGML_TYPE_F8_E4M3] = {ggml_cpu_quantize_f8_e4m3, ggml_vec_dot_f8_e4m3_f32, GGML_TYPE_F32, 1},
+    [GGML_TYPE_PTQ1_0]  = {ggml_cpu_quantize_ptq1_0, ggml_vec_dot_ptq1_0_q8_0, GGML_TYPE_Q8_0, 1},
     [GGML_TYPE_MXFP8]   = {NULL, ggml_vec_dot_mxfp8_q8_0, GGML_TYPE_Q8_0, 1},
 };
 
