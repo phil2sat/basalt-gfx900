@@ -21,7 +21,7 @@ else()
 endif()
 set(BASALT_ROCM_PATH "${_basalt_rocm_default}" CACHE PATH
     "ROCm 10.2 TheRock SDK root from phil2sat/triton-gfx900")
-set(BASALT_MODELS "qwen4exp" CACHE STRING "Models to build")
+set(BASALT_MODELS "qwen4exp;mistral5" CACHE STRING "Supported GFX900 models to build")
 if(NOT EXISTS "${BASALT_ROCM_PATH}/bin/amdclang++")
   message(FATAL_ERROR
     "The ROCm 10.2 TheRock compiler was not found at '${BASALT_ROCM_PATH}/bin/amdclang++'. "
