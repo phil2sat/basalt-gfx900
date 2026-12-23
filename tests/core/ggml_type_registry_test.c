@@ -70,6 +70,29 @@ static int test_quant_roundtrip(enum ggml_type type, int n) {
     return 0;
 }
 
+static float test_activation_value(const void* packed, enum ggml_type type, int index) {
+    switch (type) {
+        case GGML_TYPE_Q8_0: {
+            const block_q8_0* row = (const block_q8_0*) packed + index / 32;
+            return ggml_fp16_to_fp32(row->d) * row->qs[index % 32];
+        }
+        case GGML_TYPE_Q8_1: {
+            const block_q8_1* row = (const block_q8_1*) packed + index / 32;
+            return ggml_fp16_to_fp32(row->d) * row->qs[index % 32];
+        }
+        case GGML_TYPE_Q8_K: {
+            const block_q8_K* row = (const block_q8_K*) packed + index / 256;
+            return row->d * row->qs[index % 256];
+        }
+        case GGML_TYPE_F32:
+            return ((const float*) packed)[index];
+        case GGML_TYPE_BF16:
+            return ggml_bf16_to_fp32(((const ggml_bf16_t*) packed)[index]);
+        default:
+            return NAN;
+    }
+}
+
 static int test_cpu_dot(enum ggml_type type, int n) {
     const struct ggml_type_traits* weight_traits = ggml_get_type_traits(type);
     const struct ggml_type_traits_cpu* cpu_traits = ggml_get_type_traits_cpu(type);
@@ -111,7 +134,7 @@ static int test_cpu_dot(enum ggml_type type, int n) {
     float actual = 0.0f;
     cpu_traits->vec_dot(n, &actual, 0, packed_weights, 0, packed_activations, 0, 1);
     double expected = 0.0;
-    for (int i = 0; i < n; ++i) expected += (double) decoded[i] * activations[i];
+    for (int i = 0; i < n; ++i) expected += (double) decoded[i] * test_activation_value(packed_activations, activation_type, i);
     CHECK(isfinite(actual));
     CHECK(fabs((double) actual - expected) <= 0.10 + 0.03 * fabs(expected));
 
