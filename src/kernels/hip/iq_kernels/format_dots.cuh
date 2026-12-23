@@ -27,13 +27,12 @@ __device__ __forceinline__ float vec_dot_q4_0_q8_1(const void* __restrict__ vbq,
                                                    const int& kbx, const int& iqs) {
     const block_q4_0* bq = (const block_q4_0*) vbq + kbx;
     const int8_t* activations = (const int8_t*) bq8_1->qs;
-    int sum_q = 0, sum_a = 0;
+    int sum_q = 0;
 #pragma unroll
     for (int i = 0; i < 32; ++i) {
         const int packed = bq->qs[i & 15];
         const int q = i < 16 ? (packed & 0x0F) : (packed >> 4);
         sum_q += (q - 8) * (int) activations[i];
-        sum_a += (int) activations[i];
     }
     return __half2float(bq->d) * __low2float(bq8_1->ds) * (float) sum_q;
 }
@@ -727,6 +726,36 @@ __device__ __forceinline__ float vec_dot_q6_K_q8_1(const void* __restrict__ vbq,
 
 // ---------------------------------------------------------------- the formats
 // qk = values per block, ipb = dot calls per block (qi / vdr), step = the iqs stride between calls.
+__device__ __forceinline__ int ptq1_0_value(const block_ptq1_0* bq, int index) {
+    constexpr uint8_t pow3[5] = {1, 3, 9, 27, 81};
+    uint8_t packed;
+    int power;
+    if (index < 80) {
+        power = index / 16;
+        packed = (uint8_t) (bq->qs[index % 16] * pow3[power]);
+    } else if (index < 120) {
+        const int local = index - 80;
+        power = local / 8;
+        packed = (uint8_t) (bq->qs[16 + (local % 8)] * pow3[power]);
+    } else {
+        const int local = index - 120;
+        power = local / 2;
+        packed = (uint8_t) (bq->qh[local % 2] * pow3[power]);
+    }
+    return (int) (((uint16_t) packed * 3) >> 8) - 1;
+}
+
+__device__ __forceinline__ float vec_dot_ptq1_0_q8_1(const void* __restrict__ vbq,
+                                                     const block_q8_1* __restrict__ bq8_1,
+                                                     const int& kbx, const int& iqs) {
+    const block_ptq1_0* bq = (const block_ptq1_0*) vbq + kbx;
+    const int8_t* activations = (const int8_t*) bq8_1[iqs].qs;
+    int sum = 0;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) sum += ptq1_0_value(bq, iqs * 32 + i) * (int) activations[i];
+    return __half2float(bq->d) * __low2float(bq8_1[iqs].ds) * (float) sum;
+}
+
 template<int TY> struct Fmt;
 template<> struct Fmt<41> { static constexpr int qk = 128, ipb = 4, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_q1_0_q8_1(v, y, kbx, iqs); } };
@@ -738,6 +767,8 @@ template<> struct Fmt<34> { static constexpr int qk = 256, ipb = 8, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_tq1_0_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<35> { static constexpr int qk = 256, ipb = 8, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_tq2_0_q8_1(v, y, kbx, iqs); } };
+template<> struct Fmt<143> { static constexpr int qk = 128, ipb = 4, step = 1;
+    __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_ptq1_0_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<16> { static constexpr int qk = 256, ipb = 8, step = 2;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_iq2_xxs_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<17> { static constexpr int qk = 256, ipb = 8, step = 2;
@@ -803,9 +834,9 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
-#define GU_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(7) X(6) X(8) X(39) X(40) X(46)
-#define D_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
-#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
+#define GU_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(7) X(6) X(8) X(39) X(40) X(46)
+#define D_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
+#define MMVQ_FMTS(X) X(41) X(2) X(3) X(34) X(35) X(143) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
 // This repository targets AMD GFX900 only: one native Wave64 is the execution unit.
 constexpr int kIqWave = 64;
