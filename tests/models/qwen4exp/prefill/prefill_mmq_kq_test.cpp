@@ -358,7 +358,7 @@ void run_pair(const Pair& p, bool outliers, hipStream_t s) {
     std::vector<float> y_f16;
     if (f16) {
         std::string err;
-        if (!gemm.init(s, 0, err)) throw std::runtime_error(err);
+        if (!gemm.init(s, 1 << 23, err)) throw std::runtime_error(err);   // HIP GEMM converts bf16/f16 to f32: needs scratch
         F16Bufs fb(rows);
         upload_xs(x, r, fb);
         run_f16(p, geo, gemm, fb, r, blob, s);
@@ -506,7 +506,7 @@ void bench_pair(const Pair& p, hipStream_t s) {
     const bool f16 = has_f16(p);
     basalt::prefill::Gemm gemm;
     std::string err;
-    if (f16 && !gemm.init(s, 0, err)) throw std::runtime_error(err);
+    if (f16 && !gemm.init(s, 1 << 23, err)) throw std::runtime_error(err);
     mmq::Context ctx;
     const double flop_e = 2.0 * (1280.0 * N + (double) N * FF);   // per row
     const double wbytes = (double) mmq::matrix_bytes(p.gu, 1280, N) + (double) mmq::matrix_bytes(p.d, N, FF);
