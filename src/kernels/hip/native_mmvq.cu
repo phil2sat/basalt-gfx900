@@ -1536,8 +1536,11 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
     // measured slower: the preloaded words cost occupancy where the activation loads bind)
     if constexpr (std::is_same_v<F, SmallTraits<Q80Block, 8>> && NCOLS <= 3) {
         if (n_in / F::DIV >= F::BPI) {
-            launch_pdl(native_small_q80_kernel<false, false, NCOLS>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in,
-                       n_out);
+            // WARPS rows a block (SmallK = true), as at one column: the one-row form (SmallK = false) spends four
+            // warps on a single row and needs 4x the blocks - 512 x 2048 at 2 columns measured 52 us against 5.2 us
+            // at one column.
+            const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
+            launch_pdl(native_small_q80_kernel<true, false, NCOLS>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
             return;
         }
     }
