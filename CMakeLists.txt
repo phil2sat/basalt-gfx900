@@ -1878,7 +1878,7 @@ endif()
 endif()
 if(BUILD_TESTING)
   add_executable(ggml_type_registry_test tests/core/ggml_type_registry_test.c)
-  target_link_libraries(ggml_type_registry_test PRIVATE ggml_quants m)
+  target_link_libraries(ggml_type_registry_test PRIVATE ggml_quants kernels_cpu m)
   set_target_properties(ggml_type_registry_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
   basalt_cpu_test(NAME ggml_type_registry_test COMMAND ggml_type_registry_test)
 
