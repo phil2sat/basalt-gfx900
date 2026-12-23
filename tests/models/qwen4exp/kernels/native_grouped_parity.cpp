@@ -469,7 +469,7 @@ constexpr int kWarmPairs = 20, kPairs = 40;
 
 // the shape and variants --bench measures; each has a command-line flag (--bench-gu N, ...)
 struct BenchOptions {
-    int gu = 21, down = 23, ff = 768, t = 4, gy = 0, phase = 0;
+    int gu = 21, down = 23, ff = 768, h = 2560, t = 4, gy = 0, phase = 0;
     std::string sizes;    // another window's group sizes, e.g. "6,6,5,3,1"
     std::string ab;       // "gu2": A / B of the new launches without / with the gate/up pair kernel
 };
@@ -480,7 +480,7 @@ void bench(hipStream_t s, std::mt19937& rng, const BenchOptions& bo) {
                 "alternating, after %d warm-up pairs - idle GPU assumed\n", kPairs, kWarmPairs);
     // a verify window's shape: 4 tokens x 10 experts, 2560 x 768 IQ3_S / IQ4_XS experts (--bench-gu / --bench-down /
     // --bench-ff for other formats: 18 / 20 / 640 is IQ3_XXS with IQ4_NL down projections)
-    Setup S(bo.gu, bo.down, 2560, bo.ff, bo.t, 10, 32, rng, s);
+    Setup S(bo.gu, bo.down, bo.h, bo.ff, bo.t, 10, 32, rng, s);
     std::vector<int> vram(16, 1);
     vram.insert(vram.end(), 12, 2);                                   // 28 groups, 40 entries
     if (!bo.sizes.empty()) {
@@ -740,7 +740,7 @@ void glue_bench(hipStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T,
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool do_bench = false, gu2 = false, do_glue = false, glue_one = false;
+    bool do_bench = false, bench_only = false, gu2 = false, do_glue = false, glue_one = false;
     int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0, glue_h = 2560;
     BenchOptions bo;
     for (int i = 1; i < argc; ++i)
@@ -749,6 +749,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto num = [&](int& dst) { if (i + 1 < argc) dst = std::atoi(argv[++i]); };
         if (a == "--bench") do_bench = true;
+        else if (a == "--bench-only") { do_bench = true; bench_only = true; }
         else if (a == "--wide") num(wide);
         else if (a == "--wide-type") num(wide_type);   // 40 NVFP4, 46 MXFP8
         else if (a == "--wide-phase") num(wide_phase);   // 1 gate/up + SwiGLU, 2 down
@@ -764,7 +765,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench-gu") { num(bo.gu); glue_one = true; }
         else if (a == "--bench-down") { num(bo.down); glue_one = true; }
         else if (a == "--bench-ff") { num(bo.ff); glue_one = true; }
-        else if (a == "--bench-h") { num(glue_h); glue_one = true; }   // the glue call's n_embd (2560 Flash-Next, 2048 this pack)
+        else if (a == "--bench-h") { num(glue_h); bo.h = glue_h; glue_one = true; }   // n_embd (2560 Flash-Next, 2048 this pack)
         else if (a == "--bench-t") num(bo.t);
         else if (a == "--bench-gy") num(bo.gy);
         else if (a == "--bench-phase") num(bo.phase);
@@ -798,6 +799,7 @@ int main(int argc, char** argv) {
         std::printf("native_grouped_parity: %d failures\n", g_fail);
         return g_fail ? 1 : 0;
     }
+    if (!bench_only) {
     for (int gu : {16, 17, 18, 21, 22, 23, 29, 42, 10, 11, 12, 13, 14, 8})        // GU_FMTS
         for (int dt : {20, 23, 42, 7, 6, 8, 10, 11, 18}) check(gu, dt, 512, 256, s, rng);   // D_FMTS; 256-value blocks: n_ff % 256
     check(14, 8, 2560, 640, s, rng);                                    // Q6_K gate/up, a model's shape
@@ -818,6 +820,7 @@ int main(int argc, char** argv) {
                 for (int dt : {20, 42, 6}) check(gu, dt, 2560, 640, s, rng, gu == 18 ? 8 : 6);
             check(22, 20, 2560, 512, s, rng, 3);
         }
+    }
     }
     if (do_bench) bench(s, rng, bo);
     std::printf("native_grouped_parity: %d failures\n", g_fail);
