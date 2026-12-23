@@ -62,6 +62,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_link_options(basalt_hip_runtime INTERFACE "-Wl,-rpath,${BASALT_ROCM_PATH}/lib")
   set(_gpu_runtime_target basalt_hip_runtime)
   set(_gpu_include_directories "${BASALT_ROCM_PATH}/include")
+  add_compile_options(
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/../../include/basalt/platform/hip_host_prelude.hpp>")
 
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/platform.cmake")
   find_package(Threads REQUIRED)
