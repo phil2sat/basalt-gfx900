@@ -1,12 +1,8 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
-Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Hy4-flash**, **Inkling 2 Mini** and **ERNIE-5.5-Flash**. It runs
-on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the DGX Spark (GB10, Arm64), with what does not fit in VRAM
-(the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basalt.jgulfo.com](https://basalt.jgulfo.com).
+Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch supports only the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. NVIDIA GPUs, CUDA toolkits, RDNA targets and multi-GPU execution are not supported.
 
-**This fork adds AMD Radeon (`gfx900` / Vega 10: MI25, Radeon Pro WX 9100) support through ROCm/HIP**, no NVIDIA runtime needed,
-for the Qwen4-35B-A3B / Flash-Next (`qwen4exp`) architecture: a normal GGUF (Q8_0, IQ3_XXS, …) converted with the repository's
-converter, BF16 16-bit KV, streaming PLE table from the SSD, the MTP drafter built from the GGUF's own next-n block, vision on the GPU (or CPU). Build, conversion, configuration, the measured numbers and everything that is refused on that card: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
+The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`) and **Mistral 5** (`mistral5`). The server exposes the OpenAI and Anthropic APIs. Details: [ROCm / GFX900](docs/rocm-gfx900.md).
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
@@ -22,27 +18,25 @@ Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakY
 
 ## Requirements
 
-- Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Blackwell GPU (compute capability 12.0) ([platforms](docs/platforms.md)).
-- Or a DGX Spark or another GB10 machine: Linux Arm64 with its integrated Blackwell GPU (12.1) ([Arm64](docs/arm64.md)).
-- Or, on this fork, an **AMD Radeon `gfx900` (Vega 10)** with AMD's TheRock HIP SDK and hipBLAS, Linux x86-64, AVX2 CPU: no CUDA ([ROCm / gfx900](docs/rocm-gfx900.md)).
-- CUDA 13 (NVIDIA builds).
-- CMake 3.24+, GCC 13+ (Linux), Python 3.10+, and enough system RAM for the experts that do not fit in VRAM.
+- Linux x86-64 with an AVX2-capable CPU.
+- One AMD GFX900 / Vega 10 GPU (MI25 or Radeon Pro WX 9100), with the AMDGPU kernel driver and `/dev/kfd` access.
+- TheRock ROCm/HIP 10.2 SDK installed by [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900) under `~/therock`.
+- CMake 3.24+, Ninja, GCC, Python 3.12 and enough system RAM for the experts that do not fit in VRAM.
+- **No CUDA toolkit, NVIDIA runtime or non-GFX900 GPU is used or supported.**
 
 ## Quick start
 
-Prebuilt Linux (x64 and Arm64) and Windows archives are attached to each [release](https://github.com/jesdga95/basalt/releases) ([what they need](docs/platforms.md#release-archives)); otherwise build from source:
+Activate the same ROCm 10.2 environment used by the Triton stack, then configure and build the GFX900 target:
 
 ```sh
-git clone https://github.com/jesdga95/basalt && cd basalt
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all
-cmake --build build -j                  # bin/basalt, bin/basalt-bench, bin/basalt-probe, bin/basalt-vision
-                                        # Windows: add -G Ninja to the first line, from an x64 VS 2022 prompt ([platforms](docs/platforms.md#building-on-windows))
-                                        # -DBASALT_MODELS is required: all, or the ids of the models you want, such as -DBASALT_MODELS=qwen4exp ([building](docs/building.md#building-only-some-models))
-pip install -r requirements.txt
-hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-NVFP4-DQ6_K.basalt --local-dir models
+git clone https://github.com/phil2sat/basalt-gfx900.git
+cd basalt-gfx900
+source ~/therock/activate
+cmake --preset gfx900
+cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
 
-Put the settings in `basalt_config.json`:
+The preset builds both supported model adapters (`qwen4exp` and `mistral5`) and `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH`; no CUDA installation or other GPU architecture is queried.
 
 ```json
 {
@@ -62,8 +56,7 @@ The server listens on 127.0.0.1. Every setting: [configuration](docs/configurati
 
 ## AMD Radeon (ROCm / HIP, `gfx900`)
 
-The `gfx900` preset builds the HIP backend for one AMD Vega 10 card with the TheRock SDK (`qwen4exp` = Qwen4 / Flash-Next;
-everything else is NVIDIA-only or `gfx1201`-only):
+The `gfx900` preset builds the HIP backend for one AMD Vega 10 card using the TheRock ROCm 10.2 SDK. It builds both supported adapters: `qwen4exp` (Qwen4 / Flash-Next) and `mistral5`.
 
 ```sh
 cmake --preset gfx900
@@ -95,9 +88,7 @@ on the GPU inside the engine, borrowing expert-cache slots only while it encodes
 bin/basalt serve --config basalt_config.json
 ```
 
-What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the prompt cache, the prefill breakdown and the
-measured numbers: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**. The RDNA4 (`gfx1201`) port is a separate track:
-[rocm-gfx1201](docs/rocm-gfx1201.md).
+What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the prompt cache, the prefill breakdown and the measured numbers: **[docs/rocm-gfx900.md](docs/rocm-gfx900.md)**.
 
 ## Models
 
@@ -132,7 +123,7 @@ How a request names a video, and the limits: [video](docs/running.md#video).
 - **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
   [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
-- **AMD ROCm / HIP:** [`gfx900` (Vega 10) — this fork](docs/rocm-gfx900.md), [`gfx1201` (RDNA4)](docs/rocm-gfx1201.md).
+- **AMD ROCm / HIP:** [`gfx900` (Vega 10) — this fork](docs/rocm-gfx900.md).
 
 ## Credits
 
