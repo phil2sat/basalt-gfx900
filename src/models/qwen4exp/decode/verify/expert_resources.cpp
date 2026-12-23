@@ -95,10 +95,10 @@ bool Verifier::dm_init(std::string& err) {
         ok = hipMalloc((void**) &d->route_counts, 8 * 8) == hipSuccess && hipMemset(d->route_counts, 0, 8 * 8) == hipSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * K * N);
-    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the HIP combine's
-    // dm_combine4_kernel<..., WAITC>: on HIP the combine is dm_combine_kernel, and record_moe.cpp hands it no
-    // peer_done/host_flag words, so tags on a HIP build means nothing waits for the CPU rows at all.  The wait
-    // kernel (dec_moe_wait, its spin path without --wait-stats) runs on every build.
+    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the combine's
+    // dm_combine4_kernel<..., WAITC>, which this build has; the wait kernel (dec_moe_wait) runs on every build as
+    // in main.  Turning the tag path on here hangs at the first layer with CPU entries: the pool finishes its jobs
+    // and raises the host flag, the combine still spins -- main keeps it off for the same reason.
     d->tags = false;
     d->shadow0.assign((size_t) LE, INT32_MIN);
     d->shadow1.assign((size_t) LE, -1);
