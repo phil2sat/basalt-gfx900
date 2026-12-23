@@ -985,7 +985,8 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
         basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
-    const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
+    // one wave64 per row (gate row r and beta row r are two rows): 2 * h_v blocks
+    const unsigned blocks = (unsigned) (2 * h_v);
     if (n_embd == 32 * 8 * 10) {   // rows of 2560 take the unrolled kernel (the same bits)
         if (n_tok <= 4)
             launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
