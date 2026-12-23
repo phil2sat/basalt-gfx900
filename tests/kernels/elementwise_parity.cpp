@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
                                     n, bits, bias, group, out + 1, stream);
                                 basalt::kernels::scale_inplace(out + 1, n, 2.0f, stream);
                                 check(hipStreamEndCapture(stream, &graph), "embedding capture end");
-                                check(hipGraphInstantiate(&exec, graph, 0), "embedding instantiate");
+                                check(hipGraphInstantiateWithFlags(&exec, graph, 0), "embedding instantiate");
                                 check(hipGraphLaunch(exec, stream), "embedding replay");
                                 check(hipMemcpyAsync(got.data(), out, got.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "embedding graph result");
                                 check(hipStreamSynchronize(stream), "embedding graph sync");
@@ -572,11 +572,13 @@ int main(int argc, char** argv) {
             ++bad;
         }
         check(hipMemcpy(dx, x.data(), (size_t) n * sizeof(float), hipMemcpyHostToDevice), "softcap in-place upload");
+        const std::vector<float> out_of_place(got.begin() + 1, got.begin() + 1 + n);
         basalt::kernels::softcap_relu2(dx, dx, n, cap, nullptr);
         check(hipMemcpy(got.data() + 1, dx, (size_t) n * sizeof(float), hipMemcpyDeviceToHost), "softcap in-place download");
+        // in place is the same kernel on the same values: the same bits as out of place (not a tolerance on cap^2)
         int inplace_bad = 0;
         for (int64_t i = 0; i < n; ++i)
-            inplace_bad += std::fabs((double) got[(size_t) i + 1] - want[(size_t) i]) > 2e-6;
+            inplace_bad += got[(size_t) i + 1] != out_of_place[(size_t) i];
         if (inplace_bad) {
             std::printf("  softcap_relu2 in-place: %d mismatches\n", inplace_bad);
             ++bad;

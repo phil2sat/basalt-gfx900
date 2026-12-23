@@ -759,7 +759,7 @@ void bench(hipStream_t s) {
                     }
                 }
                 CK(hipStreamEndCapture(s, &g));
-                CK(hipGraphInstantiate(&ge, g, 0));
+                CK(hipGraphInstantiateWithFlags(&ge, g, 0));
                 for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
                 const int R = 20;
                 CK(hipEventRecord(e0, s));
@@ -839,7 +839,7 @@ void bench_seg(hipStream_t s) {
             CK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
             for (int l = 0; l < NL; ++l) stages(path, l);
             CK(hipStreamEndCapture(s, &gr));
-            CK(hipGraphInstantiate(&ge, gr, 0));
+            CK(hipGraphInstantiateWithFlags(&ge, gr, 0));
             for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
             constexpr int REPS = 50;
             CK(hipEventRecord(e0, s));

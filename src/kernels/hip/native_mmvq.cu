@@ -140,6 +140,18 @@ __device__ __forceinline__ float warp_sum(float x) {
     return x;
 }
 
+// A Q6_K block is 32 lanes wide (2 ints of the q8_1 row a lane) - the half of a wave64 it runs in.
+__device__ __forceinline__ unsigned long long subwave32_mask() {
+    const int lane = int(threadIdx.x % WARP);
+    return 0xffffffffull << (lane & ~31);
+}
+__device__ __forceinline__ float subwave_sum32(float x) {
+    const unsigned long long mask = subwave32_mask();
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) x += __shfl_xor_sync(mask, x, offset, 32);
+    return x;
+}
+
 __device__ __forceinline__ float warp_max(float x) {
 #pragma unroll
     for (int offset = WARP / 2; offset > 0; offset >>= 1) {
@@ -1403,18 +1415,24 @@ template<int NCOLS, int NB>
 __device__ __forceinline__ void q6_k_staged_rows(const Q6KBlock* __restrict__ w, const Q81Block* __restrict__ x,
                                                  float* __restrict__ y, int n_out, float4* xs, int block,
                                                  int n_blocks) {
-    const int lane = int(threadIdx.x), warp = int(threadIdx.y);
+    // One Q6_K block is 32 lanes (each 2 ints of the q8_1 row): a wave64 holds two of them, so the work runs in
+    // sub-waves of 32 lanes and the staged table has a row of 32 lanes per (block, column).
+    constexpr int kSubWaves = WARP / 32;                    // 2 per wave
+    constexpr int kStagedSw = kStagedWarps * kSubWaves;     // sub-waves a block
+    const int lane = int(threadIdx.x) & 31;
+    const int sw = int(threadIdx.y) * kSubWaves + (int(threadIdx.x) >> 5);   // this sub-wave in the block
     const int x_stride = NB * 256 / Q8K;
-    for (int i = warp * WARP + lane; i < NB * NCOLS * WARP; i += kStagedWarps * WARP) {
-        const int L = i % WARP, j = (i / WARP) % NCOLS, kbx = i / (WARP * NCOLS);
+    constexpr int kStagedEntries = NB * NCOLS * 32;
+    for (int i = (int(threadIdx.y) * WARP + int(threadIdx.x)); i < kStagedEntries; i += kStagedWarps * WARP) {
+        const int L = i % 32, j = (i / 32) % NCOLS, kbx = i / (32 * NCOLS);
         const Q81Block* xb = x + std::size_t(j) * x_stride + kbx * 8 + 4 * (L / 16) + (L % 16) / 8;
         xs[i] = make_float4(__int_as_float(reinterpret_cast<const int*>(xb[0].qs)[L % 8]),
                             __int_as_float(reinterpret_cast<const int*>(xb[2].qs)[L % 8]), __low2float(xb[0].ds),
                             __low2float(xb[2].ds));
     }
     __syncthreads();
-    const int step = n_blocks * kStagedWarps;
-    for (int row0 = block * kStagedWarps + warp; row0 < n_out; row0 += kStagedRowsPerWarp * step) {
+    const int step = n_blocks * kStagedSw;
+    for (int row0 = block * kStagedSw + sw; row0 < n_out; row0 += kStagedRowsPerWarp * step) {
         Q6Words wv[kStagedRowsPerWarp][NB];
 #pragma unroll
         for (int r = 0; r < kStagedRowsPerWarp; ++r) {
@@ -1435,7 +1453,7 @@ __device__ __forceinline__ void q6_k_staged_rows(const Q6KBlock* __restrict__ w,
             for (int kbx = 0; kbx < NB; ++kbx) {
 #pragma unroll
                 for (int j = 0; j < NCOLS; ++j) {
-                    const float4 xv = xs[(kbx * NCOLS + j) * WARP + lane];
+                    const float4 xv = xs[(kbx * NCOLS + j) * 32 + lane];
                     const int u[2] = {__float_as_int(xv.x), __float_as_int(xv.y)};
                     const float d8[2] = {xv.z, xv.w};
                     acc[j][kbx % 4] += q6_q8_dot_sc(wv[r][kbx].vl, wv[r][kbx].vh, u, wv[r][kbx].sc, wv[r][kbx].d, d8);
@@ -1446,7 +1464,7 @@ __device__ __forceinline__ void q6_k_staged_rows(const Q6KBlock* __restrict__ w,
                 float t = acc[j][0];
 #pragma unroll
                 for (int v = 1; v < 4; ++v) t += acc[j][v];
-                t = warp_sum(t);
+                t = subwave_sum32(t);
                 if (lane == 0) y[std::size_t(j) * n_out + row] = t;
             }
         }
@@ -1457,7 +1475,7 @@ template<int NCOLS, int NB>
 __launch_bounds__(kStagedWarps * WARP)
 __global__ void native_q6_k_staged_kernel(const Q6KBlock* __restrict__ w, const Q81Block* __restrict__ x,
                                           float* __restrict__ y, int n_out) {
-    __shared__ float4 xs[NB * NCOLS * WARP];
+    __shared__ float4 xs[NB * NCOLS * 32];
     pdl_wait();
     q6_k_staged_rows<NCOLS, NB>(w, x, y, n_out, xs, int(blockIdx.x), int(gridDim.x));
 }
@@ -1484,7 +1502,7 @@ template<int NCOLS>
 bool launch_q6_k_staged(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
     const int sms = device_sms();
     if (n_in / 256 >= kStagedMaxBlocks || sms == 0 || n_out < kStagedRowsPerSm * sms) return false;
-    constexpr int kRowsPerBlock = kStagedWarps * kStagedRowsPerWarp;
+    constexpr int kRowsPerBlock = (kStagedWarps * (WARP / 32)) * kStagedRowsPerWarp;
     const dim3 grid(unsigned((n_out + kRowsPerBlock - 1) / kRowsPerBlock)), threads(WARP, kStagedWarps);
     const auto* w = static_cast<const Q6KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);

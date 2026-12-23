@@ -588,7 +588,7 @@ double time_layers(const std::vector<Card>& ks, int T) {
     CK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
     for (const Card& k : ks) run_card(k, T, s);
     CK(hipStreamEndCapture(s, &g));
-    CK(hipGraphInstantiate(&ge, g, 0));
+    CK(hipGraphInstantiateWithFlags(&ge, g, 0));
     for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
     hipEvent_t e0, e1;
     CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));

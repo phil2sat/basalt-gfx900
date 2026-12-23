@@ -124,7 +124,7 @@ int main() {
                     for (int kvsel = 0; kvsel < 2; ++kvsel) {
                         const float sf = k::f32_from_f16((kvsel ? hvs : hks)[row * G + d / 64]);
                         const int8_t q = (kvsel ? hvq : hkq)[row * D + d];
-                        const uint16_t want = k::f16_from_f32((float) q * sf);
+                        const uint16_t want = k::kv16_from_f32((float) q * sf);   // the gather writes the KV pool's bf16
                         const uint16_t got = (kvsel ? b8 : a8)[o];
                         if (got != want) { if (g_fail < 5) std::fprintf(stderr, "FAIL: gather id %d h %d d %d\n", j, h, d); ++g_fail; }
                         const float ref = k::f32_from_f16((kvsel ? b16 : a16)[o]);

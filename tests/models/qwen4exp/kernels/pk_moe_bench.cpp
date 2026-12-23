@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
             for (int l = 0; l < NL; ++l) { if (v == 0) ref(l, T, l == 0); else pk(l, T, l == 0); }
             if (v == 1) join_side();
             ck(hipStreamEndCapture(cs, &g[v]), "capture");
-            ck(hipGraphInstantiate(&ge[v], g[v], 0), "instantiate");
+            ck(hipGraphInstantiateWithFlags(&ge[v], g[v], 0), "instantiate");
         }
         std::vector<float> t[2];
         for (int i = 0; i < 8 + reps; ++i)

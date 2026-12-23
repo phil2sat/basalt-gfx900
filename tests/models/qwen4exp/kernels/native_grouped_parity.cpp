@@ -440,7 +440,7 @@ hipGraphExec_t make_graph(hipStream_t s, Setup& S, const Layers& Ls, bool v1, in
     for (int l = 0; l < 48; ++l)
         k::native_expert_grouped(S.L, Ls.ptr[l], S.start, S.n, S.dst, S.tok, S.cap, S.cap, S.xq, S.scr, S.out, s, gy);
     ck(hipStreamEndCapture(s, &g), "capture");
-    ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+    ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
     ck(hipGraphDestroy(g), "graph");
     k::native_grouped_set_v1(false);
     return ge;
@@ -577,7 +577,7 @@ void bench_wide(hipStream_t s, std::mt19937& rng, int R, int type, int phase) {
             k::native_expert_grouped(S.L, lptr[(size_t) (c % kLayers)], S.start, S.n, S.dst, S.tok, std::min(S.cap, S.n_blobs), S.cap, S.xq, S.scr,
                                      S.out, s);
         ck(hipStreamEndCapture(s, &g), "capture");
-        ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+        ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
         ck(hipGraphDestroy(g), "graph");
         k::native_grouped_set_v1(false);
         return ge;
@@ -718,7 +718,7 @@ void glue_bench(hipStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T,
     ck(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal), "capture");
     for (int l = 0; l < NL; ++l) glue(l);
     ck(hipStreamEndCapture(s, &g), "capture");
-    ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+    ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
     hipEvent_t e0, e1;
     ck(hipEventCreate(&e0), "event");
     ck(hipEventCreate(&e1), "event");

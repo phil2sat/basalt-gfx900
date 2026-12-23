@@ -2120,7 +2120,7 @@ int main(int argc, char** argv) {
             check(hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal), "begin capture");
             basalt::kernels::sample_tokens(rows.l, T, nv, rows.h, H, p, rows.o, cs);
             check(hipStreamEndCapture(cs, &graph), "end capture");
-            check(hipGraphInstantiate(&exec, graph, 0), "instantiate");
+            check(hipGraphInstantiateWithFlags(&exec, graph, 0), "instantiate");
             for (int replay = 0; replay < 2; ++replay) {
                 check(hipMemset(rows.o, 0xFF, (size_t) T * sizeof(int)), "fixture 18 refill");
                 check(hipGraphLaunch(exec, cs), "graph launch");

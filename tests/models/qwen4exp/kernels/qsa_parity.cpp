@@ -69,6 +69,8 @@ namespace {
 
 using basalt::kernels::f16_from_f32;
 using basalt::kernels::f32_from_f16;
+using basalt::kernels::kv16_from_f32;   // the KV pool's storage: bf16 on this HIP build
+using basalt::kernels::kv16_to_f32;
 
 void check(hipError_t e, const char* what) {
     if (e != hipSuccess) {
@@ -488,7 +490,7 @@ int main(int argc, char** argv) {
             for (int64_t h = 0; h < NKV; ++h)
                 for (int64_t d = 0; d < HD; ++d) {
                     const size_t src = (size_t) (cell * NKV + h) * HD + d;
-                    const uint16_t wk = f16_from_f32(kcur_all[src]), wv = f16_from_f32(vcur_all[src]);
+                    const uint16_t wk = kv16_from_f32(kcur_all[src]), wv = kv16_from_f32(vcur_all[src]);
                     // the DECLARED layout: [page][kv_head][page_size][head_dim]
                     const int64_t row = ((int64_t) c.table[(size_t) (cell / c.page_size)] * NKV + h) * c.page_size +
                                         (cell % c.page_size);
@@ -526,8 +528,8 @@ int main(int argc, char** argv) {
             for (int64_t h = 0; h < NKV; ++h)
                 for (int64_t d = 0; d < HD; ++d) {
                     const size_t src = (size_t) (ids[j] * NKV + h) * HD + d;
-                    if (gk[(size_t) (j * NKV + h) * HD + d] != f16_from_f32(kcur_all[src])) ++gm;
-                    if (gv[(size_t) (j * NKV + h) * HD + d] != f16_from_f32(vcur_all[src])) ++gm;
+                    if (gk[(size_t) (j * NKV + h) * HD + d] != kv16_from_f32(kcur_all[src])) ++gm;
+                    if (gv[(size_t) (j * NKV + h) * HD + d] != kv16_from_f32(vcur_all[src])) ++gm;
                 }
         require("  kv_gather is BIT-EXACT at page_size " + std::to_string(c.page_size), gm == 0,
                 std::to_string(gm) + " wrong bits");
@@ -777,7 +779,7 @@ int main(int argc, char** argv) {
         basalt::kernels::qsa_index_step(pooled.p, query.p, nullptr, S, step.p, max_blocks, scores.p, stream);
         basalt::kernels::topk_512_step(scores.p, S, cap, step.p, ids.p, stream);
         check(hipStreamEndCapture(stream, &graph), "tail capture end");
-        check(hipGraphInstantiate(&exec, graph, 0), "tail instantiate");
+        check(hipGraphInstantiateWithFlags(&exec, graph, 0), "tail instantiate");
 
         const std::vector<int64_t> counts = {
             1, 2, 3, 4, 511, 512, 513, 2046, 2047, 2048, 2049, 2050, 2051,
@@ -913,7 +915,7 @@ int main(int argc, char** argv) {
         dq.put(as_f(q));
         const size_t scr = (size_t) N * NKV * HD;
         std::vector<uint16_t> kbits(scr), vbits(scr);
-        for (size_t i = 0; i < scr; ++i) { kbits[i] = f16_from_f32(k2f[i]); vbits[i] = f16_from_f32(v2f[i]); }
+        for (size_t i = 0; i < scr; ++i) { kbits[i] = kv16_from_f32(k2f[i]); vbits[i] = kv16_from_f32(v2f[i]); }
         Dev<uint16_t> dks(scr), dvs(scr);
         dks.put(kbits);
         dvs.put(vbits);
@@ -1002,8 +1004,8 @@ int main(int argc, char** argv) {
             k16[(size_t) t].resize((size_t) (NKV * HD));
             v16[(size_t) t].resize((size_t) (NKV * HD));
             for (int64_t i = 0; i < NKV * HD; ++i) {
-                k16[(size_t) t][(size_t) i] = (double) f32_from_f16(f16_from_f32(pk[(size_t) t * NKV * HD + i]));
-                v16[(size_t) t][(size_t) i] = (double) f32_from_f16(f16_from_f32(pv[(size_t) t * NKV * HD + i]));
+                k16[(size_t) t][(size_t) i] = (double) kv16_to_f32(kv16_from_f32(pk[(size_t) t * NKV * HD + i]));
+                v16[(size_t) t][(size_t) i] = (double) kv16_to_f32(kv16_from_f32(pv[(size_t) t * NKV * HD + i]));
             }
         }
         const int64_t p_nbid = T / R;                // 525 complete blocks; the spare key sits at row 525
@@ -1147,9 +1149,9 @@ int main(int argc, char** argv) {
         double gnum = 0, gden = 0;
         int gbits = 0;
         for (size_t i = 0; i < gwant.size(); ++i) {
-            gnum += std::fabs((double) f32_from_f16(gate16[i]) - gwant[i]);
+            gnum += std::fabs((double) kv16_to_f32(gate16[i]) - gwant[i]);
             gden += std::fabs(gwant[i]);
-            if (gate16[i] != f16_from_f32((float) gwant[i])) ++gbits;
+            if (gate16[i] != kv16_from_f32((float) gwant[i])) ++gbits;
         }
         report("qsa_gate_apply vs the double reference", gnum / gden, "rel (f16 out quant ~2.4e-4)");
         if (!(gnum / gden <= 1e-3)) { std::printf("    *** over 1e-3 ***\n"); ++g_bad; }
@@ -1325,7 +1327,7 @@ int main(int argc, char** argv) {
         size_t nodes2 = 0;
         check(hipGraphGetNodes(g2, nullptr, &nodes2), "nodes");
         hipGraphExec_t ex2 = nullptr;
-        check(hipGraphInstantiate(&ex2, g2, 0), "inst");
+        check(hipGraphInstantiateWithFlags(&ex2, g2, 0), "inst");
 
         // replay A: cells 0..3, which completes block 0
         for (int t = 0; t < 4; ++t) {

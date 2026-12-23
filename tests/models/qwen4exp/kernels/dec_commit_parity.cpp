@@ -227,7 +227,7 @@ void bench(hipStream_t s) {
             if (path == 0) { gdn_ref(g, commit, s); qsa_ref(q, s); }
             else { gdn_new(g, commit, s); native_qsa_indexer_commit_layers(q.a, qsa_real_shapes(), RopeScaling{}, s); }
             CK(hipStreamEndCapture(s, &gr));
-            CK(hipGraphInstantiate(&ge, gr, 0));
+            CK(hipGraphInstantiateWithFlags(&ge, gr, 0));
             hipEvent_t e0, e1;
             CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));
             for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
@@ -314,7 +314,7 @@ void bench_seg(hipStream_t s) {
             CK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
             if (path == 0) per_seg(); else seg();
             CK(hipStreamEndCapture(s, &gr));
-            CK(hipGraphInstantiate(&ge, gr, 0));
+            CK(hipGraphInstantiateWithFlags(&ge, gr, 0));
             hipEvent_t e0, e1;
             CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));
             for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
@@ -623,7 +623,7 @@ template<typename F> double chain_us(hipStream_t s, int n, F fn) {
     CK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
     for (int i = 0; i < n; ++i) fn();
     CK(hipStreamEndCapture(s, &gr));
-    CK(hipGraphInstantiate(&ge, gr, 0));
+    CK(hipGraphInstantiateWithFlags(&ge, gr, 0));
     hipEvent_t e0, e1;
     CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));
     for (int w = 0; w < 5; ++w) CK(hipGraphLaunch(ge, s));

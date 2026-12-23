@@ -191,7 +191,7 @@ int main(int argc, char** argv) {
             ck(hipStreamBeginCapture(st, hipStreamCaptureModeThreadLocal), "capture");
             if (v == 0) reference(T); else fused(T);
             ck(hipStreamEndCapture(st, &g), "end capture");
-            ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+            ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
             for (int i = 0; i < 20; ++i) hipGraphLaunch(ge, st);
             hipEvent_t e0, e1;
             hipEventCreate(&e0); hipEventCreate(&e1);
@@ -238,7 +238,7 @@ int main(int argc, char** argv) {
                 k::native_ple_window(a, w, st);
             }
             ck(hipStreamEndCapture(st, &g), "end capture");
-            ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+            ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
             for (int i = 0; i < 20; ++i) hipGraphLaunch(ge, st);
             hipEvent_t e0, e1;
             hipEventCreate(&e0); hipEventCreate(&e1);

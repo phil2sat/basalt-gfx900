@@ -475,7 +475,7 @@ int main(int argc, char** argv) {
                     CK(hipStreamBeginCapture(s, hipStreamCaptureModeGlobal));
                     for (int i = 0; i < NCOLD; ++i) layer_seq(set[i], (Mode) m, i, s);
                     CK(hipStreamEndCapture(s, &g));
-                    CK(hipGraphInstantiate(&ge, g, 0));
+                    CK(hipGraphInstantiateWithFlags(&ge, g, 0));
                     for (int i = 0; i < 3; ++i) CK(hipGraphLaunch(ge, s));
                     CK(hipStreamSynchronize(s));
                     const int reps = 20;
@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
                 K::hc_fused_read(hcargs(1, Tl), s);
             }
             CK(hipStreamEndCapture(s, &g));
-            CK(hipGraphInstantiate(&ge, g, 0));
+            CK(hipGraphInstantiateWithFlags(&ge, g, 0));
             for (int i = 0; i < 4; ++i) CK(hipGraphLaunch(ge, s));
             CK(hipStreamSynchronize(s));
             std::vector<unsigned long long> st(cnt);

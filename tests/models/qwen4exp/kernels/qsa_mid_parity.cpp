@@ -181,7 +181,7 @@ int run_case(const Case& c, hipStream_t s, bool bench) {
                     else k::qsa_qproj_half(c.type, cw[i], xq, yh, NIN, NOUT, T, arm - 1, 0, s);
                 }
                 ck(hipStreamEndCapture(s, &g), "capture end");
-                ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+                ck(hipGraphInstantiateWithFlags(&ge, g, 0), "instantiate");
                 ck(hipGraphLaunch(ge, s), "warm");
                 ck(hipStreamSynchronize(s), "warm");
                 hipEventRecord(e0, s);

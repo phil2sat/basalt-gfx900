@@ -289,7 +289,7 @@ double time_graph(F&& call, int NL, hipStream_t s, int reps = 7) {
         for (int l = 0; l < NL; ++l) call(l);
     }
     hipStreamEndCapture(s, &g);
-    hipGraphInstantiate(&ge, g, 0);
+    hipGraphInstantiateWithFlags(&ge, g, 0);
     hipEvent_t e0, e1;
     hipEventCreate(&e0);
     hipEventCreate(&e1);
