@@ -2085,7 +2085,8 @@ class Service:
                             now = time.time()
                             rate = n / max(1e-6, now - ft) if ft else 0.0
                             print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
-                                            dl, hit_rate, pcie_share, ssd_share), flush=True)
+                                            dl, hit_rate, pcie_share, ssd_share, st.get("passes") or 1),
+                                  flush=True)
                             if finish == "length" and parser.state == "reasoning":
                                 print("[server] warning: max tokens reached while thinking, no answer "
                                       "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
@@ -2154,7 +2155,8 @@ def spill_of(info: dict) -> dict | None:
 
 def done_line(slot: int | None, prompt_total: int, generated: int, finish: str, cancelled: bool,
               timings: dict | None, ttft: float | None, wall_rate: float, dl: float | None = None,
-              hit: float | None = None, pcie: float | None = None, ssd: float | None = None) -> str:
+              hit: float | None = None, pcie: float | None = None, ssd: float | None = None,
+              passes: int = 1) -> str:
     """The request's closing log line: slot, prompt (total, cached, read time, read rate), reply (count, rate,
     drafts accepted, tokens per window), time to the first token, end, expert cache hit and PCIe share.
     `timings` is request_timings(); None when the engine gave no clock."""
@@ -2166,6 +2168,8 @@ def done_line(slot: int | None, prompt_total: int, generated: int, finish: str, 
             pp += f" {t['prompt_per_second']:.0f}t/s"
     rate = t.get("predicted_per_second") or (wall_rate if generated >= MIN_RATE_TOKENS else 0.0)
     tg = f"tg={generated}" + (f" {rate:.1f}t/s" if generated and rate else "")
+    if passes > 1:
+        tg += f" ({passes} passes, all of them in the rate)"   # a thinking budget closed and the answer re-ran
     if t.get("draft_n"):
         tg += f" acc={t['draft_n_accepted'] / t['draft_n'] * 100:.0f}%"
         if dl is not None:
