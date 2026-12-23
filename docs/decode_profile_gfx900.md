@@ -54,3 +54,24 @@ Measured levers:
 * The router costs 175 us per layer (5.34 + 1.79 ms over 40 layers) and the shared expert + activation
   quantisation 5.77 ms - both far above their FLOP count; the same for the "many small dispatches" the
   llama.cpp-Vulkan gfx900 analysis names (15-20 ms per token of small operations).
+
+## Decode events (--exp host_ev=1,decode_timing=1), 150-token request, hit 92 %
+
+```
+100 windows, avg T 1.72, 1.50 tokens/window, 59.62 ms/window
+  verify 47.85 (GPU-reach wait 34.36 + per-layer host 10.48 [plan 0.05 actq 0.05 jobs 0.02 CPU 10.28]
+               + stage 0.05) + draft 11.12
+per layer-window: CPU experts 1.52 (1.71 entries), VRAM hits 12.05, PCIe 0.00
+GPU idle between kernels 0.047 ms/window (p99 0.130) - no launch gaps
+```
+
+Two runs side by side, same model, same config:
+
+| hit | CPU experts (entries/layer-window) | host CPU ms/window | GPU-reach wait | ms/window | t/s |
+|---|---|---|---|---|---|
+| 92 % | 1.71 | 10.28 | 34.36 | 59.62 | 25.2 |
+| 96.8 % | 1.02 | 5.42 | 40.14 | 53.82 | 28.2 |
+
+The CPU tier's share of the decode experts is what costs: each entry runs on the host thread inside the
+window (CPU ms) and the GPU waits for it. Launch gaps are negligible (0.047 ms), so fusing dispatches is
+not the lever on this engine - the CPU experts and the verify GPU work are.
