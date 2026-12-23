@@ -2095,6 +2095,8 @@ void dequantize_row_tq2_0(const block_tq2_0 * GGML_RESTRICT x, float * GGML_REST
     }
 }
 
+static const size_t ptq1_0_stages[3] = {32, 16, 8};
+
 void quantize_row_ptq1_0_ref(const float * GGML_RESTRICT x, block_ptq1_0 * GGML_RESTRICT y, int64_t k) {
     assert(k % QK_PTQ1_0 == 0);
     const int64_t nb = k / QK_PTQ1_0;
