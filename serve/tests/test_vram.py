@@ -30,9 +30,6 @@ class ProcessMemory(unittest.TestCase):
         self.assertIn("pid 7 (cmd7) an unreadable amount on GPU 0", text)
         self.assertIn("pid 8 (cmd8) 2.0 GiB on GPU 0", text)
 
-    def test_the_not_available_marker_reads_as_unknown(self):
-        self.assertEqual(vram._NOT_AVAILABLE, 2**64 - 1)
-
 
 if __name__ == "__main__":
     unittest.main()

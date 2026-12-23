@@ -630,7 +630,6 @@ def child_env(cfg: dict) -> dict:
     """The engine environment: only the --gpu cards are visible."""
     env = dict(os.environ)
     if gpu_list(cfg):                              # number cards as rocm-smi does
-        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # CUDA's default order differs
         env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in gpu_list(cfg))
     return env
 
@@ -665,20 +664,18 @@ def vision_env(env: dict, mode) -> dict:
     if card is None:
         return env
     env = dict(env)
-    env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     env["HIP_VISIBLE_DEVICES"] = str(card)
     return env
 
 
 def gpu_card_name(index: int) -> str | None:
-    """A card's name from one rocm-smi query; None if unavailable."""
+    """A card's name from AMD SMI; None if unavailable."""
     try:
-        out = subprocess.run(["rocm-smi", "-i", str(index), "--query-gpu=name", "--format=csv,noheader"],
-                             capture_output=True, text=True, timeout=5)
-        name = out.stdout.strip().splitlines()[0].strip() if out.returncode == 0 and out.stdout.strip() else ""
-    except (OSError, subprocess.SubprocessError):
+        from serve.util.telemetry import _AmdSmi
+        smi = _AmdSmi(index)
+        return smi.name() if smi.ok() else None
+    except Exception:
         return None
-    return name.removeprefix("AMD GeForce ").removeprefix("AMD ") or None
 
 
 def vision_item(vision: dict | None, cfg: dict) -> str | None:

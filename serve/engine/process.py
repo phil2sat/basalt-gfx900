@@ -51,7 +51,7 @@ from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_ke
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, parse_line as logprob_line, \
     token as logprob_token
-from serve.engine import lifeline, suspend
+from serve.engine import lifeline
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_value
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineStartError, EngineStuck, WakeBlocked, split_err
@@ -742,48 +742,22 @@ class ProcessEngine:
         return self._vram_command("VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}"), timeout)
 
     def can_sleep(self) -> bool:
-        return suspend.available()
+        """The ROCm driver has no process checkpoint: an idle engine is unloaded instead of suspended."""
+        return False
 
     def sleep(self, ram_check=None, timeout: float = 120.0) -> dict:
         """SLEEP: the engine gives its expert cache's VRAM back (its experts stay in RAM), then the driver moves the
         rest of its GPU state to host memory and releases the VRAM. `ram_check()`, asked once the cache is down, says
         why the rest would not fit in RAM (None: it fits). Caller holds the service FIFO and the control lines.
         ValueError: not asleep (the engine is as it was)."""
-        with self.sleep_lock:
-            out = self._vram_command("SLEEP", timeout)
-            why = ram_check() if ram_check is not None else None
-            held = None
-            if why is None:
-                held = vram.process_by_gpu(self.proc.pid)   # what the driver is about to move out of VRAM, per card
-                why = suspend.suspend(self.proc.pid)
-            if why is not None:
-                self._vram_command("WAKE", timeout)
-                raise ValueError(why)
-            self.parked = held
-            self.asleep = True
-            return out
+        raise ValueError("the ROCm driver cannot suspend a process's GPU state")
 
     def wake(self, timeout: float = 120.0, vram_check=None) -> dict:
         """The driver puts the GPU state back, then WAKE refills the expert cache from RAM. `vram_check(parked)`,
         asked first, says why the VRAM the state needs is not free (None: it is); WakeBlocked then, the engine untouched
         and still asleep. EngineDied when the GPU state cannot come back (the engine is ended so the next request
         starts it again)."""
-        with self.sleep_lock:
-            why = vram_check(self.parked) if vram_check is not None else None
-            if why is not None:
-                raise WakeBlocked(why)
-            t = time.time()
-            why = suspend.resume(self.proc.pid)
-            self.restore_s = time.time() - t
-            if why is None:
-                self.asleep = False
-                try:
-                    return self._vram_command("WAKE", timeout)
-                except ValueError as e:                 # its caches could not come back: start it again
-                    why = str(e)
-            self.asleep = False
-            self._silent(why)
-            raise EngineDied(why)
+        raise EngineDied("the engine was not suspended: the ROCm driver cannot suspend a process's GPU state")
 
     def eos_ids(self) -> set[int]:
         """The ids the engine ends a reply on (INFO eos_ids=a,b)."""
@@ -1962,14 +1936,7 @@ class ProcessEngine:
         if self.proc is None:
             return
         with self.sleep_lock:                        # a sleep in progress ends first
-            if self.asleep:                          # its GPU state back first: QUIT runs CUDA calls
-                self.asleep = False
-                if suspend.resume(self.proc.pid) is not None:   # it cannot run, so QUIT would never be answered
-                    try:
-                        self.proc.kill()
-                        self.proc.wait(timeout=20)
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
+            self.asleep = False                      # an engine is never parked: the ROCm driver cannot suspend one
         try:
             if self.proc.poll() is None:
                 try:

@@ -27,7 +27,6 @@ from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, sampling_defaults_from_config,
                           sampling_items, shared_line, slots_text, start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
-from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
@@ -353,9 +352,9 @@ def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
         fail("--model-cache-mib parks a model when the router switches to another: it needs two or more models in --config")
     if a.mock_engine:
         fail("--model-cache-mib needs the engine, not --mock-engine")
-    if not suspend.available():
-        fail("--model-cache-mib needs the driver's process suspend, which is Linux only: it parks a model as an engine "
-             "asleep in RAM (idle-sleep uses the same)")
+    if True:   # the ROCm driver cannot suspend a process's GPU state, so no model can be parked
+        fail("--model-cache-mib parks a model as an engine asleep in RAM, which needs the driver's process suspend; "
+             "the ROCm driver does not have it")
     reserve = max(int(flag_value(getattr(s.engine, "spawn", (None, []))[1], "--ram-reserve-mib") or RAM_RESERVE_DEFAULT_MIB)
                   for s in services)
     floor, total = reserve + RAM_FLOOR_BEAT_MIB, meminfo_mib("MemTotal")

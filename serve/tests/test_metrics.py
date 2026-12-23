@@ -88,7 +88,7 @@ class Http(unittest.TestCase):
         self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "ram_used", "ram_total", "disk_read_mb", "disk_hist", "cpu_ccd",
                                               "ram_parts"})
         self.assertIsInstance(m["hardware"]["gpus"], list)
-        self.assertEqual(set(m["hardware_static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
+        self.assertEqual(set(m["hardware_static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "rocm"})
         self.assertEqual(set(m["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
 
     def test_the_expert_total_is_reported_with_or_without_spill(self):
@@ -346,12 +346,12 @@ class Http(unittest.TestCase):
         self.assertEqual(self.call("/api/logs")[1], {"lines": [], "last": 0})
         for i in range(5):
             self.svc.logs.add("srv", f"line {i}")
-        self.svc.logs.add("eng", "basalt: error: CUDA boom")
+        self.svc.logs.add("eng", "basalt: error: ROCm boom")
         code, body = self.call("/api/logs")
         self.assertEqual(code, 200)
         self.assertEqual(set(body), {"lines", "last"})
         self.assertEqual((len(body["lines"]), body["last"]), (6, 6))
-        self.assertEqual(body["lines"][-1]["msg"], "basalt: error: CUDA boom")
+        self.assertEqual(body["lines"][-1]["msg"], "basalt: error: ROCm boom")
         self.assertEqual((body["lines"][-1]["src"], body["lines"][-1]["lvl"]), ("eng", "err"))
         self.assertEqual([x["id"] for x in self.call("/api/logs?after=4")[1]["lines"]], [5, 6])
         self.assertEqual(self.call("/api/logs?after=6")[1], {"lines": [], "last": 6})
@@ -387,10 +387,10 @@ class FakeGpu:
         return f"Card {self.index}"
 
     def driver_version(self):
-        return "610.57.04"
+        return "amdgpu 7.3.8"
 
-    def cuda_version(self):
-        return "13.3"
+    def rocm_version(self):
+        return "ROCm 10.2.0"
 
     def read(self):
         if self.fail:
@@ -454,8 +454,8 @@ class PerGpu(unittest.TestCase):
         snap = tel.snapshot()
         self.assertEqual(snap["static"]["gpus"], [{"index": 0, "name": "Card 0", "bus": None},
                                                   {"index": 1, "name": "Card 1", "bus": None}])
-        self.assertEqual((snap["static"]["driver"], snap["static"]["cuda"]), ("610.57.04", "13.3"))
-        self.assertEqual(set(snap["static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
+        self.assertEqual((snap["static"]["driver"], snap["static"]["rocm"]), ("amdgpu 7.3.8", "ROCm 10.2.0"))
+        self.assertEqual(set(snap["static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "rocm"})
         self.assertEqual(set(snap["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
         self.assertEqual(set(snap["now"]), {"gpus", "cpu", "cpu_cores", "ram_used", "ram_total", "ram_cached", "disk_read_mb",
                                             "disk_hist"})
@@ -493,97 +493,51 @@ class PerGpu(unittest.TestCase):
         self.assertEqual(none.snapshot()["static"]["gpus"], [])
         self.assertIsNone(none.snapshot()["static"]["driver"])
 
-    def test_cuda_version_from_nvml(self):
-        class Lib:
-            def nvmlSystemGetCudaDriverVersion_v2(self, ref):
-                ref._obj.value = 13030
-                return 0
-
-        nv = telemetry._Nvml.__new__(telemetry._Nvml)
-        nv.lib, nv.dev = Lib(), ctypes.c_void_p(1)
-        self.assertEqual(nv.cuda_version(), "13.3")
-        nv.lib = object()
-        self.assertIsNone(nv.cuda_version())
-        self.assertIsNone(nv.driver_version())
-
-    def test_amd_sysfs_reads_kfd_drm_hwmon_and_rocm_version(self):
+    def test_amdsmi_rocm_version_comes_from_the_toolkit(self):
+        smi = telemetry._AmdSmi.__new__(telemetry._AmdSmi)
+        smi.lib, smi.dev = object(), ctypes.c_void_p(1)
         with tempfile.TemporaryDirectory() as d:
-            kfd_root = os.path.join(d, "kfd", "nodes")
-            drm_root = os.path.join(d, "drm")
-            pci0 = os.path.join(d, "pci", "0000:03:00.0")
-            pci_igpu = os.path.join(d, "pci", "0000:7e:00.0")
-            hw0 = os.path.join(pci0, "hwmon", "hwmon1")
-            os.makedirs(hw0)
-            os.makedirs(pci_igpu)
-            for node, props in [("0", "simd_count 0\ndrm_render_minor 0\n"),
-                                ("1", "simd_count 128\ndrm_render_minor 128\n"),
-                                ("3", "simd_count 4\ndrm_render_minor 130\n")]:
-                os.makedirs(os.path.join(kfd_root, node))
-                open(os.path.join(kfd_root, node, "properties"), "w").write(props)
-            os.makedirs(os.path.join(drm_root, "renderD128"))
-            os.makedirs(os.path.join(drm_root, "renderD130"))
-            os.symlink(pci0, os.path.join(drm_root, "renderD128", "device"))
-            os.symlink(pci_igpu, os.path.join(drm_root, "renderD130", "device"))
-            for rel, val in [("vendor", "0x1002\n"), ("device", "0x7551\n"), ("revision", "0xc0\n"),
-                             ("gpu_busy_percent", "42\n"), ("mem_info_vram_used", str(16 << 30)),
-                             ("mem_info_vram_total", str(32 << 30)),
-                             ("current_link_speed", "32.0 GT/s PCIe\n"), ("max_link_speed", "32.0 GT/s PCIe\n"),
-                             ("current_link_width", "16\n")]:
-                open(os.path.join(pci0, rel), "w").write(val)
-            open(os.path.join(pci_igpu, "vendor"), "w").write("0x1002\n")
-            for rel, val in [("temp1_input", "55000\n"), ("power1_average", "176000000\n"),
-                             ("power1_cap", "330000000\n"), ("freq1_input", "3341000000\n"),
-                             ("freq2_input", "1258000000\n")]:
-                open(os.path.join(hw0, rel), "w").write(val)
-            ids_file = os.path.join(d, "amdgpu.ids")
-            open(ids_file, "w").write("7551,\tC0,\tAMD Radeon AI PRO R9700\n7551,\tC8,\tAMD Radeon AI PRO R9600D\n")
-            ver_file = os.path.join(d, "rocm_version")
-            open(ver_file, "w").write("7.2.4\n")
+            os.makedirs(os.path.join(d, ".info"))
+            open(os.path.join(d, ".info", "version"), "w").write("10.2.0\n")
+            saved = os.environ.get("ROCM_PATH")
+            os.environ["ROCM_PATH"] = d
+            try:
+                self.assertEqual(smi.rocm_version(), "ROCm 10.2.0")
+            finally:
+                if saved is None:
+                    os.environ.pop("ROCM_PATH", None)
+                else:
+                    os.environ["ROCM_PATH"] = saved
 
-            g = telemetry._AmdSysfs(0, kfd_root=kfd_root, drm_root=drm_root, amdgpu_ids=ids_file, rocm_version_file=ver_file)
-            self.assertTrue(g.ok())
-            self.assertEqual(g.bus_id(), "0000:03:00.0")
-            self.assertEqual(g.name(), "AMD Radeon AI PRO R9700")
-            self.assertTrue((g.driver_version() or "").startswith("amdgpu "))
-            self.assertEqual(g.cuda_version(), "ROCm 7.2.4")
-            r = g.read()
-            self.assertEqual(r["util"], 42)
-            self.assertEqual((r["mem_used"], r["mem_total"]), (16 << 30, 32 << 30))
-            self.assertEqual((r["temp"], r["power"], r["power_limit"]), (55, 176.0, 330.0))
-            self.assertEqual((r["pcie_gen"], r["pcie_gen_max"], r["pcie_width"]), (5, 5, 16))
-            self.assertEqual((r["sm_clock"], r["mem_clock"], r["throttle"]), (3341, 1258, ""))
-            self.assertFalse(telemetry._AmdSysfs(9, kfd_root=kfd_root, drm_root=drm_root).ok())
-
-    def test_nvml_initializes_once_across_repeated_instantiations(self):
+    def test_amdsmi_initializes_once_across_repeated_instantiations(self):
         from unittest import mock
-        from serve.util import vram
-
-        calls = {"init": 0, "handle": 0}
+        calls = {"init": 0}
 
         class FakeLib:
-            def nvmlInit_v2(self):
-                calls["init"] += 1
-                return 0
-
-            def nvmlDeviceGetHandleByIndex_v2(self, idx, ref):
-                calls["handle"] += 1
-                if idx.value < 2:
-                    ref._obj.value = idx.value + 1
+            def __getattr__(self, name):
+                def call(*args, **kw):
+                    if name == "amdsmi_init":
+                        calls["init"] += 1
+                    if name == "amdsmi_get_socket_handles":
+                        args[0]._obj.value = 1
+                        return 0
+                    if name == "amdsmi_get_processor_handles":
+                        args[1]._obj.value = 2
+                        args[2][0], args[2][1] = 11, 22      # two cards
+                        return 0
                     return 0
-                return 6
+                return call
 
-        saved = (telemetry._nvml_lib, telemetry._nvml_ready)
-        telemetry._nvml_lib, telemetry._nvml_ready = None, False
+        saved = (telemetry._smi_lib, telemetry._smi_ready)
+        telemetry._smi_lib, telemetry._smi_ready = None, False
         try:
             with mock.patch.object(ctypes, "CDLL", return_value=FakeLib()) as cdll:
-                self.assertTrue(telemetry._Nvml(0).ok())
-                self.assertTrue(telemetry._Nvml(1).ok())
-                self.assertEqual(vram.gpu_count(), 2)
+                self.assertTrue(telemetry._AmdSmi(0).ok())
+                self.assertTrue(telemetry._AmdSmi(1).ok())
                 self.assertEqual(cdll.call_count, 1)
                 self.assertEqual(calls["init"], 1)
-                self.assertGreaterEqual(calls["handle"], 4)
         finally:
-            telemetry._nvml_lib, telemetry._nvml_ready = saved
+            telemetry._smi_lib, telemetry._smi_ready = saved
 
     def test_disk_uses_monotonic_clock_and_clamps_counter_wrap(self):
         from types import SimpleNamespace

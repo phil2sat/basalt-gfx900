@@ -1,15 +1,26 @@
-"""Who holds the GPUs' memory: per-process figures from rocm-smi, for the sleep and wake checks and their messages."""
+"""Who holds the GPUs' memory: per-process figures from AMD SMI, for the sleep and wake checks and their messages."""
 from __future__ import annotations
 
 import ctypes
 import os
 
-from serve.util.telemetry import _Nvml
+from serve.util.telemetry import (AMDSMI_MAX_STRING_LENGTH, AMDSMI_STATUS_SUCCESS, _load_amdsmi,
+                                  _processor_handles)
+
+
+class _MemoryUsage(ctypes.Structure):
+    _fields_ = [("gtt_mem", ctypes.c_uint64), ("cpu_mem", ctypes.c_uint64), ("vram_mem", ctypes.c_uint64),
+                ("reserved", ctypes.c_uint32 * 10)]
 
 
 class _ProcInfo(ctypes.Structure):
-    _fields_ = [("pid", ctypes.c_uint), ("used", ctypes.c_ulonglong), ("gpu_instance", ctypes.c_uint),
-                ("compute_instance", ctypes.c_uint)]
+    _fields_ = [("name", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH), ("pid", ctypes.c_uint32),
+                ("mem", ctypes.c_uint64),
+                ("gfx", ctypes.c_uint64), ("enc", ctypes.c_uint64), ("engine_reserved", ctypes.c_uint32 * 12),
+                ("memory_usage", _MemoryUsage),
+                ("container_name", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH), ("cu_occupancy", ctypes.c_uint32),
+                ("evicted_time", ctypes.c_uint32), ("sdma_usage", ctypes.c_uint64),
+                ("reserved", ctypes.c_uint32 * 8)]
 
 
 def _command(pid: int) -> str:
@@ -22,39 +33,49 @@ def _command(pid: int) -> str:
         return f"pid {pid}"
 
 
-_NOT_AVAILABLE = 2**64 - 1      # rocm-smi's answer for a process whose memory it cannot read (Windows, containers)
+def _handle(index: int):
+    """The AMD SMI handle of GPU `index`, or None when the library has no such card."""
+    lib = _load_amdsmi()
+    if lib is None:
+        return None, None
+    handles = _processor_handles(lib)
+    if not (0 <= index < len(handles)):
+        return None, None
+    return lib, handles[index]
 
 
 def processes(index: int) -> list[tuple[int, int | None]]:
-    """(pid, bytes of memory or None when rocm-smi cannot read it) of the compute processes on GPU `index`; [] when rocm-smi
-    cannot say."""
-    nv = _Nvml(index)
-    if not nv.ok():
+    """(pid, bytes of memory) of the compute processes on GPU `index`; [] when AMD SMI cannot say."""
+    lib, handle = _handle(index)
+    if lib is None or handle is None:
         return []
-    for fn in ("nvmlDeviceGetComputeRunningProcesses_v3", "nvmlDeviceGetComputeRunningProcesses_v2"):
-        try:
-            call = getattr(nv.lib, fn)
-        except AttributeError:
+    n = ctypes.c_uint32(256)
+    arr = (_ProcInfo * 256)()
+    try:
+        status = lib.amdsmi_get_gpu_process_list(ctypes.c_void_p(handle), ctypes.byref(n), arr)
+    except (AttributeError, OSError):
+        return []
+    if status not in (AMDSMI_STATUS_SUCCESS, 13):        # 13: more processes than the buffer, the first 256 are filled
+        return []
+    out = []
+    for i in range(min(n.value, 256)):
+        pid = int(arr[i].pid)
+        if pid == 0:
             continue
-        n = ctypes.c_uint(64)
-        arr = (_ProcInfo * 64)()
-        if call(nv.dev, ctypes.byref(n), arr) == 0:
-            return [(int(arr[i].pid), None if arr[i].used == _NOT_AVAILABLE else int(arr[i].used))
-                    for i in range(min(n.value, 64))]
-    return []
+        used = arr[i].memory_usage.vram_mem or arr[i].mem
+        out.append((pid, int(used) if used else None))
+    return out
 
 
 def gpu_count() -> int:
-    """The GPUs rocm-smi has, by trying indices (the reader has no count call of its own)."""
-    n = 0
-    while n < 16 and _Nvml(n).ok():
-        n += 1
-    return n
+    """The GPUs AMD SMI lists."""
+    lib = _load_amdsmi()
+    return 0 if lib is None else len(_processor_handles(lib))
 
 
 def process_by_gpu(pid: int, gpus: list[int] | None = None) -> dict[int, int] | None:
-    """The memory process `pid` holds on each GPU, in MiB ({gpu: MiB}, the GPUs it is on); None when rocm-smi does not list
-    the process anywhere or cannot read its memory (a container, Windows): the caller must not take that for zero."""
+    """The memory process `pid` holds on each GPU, in MiB ({gpu: MiB}, the GPUs it is on); None when AMD SMI does not
+    list the process anywhere or cannot read its memory: the caller must not take that for zero."""
     gpus = list(range(gpu_count())) if gpus is None else gpus
     out: dict[int, int] = {}
     for g in gpus:
@@ -75,14 +96,16 @@ def process_mib(pid: int, gpus: list[int] | None = None) -> int | None:
 
 def free_mib(index: int) -> int | None:
     """Free memory on GPU `index` in MiB; None when unreadable."""
+    from serve.util.telemetry import _AmdSmi
     try:
-        nv = _Nvml(index)
-        if not nv.ok():
+        smi = _AmdSmi(index)
+        if not smi.ok():
             return None
-        m = nv.Mem()
-        if nv.lib.nvmlDeviceGetMemoryInfo(nv.dev, ctypes.byref(m)) != 0:
+        vr = smi.read()
+        total, used = vr.get("mem_total"), vr.get("mem_used")
+        if total is None or used is None:
             return None
-        return int(m.free >> 20)
+        return int(total - used) >> 20
     except Exception:
         return None
 

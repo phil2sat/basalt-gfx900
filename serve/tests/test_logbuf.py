@@ -21,7 +21,7 @@ class Levels(unittest.TestCase):
 
     def test_engine_markers(self):
         self.assertEqual(self.read("basalt generate: ready", "basalt generate: warning: low", "basalt serve: error: x",
-                                   "basalt: error: CUDA out of memory", "basalt batch adapt: window 3: 2 swaps",
+                                   "basalt: error: ROCm out of memory", "basalt batch adapt: window 3: 2 swaps",
                                    "basalt-bench: warning: rocm-smi is unavailable"),
                          ["info", "warn", "err", "err", "info", "warn"])
 
@@ -38,7 +38,7 @@ class Levels(unittest.TestCase):
     def test_words_decide_nothing(self):
         for text in ("basalt serve: no error, 0 failures", "basalt generate: failed over to the CPU path",
                      "basalt load: hip0 10 100", "basalt serve: prompt 5 tokens = 0 reused, error=0",
-                     "request failed with a timeout", "WARNING: low on RAM", "CUDA error: out of memory",
+                     "request failed with a timeout", "WARNING: low on RAM", "ROCm error: out of memory",
                      "a fatal exception was aborted", "[server] stuck? no, retrying is not a marker"):
             self.assertEqual(self.read(text), ["info"], text)
 
@@ -59,7 +59,7 @@ class Levels(unittest.TestCase):
         e = engine_line("basalt mtp: warning: the draft head over 5 tokens")
         self.assertEqual((e.tag, e.level, e.text), ("basalt mtp", "warn", "the draft head over 5 tokens"))
         self.assertEqual(engine_line("basalt error: x"), ("basalt", "err", "x"))
-        self.assertIsNone(engine_line("CUDA error: x"))
+        self.assertIsNone(engine_line("ROCm error: x"))
         self.assertIsNone(engine_line("  chunk share 0.50: 12 ms"))
 
     def test_the_buffer_reads_markers_and_keeps_traceback_state_per_source(self):

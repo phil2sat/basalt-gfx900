@@ -46,7 +46,7 @@ class EngineSilent(EngineDied):
 
 
 class EngineError(ValueError):
-    """The engine failed a request for a reason of its own (a CUDA error, a timed-out device wait): a 500, not the
+    """The engine failed a request for a reason of its own (a HIP error, a timed-out device wait): a 500, not the
     request's fault. A ValueError, so every path that ends a request on the engine's ERR line still does."""
 
 

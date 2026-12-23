@@ -227,7 +227,7 @@ class Cli(Tmp):
     def test_vision_without_sidecar_is_a_startup_error(self):
         path = self.build(vision=True)
         err = io.StringIO()
-        with mock.patch("serve.server.gpu_card_name", return_value="GeForce RTX 4090"), mock.patch("sys.stderr", err):
+        with mock.patch("serve.server.gpu_card_name", return_value="Radeon 4090"), mock.patch("sys.stderr", err):
             e = self.run_main("--model", path, "--engine-bin", str(self.engine_bin), "--gpu", "0", "--vision", "1")
         self.assertEqual(getattr(e, "code", None), 2)
         self.assertIn("basalt-vision", err.getvalue())
@@ -240,7 +240,7 @@ class Cli(Tmp):
         def plan(engine_bin, path, value, words, mode=None, share=None):        # the engine's own choice for --gpu 0
             return {"devices": [0], "cards": [{"smi": 0}], "notes": [], "warning": None}
         def name(index):                                 # rocm-smi knows card 9 (an older card), not card 8
-            return None if index == 8 else "GeForce RTX 3070"
+            return None if index == 8 else "Radeon 3070"
         with mock.patch("serve.server.model_plan", side_effect=plan), \
                 mock.patch("serve.server.gpu_card_name", side_effect=name):
             e = self.run_main(*base, "--vision", "9")   # a non-gfx900 card gets through to the Server

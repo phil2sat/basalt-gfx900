@@ -1,6 +1,7 @@
 """The books of the model cache: which models are parked in RAM, what each holds, and who goes first.
 
-A parked model is an engine process asleep (see serve/engine/suspend.py): its VRAM is free, its RAM stays. The cache
+A parked model would be an engine process asleep in RAM with its VRAM free; the ROCm driver has no process
+checkpoint, so a switched-away model is unloaded instead. The cache
 holds no memory itself; it decides what the budget allows. Pure bookkeeping, so it is tested without an engine.
 """
 from __future__ import annotations

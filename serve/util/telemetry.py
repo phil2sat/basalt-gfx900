@@ -1,7 +1,7 @@
 """Hardware readings for GET /metrics, sampled once a second on a background thread.
 
-GPU readings come from rocm-smi through ctypes or, on Linux AMD GPUs, from amdgpu/KFD sysfs;
-CPU, RAM and disk come from psutil, falling back to /proc (no disk rate).
+GPU readings come from AMD SMI (libamd_smi) through ctypes; CPU, RAM and disk come from psutil, falling back to
+/proc (no disk rate).
 Unreadable values are None and never stop the server.
 """
 from __future__ import annotations
@@ -19,205 +19,347 @@ import time
 HISTORY = 60
 
 
-# ------------------------------------------------------------------------------------------------ AMD sysfs
-_PCIE_SPEED_GEN = {"2.5": 1, "5.0": 2, "8.0": 3, "16.0": 4, "32.0": 5, "64.0": 6}
+# ------------------------------------------------------------------------------------------------ AMD SMI
+# AMD SMI (libamd_smi) is the management library of the AMD driver.  The structs and the constants below are its
+# C ABI (amd_smi/amdsmi.h).
+AMDSMI_INIT_AMD_GPUS = 1 << 1
+AMDSMI_STATUS_SUCCESS = 0
+AMDSMI_TEMP_CURRENT = 0
+AMDSMI_TEMPERATURE_TYPE_EDGE = 0
+AMDSMI_TEMPERATURE_TYPE_JUNCTION = 1
+AMDSMI_CLK_TYPE_SYS = 0
+AMDSMI_CLK_TYPE_MEM = 4
+AMDSMI_MAX_NUM_FREQUENCIES = 33
+AMDSMI_MAX_STRING_LENGTH = 256
+
+def _amdsmi_paths():
+    """Every place libamd_smi is looked for: the ROCm SDK the engine is built against, then the loader's own search."""
+    roots = [os.environ.get("ROCM_PATH"), os.environ.get("THEROCK_ROOT", "") and
+             os.path.join(os.environ["THEROCK_ROOT"], ".venv/lib/python3.12/site-packages/_rocm_sdk_devel"),
+             "/opt/rocm"]
+    names = ("libamd_smi.so.27", "libamd_smi.so")
+    paths = []
+    for root in roots:
+        if not root:
+            continue
+        for sub in ("lib", "lib64"):
+            paths += [os.path.join(root, sub, n) for n in names]
+    paths += list(names)
+    return paths
 
 
-def _read_text(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read().strip()
-    except OSError:
-        return None
+_smi_lock = threading.Lock()
+_smi_lib = None
+_smi_ready = False
 
 
-def _read_int(path):
-    txt = _read_text(path)
-    if txt is None:
-        return None
-    try:
-        return int(txt, 0)
-    except ValueError:
-        return None
+def _declare(lib):
+    """The signatures of the AMD SMI functions this module calls (a handle is a pointer)."""
+    vp, u32, i64, u64, i32 = ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int64), \
+        ctypes.POINTER(ctypes.c_uint64), ctypes.c_int
+    sigs = {
+        "amdsmi_init": ([ctypes.c_uint64], i32),
+        "amdsmi_get_socket_handles": ([u32, vp], i32),
+        "amdsmi_get_processor_handles": ([vp, u32, vp], i32),
+        "amdsmi_get_gpu_device_bdf": ([vp, vp], i32),
+        "amdsmi_get_gpu_asic_info": ([vp, vp], i32),
+        "amdsmi_get_gpu_driver_info": ([vp, vp], i32),
+        "amdsmi_get_lib_version": ([vp], i32),
+        "amdsmi_get_clock_info": ([vp, i32, vp], i32),
+        "amdsmi_get_gpu_activity": ([vp, vp], i32),
+        "amdsmi_get_gpu_vram_usage": ([vp, vp], i32),
+        "amdsmi_get_temp_metric": ([vp, i32, i32, i64], i32),
+        "amdsmi_get_power_info": ([vp, vp], i32),
+        "amdsmi_get_gpu_pci_bandwidth": ([vp, vp], i32),
+        "amdsmi_get_gpu_pci_throughput": ([vp, u64, u64, u64], i32),
+        "amdsmi_get_gpu_process_list": ([vp, u32, vp], i32),
+    }
+    for name, (args, ret) in sigs.items():
+        fn = getattr(lib, name, None)
+        if fn is not None:
+            fn.argtypes = args
+            fn.restype = ret
 
 
-def _pcie_gen(text):
-    if not text:
-        return None
-    m = re.match(r"([0-9]+(?:\.[0-9]+)?)\s*GT/s", text.strip())
-    if not m:
-        return None
-    val = m.group(1)
-    if val in _PCIE_SPEED_GEN:
-        return _PCIE_SPEED_GEN[val]
-    try:
-        return _PCIE_SPEED_GEN.get(f"{float(val):.1f}")
-    except ValueError:
-        return None
-
-
-def _dpm_active_mhz(text):
-    if not text:
-        return None
-    for line in text.splitlines():
-        if "*" in line:
-            m = re.search(r"(\d+)\s*Mhz", line, re.IGNORECASE)
-            if m:
-                return int(m.group(1))
-    return None
-
-
-class _AmdSysfs:
-    """AMD GPU readings from KFD topology + DRM/hwmon sysfs."""
-
-    def __init__(self, index=0, *, kfd_root="/sys/class/kfd/kfd/topology/nodes", drm_root="/sys/class/drm",
-                 amdgpu_ids="/usr/share/libdrm/amdgpu.ids", rocm_version_file="/opt/rocm/.info/version"):
-        self.amdgpu_ids = amdgpu_ids
-        self.rocm_version_file = rocm_version_file
-        devs = self._discover(kfd_root, drm_root)
-        self.dev = devs[index] if 0 <= index < len(devs) else None
-        self.hwmon = self._find_hwmon(self.dev) if self.dev else None
-
-    @staticmethod
-    def _is_amd(dev_dir):
-        return _read_text(os.path.join(dev_dir, "vendor")) == "0x1002"
-
-    @classmethod
-    def _discover(cls, kfd_root, drm_root):
-        devs = []
-        seen = set()
-        if os.path.isdir(kfd_root):
-            nodes = []
-            for entry in os.listdir(kfd_root):
-                if entry.isdigit():
-                    nodes.append((int(entry), os.path.join(kfd_root, entry)))
-            for _, node_dir in sorted(nodes):
-                props = _read_text(os.path.join(node_dir, "properties"))
-                if not props:
-                    continue
-                kv = {}
-                for line in props.splitlines():
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        try:
-                            kv[parts[0]] = int(parts[1], 0)
-                        except ValueError:
-                            pass
-                if kv.get("simd_count", 0) <= 0 or kv.get("drm_render_minor", 0) <= 0:
-                    continue
-                dev_dir = os.path.join(drm_root, f"renderD{kv['drm_render_minor']}", "device")
-                real = os.path.realpath(dev_dir)
-                if os.path.isdir(real) and cls._is_amd(real) and real not in seen:
-                    seen.add(real)
-                    devs.append(real)
-        if not devs and os.path.isdir(drm_root):
-            renders = []
-            for entry in os.listdir(drm_root):
-                m = re.fullmatch(r"renderD(\d+)", entry)
-                if m:
-                    renders.append((int(m.group(1)), os.path.join(drm_root, entry, "device")))
-            for _, dev_dir in sorted(renders):
-                real = os.path.realpath(dev_dir)
-                if os.path.isdir(real) and cls._is_amd(real) and real not in seen:
-                    seen.add(real)
-                    devs.append(real)
-        return devs
-
-    @staticmethod
-    def _find_hwmon(dev_dir):
-        if not dev_dir:
+def _load_amdsmi():
+    """Load and initialize libamd_smi once per process; None when it is not installed."""
+    global _smi_lib, _smi_ready
+    with _smi_lock:
+        if _smi_ready:
+            return _smi_lib
+        lib = None
+        for path in _amdsmi_paths():
+            try:
+                lib = ctypes.CDLL(path)
+                break
+            except OSError:
+                continue
+        if lib is None:
+            _smi_ready = True
             return None
-        matches = sorted(glob.glob(os.path.join(dev_dir, "hwmon", "hwmon*")))
-        return matches[0] if matches else None
+        _declare(lib)
+        try:
+            if lib.amdsmi_init(ctypes.c_uint64(AMDSMI_INIT_AMD_GPUS)) != AMDSMI_STATUS_SUCCESS:
+                return None                             # transient init failure: may retry later
+        except (AttributeError, OSError):
+            _smi_ready = True
+            return None
+        _smi_lib = lib
+        _smi_ready = True
+        return lib
+
+
+class _VramUsage(ctypes.Structure):
+    _fields_ = [("vram_total", ctypes.c_uint32), ("vram_used", ctypes.c_uint32), ("reserved", ctypes.c_uint32 * 2)]
+
+
+class _EngineUsage(ctypes.Structure):
+    _fields_ = [("gfx_activity", ctypes.c_uint32), ("umc_activity", ctypes.c_uint32), ("mm_activity", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32 * 13)]
+
+
+class _PowerInfo(ctypes.Structure):
+    _fields_ = [("socket_power", ctypes.c_uint64), ("current_socket_power", ctypes.c_uint32),
+                ("average_socket_power", ctypes.c_uint32), ("gfx_voltage", ctypes.c_uint64),
+                ("soc_voltage", ctypes.c_uint64), ("mem_voltage", ctypes.c_uint64), ("power_limit", ctypes.c_uint32),
+                ("ubb_power", ctypes.c_uint32), ("reserved", ctypes.c_uint64 * 18)]
+
+
+class _ClkInfo(ctypes.Structure):
+    _fields_ = [("clk", ctypes.c_uint32), ("min_clk", ctypes.c_uint32), ("max_clk", ctypes.c_uint32),
+                ("clk_locked", ctypes.c_uint8), ("clk_deep_sleep", ctypes.c_uint8), ("reserved", ctypes.c_uint32 * 4)]
+
+
+class _Frequencies(ctypes.Structure):
+    _fields_ = [("num_supported", ctypes.c_uint32), ("current", ctypes.c_uint32),
+                ("frequency", ctypes.c_uint64 * AMDSMI_MAX_NUM_FREQUENCIES)]
+
+
+class _PcieBandwidth(ctypes.Structure):
+    _fields_ = [("transfer_rate", _Frequencies), ("lanes", ctypes.c_uint32 * AMDSMI_MAX_NUM_FREQUENCIES)]
+
+
+class _AsicInfo(ctypes.Structure):
+    _fields_ = [("market_name", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH), ("vendor_id", ctypes.c_uint32),
+                ("vendor_name", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH), ("subvendor_id", ctypes.c_uint32),
+                ("device_id", ctypes.c_uint64), ("rev_id", ctypes.c_uint32),
+                ("asic_serial", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH), ("oam_id", ctypes.c_uint32),
+                ("num_of_compute_units", ctypes.c_uint32), ("target_graphics_version", ctypes.c_uint64),
+                ("subsystem_id", ctypes.c_uint32), ("flags", ctypes.c_uint64), ("physical_acc_id", ctypes.c_uint32),
+                ("chip_rev_id", ctypes.c_uint32), ("external_rev_id", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32 * 15)]
+
+
+class _DriverInfo(ctypes.Structure):
+    _fields_ = [("driver_version", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("driver_date", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("driver_name", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("driver_kernel_version", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("amdgpu_driver_version", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("driver_build_version", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH),
+                ("driver_full_version", ctypes.c_char * AMDSMI_MAX_STRING_LENGTH)]
+
+
+class _LibVersion(ctypes.Structure):
+    _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32), ("release", ctypes.c_uint32),
+                ("build", ctypes.c_char_p)]
+
+
+def _processor_handles(lib):
+    """Every GPU's AMD SMI handle, socket after socket; [] when the library lists none."""
+    out = []
+    sockets = (ctypes.c_void_p * 16)()
+    n_sockets = ctypes.c_uint32(16)
+    try:
+        if lib.amdsmi_get_socket_handles(ctypes.byref(n_sockets), sockets) != AMDSMI_STATUS_SUCCESS:
+            return out
+    except (AttributeError, OSError):
+        return out
+    for i in range(min(n_sockets.value, 16)):
+        handles = (ctypes.c_void_p * 64)()
+        count = ctypes.c_uint32(64)
+        try:
+            if lib.amdsmi_get_processor_handles(ctypes.c_void_p(sockets[i]), ctypes.byref(count), handles) \
+                    != AMDSMI_STATUS_SUCCESS:
+                continue
+        except (AttributeError, OSError):
+            continue
+        out += [handles[k] for k in range(min(count.value, 64))]
+    return out
+
+
+class _AmdSmi:
+    """One card's readings from AMD SMI, the driver's management library."""
+
+    def __init__(self, index=0):
+        self.lib = _load_amdsmi()
+        self.dev = None
+        if self.lib is None:
+            return
+        handles = _processor_handles(self.lib)
+        if 0 <= index < len(handles):
+            self.dev = handles[index]
 
     def ok(self):
-        return self.dev is not None
+        return self.lib is not None and self.dev is not None
 
     def bus_id(self):
-        return os.path.basename(self.dev) if self.dev else None
+        """The card's PCI address as "domain:bus:device.0" in hex, what the engine's facts name it by."""
+        if not self.ok():
+            return None
+        bdf = ctypes.c_uint64(0)
+        try:
+            if self.lib.amdsmi_get_gpu_device_bdf(self.dev, ctypes.byref(bdf)) != AMDSMI_STATUS_SUCCESS:
+                return None
+        except (AttributeError, OSError):
+            return None
+        v = bdf.value
+        return f"{(v >> 16) & 0xffffffffffff:04x}:{(v >> 8) & 0xff:02x}:{(v >> 3) & 0x1f:02x}.{v & 0x7}"
 
     def name(self):
-        if not self.dev:
-            return None
-        prod = _read_text(os.path.join(self.dev, "product_name"))
-        if prod:
-            return prod
-        did = _read_int(os.path.join(self.dev, "device"))
-        rev = _read_int(os.path.join(self.dev, "revision"))
-        if did is not None and self.amdgpu_ids and os.path.exists(self.amdgpu_ids):
-            fallback = None
-            try:
-                with open(self.amdgpu_ids, encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        line = line.split("#", 1)[0].strip()
-                        if not line:
-                            continue
-                        parts = [p.strip() for p in line.split(",", 2)]
-                        if len(parts) < 3:
-                            continue
-                        try:
-                            d = int(parts[0], 16)
-                            r = int(parts[1], 16)
-                        except ValueError:
-                            continue
-                        if d == did:
-                            if rev is not None and r == rev:
-                                return parts[2]
-                            if fallback is None:
-                                fallback = parts[2]
-            except OSError:
-                pass
-            if fallback:
-                return fallback
-        return f"AMD GPU 0x{did:04x}" if did is not None else "AMD GPU"
+        info = _AsicInfo()
+        try:
+            if self.lib.amdsmi_get_gpu_asic_info(self.dev, ctypes.byref(info)) == AMDSMI_STATUS_SUCCESS:
+                return info.market_name.decode(errors="replace").strip() or None
+        except (AttributeError, OSError):
+            pass
+        return None
 
     def driver_version(self):
-        if not self.dev:
-            return None
-        return f"amdgpu {platform.release().split('-')[0]}"
+        info = _DriverInfo()
+        try:
+            if self.lib.amdsmi_get_gpu_driver_info(self.dev, ctypes.byref(info)) == AMDSMI_STATUS_SUCCESS:
+                for field in (info.driver_full_version, info.driver_version):
+                    text = field.decode(errors="replace").strip()
+                    if text and text != "N/A":
+                        return text
+                name = info.driver_name.decode(errors="replace").strip()
+                if name:
+                    return f"{name} {platform.release().split('-')[0]}"
+        except (AttributeError, OSError):
+            pass
+        return None
 
     def rocm_version(self):
-        if not self.dev or not self.rocm_version_file:
-            return None
-        ver = _read_text(self.rocm_version_file)
-        if not ver:
-            return None
-        return f"ROCm {ver.splitlines()[0].strip()}"
+        """The ROCm release of the toolkit the engine runs on, else AMD SMI's own version."""
+        for root in (os.environ.get("ROCM_PATH"),
+                     os.environ.get("THEROCK_ROOT", "") and
+                     os.path.join(os.environ["THEROCK_ROOT"], ".venv/lib/python3.12/site-packages/_rocm_sdk_devel"),
+                     "/opt/rocm"):
+            if not root:
+                continue
+            path = os.path.join(root, ".info/version")
+            if os.path.exists(path):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        text = f.read().strip().splitlines()[0]
+                    if text:
+                        return f"ROCm {text}"
+                except OSError:
+                    pass
+        ver = _LibVersion()
+        try:
+            if self.lib.amdsmi_get_lib_version(ctypes.byref(ver)) == AMDSMI_STATUS_SUCCESS:
+                return f"AMD SMI {ver.major}.{ver.minor}.{ver.release}"
+        except (AttributeError, OSError):
+            pass
+        return None
+
+    def _clk(self, kind):
+        info = _ClkInfo()
+        try:
+            if self.lib.amdsmi_get_clock_info(self.dev, ctypes.c_int(kind), ctypes.byref(info)) == AMDSMI_STATUS_SUCCESS:
+                return None if info.clk == 0xFFFFFFFF else int(info.clk)
+        except (AttributeError, OSError):
+            pass
+        return None
 
     def read(self):
-        if not self.dev:
+        if not self.ok():
             return {}
         out = {}
-        out["util"] = _read_int(os.path.join(self.dev, "gpu_busy_percent"))
-        out["mem_used"] = _read_int(os.path.join(self.dev, "mem_info_vram_used"))
-        out["mem_total"] = _read_int(os.path.join(self.dev, "mem_info_vram_total"))
-        hw = self.hwmon
-        t = _read_int(os.path.join(hw, "temp1_input")) if hw else None
-        if t is None and hw:
-            t = _read_int(os.path.join(hw, "temp2_input"))
-        out["temp"] = t // 1000 if t is not None else None
-        pw = _read_int(os.path.join(hw, "power1_average")) if hw else None
-        if pw is None and hw:
-            pw = _read_int(os.path.join(hw, "power1_input"))
-        out["power"] = pw / 1_000_000.0 if pw is not None else None
-        cap = _read_int(os.path.join(hw, "power1_cap")) if hw else None
-        out["power_limit"] = cap / 1_000_000.0 if cap is not None else None
-        out["pcie_gen"] = _pcie_gen(_read_text(os.path.join(self.dev, "current_link_speed")))
-        out["pcie_gen_max"] = _pcie_gen(_read_text(os.path.join(self.dev, "max_link_speed")))
-        out["pcie_width"] = _read_int(os.path.join(self.dev, "current_link_width"))
-        out["pcie_rx_mb"] = None
-        out["pcie_tx_mb"] = None
-        f1 = _read_int(os.path.join(hw, "freq1_input")) if hw else None
-        f2 = _read_int(os.path.join(hw, "freq2_input")) if hw else None
-        out["sm_clock"] = f1 // 1_000_000 if f1 is not None else _dpm_active_mhz(_read_text(os.path.join(self.dev, "pp_dpm_sclk")))
-        out["mem_clock"] = f2 // 1_000_000 if f2 is not None else _dpm_active_mhz(_read_text(os.path.join(self.dev, "pp_dpm_mclk")))
+        act = _EngineUsage()
+        try:
+            if self.lib.amdsmi_get_gpu_activity(self.dev, ctypes.byref(act)) == AMDSMI_STATUS_SUCCESS:
+                out["util"] = None if act.gfx_activity == 0xFFFF else int(act.gfx_activity)
+        except (AttributeError, OSError):
+            pass
+        vr = _VramUsage()
+        try:
+            if self.lib.amdsmi_get_gpu_vram_usage(self.dev, ctypes.byref(vr)) == AMDSMI_STATUS_SUCCESS:
+                out["mem_used"] = int(vr.vram_used) << 20       # the library reports MiB
+                out["mem_total"] = int(vr.vram_total) << 20
+        except (AttributeError, OSError):
+            pass
+        temp = ctypes.c_int64(0)
+        out["temp"] = None
+        for sensor in (AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMPERATURE_TYPE_JUNCTION):
+            try:
+                if self.lib.amdsmi_get_temp_metric(self.dev, ctypes.c_int(sensor), ctypes.c_int(AMDSMI_TEMP_CURRENT),
+                                                   ctypes.byref(temp)) == AMDSMI_STATUS_SUCCESS:
+                    out["temp"] = int(temp.value)
+                    break
+            except (AttributeError, OSError):
+                break
+        pw = _PowerInfo()
+        out["power"] = out["power_limit"] = None
+        try:
+            # this generation's driver fills the limit and leaves the power unsupported: the members are then
+            # either set or left at the library's "unsupported" sentinels
+            if self.lib.amdsmi_get_power_info(self.dev, ctypes.byref(pw)) in (AMDSMI_STATUS_SUCCESS, 2):
+                # the library reports the average on cards of this generation and the current power on newer ones
+                watts = pw.average_socket_power if pw.average_socket_power not in (0, 0xFFFFFFFF) else pw.current_socket_power
+                if watts not in (0, 0xFFFFFFFF):
+                    out["power"] = float(watts)
+                elif pw.socket_power not in (0, 0xFFFFFFFFFFFFFFFF):
+                    out["power"] = float(pw.socket_power) / 1_000_000.0
+                if pw.power_limit not in (0, 0xFFFFFFFF):
+                    out["power_limit"] = float(pw.power_limit) / 1_000_000.0
+        except (AttributeError, OSError):
+            pass
+        out["pcie_gen"] = out["pcie_gen_max"] = out["pcie_width"] = None
+        bw = _PcieBandwidth()
+        try:
+            if self.lib.amdsmi_get_gpu_pci_bandwidth(self.dev, ctypes.byref(bw)) == AMDSMI_STATUS_SUCCESS:
+                n, cur = bw.transfer_rate.num_supported, bw.transfer_rate.current
+                # num_supported is 0 where the driver reports the link as it runs now and no rate table
+                last = n - 1 if 0 < n <= AMDSMI_MAX_NUM_FREQUENCIES else cur
+                if cur < AMDSMI_MAX_NUM_FREQUENCIES and bw.transfer_rate.frequency[cur] > 0:
+                    out["pcie_gen"] = _pcie_gen(bw.transfer_rate.frequency[cur] / 1e9)
+                    out["pcie_width"] = int(bw.lanes[cur])
+                if last < AMDSMI_MAX_NUM_FREQUENCIES and bw.transfer_rate.frequency[last] > 0:
+                    out["pcie_gen_max"] = _pcie_gen(bw.transfer_rate.frequency[last] / 1e9)
+        except (AttributeError, OSError):
+            pass
+        out["pcie_rx_mb"] = out["pcie_tx_mb"] = None
+        sent, received, pkt = ctypes.c_uint64(0), ctypes.c_uint64(0), ctypes.c_uint64(0)
+        try:
+            if self.lib.amdsmi_get_gpu_pci_throughput(self.dev, ctypes.byref(sent), ctypes.byref(received),
+                                                      ctypes.byref(pkt)) == AMDSMI_STATUS_SUCCESS:
+                out["pcie_tx_mb"] = sent.value / (1024.0 * 1024.0)
+                out["pcie_rx_mb"] = received.value / (1024.0 * 1024.0)
+        except (AttributeError, OSError):
+            pass
+        out["sm_clock"] = self._clk(AMDSMI_CLK_TYPE_SYS)
+        out["mem_clock"] = self._clk(AMDSMI_CLK_TYPE_MEM)
         out["throttle"] = ""
         return out
 
 
+def _pcie_gen(gts):
+    """The PCIe generation of a transfer rate in GT/s."""
+    if not gts:
+        return None
+    for limit, gen in ((64.0, 6), (32.0, 5), (16.0, 4), (8.0, 3), (5.0, 2), (2.5, 1)):
+        if gts >= limit - 0.01:
+            return gen
+    return None
+
+
 def gpu_reader(index=0):
-    """The card's readings, from the amdgpu/KFD sysfs of the Linux kernel."""
-    return _AmdSysfs(index)
+    """The card's readings, from AMD SMI."""
+    return _AmdSmi(index)
+
 
 
 # ------------------------------------------------------------------------------------------------ CPU / RAM
