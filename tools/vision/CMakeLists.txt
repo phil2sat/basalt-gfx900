@@ -4,6 +4,9 @@
 #   cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build-vision --target basalt-vision
 cmake_minimum_required(VERSION 3.24)
+if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  message(FATAL_ERROR "basalt-vision supports Linux x86-64 only.")
+endif()
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(BASALT_BACKEND "HIP" CACHE STRING "Only supported GPU backend")
   set(BASALT_HIP_ARCH "gfx900" CACHE STRING "Only supported GPU architecture")
@@ -80,22 +83,9 @@ add_library(vision_core STATIC
   ${VISION_ROOT}/src/vision/gemm_cpu.cpp
   ${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp)
 target_include_directories(vision_core PUBLIC ${VISION_ROOT}/include PRIVATE ${VISION_ROOT}/src/vision)
-if(BASALT_ARM64)
-  # the NEON matrix product in place of the AVX2 and AVX-512 BF16 ones
-  basalt_drop_sources(vision_core "gemm_cpu(_avx512)?\.cpp$")
-  target_sources(vision_core PRIVATE ${VISION_ROOT}/src/vision/gemm_cpu_neon.cpp)
-endif()
-if(MSVC)
-  # /arch: selects the baseline; the intrinsics used below are available to a function that uses them either way.
-  set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-  # the AVX-512 BF16 file is only called after a run-time CPU check
-  set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
-else()
-  set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
-  # the AVX-512 BF16 file is only called after a run-time CPU check
-  set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp
-                              PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mfma")
-endif()
+set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp
+                            PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mfma")
 target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
 
 # Device side. The GFX900 build uses native HIP APIs and the HIP language.
@@ -125,11 +115,11 @@ if(BUILD_TESTING)
   target_link_libraries(vision_hip_parity PRIVATE vision_hip)
   # the parity program is outside src/vision now and needs the private kernel header
   target_include_directories(vision_hip_parity PRIVATE ${VISION_ROOT}/src/vision)
-  # Hy4-flash's tower on random weights (the position table against torch, CUDA against the CPU encoder)
+  # GPU encoder parity against the CPU reference
   add_executable(hy4_encoder_parity ${VISION_ROOT}/tests/vision/hy4_encoder_parity.cpp)
   target_link_libraries(hy4_encoder_parity PRIVATE vision_hip)
   target_include_directories(hy4_encoder_parity PRIVATE ${VISION_ROOT}/src/vision)
-  # the class-token tower on random weights (patch rows, the position table, the rotation, CUDA against the CPU encoder)
+  # class-token encoder parity against the CPU reference
   add_executable(cls_encoder_parity ${VISION_ROOT}/tests/vision/cls_encoder_parity.cpp)
   target_link_libraries(cls_encoder_parity PRIVATE vision_hip)
   target_include_directories(cls_encoder_parity PRIVATE ${VISION_ROOT}/src/vision)
