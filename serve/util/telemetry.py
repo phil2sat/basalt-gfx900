@@ -192,6 +192,75 @@ def _processor_handles(lib):
     return out
 
 
+def _read_int(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return int(f.read().strip(), 0)
+    except (OSError, ValueError):
+        return None
+
+
+def _dpm_mhz(path):
+    """The active level of an amdgpu DPM table (`pp_dpm_sclk`: the line marked with `*`), in MHz."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "*" in line:
+                    m = re.search(r"(\d+)\s*Mhz", line, re.IGNORECASE)
+                    if m:
+                        return int(m.group(1))
+    except OSError:
+        pass
+    return None
+
+
+class _KernelNode:
+    """The card's amdgpu kernel nodes (sysfs) by PCI address, for the readings AMD SMI reports as unsupported on
+    this generation (gfx900): GPU busy, power draw and clocks."""
+
+    def __init__(self, bus_id):
+        self.dir = os.path.join("/sys/bus/pci/devices", bus_id) if bus_id else None
+        self.hwmon = None
+        if self.dir and os.path.isdir(self.dir):
+            base = os.path.join(self.dir, "hwmon")
+            try:
+                for name in sorted(os.listdir(base)):
+                    if name.startswith("hwmon"):
+                        self.hwmon = os.path.join(base, name)
+                        break
+            except OSError:
+                pass
+
+    def ok(self):
+        return self.hwmon is not None or (self.dir is not None and os.path.isdir(self.dir))
+
+    def util(self):
+        return _read_int(os.path.join(self.dir, "gpu_busy_percent")) if self.dir else None
+
+    def power(self):
+        if not self.hwmon:
+            return None
+        for node in ("power1_average", "power1_input"):
+            v = _read_int(os.path.join(self.hwmon, node))
+            if v is not None:
+                return v / 1_000_000.0
+        return None
+
+    def sm_clock(self):
+        if self.hwmon:
+            v = _read_int(os.path.join(self.hwmon, "freq1_input"))
+            if v is not None:
+                return v // 1_000_000
+        return _dpm_mhz(os.path.join(self.dir, "pp_dpm_sclk")) if self.dir else None
+
+    def mem_clock(self):
+        if self.hwmon:
+            v = _read_int(os.path.join(self.hwmon, "freq2_input"))
+            if v is not None:
+                return v // 1_000_000
+        return _dpm_mhz(os.path.join(self.dir, "pp_dpm_mclk")) if self.dir else None
+
+
 class _AmdSmi:
     """One card's readings from AMD SMI, the driver's management library."""
 
@@ -347,7 +416,25 @@ class _AmdSmi:
         out["sm_clock"] = self._clk(AMDSMI_CLK_TYPE_SYS)
         out["mem_clock"] = self._clk(AMDSMI_CLK_TYPE_MEM)
         out["throttle"] = ""
+        # AMD SMI reports no activity, power draw or clocks for this generation: the card's own kernel nodes have them
+        if out.get("util") is None or out.get("power") is None or out.get("sm_clock") is None or \
+                out.get("mem_clock") is None:
+            node = self._node()
+            if node.ok():
+                if out.get("util") is None:
+                    out["util"] = node.util()
+                if out.get("power") is None:
+                    out["power"] = node.power()
+                if out.get("sm_clock") is None:
+                    out["sm_clock"] = node.sm_clock()
+                if out.get("mem_clock") is None:
+                    out["mem_clock"] = node.mem_clock()
         return out
+
+    def _node(self):
+        if not hasattr(self, "_knode"):
+            self._knode = _KernelNode(self.bus_id())
+        return self._knode
 
 
 def _pcie_gen(gts):
