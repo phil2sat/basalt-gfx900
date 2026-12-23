@@ -39,6 +39,8 @@ jobs:
           echo "ROCM_PATH=$ROCM_PATH" >> "$GITHUB_ENV"
           echo "BASALT_ROCM_PATH=$ROCM_PATH" >> "$GITHUB_ENV"
           echo "HIP_DEVICE_LIB_PATH=$ROCM_PATH/lib/llvm/amdgcn/bitcode" >> "$GITHUB_ENV"
+          echo "VIRTUAL_ENV=$VIRTUAL_ENV" >> "$GITHUB_ENV"
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
       - name: Configure GFX900 release
         run: |
           cmake -S . -B build-gfx900 -G Ninja \
