@@ -284,6 +284,7 @@ struct Err {
 template <typename RA, typename RB>
 Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, RB row_b, size_t pairs) {
     double e2 = 0, r2 = 0;
+    double sab = 0, sbb = 0;   // least-squares slope of a on b: 1 with residuals = rounding, else a scale/tile error
     Err out;
     for (size_t i = 0; i < pairs; ++i) {
         const float* ya = a.data() + (size_t) row_a(i) * N;
@@ -295,6 +296,8 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
             const double d = (double) ya[o] - yb[o];
             e2 += d * d;
             r2 += (double) yb[o] * yb[o];
+            sab += (double) ya[o] * yb[o];
+            sbb += (double) yb[o] * yb[o];
             me = std::max(me, std::fabs(d));
             if (std::fabs(yb[o]) > 0.01 * mr) out.rmax = std::max(out.rmax, std::fabs(d) / std::fabs(yb[o]));
         }
@@ -303,6 +306,8 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
         else if (me > 0) out.worst = 1e30;   // a zero row must stay exactly zero
     }
     out.rms = r2 > 0 ? std::sqrt(e2 / r2) : 0;
+    if (std::getenv("BASALT_MMQ_SLOPE") != nullptr && sbb > 0)
+        std::printf("    [slope %.6f  rms/ref %.3e]\n", sab / sbb, out.rms);
     return out;
 }
 
