@@ -85,8 +85,7 @@ What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the
 
 ## Video
 
-Qwen3.8-Flash-Next and Qwen3.8-27B read video; DeepSeek, Hy4-flash, Inkling 2 Mini and ERNIE-5.5-Flash do not. A video is named like an image in a chat message, and needs
-`--vision` and FFmpeg on the machine. Flash-Next decodes frames on the GPU with NVDEC; the 27B decodes them on the CPU.
+Qwen4Exp accepts video input when `--vision` is enabled. On GFX900, FFmpeg decodes frames on the CPU and the HIP vision encoder processes the sampled frames on the GPU. No CUDA/NVDEC path is used.
 How a request names a video, and the limits: [video](docs/running.md#video).
 
 ## Documentation
