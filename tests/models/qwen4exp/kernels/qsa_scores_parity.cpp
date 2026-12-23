@@ -8,7 +8,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -22,19 +22,19 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
-template <typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
+template <typename T> void up(T* d, const std::vector<T>& h) { ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up"); }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
 const k::QsaShapes S_ = k::qsa_real_shapes();
@@ -42,19 +42,19 @@ const int IQ = (int) S_.idx_n_head, ID = (int) S_.idx_dim, R = (int) S_.idx_bloc
 int g_fail = 0;
 const int64_t MAXB = 32769;   // 131,076 cells
 
-double time_us(cudaStream_t st, int iters, char* flush, size_t flush_n, const std::function<void()>& call) {
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+double time_us(hipStream_t st, int iters, char* flush, size_t flush_n, const std::function<void()>& call) {
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     double tot = 0;
     for (int it = 0; it < iters; ++it) {
-        if (flush) ck(cudaMemsetAsync(flush, it, flush_n, st), "flush");
-        cudaEventRecord(e0, st);
+        if (flush) ck(hipMemsetAsync(flush, it, flush_n, st), "flush");
+        hipEventRecord(e0, st);
         call();
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
+        hipEventRecord(e1, st);
+        hipEventSynchronize(e1);
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        hipEventElapsedTime(&ms, e0, e1);
         tot += ms;
     }
     return tot / iters * 1000.0;
@@ -74,8 +74,8 @@ int main(int argc, char** argv) {
     float* d_q = dalloc<float>((size_t) 16 * IQ * ID);
     int32_t* d_steps = dalloc<int32_t>(16 * k::kStepCount);
     float *d_a = dalloc<float>((size_t) 16 * MAXB), *d_b = dalloc<float>((size_t) 16 * MAXB);
-    cudaStream_t st = nullptr;
-    ck(cudaStreamCreate(&st), "stream");
+    hipStream_t st = nullptr;
+    ck(hipStreamCreate(&st), "stream");
 
     struct Case { const char* label; int nq; std::vector<int> nbid; std::vector<int> nkv; };
     const std::vector<Case> cases = {
@@ -101,11 +101,11 @@ int main(int argc, char** argv) {
         up(d_q, q);
         up(d_steps, steps);
         const int64_t active = *std::max_element(c.nbid.begin(), c.nbid.end()) + 1;
-        ck(cudaMemset(d_a, 0, (size_t) c.nq * MAXB * 4), "z");
-        ck(cudaMemset(d_b, 0, (size_t) c.nq * MAXB * 4), "z");
+        ck(hipMemset(d_a, 0, (size_t) c.nq * MAXB * 4), "z");
+        ck(hipMemset(d_b, 0, (size_t) c.nq * MAXB * 4), "z");
         k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_a, st, -1, true);        // the decode entry
         k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_b, st, active, false);   // the reference kernel
-        ck(cudaStreamSynchronize(st), "sync");
+        ck(hipStreamSynchronize(st), "sync");
         const auto got = down(d_a, (size_t) c.nq * MAXB), ref = down(d_b, (size_t) c.nq * MAXB);
         const bool same = std::memcmp(got.data(), ref.data(), got.size() * 4) == 0;
         // CPU reference in double over the blocks each query reaches
@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
         slots[0].pooled = d_pooled; slots[0].dead = d_dead;
         slots[1].pooled = d_p2; slots[1].dead = d_dd2;
         k::QsaSegSlot* d_slots = dalloc<k::QsaSegSlot>(2);
-        ck(cudaMemcpy(d_slots, slots, sizeof slots, cudaMemcpyHostToDevice), "slots");
+        ck(hipMemcpy(d_slots, slots, sizeof slots, hipMemcpyHostToDevice), "slots");
         std::vector<k::QsaSeg> rows(16);
         for (int i = 0; i < 16; ++i) { rows[i].slot = i < 3 ? 0 : 1; rows[i].first = 0; rows[i].len = 16; }
         k::QsaSeg* d_rows = dalloc<k::QsaSeg>(16);
@@ -160,16 +160,16 @@ int main(int argc, char** argv) {
         for (auto& x : qq) x = nd(rng);
         up(d_q, qq);
         up(d_steps, steps);
-        ck(cudaMemset(d_a, 0, (size_t) nq * MAXB * 4), "z");
+        ck(hipMemset(d_a, 0, (size_t) nq * MAXB * 4), "z");
         k::qsa_block_scores_seg(tab, d_q, d_steps, nq, MAXB, S_, d_a, st, true);
-        ck(cudaStreamSynchronize(st), "sync");
+        ck(hipStreamSynchronize(st), "sync");
         const auto got = down(d_a, (size_t) nq * MAXB);
         bool same = true;
         for (int i = 0; i < nq; ++i) {   // one reference call per row: its slot's keys, its own count
-            ck(cudaMemset(d_b, 0, (size_t) MAXB * 4), "z");
+            ck(hipMemset(d_b, 0, (size_t) MAXB * 4), "z");
             k::qsa_block_scores(slots[rows[i].slot].pooled, slots[rows[i].slot].dead, d_q + (size_t) i * IQ * ID,
                                 d_steps + i * k::kStepCount, 1, MAXB, S_, d_b, st, nkv[i] / R + 1, false);
-            ck(cudaStreamSynchronize(st), "sync");
+            ck(hipStreamSynchronize(st), "sync");
             const auto ref = down(d_b, (size_t) MAXB);
             same = same && std::memcmp(got.data() + (size_t) i * MAXB, ref.data(), (size_t) MAXB * 4) == 0;
         }
@@ -227,11 +227,11 @@ int main(int argc, char** argv) {
                     }
                     up(d_sc, sc);
                     up(d_st, steps);
-                    ck(cudaMemset(d_ids, 0xff, (size_t) nq * cap * 4), "m");
-                    ck(cudaMemset(d_ref, 0xff, (size_t) nq * cap * 4), "m");
+                    ck(hipMemset(d_ids, 0xff, (size_t) nq * cap * 4), "m");
+                    ck(hipMemset(d_ref, 0xff, (size_t) nq * cap * 4), "m");
                     k::qsa_block_topk(d_sc, d_st, nq, MAXB, cap, S_, d_ids, st);
                     k::qsa_block_topk_ref(d_sc, d_st, nq, MAXB, cap, S_, d_ref, st);
-                    ck(cudaStreamSynchronize(st), "sync");
+                    ck(hipStreamSynchronize(st), "sync");
                     const auto h = down(d_ids, (size_t) nq * cap), r = down(d_ref, (size_t) nq * cap);
                     for (int i = 0; i < nq; ++i) {
                         const int w = steps[i * k::kStepCount + k::kStepWidth];

@@ -20,7 +20,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -57,11 +57,11 @@ struct PeerShare::Impl {
     Dims d;
     std::vector<void*> dev_peer, host;
     // main card
-    cudaStream_t s_main = nullptr, s_rows = nullptr;
-    cudaEvent_t ev_x = nullptr, ev_xq = nullptr, ev_end = nullptr, ev_rows[kMaxBufs] = {};
+    hipStream_t s_main = nullptr, s_rows = nullptr;
+    hipEvent_t ev_x = nullptr, ev_xq = nullptr, ev_end = nullptr, ev_rows[kMaxBufs] = {};
     // second card
-    cudaStream_t s_stage = nullptr, s_prod = nullptr, s_out = nullptr;
-    cudaEvent_t ev_xin = nullptr, ev_staged[kMaxBufs] = {}, ev_free[kMaxBufs] = {}, ev_done[kMaxBufs] = {}, ev_out[kMaxBufs] = {};
+    hipStream_t s_stage = nullptr, s_prod = nullptr, s_out = nullptr;
+    hipEvent_t ev_xin = nullptr, ev_staged[kMaxBufs] = {}, ev_free[kMaxBufs] = {}, ev_done[kMaxBufs] = {}, ev_out[kMaxBufs] = {};
     uint8_t* stage[kMaxBufs] = {};
     void* xq[kMaxBufs] = {};
     void* hq = nullptr;
@@ -75,7 +75,7 @@ struct PeerShare::Impl {
     int32_t *tok_h[2] = {}, *bounds_h[2] = {};
     int set = 0;
     uint64_t launch = 0, group = 0;
-    cudaError_t err = cudaSuccess;          // the worker's last error, read after `drain`
+    hipError_t err = hipSuccess;          // the worker's last error, read after `drain`
     // groups of the next run staged by `prepare`: how many, the first one's number, its blobs
     int prepared = 0;
     uint64_t prepared_at = 0;
@@ -101,7 +101,7 @@ struct PeerShare::Impl {
         cv.wait(lk, [&] { return jobs.empty() && !busy; });
     }
     void work() {
-        cudaSetDevice(peer);
+        hipSetDevice(peer);
         for (;;) {
             std::function<void()> f;
             {
@@ -121,33 +121,33 @@ struct PeerShare::Impl {
         }
     }
 
-    void note_err(cudaError_t e) {
-        if (e != cudaSuccess && err == cudaSuccess) err = e;
+    void note_err(hipError_t e) {
+        if (e != hipSuccess && err == hipSuccess) err = e;
     }
-    void flush_stream(cudaStream_t s) {
-        const cudaError_t q = cudaStreamQuery(s);
-        if (q != cudaSuccess && q != cudaErrorNotReady) note_err(q);
+    void flush_stream(hipStream_t s) {
+        const hipError_t q = hipStreamQuery(s);
+        if (q != hipSuccess && q != hipErrorNotReady) note_err(q);
     }
 
     // Queues the copies of `blobs` into the staging buffer of group number `gi`, once the last group there is done.
     void stage_group(const Layer& L, const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint64_t gi) {
         const int b = (int) (gi % (uint64_t) d.stage_bufs);
         const core::OnDevice od(peer);
-        note_err(cudaStreamWaitEvent(s_stage, ev_free[b], 0));
+        note_err(hipStreamWaitEvent(s_stage, ev_free[b], 0));
         if (L.stage) {
             L.stage(blobs, stage[b], s_stage);
-            note_err(cudaGetLastError());
+            note_err(hipGetLastError());
         } else {
             for (size_t i = 0; i < blobs.size(); ++i)
-                note_err(cudaMemcpyAsync(stage[b] + L.stride * i, blobs[i].first, L.blob_bytes,
-                                         blobs[i].second ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, s_stage));
+                note_err(hipMemcpyAsync(stage[b] + L.stride * i, blobs[i].first, L.blob_bytes,
+                                         blobs[i].second ? hipMemcpyDeviceToDevice : hipMemcpyHostToDevice, s_stage));
         }
-        note_err(cudaEventRecord(ev_staged[b], s_stage));
+        note_err(hipEventRecord(ev_staged[b], s_stage));
         flush_stream(s_stage);
     }
 
     // The MMQ products of one launch, its rows gathered out of the layer's q8_1 activations.
-    void products(const Layer& L, const Launch& l, int b, cudaStream_t ps) {
+    void products(const Layer& L, const Launch& l, int b, hipStream_t ps) {
         mmq::gather_q8(l.act, l.n_tokens, l.tok, xq[b], l.rows, d.n_embd, ps);
         mmq::Product p;
         p.w = l.stage + L.gu_stride * (size_t) l.q0;
@@ -173,7 +173,7 @@ struct PeerShare::Impl {
         ctx->run(p, ps);
         L.act(gu, h, l, ps);
         mmq::quantize(h, nullptr, hq, L.d_type, d.n_ff, d.n_ff, l.rows, ps);
-        cudaStreamWaitEvent(ps, ev_out[b], 0);   // the last rows out of this buffer have left
+        hipStreamWaitEvent(ps, ev_out[b], 0);   // the last rows out of this buffer have left
         mmq::Product q = p;
         q.w = l.stage + L.down_off + L.d_stride * (size_t) l.q0;
         q.type = L.d_type;
@@ -197,43 +197,43 @@ struct PeerShare::Impl {
         }
         if (main >= 0) {
             const core::OnDevice od(main);
-            for (cudaStream_t s : {s_main, s_rows})
-                if (s) (void) cudaStreamQuery(s);
+            for (hipStream_t s : {s_main, s_rows})
+                if (s) (void) hipStreamQuery(s);
         }
         if (peer >= 0) {
             const core::OnDevice od(peer);
-            for (cudaStream_t s : {s_stage, s_prod, s_out})
-                if (s) (void) cudaStreamQuery(s);
-            for (cudaStream_t s : {s_stage, s_prod, s_out})
-                if (s) cudaStreamSynchronize(s);
+            for (hipStream_t s : {s_stage, s_prod, s_out})
+                if (s) (void) hipStreamQuery(s);
+            for (hipStream_t s : {s_stage, s_prod, s_out})
+                if (s) hipStreamSynchronize(s);
         }
         if (main >= 0) {
             const core::OnDevice od(main);
-            for (cudaStream_t s : {s_main, s_rows})
-                if (s) cudaStreamSynchronize(s);
+            for (hipStream_t s : {s_main, s_rows})
+                if (s) hipStreamSynchronize(s);
         }
         if (peer >= 0) {
             const core::OnDevice od(peer);
-            for (cudaStream_t s : {s_stage, s_prod, s_out})
-                if (s) cudaStreamDestroy(s);
-            if (ev_xin) cudaEventDestroy(ev_xin);
+            for (hipStream_t s : {s_stage, s_prod, s_out})
+                if (s) hipStreamDestroy(s);
+            if (ev_xin) hipEventDestroy(ev_xin);
             for (int b = 0; b < kMaxBufs; ++b)
-                for (cudaEvent_t e : {ev_staged[b], ev_free[b], ev_done[b], ev_out[b]})
-                    if (e) cudaEventDestroy(e);
+                for (hipEvent_t e : {ev_staged[b], ev_free[b], ev_done[b], ev_out[b]})
+                    if (e) hipEventDestroy(e);
             ctx.reset();
-            for (void* p : dev_peer) cudaFree(p);
+            for (void* p : dev_peer) hipFree(p);
         }
         if (main >= 0) {
             const core::OnDevice od(main);
-            for (cudaStream_t s : {s_main, s_rows})
-                if (s) cudaStreamDestroy(s);
-            for (cudaEvent_t e : {ev_x, ev_xq, ev_end})
-                if (e) cudaEventDestroy(e);
-            for (cudaEvent_t e : ev_rows)
-                if (e) cudaEventDestroy(e);
-            if (dxq) cudaFree(dxq);
+            for (hipStream_t s : {s_main, s_rows})
+                if (s) hipStreamDestroy(s);
+            for (hipEvent_t e : {ev_x, ev_xq, ev_end})
+                if (e) hipEventDestroy(e);
+            for (hipEvent_t e : ev_rows)
+                if (e) hipEventDestroy(e);
+            if (dxq) hipFree(dxq);
         }
-        for (void* p : host) cudaFreeHost(p);
+        for (void* p : host) hipHostFree(p);
     }
 };
 
@@ -289,16 +289,16 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         const core::OnDevice od(peer_device);
         layout(d, [&](size_t b) {
             void* p = nullptr;
-            if (ok && cudaMalloc(&p, b) == cudaSuccess) pv.push_back(p), m->dev_peer.push_back(p);
+            if (ok && hipMalloc(&p, b) == hipSuccess) pv.push_back(p), m->dev_peer.push_back(p);
             else ok = false;
         }, [](size_t) {});
-        ok = ok && cudaStreamCreateWithFlags(&m->s_stage, cudaStreamNonBlocking) == cudaSuccess &&
-             cudaStreamCreateWithFlags(&m->s_prod, cudaStreamNonBlocking) == cudaSuccess &&
-             cudaStreamCreateWithFlags(&m->s_out, cudaStreamNonBlocking) == cudaSuccess &&
-             cudaEventCreateWithFlags(&m->ev_xin, cudaEventDisableTiming) == cudaSuccess;
+        ok = ok && hipStreamCreateWithFlags(&m->s_stage, hipStreamNonBlocking) == hipSuccess &&
+             hipStreamCreateWithFlags(&m->s_prod, hipStreamNonBlocking) == hipSuccess &&
+             hipStreamCreateWithFlags(&m->s_out, hipStreamNonBlocking) == hipSuccess &&
+             hipEventCreateWithFlags(&m->ev_xin, hipEventDisableTiming) == hipSuccess;
         for (int b = 0; ok && b < kMaxBufs; ++b)
-            for (cudaEvent_t* e : {&m->ev_staged[b], &m->ev_free[b], &m->ev_done[b], &m->ev_out[b]})
-                ok = ok && cudaEventCreateWithFlags(e, cudaEventDisableTiming) == cudaSuccess;
+            for (hipEvent_t* e : {&m->ev_staged[b], &m->ev_free[b], &m->ev_done[b], &m->ev_out[b]})
+                ok = ok && hipEventCreateWithFlags(e, hipEventDisableTiming) == hipSuccess;
         if (ok) {
             size_t i = 0;
             for (int b = 0; b < d.stage_bufs; ++b) m->stage[b] = (uint8_t*) pv[i++];
@@ -314,24 +314,24 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
             m->bounds_dev = (int32_t*) pv[i++];
             m->ctx = std::make_unique<mmq::Context>();
             mmq::iota(m->ident, d.launch_rows, m->s_prod);
-            ok = cudaStreamSynchronize(m->s_prod) == cudaSuccess;
+            ok = hipStreamSynchronize(m->s_prod) == hipSuccess;
         }
     }
     {
         m->main = main_device;
         const core::OnDevice od(main_device);
         int lo = 0, hi = 0;
-        cudaDeviceGetStreamPriorityRange(&lo, &hi);
-        ok = ok && cudaStreamCreateWithFlags(&m->s_main, cudaStreamNonBlocking) == cudaSuccess &&
-             cudaStreamCreateWithPriority(&m->s_rows, cudaStreamNonBlocking, hi) == cudaSuccess &&
-             cudaEventCreateWithFlags(&m->ev_x, cudaEventDisableTiming) == cudaSuccess &&
-             cudaEventCreateWithFlags(&m->ev_xq, cudaEventDisableTiming) == cudaSuccess &&
-             cudaEventCreateWithFlags(&m->ev_end, cudaEventDisableTiming) == cudaSuccess;
-        for (int b = 0; ok && b < kMaxBufs; ++b) ok = cudaEventCreateWithFlags(&m->ev_rows[b], cudaEventDisableTiming) == cudaSuccess;
-        ok = ok && cudaMalloc(&m->dxq, mmq::q8_bytes(kQuantRows, d.n_embd)) == cudaSuccess;
+        hipDeviceGetStreamPriorityRange(&lo, &hi);
+        ok = ok && hipStreamCreateWithFlags(&m->s_main, hipStreamNonBlocking) == hipSuccess &&
+             hipStreamCreateWithPriority(&m->s_rows, hipStreamNonBlocking, hi) == hipSuccess &&
+             hipEventCreateWithFlags(&m->ev_x, hipEventDisableTiming) == hipSuccess &&
+             hipEventCreateWithFlags(&m->ev_xq, hipEventDisableTiming) == hipSuccess &&
+             hipEventCreateWithFlags(&m->ev_end, hipEventDisableTiming) == hipSuccess;
+        for (int b = 0; ok && b < kMaxBufs; ++b) ok = hipEventCreateWithFlags(&m->ev_rows[b], hipEventDisableTiming) == hipSuccess;
+        ok = ok && hipMalloc(&m->dxq, mmq::q8_bytes(kQuantRows, d.n_embd)) == hipSuccess;
         layout(d, [](size_t) {}, [&](size_t b) {
             void* p = nullptr;
-            if (ok && cudaHostAlloc(&p, b, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess)
+            if (ok && hipHostMalloc(&p, b, hipHostMallocPortable | hipHostMallocMapped) == hipSuccess)
                 hv.push_back(p), m->host.push_back(p);
             else ok = false;
         });
@@ -346,7 +346,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         }
     }
     if (!ok) {
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         err = "out of memory for the second card's prompt share";
         return false;
     }
@@ -452,27 +452,27 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
     }
     if (r > 0) {   // the layer's activations into mapped host memory, once the second card has read the last layer's
         const core::OnDevice od(m.main);
-        cudaError_t me = cudaSuccess;
-        auto take = [&](cudaError_t e) { if (e != cudaSuccess && me == cudaSuccess) me = e; };
-        take(cudaEventRecord(m.ev_x, (cudaStream_t) main_stream));
-        take(cudaStreamWaitEvent(m.s_main, m.ev_x, 0));
-        take(cudaStreamWaitEvent(m.s_rows, m.ev_x, 0));
-        take(cudaStreamWaitEvent(m.s_main, m.ev_xin, 0));
+        hipError_t me = hipSuccess;
+        auto take = [&](hipError_t e) { if (e != hipSuccess && me == hipSuccess) me = e; };
+        take(hipEventRecord(m.ev_x, (hipStream_t) main_stream));
+        take(hipStreamWaitEvent(m.s_main, m.ev_x, 0));
+        take(hipStreamWaitEvent(m.s_rows, m.ev_x, 0));
+        take(hipStreamWaitEvent(m.s_main, m.ev_xin, 0));
         // block column kb of row r lies at (kb n_tokens + r) blocks: a piece's rows are a strided copy
         const size_t kb = (size_t) mmq::q8_blocks(d.n_embd);
         const size_t bb = (mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd)) / kb;   // bytes of one block
         for (int64_t r0 = 0; r0 < n_tokens; r0 += kQuantRows) {
             const int64_t nr = std::min<int64_t>(kQuantRows, n_tokens - r0);
             mmq::quantize(x + (size_t) r0 * (size_t) d.n_embd, nullptr, m.dxq, L.gu_type, d.n_embd, d.n_embd, nr, m.s_main);
-            take(cudaGetLastError());
-            take(cudaMemcpy2DAsync((uint8_t*) m.hxq + (size_t) r0 * bb, (size_t) n_tokens * bb, m.dxq, (size_t) nr * bb,
-                                   (size_t) nr * bb, kb, cudaMemcpyDeviceToHost, m.s_main));
+            take(hipGetLastError());
+            take(hipMemcpy2DAsync((uint8_t*) m.hxq + (size_t) r0 * bb, (size_t) n_tokens * bb, m.dxq, (size_t) nr * bb,
+                                   (size_t) nr * bb, kb, hipMemcpyDeviceToHost, m.s_main));
         }
-        take(cudaEventRecord(m.ev_xq, m.s_main));
-        const cudaError_t q = cudaStreamQuery(m.s_main);
-        if (q != cudaSuccess && q != cudaErrorNotReady) take(q);
-        if (me != cudaSuccess) {
-            err = std::string("peer share: ") + cudaGetErrorString(me);
+        take(hipEventRecord(m.ev_xq, m.s_main));
+        const hipError_t q = hipStreamQuery(m.s_main);
+        if (q != hipSuccess && q != hipErrorNotReady) take(q);
+        if (me != hipSuccess) {
+            err = std::string("peer share: ") + hipGetErrorString(me);
             return false;
         }
     }
@@ -489,19 +489,19 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
             blobs = std::move(blobs)] {
         Impl& m = *w;
         const Dims& d = m.d;
-        const cudaStream_t mr = m.s_rows, ps = m.s_prod, so = m.s_out;
+        const hipStream_t mr = m.s_rows, ps = m.s_prod, so = m.s_out;
         if (r > 0) {
             const core::OnDevice od(m.peer);
-            m.note_err(cudaMemcpyAsync(m.tok_dev, tok, (size_t) r * 4, cudaMemcpyHostToDevice, ps));
-            m.note_err(cudaMemcpyAsync(m.bounds_dev, bounds, (size_t) nb * 4, cudaMemcpyHostToDevice, ps));
-            m.note_err(cudaStreamWaitEvent(ps, m.ev_xq, 0));
+            m.note_err(hipMemcpyAsync(m.tok_dev, tok, (size_t) r * 4, hipMemcpyHostToDevice, ps));
+            m.note_err(hipMemcpyAsync(m.bounds_dev, bounds, (size_t) nb * 4, hipMemcpyHostToDevice, ps));
+            m.note_err(hipStreamWaitEvent(ps, m.ev_xq, 0));
         }
         for (size_t gi = 0; gi < groups.size(); ++gi) {
             const Group& g = groups[gi];
             if ((int) gi >= prepared) m.stage_group(L, blobs[gi], nums[gi]);
             const int sb = (int) (nums[gi] % (uint64_t) d.stage_bufs);
             const core::OnDevice od(m.peer);
-            if (!g.launches.empty()) m.note_err(cudaStreamWaitEvent(ps, m.ev_staged[sb], 0));
+            if (!g.launches.empty()) m.note_err(hipStreamWaitEvent(ps, m.ev_staged[sb], 0));
             for (const Cut& l : g.launches) {
                 const int b = (int) (m.launch++ % (uint64_t) d.bufs);
                 Launch lv;
@@ -516,58 +516,58 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 lv.n_tokens = n_tokens;
                 lv.out = m.out[b];
                 m.products(L, lv, b, ps);
-                m.note_err(cudaGetLastError());
-                m.note_err(cudaEventRecord(m.ev_done[b], ps));
+                m.note_err(hipGetLastError());
+                m.note_err(hipEventRecord(m.ev_done[b], ps));
                 m.flush_stream(ps);
                 // the rows out, once the main card has copied the last ones from there
                 const size_t bytes = (size_t) l.rows * (size_t) d.n_embd * 4;
-                m.note_err(cudaStreamWaitEvent(so, m.ev_done[b], 0));
-                m.note_err(cudaStreamWaitEvent(so, m.ev_rows[b], 0));
-                m.note_err(cudaMemcpyAsync(m.hrows[b], m.out[b], bytes, cudaMemcpyDeviceToHost, so));
-                m.note_err(cudaEventRecord(m.ev_out[b], so));
+                m.note_err(hipStreamWaitEvent(so, m.ev_done[b], 0));
+                m.note_err(hipStreamWaitEvent(so, m.ev_rows[b], 0));
+                m.note_err(hipMemcpyAsync(m.hrows[b], m.out[b], bytes, hipMemcpyDeviceToHost, so));
+                m.note_err(hipEventRecord(m.ev_out[b], so));
                 m.flush_stream(so);
                 const core::OnDevice om(m.main);
-                m.note_err(cudaStreamWaitEvent(mr, m.ev_out[b], 0));
+                m.note_err(hipStreamWaitEvent(mr, m.ev_out[b], 0));
                 kernels::copy_from_mapped(dst + (size_t) l.r0 * (size_t) d.n_embd, m.hrows[b], (int64_t) (bytes / 4), mr);
-                m.note_err(cudaGetLastError());
-                m.note_err(cudaEventRecord(m.ev_rows[b], mr));
+                m.note_err(hipGetLastError());
+                m.note_err(hipEventRecord(m.ev_rows[b], mr));
                 m.flush_stream(mr);
             }
             // the staging buffer is free once the group's products are done (or at once, without rows)
             if (g.launches.empty()) {
-                m.note_err(cudaEventRecord(m.ev_free[sb], m.s_stage));
+                m.note_err(hipEventRecord(m.ev_free[sb], m.s_stage));
                 m.flush_stream(m.s_stage);
             } else {
-                m.note_err(cudaEventRecord(m.ev_free[sb], ps));
+                m.note_err(hipEventRecord(m.ev_free[sb], ps));
                 m.flush_stream(ps);
             }
         }
         {   // the activations' host buffer is free once the layer's gathers are done
             const core::OnDevice op(m.peer);
-            m.note_err(cudaEventRecord(m.ev_xin, ps));
+            m.note_err(hipEventRecord(m.ev_xin, ps));
             m.flush_stream(ps);
-            m.note_err(cudaGetLastError());
+            m.note_err(hipGetLastError());
         }
         const core::OnDevice od(m.main);
-        m.note_err(cudaEventRecord(m.ev_end, mr));
+        m.note_err(hipEventRecord(m.ev_end, mr));
         m.flush_stream(mr);
-        m.note_err(cudaGetLastError());
+        m.note_err(hipGetLastError());
     });
     return true;
 }
 
 bool PeerShare::join(void* stream, std::string& err) {
     m_->drain();
-    if (m_->err != cudaSuccess) {
-        const cudaError_t e = m_->err;
-        m_->err = cudaSuccess;
-        err = std::string("peer share: ") + cudaGetErrorString(e);
+    if (m_->err != hipSuccess) {
+        const hipError_t e = m_->err;
+        m_->err = hipSuccess;
+        err = std::string("peer share: ") + hipGetErrorString(e);
         return false;
     }
     const core::OnDevice od(m_->main);
-    const cudaError_t we = cudaStreamWaitEvent((cudaStream_t) stream, m_->ev_end, 0);
-    if (we != cudaSuccess) {
-        err = std::string("peer share: ") + cudaGetErrorString(we);
+    const hipError_t we = hipStreamWaitEvent((hipStream_t) stream, m_->ev_end, 0);
+    if (we != hipSuccess) {
+        err = std::string("peer share: ") + hipGetErrorString(we);
         return false;
     }
     return true;

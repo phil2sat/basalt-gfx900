@@ -2,7 +2,7 @@
 #include "basalt/prefill/q8_gemm.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,9 +23,9 @@ using namespace basalt::prefill;
 struct alignas(2) block_q8_0 { uint16_t d; int8_t qs[32]; };
 static_assert(sizeof(block_q8_0) == 34);
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::printf("CUDA error at %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::printf("CUDA error at %s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -98,22 +98,22 @@ struct GpuWeight {
         rows = r;
         cols = c;
         void* d_raw = nullptr;
-        ck(cudaMalloc(&d_raw, blocks.size() * sizeof(block_q8_0)), "malloc raw");
-        ck(cudaMemcpy(d_raw, blocks.data(), blocks.size() * sizeof(block_q8_0), cudaMemcpyHostToDevice), "cpy raw");
-        ck(cudaMalloc(&planes, (size_t)(r * (c / 32) * 34)), "malloc planes");
+        ck(hipMalloc(&d_raw, blocks.size() * sizeof(block_q8_0)), "malloc raw");
+        ck(hipMemcpy(d_raw, blocks.data(), blocks.size() * sizeof(block_q8_0), hipMemcpyHostToDevice), "cpy raw");
+        ck(hipMalloc(&planes, (size_t)(r * (c / 32) * 34)), "malloc planes");
         basalt::kernels::wgemm::q8_planes(d_raw, r, c, planes, nullptr);
-        ck(cudaFree(d_raw), "free raw");
-        ck(cudaMalloc(&scales_t, q8::scale_plane_bytes(r, c)), "malloc scales_t");
+        ck(hipFree(d_raw), "free raw");
+        ck(hipMalloc(&scales_t, q8::scale_plane_bytes(r, c)), "malloc scales_t");
         const uint16_t* row_sc = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(planes) + r * c);
         q8::transpose_scales(row_sc, r, c, scales_t, nullptr);
-        ck(cudaDeviceSynchronize(), "sync init");
+        ck(hipDeviceSynchronize(), "sync init");
     }
 
     const int8_t* codes() const { return static_cast<const int8_t*>(planes); }
 
     void destroy() {
-        if (planes) cudaFree(planes);
-        if (scales_t) cudaFree(scales_t);
+        if (planes) hipFree(planes);
+        if (scales_t) hipFree(scales_t);
         planes = nullptr;
         scales_t = nullptr;
     }
@@ -143,24 +143,24 @@ void test_case(std::mt19937& rng, int64_t ntok, int64_t rows, int64_t cols, bool
     float* d_x = nullptr;
     void* d_act = nullptr;
     float* d_y = nullptr;
-    ck(cudaMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
-    ck(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x");
-    ck(cudaMalloc(&d_act, q8::act_bytes(ntok, cols)), "malloc act");
-    ck(cudaMalloc(&d_y, (size_t) (ntok * ld) * sizeof(float)), "malloc y");
+    ck(hipMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
+    ck(hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice), "cpy x");
+    ck(hipMalloc(&d_act, q8::act_bytes(ntok, cols)), "malloc act");
+    ck(hipMalloc(&d_y, (size_t) (ntok * ld) * sizeof(float)), "malloc y");
     std::vector<float> y_init((size_t) (ntok * ld), 123.45f);
     if (add) {
         for (int64_t t = 0; t < ntok; ++t)
             for (int64_t r = 0; r < rows; ++r) y_init[(size_t) (t * ld + r)] = base[(size_t) (t * rows + r)];
     }
-    ck(cudaMemcpy(d_y, y_init.data(), y_init.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy y");
+    ck(hipMemcpy(d_y, y_init.data(), y_init.size() * sizeof(float), hipMemcpyHostToDevice), "cpy y");
 
     q8::quantize(d_x, ntok, cols, cols, d_act, nullptr);
     q8::gemm(gw.codes(), gw.scales_t, rows, cols, d_act, ntok, d_y, ld,
              add ? q8::Epilogue::Add : q8::Epilogue::Store, nullptr);
-    ck(cudaDeviceSynchronize(), "sync case");
+    ck(hipDeviceSynchronize(), "sync case");
 
     std::vector<float> got((size_t) (ntok * ld));
-    ck(cudaMemcpy(got.data(), d_y, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h y");
+    ck(hipMemcpy(got.data(), d_y, got.size() * sizeof(float), hipMemcpyDeviceToHost), "d2h y");
 
     double max_abs = 0.0, max_ref = 0.0;
     for (int64_t t = 0; t < ntok; ++t) {
@@ -186,9 +186,9 @@ void test_case(std::mt19937& rng, int64_t ntok, int64_t rows, int64_t cols, bool
     std::printf("PASS [%4lld x %4lld x %4lld add=%d pad=%lld]: max_abs=%.2e rel=%.2e\n", (long long) ntok,
                 (long long) rows, (long long) cols, (int) add, (long long) ld_pad, max_abs, rel);
 
-    cudaFree(d_x);
-    cudaFree(d_act);
-    cudaFree(d_y);
+    hipFree(d_x);
+    hipFree(d_act);
+    hipFree(d_y);
     gw.destroy();
 }
 
@@ -214,23 +214,23 @@ void test_invariance_and_segmented(std::mt19937& rng) {
     GpuWeight w0 = mk_w(r0), w1 = mk_w(r1), w2 = mk_w(r2);
 
     float* d_x = nullptr;
-    ck(cudaMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
-    ck(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x");
+    ck(hipMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
+    ck(hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice), "cpy x");
 
     void *d_act_s = nullptr, *d_act_b = nullptr;
-    ck(cudaMalloc(&d_act_s, q8::act_bytes(n_small, cols)), "act s");
-    ck(cudaMalloc(&d_act_b, q8::act_bytes(n_big, cols)), "act b");
+    ck(hipMalloc(&d_act_s, q8::act_bytes(n_small, cols)), "act s");
+    ck(hipMalloc(&d_act_b, q8::act_bytes(n_big, cols)), "act b");
     q8::quantize(d_x, n_small, cols, cols, d_act_s, nullptr);
     q8::quantize(d_x, n_big, cols, cols, d_act_b, nullptr);
 
     float *y0s, *y0b, *y1b, *y2b, *y0seg, *y1seg, *y2seg;
-    ck(cudaMalloc(&y0s, (size_t) (n_small * r0) * sizeof(float)), "y0s");
-    ck(cudaMalloc(&y0b, (size_t) (n_big * r0) * sizeof(float)), "y0b");
-    ck(cudaMalloc(&y1b, (size_t) (n_big * r1) * sizeof(float)), "y1b");
-    ck(cudaMalloc(&y2b, (size_t) (n_big * r2) * sizeof(float)), "y2b");
-    ck(cudaMalloc(&y0seg, (size_t) (n_big * r0) * sizeof(float)), "y0seg");
-    ck(cudaMalloc(&y1seg, (size_t) (n_big * r1) * sizeof(float)), "y1seg");
-    ck(cudaMalloc(&y2seg, (size_t) (n_big * r2) * sizeof(float)), "y2seg");
+    ck(hipMalloc(&y0s, (size_t) (n_small * r0) * sizeof(float)), "y0s");
+    ck(hipMalloc(&y0b, (size_t) (n_big * r0) * sizeof(float)), "y0b");
+    ck(hipMalloc(&y1b, (size_t) (n_big * r1) * sizeof(float)), "y1b");
+    ck(hipMalloc(&y2b, (size_t) (n_big * r2) * sizeof(float)), "y2b");
+    ck(hipMalloc(&y0seg, (size_t) (n_big * r0) * sizeof(float)), "y0seg");
+    ck(hipMalloc(&y1seg, (size_t) (n_big * r1) * sizeof(float)), "y1seg");
+    ck(hipMalloc(&y2seg, (size_t) (n_big * r2) * sizeof(float)), "y2seg");
 
     q8::gemm(w0.codes(), w0.scales_t, r0, cols, d_act_s, n_small, y0s, r0, q8::Epilogue::Store, nullptr);
     q8::gemm(w0.codes(), w0.scales_t, r0, cols, d_act_b, n_big, y0b, r0, q8::Epilogue::Store, nullptr);
@@ -243,12 +243,12 @@ void test_invariance_and_segmented(std::mt19937& rng) {
         {w2.codes(), r2, w2.scales_t, y2seg, r2},
     };
     q8::gemm_segmented(segs, 3, cols, d_act_b, n_big, q8::Epilogue::Store, nullptr);
-    ck(cudaDeviceSynchronize(), "sync inv");
+    ck(hipDeviceSynchronize(), "sync inv");
 
     auto check_eq = [](const float* da, const float* db, size_t n, const char* name) {
         std::vector<uint32_t> a(n), b(n);
-        ck(cudaMemcpy(a.data(), da, n * 4, cudaMemcpyDeviceToHost), "d2h a");
-        ck(cudaMemcpy(b.data(), db, n * 4, cudaMemcpyDeviceToHost), "d2h b");
+        ck(hipMemcpy(a.data(), da, n * 4, hipMemcpyDeviceToHost), "d2h a");
+        ck(hipMemcpy(b.data(), db, n * 4, hipMemcpyDeviceToHost), "d2h b");
         size_t diff = 0;
         for (size_t i = 0; i < n; ++i)
             if (a[i] != b[i]) ++diff;
@@ -263,16 +263,16 @@ void test_invariance_and_segmented(std::mt19937& rng) {
     check_eq(y1b, y1seg, (size_t) (n_big * r1), "segmented[1] (K 1056) vs standalone");
     check_eq(y2b, y2seg, (size_t) (n_big * r2), "segmented[2] (V 1056) vs standalone");
 
-    cudaFree(d_x);
-    cudaFree(d_act_s);
-    cudaFree(d_act_b);
-    cudaFree(y0s);
-    cudaFree(y0b);
-    cudaFree(y1b);
-    cudaFree(y2b);
-    cudaFree(y0seg);
-    cudaFree(y1seg);
-    cudaFree(y2seg);
+    hipFree(d_x);
+    hipFree(d_act_s);
+    hipFree(d_act_b);
+    hipFree(y0s);
+    hipFree(y0b);
+    hipFree(y1b);
+    hipFree(y2b);
+    hipFree(y0seg);
+    hipFree(y1seg);
+    hipFree(y2seg);
     w0.destroy();
     w1.destroy();
     w2.destroy();
@@ -280,8 +280,8 @@ void test_invariance_and_segmented(std::mt19937& rng) {
 
 void test_q8_planes_mmvq_parity(std::mt19937& rng) {
     namespace bk = basalt::kernels;
-    cudaStream_t st = nullptr;
-    ck(cudaStreamCreate(&st), "stream");
+    hipStream_t st = nullptr;
+    ck(hipStreamCreate(&st), "stream");
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
     struct Sh { const char* name; int M, K; };
     const Sh shs[] = {{"w.proj [8664x2304]", 8664, 2304}, {"w.out [2304x3072]", 2304, 3072}, {"lm_head [65536x2304]", 65536, 2304}};
@@ -296,30 +296,30 @@ void test_q8_planes_mmvq_parity(std::mt19937& rng) {
         for (float& v : hx) v = dist(rng);
         void *draw = nullptr, *dpl = nullptr, *dxq = nullptr;
         float *dx = nullptr, *y0 = nullptr, *y1 = nullptr;
-        ck(cudaMalloc(&draw, bytes), "raw");
-        ck(cudaMemcpy(draw, wb.data(), bytes, cudaMemcpyHostToDevice), "cpy raw");
-        ck(cudaMalloc(&dpl, bytes), "pl");
+        ck(hipMalloc(&draw, bytes), "raw");
+        ck(hipMemcpy(draw, wb.data(), bytes, hipMemcpyHostToDevice), "cpy raw");
+        ck(hipMalloc(&dpl, bytes), "pl");
         bk::wgemm::q8_planes(draw, s.M, s.K, dpl, st);
-        ck(cudaMalloc(&dx, hx.size() * sizeof(float)), "dx");
-        ck(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy dx");
-        ck(cudaMalloc(&dxq, bk::native_q8_1_bytes(s.K, TMAX)), "dxq");
+        ck(hipMalloc(&dx, hx.size() * sizeof(float)), "dx");
+        ck(hipMemcpy(dx, hx.data(), hx.size() * sizeof(float), hipMemcpyHostToDevice), "cpy dx");
+        ck(hipMalloc(&dxq, bk::native_q8_1_bytes(s.K, TMAX)), "dxq");
         bk::native_quantize_q8_1(dx, dxq, s.K, TMAX, st);
-        ck(cudaMalloc(&y0, (size_t) 8 * s.M * sizeof(float)), "y0");
-        ck(cudaMalloc(&y1, (size_t) TMAX * s.M * sizeof(float)), "y1");
+        ck(hipMalloc(&y0, (size_t) 8 * s.M * sizeof(float)), "y0");
+        ck(hipMalloc(&y1, (size_t) TMAX * s.M * sizeof(float)), "y1");
         const size_t q81_col_bytes = bk::native_q8_1_bytes(s.K, 1);
         std::vector<float> single_ref((size_t) TMAX * s.M);
         for (int c = 0; c < TMAX; ++c) {
             bk::native_q8_planes_mmvq(dpl, static_cast<const char*>(dxq) + (size_t) c * q81_col_bytes, y1 + (size_t) c * s.M, s.K, s.M, 1, st);
         }
-        ck(cudaStreamSynchronize(st), "sync single ref");
-        ck(cudaMemcpy(single_ref.data(), y1, single_ref.size() * 4, cudaMemcpyDeviceToHost), "d2h single ref");
+        ck(hipStreamSynchronize(st), "sync single ref");
+        ck(hipMemcpy(single_ref.data(), y1, single_ref.size() * 4, hipMemcpyDeviceToHost), "d2h single ref");
         for (int T = 1; T <= TMAX; ++T) {
             if (T > 8 && T != 9 && T != 15 && T != 16 && T != 17 && T != 24 && T != 25 && T != 31 && T != 32 && T != 33 && T != 48 && T != 49 && T != 63 && T != 64 && T != 65 && T != 96 && T != 97 && T != 127 && T != 128) continue;
             bk::native_q8_planes_mmvq(dpl, dxq, y1, s.K, s.M, T, st);
             if (T <= 8) bk::native_q8_0_mmvq(draw, dxq, y0, s.K, s.M, T, st);
-            ck(cudaStreamSynchronize(st), "sync mmvq");
+            ck(hipStreamSynchronize(st), "sync mmvq");
             std::vector<float> b((size_t) T * s.M);
-            ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "d2h b");
+            ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "d2h b");
             if (std::memcmp(single_ref.data(), b.data(), b.size() * sizeof(float)) != 0) {
                 size_t bad = 0, first = 0;
                 for (size_t i = 0; i < b.size(); ++i)
@@ -330,7 +330,7 @@ void test_q8_planes_mmvq_parity(std::mt19937& rng) {
             }
             if (T <= 8) {
                 std::vector<float> a((size_t) T * s.M);
-                ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "d2h a");
+                ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "d2h a");
                 double max_abs = 0.0, max_ref = 0.0;
                 for (size_t i = 0; i < a.size(); ++i) {
                     max_abs = std::max(max_abs, std::abs((double) a[i] - (double) b[i]));
@@ -362,19 +362,19 @@ void test_q8_planes_mmvq_parity(std::mt19937& rng) {
                 sgc.y[2] = y1 + TMAX * 7608 + (size_t) c * 1056;
                 bk::native_q8_planes_mmvq_segments(dpl, s.M, sgc, s.K, 1, st);
             }
-            ck(cudaStreamSynchronize(st), "sync seg ref");
-            ck(cudaMemcpy(seg_ref.data(), y1, seg_ref.size() * 4, cudaMemcpyDeviceToHost), "d2h seg ref");
+            ck(hipStreamSynchronize(st), "sync seg ref");
+            ck(hipMemcpy(seg_ref.data(), y1, seg_ref.size() * 4, hipMemcpyDeviceToHost), "d2h seg ref");
             for (int T = 1; T <= TMAX; ++T) {
                 if (T > 8 && T != 9 && T != 15 && T != 16 && T != 17 && T != 24 && T != 25 && T != 31 && T != 32 && T != 33 && T != 48 && T != 49 && T != 63 && T != 64 && T != 65 && T != 96 && T != 97 && T != 127 && T != 128) continue;
                 if (T <= 8) bk::native_q8_0_mmvq_segments(draw, sg0, s.K, T, st);
                 bk::native_q8_planes_mmvq_segments(dpl, s.M, sg1, s.K, T, st);
-                ck(cudaStreamSynchronize(st), "sync seg");
+                ck(hipStreamSynchronize(st), "sync seg");
                 std::vector<float> b((size_t) TMAX * s.M);
-                ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "d2h sb");
+                ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "d2h sb");
                 std::vector<float> a;
                 if (T <= 8) {
                     a.resize((size_t) 8 * s.M);
-                    ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "d2h sa");
+                    ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "d2h sa");
                 }
                 auto check_range = [&](size_t off_ref, size_t off_a, size_t cnt, const char* tag) {
                     if (std::memcmp(seg_ref.data() + off_ref, b.data() + off_ref, cnt * sizeof(float)) != 0) {
@@ -399,9 +399,9 @@ void test_q8_planes_mmvq_parity(std::mt19937& rng) {
             }
             std::printf("PASS native_q8_planes_mmvq_segments [6552,1056,1056]x2304 T=1..128: bitwise row-invariant & matches (rel <= 1e-5)\n");
         }
-        cudaFree(draw); cudaFree(dpl); cudaFree(dx); cudaFree(dxq); cudaFree(y0); cudaFree(y1);
+        hipFree(draw); hipFree(dpl); hipFree(dx); hipFree(dxq); hipFree(y0); hipFree(y1);
     }
-    cudaStreamDestroy(st);
+    hipStreamDestroy(st);
 }
 
 void run_bench(std::mt19937& rng) {
@@ -418,9 +418,9 @@ void run_bench(std::mt19937& rng) {
         {"w.out        [2304x3072] T=2048", 2048, 2304, 3072},
     };
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "e0");
-    ck(cudaEventCreate(&e1), "e1");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "e0");
+    ck(hipEventCreate(&e1), "e1");
 
     for (const auto& s : shapes) {
         std::vector<float> x((size_t) (s.ntok * s.cols), 0.25f);
@@ -433,22 +433,22 @@ void run_bench(std::mt19937& rng) {
 
         void* d_raw = nullptr;
         const size_t pad = basalt::prefill::mmq::read_past_bytes(8, s.cols);
-        ck(cudaMalloc(&d_raw, wb.size() * sizeof(block_q8_0) + pad), "raw");
-        ck(cudaMemset(d_raw, 0, wb.size() * sizeof(block_q8_0) + pad), "zero raw");
-        ck(cudaMemcpy(d_raw, wb.data(), wb.size() * sizeof(block_q8_0), cudaMemcpyHostToDevice), "cpy raw");
+        ck(hipMalloc(&d_raw, wb.size() * sizeof(block_q8_0) + pad), "raw");
+        ck(hipMemset(d_raw, 0, wb.size() * sizeof(block_q8_0) + pad), "zero raw");
+        ck(hipMemcpy(d_raw, wb.data(), wb.size() * sizeof(block_q8_0), hipMemcpyHostToDevice), "cpy raw");
 
         float *d_x = nullptr, *d_y = nullptr;
         void *d_act = nullptr, *d_q81 = nullptr;
         int32_t *d_bounds = nullptr, *d_ids = nullptr;
-        ck(cudaMalloc(&d_x, x.size() * sizeof(float)), "x");
-        ck(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy x");
-        ck(cudaMalloc(&d_act, q8::act_bytes(s.ntok, s.cols)), "act");
-        ck(cudaMalloc(&d_q81, basalt::prefill::mmq::q8_bytes(s.ntok, s.cols)), "q81");
-        ck(cudaMalloc(&d_y, (size_t) (s.ntok * s.rows) * sizeof(float)), "y");
-        ck(cudaMalloc(&d_bounds, 2 * sizeof(int32_t)), "bounds");
-        ck(cudaMalloc(&d_ids, (size_t) s.ntok * sizeof(int32_t)), "ids");
+        ck(hipMalloc(&d_x, x.size() * sizeof(float)), "x");
+        ck(hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice), "cpy x");
+        ck(hipMalloc(&d_act, q8::act_bytes(s.ntok, s.cols)), "act");
+        ck(hipMalloc(&d_q81, basalt::prefill::mmq::q8_bytes(s.ntok, s.cols)), "q81");
+        ck(hipMalloc(&d_y, (size_t) (s.ntok * s.rows) * sizeof(float)), "y");
+        ck(hipMalloc(&d_bounds, 2 * sizeof(int32_t)), "bounds");
+        ck(hipMalloc(&d_ids, (size_t) s.ntok * sizeof(int32_t)), "ids");
         const int32_t hb[2] = {0, (int32_t) s.ntok};
-        ck(cudaMemcpy(d_bounds, hb, sizeof(hb), cudaMemcpyHostToDevice), "cpy bounds");
+        ck(hipMemcpy(d_bounds, hb, sizeof(hb), hipMemcpyHostToDevice), "cpy bounds");
         basalt::prefill::mmq::iota(d_ids, s.ntok, nullptr);
 
         q8::quantize(d_x, s.ntok, s.cols, s.cols, d_act, nullptr);
@@ -472,32 +472,32 @@ void run_bench(std::mt19937& rng) {
         const int warm = 10, iters = 40;
         for (int i = 0; i < warm; ++i)
             q8::gemm(gw.codes(), gw.scales_t, s.rows, s.cols, d_act, s.ntok, d_y, s.rows, q8::Epilogue::Store, nullptr);
-        ck(cudaEventRecord(e0), "r0");
+        ck(hipEventRecord(e0), "r0");
         for (int i = 0; i < iters; ++i)
             q8::gemm(gw.codes(), gw.scales_t, s.rows, s.cols, d_act, s.ntok, d_y, s.rows, q8::Epilogue::Store, nullptr);
-        ck(cudaEventRecord(e1), "r1");
-        ck(cudaEventSynchronize(e1), "sync");
+        ck(hipEventRecord(e1), "r1");
+        ck(hipEventSynchronize(e1), "sync");
         float ms_q8 = 0.0f;
-        ck(cudaEventElapsedTime(&ms_q8, e0, e1), "el");
+        ck(hipEventElapsedTime(&ms_q8, e0, e1), "el");
         ms_q8 /= iters;
 
         for (int i = 0; i < warm; ++i) mmq_ctx.run(prod, nullptr);
-        ck(cudaEventRecord(e0), "r0");
+        ck(hipEventRecord(e0), "r0");
         for (int i = 0; i < iters; ++i) mmq_ctx.run(prod, nullptr);
-        ck(cudaEventRecord(e1), "r1");
-        ck(cudaEventSynchronize(e1), "sync");
+        ck(hipEventRecord(e1), "r1");
+        ck(hipEventSynchronize(e1), "sync");
         float ms_mmq = 0.0f;
-        ck(cudaEventElapsedTime(&ms_mmq, e0, e1), "el");
+        ck(hipEventElapsedTime(&ms_mmq, e0, e1), "el");
         ms_mmq /= iters;
 
         // Quantize cost
         for (int i = 0; i < warm; ++i) q8::quantize(d_x, s.ntok, s.cols, s.cols, d_act, nullptr);
-        ck(cudaEventRecord(e0), "r0");
+        ck(hipEventRecord(e0), "r0");
         for (int i = 0; i < iters; ++i) q8::quantize(d_x, s.ntok, s.cols, s.cols, d_act, nullptr);
-        ck(cudaEventRecord(e1), "r1");
-        ck(cudaEventSynchronize(e1), "sync");
+        ck(hipEventRecord(e1), "r1");
+        ck(hipEventSynchronize(e1), "sync");
         float ms_quant = 0.0f;
-        ck(cudaEventElapsedTime(&ms_quant, e0, e1), "el");
+        ck(hipEventElapsedTime(&ms_quant, e0, e1), "el");
         ms_quant /= iters;
 
         const double ops = 2.0 * (double) s.ntok * (double) s.rows * (double) s.cols;
@@ -506,17 +506,17 @@ void run_bench(std::mt19937& rng) {
         std::printf("%-34s  q8=%6.1f us (%5.1f TOP/s)  mmq=%6.1f us (%5.1f TOP/s)  speedup=%.2fx  quant=%.1f us\n",
                     s.name, ms_q8 * 1000.0, tops_q8, ms_mmq * 1000.0, tops_mmq, ms_mmq / ms_q8, ms_quant * 1000.0);
 
-        cudaFree(d_raw);
-        cudaFree(d_x);
-        cudaFree(d_act);
-        cudaFree(d_q81);
-        cudaFree(d_y);
-        cudaFree(d_bounds);
-        cudaFree(d_ids);
+        hipFree(d_raw);
+        hipFree(d_x);
+        hipFree(d_act);
+        hipFree(d_q81);
+        hipFree(d_y);
+        hipFree(d_bounds);
+        hipFree(d_ids);
         gw.destroy();
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
 }
 
 // Decode-window projections through Q8_0 planes (native_q8_planes_mmvq) at the batch round's row counts.
@@ -526,11 +526,11 @@ void run_bench_planes(std::mt19937& rng) {
     const Sh shs[] = {{"w.proj [8664x2304]", 8664, 2304}, {"w.out [2304x3072]", 2304, 3072}, {"lm_head [200064x2304]", 200064, 2304}};
     const int Ts[] = {1, 2, 3, 4, 8, 16, 32, 64, 96, 128};
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-    cudaStream_t st = nullptr;
-    ck(cudaStreamCreate(&st), "stream");
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "e0");
-    ck(cudaEventCreate(&e1), "e1");
+    hipStream_t st = nullptr;
+    ck(hipStreamCreate(&st), "stream");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "e0");
+    ck(hipEventCreate(&e1), "e1");
     for (const auto& s : shs) {
         std::vector<float> wf((size_t) s.M * s.K);
         for (float& v : wf) v = dist(rng);
@@ -541,39 +541,39 @@ void run_bench_planes(std::mt19937& rng) {
         for (float& v : hx) v = dist(rng);
         void *draw = nullptr, *dpl = nullptr, *dxq = nullptr;
         float *dx = nullptr, *y = nullptr;
-        ck(cudaMalloc(&draw, bytes), "raw");
-        ck(cudaMemcpy(draw, wb.data(), bytes, cudaMemcpyHostToDevice), "cpy raw");
-        ck(cudaMalloc(&dpl, bytes), "pl");
+        ck(hipMalloc(&draw, bytes), "raw");
+        ck(hipMemcpy(draw, wb.data(), bytes, hipMemcpyHostToDevice), "cpy raw");
+        ck(hipMalloc(&dpl, bytes), "pl");
         bk::wgemm::q8_planes(draw, s.M, s.K, dpl, st);
-        ck(cudaMalloc(&dx, hx.size() * sizeof(float)), "dx");
-        ck(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "cpy dx");
-        ck(cudaMalloc(&dxq, bk::native_q8_1_bytes(s.K, 128)), "dxq");
+        ck(hipMalloc(&dx, hx.size() * sizeof(float)), "dx");
+        ck(hipMemcpy(dx, hx.data(), hx.size() * sizeof(float), hipMemcpyHostToDevice), "cpy dx");
+        ck(hipMalloc(&dxq, bk::native_q8_1_bytes(s.K, 128)), "dxq");
         bk::native_quantize_q8_1(dx, dxq, s.K, 128, st);
-        ck(cudaMalloc(&y, (size_t) 128 * s.M * sizeof(float)), "y");
+        ck(hipMalloc(&y, (size_t) 128 * s.M * sizeof(float)), "y");
         std::printf("%-24s", s.name);
         for (const int T : Ts) {
             for (int i = 0; i < 5; ++i) bk::native_q8_planes_mmvq(dpl, dxq, y, s.K, s.M, T, st);
-            ck(cudaEventRecord(e0, st), "r0");
+            ck(hipEventRecord(e0, st), "r0");
             for (int i = 0; i < 50; ++i) bk::native_q8_planes_mmvq(dpl, dxq, y, s.K, s.M, T, st);
-            ck(cudaEventRecord(e1, st), "r1");
-            ck(cudaEventSynchronize(e1), "sync");
+            ck(hipEventRecord(e1, st), "r1");
+            ck(hipEventSynchronize(e1), "sync");
             float ms = 0.0f;
-            ck(cudaEventElapsedTime(&ms, e0, e1), "el");
+            ck(hipEventElapsedTime(&ms, e0, e1), "el");
             std::printf("  T=%d %.1f us", T, ms * 1000.0f / 50);
         }
         std::printf("\n");
-        cudaFree(draw); cudaFree(dpl); cudaFree(dx); cudaFree(dxq); cudaFree(y);
+        hipFree(draw); hipFree(dpl); hipFree(dx); hipFree(dxq); hipFree(y);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    cudaStreamDestroy(st);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
+    hipStreamDestroy(st);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major < 12) {
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, 0) != hipSuccess || prop.major < 12) {
         std::printf("SKIP: requires Blackwell (sm_120+)\n");
         return 77;
     }

@@ -298,7 +298,7 @@ if (native_router_supported(g.n_expert, k)) {
 // kernel writing mapped pinned memory, which the host sees early in the graph.
 if (db != nullptr) {
     basalt::kernels::doorbell_publish(x, b.ids, b.weights, g.n_embd, k, db->d_x_f, db->d_ids, db->d_weights, db->d_seq,
-                                      stream);
+                                       static_cast<hipStream_t>(stream));
 }
 return true;}
 // The verify window's routing: n tokens' logits in one BF16 projection and their top-k in one launch, each token
@@ -992,8 +992,8 @@ if (!w_attnk->native_data || !w_attnv->native_data || !w_attnq->native_data) {
         int32_t* m_pos = nullptr;
         if (hipHostGetDevicePointer((void**) &m_step, st.host_step, 0) == hipSuccess &&
             hipHostGetDevicePointer((void**) &m_pos, st.host_pos, 0) == hipSuccess) {
-            basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, stream);
-            basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, stream);
+            basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, static_cast<hipStream_t>(stream));
+            basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, static_cast<hipStream_t>(stream));
         } else
         if (hipMemcpyAsync(st.step, st.host_step, qsa_step_bytes(), hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess ||            hipMemcpyAsync(st.pos_dev, st.host_pos, (size_t) g.n_head * 4, hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess) {            err = "qsa_layer: the step-state upload failed";            return false;        }    }
 // ---- 3. the indexer's RAW key: appended before any norm, pooled later once per block
@@ -1015,13 +1015,13 @@ if (st.kv_hybrid) {
     // K8V4: only V is rotated (kv_q4.hpp's H); the scores pair unrotated q with unrotated INT8 K, and the
     // output - a mix of rotated values - is rotated back after attention. Each append/gather call folds the
     // unused half's lanes onto the used pool (a bit-identical duplicate write), so no kernel variants exist.
-    basalt::kernels::fwht256_inplace_cuda(b.vcur, g.n_head_kv, stream);
+    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, stream);
     kv_append_q8_step(st.k_q, st.k_q, st.k_scale, st.k_scale, st.page_table, st.step, b.kcur, b.kcur, s, stream, nullptr);   // mode 0: no host mirror
     basalt::kernels::kv_append_q4_step(st.v_q4, st.v_q4, st.page_table, st.step, b.vcur, b.vcur, s, stream, nullptr);
 } else {
 if (st.kv_rot) {   // rotated K and V (kv_q4.hpp): Q4_0
-    basalt::kernels::fwht256_inplace_cuda(b.kcur, g.n_head_kv, stream);
-    basalt::kernels::fwht256_inplace_cuda(b.vcur, g.n_head_kv, stream);
+    basalt::kernels::fwht256_inplace_hip(b.kcur, g.n_head_kv, stream);
+    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, stream);
 }
 if (st.kv_q4) {
     basalt::kernels::kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);
@@ -1052,7 +1052,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
     qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
     // KV streaming: every block the selection names is made resident before anything reads it
     qsa_kv_resolve(st, g, b.ids, st.step, 1, cap, stream);
-    if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
+    if (st.kv_rot) basalt::kernels::fwht256_inplace_hip(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
     if (dump == nullptr) {
         const basalt::kernels::QsaAttnPools pools = qsa_attn_pools(st);
         basalt::kernels::qsa_decode_attn_step(b.qcur, pools, b.ids, st.step, cap, s, b.attn_scratch, b.attn, stream);
@@ -1068,7 +1068,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
     else kv_gather_step(st.k_pool, st.v_pool, st.page_table, b.ids, st.step, cap, s, b.k_scratch, b.v_scratch,                   stream);
     qsa_attend_step(b.qcur, b.k_scratch, b.v_scratch, st.step, cap, s, b.attn, nullptr, stream);
     }
-    if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(b.attn, g.n_head, stream);   // the output back: H is self-inverse
+    if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_hip(b.attn, g.n_head, stream);   // the output back: H is self-inverse
     dump_slot(dump, g, layer, b.attn, (uint64_t) 2 * g.n_embd + 2 * g.hc,                            (uint64_t) g.n_head * g.head_dim, stream);    {        const uint64_t vs = (uint64_t) 2 * g.n_embd + 2 * g.hc + (uint64_t) g.n_head * g.head_dim +                            (uint64_t) 2 * g.n_head_kv * g.head_dim;        dump_slot(dump, g, layer, (const float*) b.v_scratch, vs,                            (uint64_t) g.n_head_kv * g.head_dim / 2, stream);        dump_slot(dump, g, layer, (const float*) b.ids, vs + (uint64_t) g.n_head_kv * g.head_dim / 2, 4, stream);        dump_slot(dump, g, layer, (const float*) st.step,                            vs + (uint64_t) g.n_head_kv * g.head_dim / 2 + 4, 4, stream);    }
 // ---- 9. Gate the attention output before its projection. Native HIP keeps F32
 // sigmoid/multiply arithmetic and uses Q8_1 for the native quantized projection.
@@ -1149,7 +1149,7 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
     const uint64_t group_offset = (uint64_t) token * row_groups;
     basalt::kernels::embedding_gather(codes + (uint64_t) token * row_codes, scales + group_offset,
                                        offsets ? offsets + group_offset : nullptr, w->ne0,
-                                       w->code_bits, w->code_bias, w->group_elems, out_dev, stream);
+                                       w->code_bits, w->code_bias, w->group_elems, out_dev, static_cast<hipStream_t>(stream));
     return true;
 }
 bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,

@@ -15,7 +15,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -45,8 +45,8 @@ uint16_t sane_half(std::mt19937& rng) {
     const uint32_t r = rng();
     return (uint16_t) (((r >> 31) << 15) | ((5u + (r >> 10) % 5u) << 10) | (r & 0x3ffu));
 }
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) { std::printf("CUDA: %s: %s\n", what, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) { std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e)); std::exit(2); }
 }
 double h2d(uint16_t h) {
     const int e = (h >> 10) & 31, m = h & 1023;
@@ -54,7 +54,7 @@ double h2d(uint16_t h) {
     return (h >> 15) ? -v : v;
 }
 
-int run_case(const Case& c, cudaStream_t s, bool bench) {
+int run_case(const Case& c, hipStream_t s, bool bench) {
     int fails = 0;
     std::mt19937 rng(4242u + (unsigned) c.type * 17u);
     const std::size_t wbytes = k::native_mmvq_weight_bytes(c.type, NIN, NOUT);
@@ -73,23 +73,23 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
     void *dw = nullptr, *xq = nullptr;
     float *dx = nullptr, *yref = nullptr, *yh = nullptr;
     const std::size_t ybytes = (std::size_t) TM * NOUT * 4;
-    ck(cudaMalloc(&dw, wbytes), "malloc");
-    ck(cudaMalloc(&xq, qcol * TM), "malloc");
-    ck(cudaMalloc(&dx, x.size() * 4), "malloc");
-    ck(cudaMalloc(&yref, ybytes), "malloc");
-    ck(cudaMalloc(&yh, ybytes), "malloc");
-    ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "up");
-    ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "up");
+    ck(hipMalloc(&dw, wbytes), "malloc");
+    ck(hipMalloc(&xq, qcol * TM), "malloc");
+    ck(hipMalloc(&dx, x.size() * 4), "malloc");
+    ck(hipMalloc(&yref, ybytes), "malloc");
+    ck(hipMalloc(&yh, ybytes), "malloc");
+    ck(hipMemcpy(dw, w.data(), wbytes, hipMemcpyHostToDevice), "up");
+    ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "up");
     k::native_quantize_q8_1(dx, xq, NIN, TM, s);
-    ck(cudaStreamSynchronize(s), "quantize");
+    ck(hipStreamSynchronize(s), "quantize");
     if (!k::qsa_qproj_half_supported(c.type, dw, NIN, NOUT)) {
         std::printf("%-7s not taken by the halves (dense_tc does not tile this shape)\n", c.name);
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yh);
+        hipFree(dw); hipFree(xq); hipFree(dx); hipFree(yref); hipFree(yh);
         return 0;
     }
     // the double reference: dequantized rows times the q8_1 columns' values
     std::vector<uint8_t> hq(qcol * TM);
-    ck(cudaMemcpy(hq.data(), xq, hq.size(), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(hq.data(), xq, hq.size(), hipMemcpyDeviceToHost), "down");
     std::vector<double> xd((std::size_t) TM * NIN);
     for (int j = 0; j < TM; ++j)
         for (int b = 0; b < NIN / 32; ++b) {
@@ -114,17 +114,17 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
     }
     double worst_ref = 0, worst_half = 0;
     for (int T = 1; T <= TM; ++T) {
-        ck(cudaMemsetAsync(yref, 0, ybytes, s), "memset");
+        ck(hipMemsetAsync(yref, 0, ybytes, s), "memset");
         k::dense_tc(c.type, dw, xq, yref, NIN, NOUT, T, s);
         std::vector<float> ref((std::size_t) T * NOUT);
-        ck(cudaMemcpyAsync(ref.data(), yref, ref.size() * 4, cudaMemcpyDeviceToHost, s), "down");
-        ck(cudaStreamSynchronize(s), "dense_tc");
+        ck(hipMemcpyAsync(ref.data(), yref, ref.size() * 4, hipMemcpyDeviceToHost, s), "down");
+        ck(hipStreamSynchronize(s), "dense_tc");
         for (const int blocks : {0, 64, 33, 1}) {   // 0: the launcher's own grid (every SM, the gate share)
             std::vector<float> got((std::size_t) T * NOUT);
-            ck(cudaMemsetAsync(yh, 0xff, ybytes, s), "memset");   // NaN everywhere
+            ck(hipMemsetAsync(yh, 0xff, ybytes, s), "memset");   // NaN everywhere
             k::qsa_qproj_half(c.type, dw, xq, yh, NIN, NOUT, T, 0, blocks, s);
-            ck(cudaMemcpyAsync(got.data(), yh, got.size() * 4, cudaMemcpyDeviceToHost, s), "down");
-            ck(cudaStreamSynchronize(s), "half 0");
+            ck(hipMemcpyAsync(got.data(), yh, got.size() * 4, hipMemcpyDeviceToHost, s), "down");
+            ck(hipStreamSynchronize(s), "half 0");
             std::size_t wrong_rows = 0, diff = 0;
             for (int j = 0; j < T; ++j)
                 for (int r = 0; r < NOUT; ++r) {
@@ -134,8 +134,8 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
                     if (mine && std::memcmp(&v, &ref[(std::size_t) j * NOUT + r], 4) != 0) ++diff;
                 }
             k::qsa_qproj_half(c.type, dw, xq, yh, NIN, NOUT, T, 1, blocks, s);
-            ck(cudaMemcpyAsync(got.data(), yh, got.size() * 4, cudaMemcpyDeviceToHost, s), "down");
-            ck(cudaStreamSynchronize(s), "half 1");
+            ck(hipMemcpyAsync(got.data(), yh, got.size() * 4, hipMemcpyDeviceToHost, s), "down");
+            ck(hipStreamSynchronize(s), "half 1");
             for (std::size_t i = 0; i < got.size(); ++i) diff += std::memcmp(&got[i], &ref[i], 4) != 0;
             if (wrong_rows || diff) {
                 ++fails;
@@ -156,48 +156,48 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
     if (bench) {
         // copies of the weights past the L2, one per launch in turn
         int dev = 0, l2 = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev);
+        hipGetDevice(&dev);
+        hipDeviceGetAttribute(&l2, hipDeviceAttributeL2CacheSize, dev);
         const int ncopy = (int) std::max<std::size_t>(4, (std::size_t) 3 * (std::size_t) l2 / wbytes + 2);
         std::vector<void*> cw(ncopy);
         for (auto& p : cw) {
-            ck(cudaMalloc(&p, wbytes), "malloc");
-            ck(cudaMemcpy(p, dw, wbytes, cudaMemcpyDeviceToDevice), "copy");
+            ck(hipMalloc(&p, wbytes), "malloc");
+            ck(hipMemcpy(p, dw, wbytes, hipMemcpyDeviceToDevice), "copy");
         }
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         const double gb = (double) wbytes / 2 / 1e9;
         for (int T = 1; T <= 4; ++T) {
             float ms[3] = {0, 0, 0};
             for (int arm = 0; arm < 3; ++arm) {
-                cudaGraph_t g;
-                cudaGraphExec_t ge;
-                ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), "capture");
+                hipGraph_t g;
+                hipGraphExec_t ge;
+                ck(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal), "capture");
                 for (int i = 0; i < ncopy; ++i) {
                     k::PdlScope pdl(true, i == 0);
                     if (arm == 0) k::dense_tc(c.type, cw[i], xq, yref, NIN, NOUT, T, s);
                     else k::qsa_qproj_half(c.type, cw[i], xq, yh, NIN, NOUT, T, arm - 1, 0, s);
                 }
-                ck(cudaStreamEndCapture(s, &g), "capture end");
-                ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-                ck(cudaGraphLaunch(ge, s), "warm");
-                ck(cudaStreamSynchronize(s), "warm");
-                cudaEventRecord(e0, s);
-                for (int rep = 0; rep < 5; ++rep) cudaGraphLaunch(ge, s);
-                cudaEventRecord(e1, s);
-                ck(cudaEventSynchronize(e1), "time");
-                cudaEventElapsedTime(&ms[arm], e0, e1);
+                ck(hipStreamEndCapture(s, &g), "capture end");
+                ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+                ck(hipGraphLaunch(ge, s), "warm");
+                ck(hipStreamSynchronize(s), "warm");
+                hipEventRecord(e0, s);
+                for (int rep = 0; rep < 5; ++rep) hipGraphLaunch(ge, s);
+                hipEventRecord(e1, s);
+                ck(hipEventSynchronize(e1), "time");
+                hipEventElapsedTime(&ms[arm], e0, e1);
                 ms[arm] /= 5.0f * (float) ncopy;
-                cudaGraphExecDestroy(ge);
-                cudaGraphDestroy(g);
+                hipGraphExecDestroy(ge);
+                hipGraphDestroy(g);
             }
             std::printf("   bench %-7s T %d: dense_tc %6.2f us (%5.0f GB/s) | query half, block per SM %6.2f us (%5.0f GB/s) | gate half, its share %6.2f us (%5.0f GB/s)\n",
                         c.name, T, 1e3 * ms[0], 2 * gb / ms[0] * 1e3, 1e3 * ms[1], gb / ms[1] * 1e3, 1e3 * ms[2], gb / ms[2] * 1e3);
         }
-        for (auto p : cw) cudaFree(p);
+        for (auto p : cw) hipFree(p);
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yh);
+    hipFree(dw); hipFree(xq); hipFree(dx); hipFree(yref); hipFree(yh);
     return fails;
 }
 
@@ -206,18 +206,18 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n < 1) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n < 1) {
         std::printf("qsa_mid_parity: no CUDA device\n");
         return 77;
     }
-    cudaDeviceProp pr;
-    cudaGetDeviceProperties(&pr, 0);
+    hipDeviceProp_t pr;
+    hipGetDeviceProperties(&pr, 0);
     if (pr.major < 9) {
         std::printf("qsa_mid_parity: needs compute capability 9.0+\n");
         return 77;
     }
-    cudaStream_t s;
-    ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+    hipStream_t s;
+    ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
     int fails = 0;
     for (const Case& c : CASES) fails += run_case(c, s, bench && (c.type == 14 || c.type == 8));
     std::printf("qsa_mid_parity: %s\n", fails ? "FAIL" : "OK (bitwise)");

@@ -24,8 +24,8 @@ void check(bool value, const char* description) {
     ++checks;
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", description); std::exit(1); }
 }
-void cuda_check(cudaError_t e) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "FAIL: cuda: %s\n", cudaGetErrorString(e)); std::exit(1); }
+void cuda_check(hipError_t e) {
+    if (e != hipSuccess) { std::fprintf(stderr, "FAIL: cuda: %s\n", hipGetErrorString(e)); std::exit(1); }
 }
 
 // One device arena the regions sit in at the given offsets (odd ones included), filled with a pattern.
@@ -36,16 +36,16 @@ struct Arena {
     explicit Arena(const std::vector<std::pair<size_t, size_t>>& at_size) {
         for (const auto& [at, n] : at_size) bytes = std::max(bytes, at + n);
         bytes += 64;
-        cuda_check(cudaMalloc(&base, bytes));
+        cuda_check(hipMalloc(&base, bytes));
         for (const auto& [at, n] : at_size) regions.push_back({base + at, n});
     }
-    ~Arena() { cudaFree(base); }
+    ~Arena() { hipFree(base); }
     std::vector<uint8_t> get() const {
         std::vector<uint8_t> h(bytes);
-        cuda_check(cudaMemcpy(h.data(), base, bytes, cudaMemcpyDeviceToHost));
+        cuda_check(hipMemcpy(h.data(), base, bytes, hipMemcpyDeviceToHost));
         return h;
     }
-    void put(const std::vector<uint8_t>& h) { cuda_check(cudaMemcpy(base, h.data(), bytes, cudaMemcpyHostToDevice)); }
+    void put(const std::vector<uint8_t>& h) { cuda_check(hipMemcpy(base, h.data(), bytes, hipMemcpyHostToDevice)); }
 };
 
 std::vector<std::pair<size_t, size_t>> layout(std::mt19937& rng, int n) {
@@ -72,23 +72,23 @@ void test_round_trip(int n) {
     size_t total = 0;
     for (const DeviceRegion& r : a.regions) total += r.bytes;
     uint8_t* packed = nullptr;
-    cuda_check(cudaMalloc(&packed, total + 16));
+    cuda_check(hipMalloc(&packed, total + 16));
     cuda_check(regions_gather(a.regions, packed, nullptr));
-    cuda_check(cudaDeviceSynchronize());
+    cuda_check(hipDeviceSynchronize());
     std::vector<uint8_t> p(total);
-    cuda_check(cudaMemcpy(p.data(), packed, total, cudaMemcpyDeviceToHost));
+    cuda_check(hipMemcpy(p.data(), packed, total, hipMemcpyDeviceToHost));
     std::vector<uint8_t> want;
     for (const auto& [at, sz] : lay) want.insert(want.end(), h.begin() + (long) at, h.begin() + (long) (at + sz));
     check(p == want, "the gather packs the regions back to back");
     // scatter into an arena of zeros: the regions' bytes come back, the bytes between them stay zero
     a.put(std::vector<uint8_t>(a.bytes, 0));
     cuda_check(regions_scatter(a.regions, packed, nullptr));
-    cuda_check(cudaDeviceSynchronize());
+    cuda_check(hipDeviceSynchronize());
     const std::vector<uint8_t> back = a.get();
     std::vector<uint8_t> expect(a.bytes, 0);
     for (const auto& [at, sz] : lay) std::copy(h.begin() + (long) at, h.begin() + (long) (at + sz), expect.begin() + (long) at);
     check(back == expect, "the scatter puts every region back, nothing between them");
-    cudaFree(packed);
+    hipFree(packed);
     std::printf("regions_gather / regions_scatter, %d regions: bitwise round trip\n", n);
 }
 
@@ -135,22 +135,22 @@ void bench() {
     size_t total = 0;
     for (const DeviceRegion& r : a.regions) total += r.bytes;
     uint8_t* packed = nullptr;
-    cuda_check(cudaMalloc(&packed, total));
+    cuda_check(hipMalloc(&packed, total));
     for (int pass = 0; pass < 2; ++pass) {
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < 20; ++i) cuda_check(pass ? regions_scatter(a.regions, packed, nullptr) : regions_gather(a.regions, packed, nullptr));
-        cuda_check(cudaDeviceSynchronize());
+        cuda_check(hipDeviceSynchronize());
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 20;
         std::printf("bench %s: %zu regions, %.1f MiB, %.1f us, %.0f GB/s\n", pass ? "regions_scatter" : "regions_gather",
                     a.regions.size(), (double) total / 1048576.0, us, 2.0 * (double) total / (us * 1e3));
     }
-    cudaFree(packed);
+    hipFree(packed);
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }

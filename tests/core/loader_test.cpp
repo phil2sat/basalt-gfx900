@@ -10,7 +10,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -49,8 +49,8 @@ struct TestFile {
 
 bool has_device() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        (void) cudaGetLastError();
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
+        (void) hipGetLastError();
         return false;
     }
     return true;
@@ -256,7 +256,7 @@ void bf16_blocks(Conv conv) {
         if (to_dev && !has_device()) continue;
         std::vector<uint8_t> got(want.size());
         void* dev = nullptr;
-        if (to_dev && cudaMalloc(&dev, got.size()) != cudaSuccess) {
+        if (to_dev && hipMalloc(&dev, got.size()) != hipSuccess) {
             check(false, "block device buffer");
             continue;
         }
@@ -273,8 +273,8 @@ void bf16_blocks(Conv conv) {
         std::string err;
         check(loader.run(plan, err), q8 ? "q8_0 run" : "q4_0 run");
         if (to_dev) {
-            cudaMemcpy(got.data(), dev, got.size(), cudaMemcpyDeviceToHost);
-            cudaFree(dev);
+            hipMemcpy(got.data(), dev, got.size(), hipMemcpyDeviceToHost);
+            hipFree(dev);
         }
         check(got == want, to_dev ? (q8 ? "q8_0 blocks on the device" : "q4_0 blocks on the device")
                                   : (q8 ? "q8_0 blocks in host memory" : "q4_0 blocks in host memory"));
@@ -549,7 +549,7 @@ void device(const TestFile& f) {
         for (int threads : {1, 2}) {
             constexpr uint64_t kItems = 24, kLen = (5u << 20) + 123;
             void* d = nullptr;
-            check(cudaMalloc(&d, kItems * kLen) == cudaSuccess, "cudaMalloc");
+            check(hipMalloc(&d, kItems * kLen) == hipSuccess, "hipMalloc");
             LoadPlan plan;
             const int file = plan.file(f.path);
             for (uint64_t i = 0; i < kItems; ++i) {
@@ -565,7 +565,7 @@ void device(const TestFile& f) {
             big.off = 4096;
             big.bytes = 33u << 20;
             void* bigd = nullptr;
-            check(cudaMalloc(&bigd, big.bytes) == cudaSuccess, "cudaMalloc");
+            check(hipMalloc(&bigd, big.bytes) == hipSuccess, "hipMalloc");
             big.dev = bigd;
             plan.add(big);
             Loader loader(threads);
@@ -574,24 +574,24 @@ void device(const TestFile& f) {
             std::vector<uint8_t> back(kLen), bigback(big.bytes);
             bool ok = true;
             for (uint64_t i = 0; i < kItems && ok; ++i) {
-                ok = cudaMemcpy(back.data(), (uint8_t*) d + i * kLen, kLen, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                ok = hipMemcpy(back.data(), (uint8_t*) d + i * kLen, kLen, hipMemcpyDeviceToHost) == hipSuccess &&
                      std::memcmp(back.data(), f.bytes.data() + 999 + i * 1000, kLen) == 0;
             }
             check(ok, "slot reuse bytes");
-            check(cudaMemcpy(bigback.data(), bigd, big.bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+            check(hipMemcpy(bigback.data(), bigd, big.bytes, hipMemcpyDeviceToHost) == hipSuccess &&
                       std::memcmp(bigback.data(), f.bytes.data() + 4096, big.bytes) == 0,
                   "slot reuse bytes of a long item");
-            cudaFree(d);
-            cudaFree(bigd);
+            hipFree(d);
+            hipFree(bigd);
         }
     }
     {   // blobs whose sizes and offsets are not multiples of the block size, into slots of one arena, with staging
         // that sits beside an odd-sized pinned allocation
         void* odd = nullptr;
-        check(cudaHostAlloc(&odd, 1000, cudaHostAllocPortable) == cudaSuccess, "pinned allocation");
+        check(hipHostMalloc(&odd, 1000, hipHostMallocPortable) == hipSuccess, "pinned allocation");
         constexpr uint64_t kBlob = 1382401, kSlot = (kBlob + 255) / 256 * 256, kCount = 6, kBase = (2u << 20) + 777;
         void* arena = nullptr;
-        check(cudaMalloc(&arena, kSlot * kCount) == cudaSuccess, "cudaMalloc");
+        check(hipMalloc(&arena, kSlot * kCount) == hipSuccess, "hipMalloc");
         LoadPlan plan;
         const int file = plan.file(f.path);
         const uint64_t order[kCount] = {3, 1, 4, 0, 5, 2};
@@ -609,18 +609,18 @@ void device(const TestFile& f) {
         std::vector<uint8_t> back(kBlob);
         bool ok = true;
         for (uint64_t i = 0; i < kCount && ok; ++i)
-            ok = cudaMemcpy(back.data(), (uint8_t*) arena + i * kSlot, kBlob, cudaMemcpyDeviceToHost) == cudaSuccess &&
+            ok = hipMemcpy(back.data(), (uint8_t*) arena + i * kSlot, kBlob, hipMemcpyDeviceToHost) == hipSuccess &&
                  std::memcmp(back.data(), f.bytes.data() + kBase + order[i] * kBlob, kBlob) == 0;
         check(ok, "unaligned blob bytes");
-        cudaFree(arena);
-        cudaFreeHost(odd);
+        hipFree(arena);
+        hipHostFree(odd);
     }
     struct R { uint64_t off, len; };
     const R ranges[] = {{0, 4096}, {1, 5}, {12345, 3 << 20}, {777, (17 << 20) + 13}, {(5u << 20) + 3, 35u << 20},
                         {f.bytes.size() - 100, 100}};
     for (const R& r : ranges) {
         void* d = nullptr;
-        check(cudaMalloc(&d, r.len) == cudaSuccess, "cudaMalloc");
+        check(hipMalloc(&d, r.len) == hipSuccess, "hipMalloc");
         LoadPlan plan;
         LoadItem it;
         it.file = plan.file(f.path);
@@ -632,17 +632,17 @@ void device(const TestFile& f) {
         std::string err;
         std::vector<uint8_t> back(r.len);
         check(loader.run(plan, err), "device range run");
-        check(cudaMemcpy(back.data(), d, r.len, cudaMemcpyDeviceToHost) == cudaSuccess &&
+        check(hipMemcpy(back.data(), d, r.len, hipMemcpyDeviceToHost) == hipSuccess &&
                   std::memcmp(back.data(), f.bytes.data() + r.off, r.len) == 0,
               "device range bytes");
-        cudaFree(d);
+        hipFree(d);
     }
     {   // a host source to the device, and a converted range
         std::vector<uint8_t> src(1 << 20);
         for (size_t i = 0; i < src.size(); ++i) src[i] = (uint8_t) (i * 31);
         void* d = nullptr;
         void* w = nullptr;
-        check(cudaMalloc(&d, src.size()) == cudaSuccess && cudaMalloc(&w, 8 << 20) == cudaSuccess, "cudaMalloc");
+        check(hipMalloc(&d, src.size()) == hipSuccess && hipMalloc(&w, 8 << 20) == hipSuccess, "hipMalloc");
         LoadPlan plan;
         LoadItem a;
         a.from = src.data();
@@ -661,8 +661,8 @@ void device(const TestFile& f) {
         std::string err;
         check(loader.run(plan, err), "host source and conversion run");
         std::vector<uint8_t> back(src.size()), wide(8 << 20);
-        cudaMemcpy(back.data(), d, back.size(), cudaMemcpyDeviceToHost);
-        cudaMemcpy(wide.data(), w, wide.size(), cudaMemcpyDeviceToHost);
+        hipMemcpy(back.data(), d, back.size(), hipMemcpyDeviceToHost);
+        hipMemcpy(wide.data(), w, wide.size(), hipMemcpyDeviceToHost);
         check(back == src, "host source bytes");
         bool ok = true;
         for (uint64_t i = 0; i < (4u << 20) / 2 && ok; ++i) {
@@ -672,16 +672,16 @@ void device(const TestFile& f) {
             ok = std::memcmp(wide.data() + i * 4, &v, 4) == 0;
         }
         check(ok, "device widened elements");
-        cudaFree(d);
-        cudaFree(w);
+        hipFree(d);
+        hipFree(w);
     }
     {   // a device read copied back to host memory and to a second allocation, in the same plan
         constexpr uint64_t kLen = (9u << 20) + 5;
         void* d = nullptr;
         void* d2 = nullptr;
         uint8_t* h = nullptr;
-        check(cudaMalloc(&d, kLen) == cudaSuccess && cudaMalloc(&d2, kLen) == cudaSuccess &&
-                  cudaHostAlloc((void**) &h, kLen, cudaHostAllocPortable) == cudaSuccess, "allocations");
+        check(hipMalloc(&d, kLen) == hipSuccess && hipMalloc(&d2, kLen) == hipSuccess &&
+                  hipHostMalloc((void**) &h, kLen, hipHostMallocPortable) == hipSuccess, "allocations");
         LoadPlan plan;
         LoadItem back;
         back.from = (const uint8_t*) d;
@@ -705,12 +705,12 @@ void device(const TestFile& f) {
         std::string err;
         check(loader.run(plan, err), "device copies run");
         std::vector<uint8_t> twin_back(kLen);
-        cudaMemcpy(twin_back.data(), d2, kLen, cudaMemcpyDeviceToHost);
+        hipMemcpy(twin_back.data(), d2, kLen, hipMemcpyDeviceToHost);
         check(std::memcmp(h, f.bytes.data() + 4097, kLen) == 0, "a device read copied to host memory");
         check(std::memcmp(twin_back.data(), f.bytes.data() + 4097, kLen) == 0, "a device read copied to another allocation");
-        cudaFree(d);
-        cudaFree(d2);
-        cudaFreeHost(h);
+        hipFree(d);
+        hipFree(d2);
+        hipHostFree(h);
     }
 }
 
@@ -722,7 +722,7 @@ void cards_first(const TestFile& f) {
     constexpr uint64_t kLen = 16u << 20;   // one staging piece each: every placement is a line of the bar
     void* d = nullptr;
     uint8_t* h = (uint8_t*) basalt::platform::alloc_aligned(kLen, 4096);
-    check(cudaMalloc(&d, kLen) == cudaSuccess && h != nullptr, "cards first: buffers");
+    check(hipMalloc(&d, kLen) == hipSuccess && h != nullptr, "cards first: buffers");
     LoadPlan plan;
     const int file = plan.file(f.path);
     LoadItem ram;
@@ -747,7 +747,7 @@ void cards_first(const TestFile& f) {
     check(std::freopen(after.c_str(), "w", stderr) != nullptr, "cards first: release the bar");
     check(ok, "cards first: run");
     std::vector<uint8_t> back(kLen);
-    check(cudaMemcpy(back.data(), d, kLen, cudaMemcpyDeviceToHost) == cudaSuccess &&
+    check(hipMemcpy(back.data(), d, kLen, hipMemcpyDeviceToHost) == hipSuccess &&
               std::memcmp(back.data(), f.bytes.data() + card.off, kLen) == 0 && std::memcmp(h, f.bytes.data() + ram.off, kLen) == 0,
           "cards first: bytes");
     std::ifstream in(path);
@@ -770,7 +770,7 @@ void cards_first(const TestFile& f) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
     std::filesystem::remove(after, ec);
-    cudaFree(d);
+    hipFree(d);
     basalt::platform::free_aligned(h);
 }
 

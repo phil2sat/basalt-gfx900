@@ -5,7 +5,7 @@
 
 #include "basalt/log.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdint>
@@ -21,9 +21,9 @@ using f32x8_t = float __attribute__((ext_vector_type(8)));
 using i32x2_t = int __attribute__((ext_vector_type(2)));
 using i32x8_t = int __attribute__((ext_vector_type(8)));
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill q8 hip: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill q8 hip: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -1224,8 +1224,8 @@ q8_0_moe_down_i8_kernel(
 void f32_to_fp16(const float* src, uint16_t* dst, int64_t n_floats, void* stream) {
     if (n_floats <= 0) return;
     const unsigned qblocks = static_cast<unsigned>(((n_floats + 3) / 4 + 255) / 256);
-    q8_f32_to_fp16_kernel<<<qblocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(src, dst, n_floats);
-    ck(cudaGetLastError(), "q8_f32_to_fp16");
+    q8_f32_to_fp16_kernel<<<qblocks, 256, 0, static_cast<hipStream_t>(stream)>>>(src, dst, n_floats);
+    ck(hipGetLastError(), "q8_f32_to_fp16");
 }
 
 void gemm(const uint16_t* x_fp16, const uint8_t* w_q8_0, float* y, int64_t M, int64_t N, int64_t K, void* stream) {
@@ -1234,17 +1234,17 @@ void gemm(const uint16_t* x_fp16, const uint8_t* w_q8_0, float* y, int64_t M, in
         basalt::log::error("basalt", "prefill q8 hip: invalid K=%lld", (long long) K);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const int64_t tiles_128 = ((M + 127) / 128) * ((N + 127) / 128);
     if (tiles_128 < 64) {
         const dim3 g(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
         q8_0_gemm_fp16_64x64_kernel<<<g, 256, 0, s>>>(x_fp16, w_q8_0, y, (int) M, (int) N, (int) K);
-        ck(cudaGetLastError(), "q8_0_gemm_fp16_64x64");
+        ck(hipGetLastError(), "q8_0_gemm_fp16_64x64");
     } else {
         const dim3 g(static_cast<unsigned>((N + 127) / 128), static_cast<unsigned>((M + 127) / 128));
         q8_0_gemm_fp16_128x128_kernel<0><<<g, 256, 0, s>>>(
             x_fp16, nullptr, nullptr, w_q8_0, y, nullptr, nullptr, (int) M, (int) N, 0, 0, (int) K);
-        ck(cudaGetLastError(), "q8_0_gemm_fp16_128x128");
+        ck(hipGetLastError(), "q8_0_gemm_fp16_128x128");
     }
 }
 
@@ -1265,11 +1265,11 @@ void gemm_qkv_split(const uint16_t* x_fp16, const uint8_t* w_q8_0, float* yq, fl
         gemm(x_fp16, w_q8_0 + (size_t) (nq + nk) * rb, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>((n_tot + 127) / 128), static_cast<unsigned>((M + 127) / 128));
     q8_0_gemm_fp16_128x128_kernel<1><<<g, 256, 0, s>>>(
         x_fp16, nullptr, nullptr, w_q8_0, yq, yk, yv, (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "q8_0_gemm_qkv_split_fp16_128x128");
+    ck(hipGetLastError(), "q8_0_gemm_qkv_split_fp16_128x128");
 }
 
 void gemm_qkv_seg(const uint16_t* x0, const uint16_t* x1, const uint16_t* x2, const uint8_t* w_q8_0,
@@ -1291,11 +1291,11 @@ void gemm_qkv_seg(const uint16_t* x0, const uint16_t* x1, const uint16_t* x2, co
         gemm(x2, w_q8_0 + (size_t) (nq + nk) * rb, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>(g0 + g1 + g2), static_cast<unsigned>((M + 127) / 128));
     q8_0_gemm_fp16_128x128_kernel<2><<<g, 256, 0, s>>>(
         x0, x1, x2, w_q8_0, yq, yk, yv, (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "q8_0_gemm_qkv_seg_fp16_128x128");
+    ck(hipGetLastError(), "q8_0_gemm_qkv_seg_fp16_128x128");
 }
 
 void run_moe(const HipQ8Moe& m, void* stream) {
@@ -1305,9 +1305,9 @@ void run_moe(const HipQ8Moe& m, void* stream) {
                            (long long) m.n, (long long) m.E, (long long) m.F);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     hip_q8_plan_blocks128_kernel<<<1, 1024, 0, s>>>(m.bounds, (int) m.n, m.blk_off);
-    ck(cudaGetLastError(), "hip_q8_plan_blocks128");
+    ck(hipGetLastError(), "hip_q8_plan_blocks128");
 
     const int64_t eff_pairs = (m.active_pairs_ub > 0 && m.active_pairs_ub < m.pairs) ? m.active_pairs_ub : m.pairs;
     const unsigned max_blocks128 = static_cast<unsigned>((eff_pairs + 127) / 128 + m.n);
@@ -1317,19 +1317,19 @@ void run_moe(const HipQ8Moe& m, void* stream) {
     q8_0_moe_gu_swiglu_fp16_kernel<<<g_gu, 256, 0, s>>>(
         m.base, m.stride, m.up_off, (int) m.n, (int) m.E, (int) m.F,
         m.bounds, m.blk_off, m.tok, m.x_fp16, m.h_fp16, m.gate_softcap, m.up_softcap);
-    ck(cudaGetLastError(), "q8_0_moe_gu_swiglu_fp16");
+    ck(hipGetLastError(), "q8_0_moe_gu_swiglu_fp16");
 
     const dim3 g_dn(static_cast<unsigned>((m.E + 127) / 128), max_blocks128);
     if (m.out_fp16 != nullptr) {
         q8_0_moe_down_fp16_kernel<true><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, m.h_fp16, m.out, m.out_fp16);
-        ck(cudaGetLastError(), "q8_0_moe_down_fp16_out16");
+        ck(hipGetLastError(), "q8_0_moe_down_fp16_out16");
     } else {
         q8_0_moe_down_fp16_kernel<false><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, m.h_fp16, m.out, nullptr);
-        ck(cudaGetLastError(), "q8_0_moe_down_fp16");
+        ck(hipGetLastError(), "q8_0_moe_down_fp16");
     }
 }
 
@@ -1341,8 +1341,8 @@ void f32_to_q8_soa(const float* src, int8_t* dst_q, uint16_t* dst_d, int64_t row
     }
     const int64_t n_blk = (rows * K) >> 5;
     const unsigned blocks = static_cast<unsigned>((n_blk + 31) / 32);
-    f32_to_q8_soa_kernel<<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(src, dst_q, dst_d, (int) n_blk);
-    ck(cudaGetLastError(), "f32_to_q8_soa");
+    f32_to_q8_soa_kernel<<<blocks, 256, 0, static_cast<hipStream_t>(stream)>>>(src, dst_q, dst_d, (int) n_blk);
+    ck(hipGetLastError(), "f32_to_q8_soa");
 }
 
 void gemm_q8(const int8_t* x_q, const uint16_t* x_d, const uint8_t* w_q8_0, float* y, int64_t M, int64_t N, int64_t K,
@@ -1352,17 +1352,17 @@ void gemm_q8(const int8_t* x_q, const uint16_t* x_d, const uint8_t* w_q8_0, floa
         basalt::log::error("basalt", "prefill q8 hip i8: invalid K=%lld", (long long) K);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const int64_t tiles_64x128 = ((M + 63) / 64) * ((N + 127) / 128);
     if (tiles_64x128 < 64) {
         const dim3 g(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
         q8_0_gemm_i8_64x64_kernel<<<g, 256, 0, s>>>(x_q, x_d, w_q8_0, y, (int) M, (int) N, (int) K);
-        ck(cudaGetLastError(), "q8_0_gemm_i8_64x64");
+        ck(hipGetLastError(), "q8_0_gemm_i8_64x64");
     } else {
         const dim3 g(static_cast<unsigned>((N + 127) / 128), static_cast<unsigned>((M + 63) / 64));
         q8_0_gemm_i8_64x128_kernel<0><<<g, 256, 0, s>>>(
             x_q, x_d, nullptr, nullptr, nullptr, nullptr, w_q8_0, y, nullptr, nullptr, (int) M, (int) N, 0, 0, (int) K);
-        ck(cudaGetLastError(), "q8_0_gemm_i8_64x128");
+        ck(hipGetLastError(), "q8_0_gemm_i8_64x128");
     }
 }
 
@@ -1383,11 +1383,11 @@ void gemm_qkv_split_q8(const int8_t* x_q, const uint16_t* x_d, const uint8_t* w_
         gemm_q8(x_q, x_d, w_q8_0 + (size_t) (nq + nk) * rb, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>((n_tot + 127) / 128), static_cast<unsigned>((M + 63) / 64));
     q8_0_gemm_i8_64x128_kernel<1><<<g, 256, 0, s>>>(
         x_q, x_d, nullptr, nullptr, nullptr, nullptr, w_q8_0, yq, yk, yv, (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "q8_0_gemm_qkv_split_i8_64x128");
+    ck(hipGetLastError(), "q8_0_gemm_qkv_split_i8_64x128");
 }
 
 void gemm_qkv_seg_q8(const int8_t* xq0, const uint16_t* xd0, const int8_t* xq1, const uint16_t* xd1,
@@ -1409,11 +1409,11 @@ void gemm_qkv_seg_q8(const int8_t* xq0, const uint16_t* xd0, const int8_t* xq1, 
         gemm_q8(xq2, xd2, w_q8_0 + (size_t) (nq + nk) * rb, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>(g0 + g1 + g2), static_cast<unsigned>((M + 63) / 64));
     q8_0_gemm_i8_64x128_kernel<2><<<g, 256, 0, s>>>(
         xq0, xd0, xq1, xd1, xq2, xd2, w_q8_0, yq, yk, yv, (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "q8_0_gemm_qkv_seg_i8_64x128");
+    ck(hipGetLastError(), "q8_0_gemm_qkv_seg_i8_64x128");
 }
 
 void run_moe_i8(const HipQ8Moe& m, void* stream) {
@@ -1423,9 +1423,9 @@ void run_moe_i8(const HipQ8Moe& m, void* stream) {
                            (long long) m.n, (long long) m.E, (long long) m.F);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     hip_q8_plan_blocks64_kernel<<<1, 1024, 0, s>>>(m.bounds, (int) m.n, m.blk_off);
-    ck(cudaGetLastError(), "hip_q8_plan_blocks64_i8");
+    ck(hipGetLastError(), "hip_q8_plan_blocks64_i8");
 
     int8_t* x_q8 = reinterpret_cast<int8_t*>(m.x_fp16);
     uint16_t* x_d = reinterpret_cast<uint16_t*>(
@@ -1441,13 +1441,13 @@ void run_moe_i8(const HipQ8Moe& m, void* stream) {
     q8_0_moe_gu_swiglu_i8_kernel<<<g_gu, 256, 0, s>>>(
         m.base, m.stride, m.up_off, (int) m.n, (int) m.E, (int) m.F,
         m.bounds, m.blk_off, m.tok, x_q8, x_d, h_q8, h_d, m.gate_softcap, m.up_softcap);
-    ck(cudaGetLastError(), "q8_0_moe_gu_swiglu_i8");
+    ck(hipGetLastError(), "q8_0_moe_gu_swiglu_i8");
 
     const dim3 g_dn(static_cast<unsigned>((m.E + 127) / 128), max_blocks64);
     q8_0_moe_down_i8_kernel<<<g_dn, 256, 0, s>>>(
         m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
         m.bounds, m.blk_off, m.dst, h_q8, h_d, m.out);
-    ck(cudaGetLastError(), "q8_0_moe_down_i8");
+    ck(hipGetLastError(), "q8_0_moe_down_i8");
 }
 
 namespace {
@@ -1857,7 +1857,7 @@ __global__ void __launch_bounds__(256, 2) fp8_gemm_64x64_kernel(
 }
 
 template <int Mode>
-void launch_fp8_gemm_128x128(dim3 g, cudaStream_t s,
+void launch_fp8_gemm_128x128(dim3 g, hipStream_t s,
                              const uint8_t* x0, const float* xd0,
                              const uint8_t* x1, const float* xd1,
                              const uint8_t* x2, const float* xd2,
@@ -1885,9 +1885,9 @@ void q8_0_to_fp8_rows(const uint8_t* w_q8_0, uint8_t* w_fp8, float* w_scale, int
         basalt::log::error("basalt", "prefill q8 hip fp8: invalid K=%lld", (long long) K);
         std::exit(1);
     }
-    q8_0_to_fp8_rows_kernel<<<static_cast<unsigned>(rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+    q8_0_to_fp8_rows_kernel<<<static_cast<unsigned>(rows), 256, 0, static_cast<hipStream_t>(stream)>>>(
         w_q8_0, w_fp8, w_scale, (int) K);
-    ck(cudaGetLastError(), "q8_0_to_fp8_rows");
+    ck(hipGetLastError(), "q8_0_to_fp8_rows");
 }
 
 void gemm_fp8(const uint8_t* x_fp8, const float* x_scale, const uint8_t* w_fp8, const float* w_scale, float* y,
@@ -1897,18 +1897,18 @@ void gemm_fp8(const uint8_t* x_fp8, const float* x_scale, const uint8_t* w_fp8, 
         basalt::log::error("basalt", "prefill q8 hip fp8: invalid K=%lld", (long long) K);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const int64_t tiles_128 = ((M + 127) / 128) * ((N + 127) / 128);
     if (tiles_128 < 64) {
         const dim3 g(static_cast<unsigned>((N + 63) / 64), static_cast<unsigned>((M + 63) / 64));
         fp8_gemm_64x64_kernel<<<g, 256, 0, s>>>(x_fp8, x_scale, w_fp8, w_scale, y, (int) M, (int) N, (int) K);
-        ck(cudaGetLastError(), "fp8_gemm_64x64");
+        ck(hipGetLastError(), "fp8_gemm_64x64");
     } else {
         const dim3 g(static_cast<unsigned>((N + 127) / 128), static_cast<unsigned>((M + 127) / 128));
         launch_fp8_gemm_128x128<0>(
             g, s, x_fp8, x_scale, nullptr, nullptr, nullptr, nullptr, w_fp8, w_scale, y, nullptr, nullptr,
             (int) M, (int) N, 0, 0, (int) K);
-        ck(cudaGetLastError(), "fp8_gemm_128x128");
+        ck(hipGetLastError(), "fp8_gemm_128x128");
     }
 }
 
@@ -1929,12 +1929,12 @@ void gemm_qkv_split_fp8(const uint8_t* x_fp8, const float* x_scale, const uint8_
         gemm_fp8(x_fp8, x_scale, w_fp8 + (size_t) (nq + nk) * K, w_scale + nq + nk, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>((n_tot + 127) / 128), static_cast<unsigned>((M + 127) / 128));
     launch_fp8_gemm_128x128<1>(
         g, s, x_fp8, x_scale, nullptr, nullptr, nullptr, nullptr, w_fp8, w_scale, yq, yk, yv,
         (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "fp8_gemm_qkv_split_128x128");
+    ck(hipGetLastError(), "fp8_gemm_qkv_split_128x128");
 }
 
 void gemm_qkv_seg_fp8(const uint8_t* x0, const float* xd0, const uint8_t* x1, const float* xd1,
@@ -1956,11 +1956,11 @@ void gemm_qkv_seg_fp8(const uint8_t* x0, const float* xd0, const uint8_t* x1, co
         gemm_fp8(x2, xd2, w_fp8 + (size_t) (nq + nk) * K, w_scale + nq + nk, yv, M, nv, K, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const dim3 g(static_cast<unsigned>(g0 + g1 + g2), static_cast<unsigned>((M + 127) / 128));
     launch_fp8_gemm_128x128<2>(
         g, s, x0, xd0, x1, xd1, x2, xd2, w_fp8, w_scale, yq, yk, yv, (int) M, (int) nq, (int) nk, (int) nv, (int) K);
-    ck(cudaGetLastError(), "fp8_gemm_qkv_seg_128x128");
+    ck(hipGetLastError(), "fp8_gemm_qkv_seg_128x128");
 }
 
 namespace {
@@ -2787,17 +2787,17 @@ void q8_0_experts_to_fp8(const uint8_t* src_base, size_t src_stride, size_t src_
         basalt::log::error("basalt", "prefill q8 hip fp8 experts: invalid E=%lld F=%lld", (long long) E, (long long) F);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     const size_t fe = (size_t) F * (size_t) E;
     q8_0_experts_to_fp8_mat_kernel<<<dim3(static_cast<unsigned>((F + 7) / 8), static_cast<unsigned>(n_expert)), 256, 0, s>>>(
         src_base, src_stride, 0, dst_base, dst_stride, 0, (int) n_expert, (int) F, (int) E);
-    ck(cudaGetLastError(), "q8_0_experts_to_fp8_gate");
+    ck(hipGetLastError(), "q8_0_experts_to_fp8_gate");
     q8_0_experts_to_fp8_mat_kernel<<<dim3(static_cast<unsigned>((F + 7) / 8), static_cast<unsigned>(n_expert)), 256, 0, s>>>(
         src_base, src_stride, src_up_off, dst_base, dst_stride, fe, (int) n_expert, (int) F, (int) E);
-    ck(cudaGetLastError(), "q8_0_experts_to_fp8_up");
+    ck(hipGetLastError(), "q8_0_experts_to_fp8_up");
     q8_0_experts_to_fp8_mat_kernel<<<dim3(static_cast<unsigned>((E + 7) / 8), static_cast<unsigned>(n_expert)), 256, 0, s>>>(
         src_base, src_stride, src_down_off, dst_base, dst_stride, 2 * fe, (int) n_expert, (int) E, (int) F);
-    ck(cudaGetLastError(), "q8_0_experts_to_fp8_down");
+    ck(hipGetLastError(), "q8_0_experts_to_fp8_down");
 }
 
 void run_moe_fp8(const HipQ8Moe& m, void* stream) {
@@ -2811,9 +2811,9 @@ void run_moe_fp8(const HipQ8Moe& m, void* stream) {
         run_moe(m, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     hip_q8_plan_blocks128_kernel<<<1, 1024, 0, s>>>(m.bounds, (int) m.n, m.blk_off);
-    ck(cudaGetLastError(), "hip_q8_plan_blocks128_fp8");
+    ck(hipGetLastError(), "hip_q8_plan_blocks128_fp8");
 
     uint8_t* x_fp8 = reinterpret_cast<uint8_t*>(m.x_fp16);
     const size_t x_scale_off = (((size_t) m.rows * m.E) + 255u) & ~static_cast<size_t>(255u);
@@ -2823,7 +2823,7 @@ void run_moe_fp8(const HipQ8Moe& m, void* stream) {
     if (!m.x_fp8_ready) {
         quantize_f32_to_fp8_row_q8_kernel<<<static_cast<unsigned>(m.rows), 256, 0, s>>>(
             m.x, x_fp8, x_scale, (int) m.E);
-        ck(cudaGetLastError(), "quantize_f32_to_fp8_row_q8");
+        ck(hipGetLastError(), "quantize_f32_to_fp8_row_q8");
     }
 
     const int64_t eff_pairs = (m.active_pairs_ub > 0 && m.active_pairs_ub < m.pairs) ? m.active_pairs_ub : m.pairs;
@@ -2840,17 +2840,17 @@ void run_moe_fp8(const HipQ8Moe& m, void* stream) {
             fp8_moe_gu_swiglu_kernel<DoubleBuf><<<g_gu, 256, 0, s>>>(
                 m.base, m.stride, m.up_off, (int) m.n, (int) m.E, (int) m.F,
                 m.bounds, m.blk_off, m.tok, x_fp8, x_scale, h_fp8, m.gate_softcap, m.up_softcap);
-            ck(cudaGetLastError(), "fp8_moe_gu_swiglu");
+            ck(hipGetLastError(), "fp8_moe_gu_swiglu");
             if (m.out_fp16 != nullptr) {
                 fp8_moe_down_kernel<true, DoubleBuf><<<g_dn, 256, 0, s>>>(
                     m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
                     m.bounds, m.blk_off, m.dst, h_fp8, m.out, m.out_fp16);
-                ck(cudaGetLastError(), "fp8_moe_down_out16");
+                ck(hipGetLastError(), "fp8_moe_down_out16");
             } else {
                 fp8_moe_down_kernel<false, DoubleBuf><<<g_dn, 256, 0, s>>>(
                     m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
                     m.bounds, m.blk_off, m.dst, h_fp8, m.out, nullptr);
-                ck(cudaGetLastError(), "fp8_moe_down");
+                ck(hipGetLastError(), "fp8_moe_down");
             }
         };
         if (kFp8MoeSbuf) {
@@ -2863,18 +2863,18 @@ void run_moe_fp8(const HipQ8Moe& m, void* stream) {
     q8_0_moe_gu_swiglu_fp8_kernel<<<g_gu, 256, 0, s>>>(
         m.base, m.stride, m.up_off, (int) m.n, (int) m.E, (int) m.F,
         m.bounds, m.blk_off, m.tok, x_fp8, x_scale, h_fp8, m.gate_softcap, m.up_softcap);
-    ck(cudaGetLastError(), "q8_0_moe_gu_swiglu_fp8");
+    ck(hipGetLastError(), "q8_0_moe_gu_swiglu_fp8");
 
     if (m.out_fp16 != nullptr) {
         q8_0_moe_down_fp8_kernel<true><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, h_fp8, m.out, m.out_fp16);
-        ck(cudaGetLastError(), "q8_0_moe_down_fp8_out16");
+        ck(hipGetLastError(), "q8_0_moe_down_fp8_out16");
     } else {
         q8_0_moe_down_fp8_kernel<false><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, h_fp8, m.out, nullptr);
-        ck(cudaGetLastError(), "q8_0_moe_down_fp8");
+        ck(hipGetLastError(), "q8_0_moe_down_fp8");
     }
 }
 

@@ -16,7 +16,7 @@
 namespace basalt::core {
 
 struct Verifier::WindowRecorder {
-    WindowRecorder(Verifier& v, int T, cudaStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
+    WindowRecorder(Verifier& v, int T, hipStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
 
     bool run();
     bool inputs();
@@ -34,7 +34,7 @@ struct Verifier::WindowRecorder {
 
     Verifier& v_;
     int T;
-    cudaStream_t cs;
+    hipStream_t cs;
     std::string& err;
     const ModelGeometry& g = *v_.g_;
     const WeightTable& wt = *v_.wt_;

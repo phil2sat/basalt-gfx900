@@ -48,15 +48,15 @@ int token_path(Context& context) {
     float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
         const uint64_t sb = basalt::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, g.n_ff);
-        if (cudaMalloc(&hit_scratch, (size_t) sb) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34) != cudaSuccess ||
+        if (hipMalloc(&hit_scratch, (size_t) sb) != hipSuccess ||
+            hipMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34) != hipSuccess ||
             // the fp32 activation scales.  Without this the GPU's hits use the block's fp16 `d`
             // while the CPU's misses use `ActQ::scale`, which is fp32 - a relative disagreement of up to 2^-11 on
             // every chunk that would change the tokens when the cache is enabled.
-            cudaMalloc((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_out, (size_t) K * g.n_embd * 4) != cudaSuccess) {
+            hipMalloc((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float)) != hipSuccess ||
+            hipMalloc((void**) &d_hit_out, (size_t) K * g.n_embd * 4) != hipSuccess) {
             basalt::log::error("basalt generate", "the hit path could not allocate its device buffers");
             return 1;
         }
@@ -75,8 +75,8 @@ int token_path(Context& context) {
         drive.d.d_slot = d_hit_slot;
         drive.d.d_dst = d_hit_dst;
         drive.d.h_slot.resize((size_t) K);
-        cudaEvent_t hit_done = nullptr;
-        if (cudaEventCreate(&hit_done) != cudaSuccess) {
+        hipEvent_t hit_done = nullptr;
+        if (hipEventCreate(&hit_done) != hipSuccess) {
             basalt::log::error("basalt generate", "the hit path could not create its probe event");
             return 1;
         }
@@ -144,7 +144,7 @@ int token_path(Context& context) {
                native_head.run(ss.block.mixed, d_logits, stream, err);
     };
     float* d_emb = nullptr;
-    if (cudaMalloc(&d_emb, (size_t) g.n_embd * 4) != cudaSuccess) {
+    if (hipMalloc(&d_emb, (size_t) g.n_embd * 4) != hipSuccess) {
         basalt::log::error("basalt generate", "the embedding buffer failed");
         return 1;
     }
@@ -153,7 +153,7 @@ int token_path(Context& context) {
     // error surfaces at the NEXT synchronising call, which here was the next token's `embed_row`, reporting an
     // illegal access on a weight plane.  Nothing in the parameter names said device.
     int* d_next = nullptr;
-    if (cudaMalloc(&d_next, sizeof(int)) != cudaSuccess) {
+    if (hipMalloc(&d_next, sizeof(int)) != hipSuccess) {
         basalt::log::error("basalt generate", "the sampler output buffer failed");
         return 1;
     }
@@ -200,7 +200,7 @@ int token_path(Context& context) {
     // ---- THE TOKEN PATH ALLOCATES NOTHING.
     //
     // `session_loop` must not allocate its pinned staging buffer, its probe event and its host pin on every token:
-    // `cudaFreeHost` implicitly synchronises the device, so every token would finish with a device-wide sync.  The
+    // `hipHostFree` implicitly synchronises the device, so every token would finish with a device-wide sync.  The
     // scratch is created once here and reused; it also owns the host pin for the whole session.
     basalt::core::SessionLoopScratch loop_scratch;
     struct ScratchFree {
@@ -226,9 +226,9 @@ int token_path(Context& context) {
     // The residency table is read by kernels on non-blocking streams, which do not order against the legacy stream a
     // plain pageable copy runs on, and such a copy can return before its data lands: each upload waits for its own
     // copy on the current device's legacy stream.
-    auto res_put = [&host_res](int32_t* dst) -> cudaError_t {
-        const cudaError_t e = basalt::core::device_copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
-        return e != cudaSuccess ? e : cudaStreamSynchronize(cudaStreamLegacy);
+    auto res_put = [&host_res](int32_t* dst) -> hipError_t {
+        const hipError_t e = basalt::core::device_copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), hipMemcpyHostToDevice);
+        return e != hipSuccess ? e : hipStreamSynchronize(hipStreamLegacy);
     };
     int32_t* d_res = nullptr;
     int32_t* d_hit_count = nullptr;
@@ -244,9 +244,9 @@ int token_path(Context& context) {
                 host_res[(size_t) (l * g.n_expert + e)] = slot;
                 if (slot != basalt::core::kNotResident) ++resident;
             }
-        if (cudaMalloc((void**) &d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
-            cudaMalloc((void**) &d_hit_count, sizeof(int32_t)) != cudaSuccess ||
-            res_put(d_res) != cudaSuccess) {
+        if (hipMalloc((void**) &d_res, host_res.size() * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc((void**) &d_hit_count, sizeof(int32_t)) != hipSuccess ||
+            res_put(d_res) != hipSuccess) {
             basalt::log::error("basalt generate", "the device residency table could not be staged");
             return 1;
         }
@@ -274,9 +274,9 @@ int token_path(Context& context) {
         }
         for (auto& st : stages) {   // layer split across GPUs: the same table on every device
             const basalt::core::OnDevice on(st->dev);
-            if (cudaMalloc((void**) &st->d_res, host_res.size() * sizeof(int32_t)) != cudaSuccess ||
+            if (hipMalloc((void**) &st->d_res, host_res.size() * sizeof(int32_t)) != hipSuccess ||
                 res_put(st->d_res) !=
-                    cudaSuccess) {
+                    hipSuccess) {
                 basalt::log::error("basalt generate", "layer split: CUDA%d residency table failed", st->dev);
                 return 1;
             }

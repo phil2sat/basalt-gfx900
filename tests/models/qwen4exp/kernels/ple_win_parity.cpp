@@ -9,7 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -20,23 +20,23 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 // a pageable copy may return before it lands and the non-blocking test stream does not wait for it: finish it here
 template <typename T> void up(T* d, const std::vector<T>& h) {
-    ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
-    ck(cudaDeviceSynchronize(), "up sync");
+    ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up");
+    ck(hipDeviceSynchronize(), "up sync");
 }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
 size_t ndiff(const std::vector<float>& a, const std::vector<float>& b) {
@@ -65,12 +65,12 @@ int main(int argc, char** argv) {
     uint16_t* cw = dalloc<uint16_t>(4 * (size_t) D);
     up(bo, h_bo); up(inj, h_inj); up(key, h_key); up(val, h_val); up(nk, h_nk); up(nq, h_nq); up(nc, h_nc); up(cw, conv);
     void* scratch = nullptr;
-    ck(cudaMalloc(&scratch, k::ple_block_scratch_bytes() + (size_t) D * 4 + 256), "scratch");
+    ck(hipMalloc(&scratch, k::ple_block_scratch_bytes() + (size_t) D * 4 + 256), "scratch");
     float* normalized = (float*) ((uint8_t*) scratch + k::ple_block_scratch_bytes());
     k::PleWeights w;
     w.norm_key = nk; w.norm_query = nq; w.norm_conv = nc; w.conv1d_f16 = cw;
-    cudaStream_t st;
-    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stream");
+    hipStream_t st;
+    ck(hipStreamCreateWithFlags(&st, hipStreamNonBlocking), "stream");
 
     auto reference = [&](int T) {   // the verify window's per-row chain
         for (int t = 0; t < T; ++t) {
@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
             po.result = Rt;
             k::ple_block_projected(key + (size_t) t * D, val + (size_t) t * N, Rt, hist, w, po, scratch, st);
             k::ple_history_advance(hist, normalized, st);
-            ck(cudaMemcpyAsync(snap + (size_t) t * HS, hist, (size_t) HS * 4, cudaMemcpyDeviceToDevice, st), "snap");
+            ck(hipMemcpyAsync(snap + (size_t) t * HS, hist, (size_t) HS * 4, hipMemcpyDeviceToDevice, st), "snap");
         }
     };
     auto fused = [&](int T) {
@@ -91,10 +91,10 @@ int main(int argc, char** argv) {
         k::native_ple_window(a, w, st);
     };
     auto reset = [&] {
-        ck(cudaDeviceSynchronize(), "sync");
+        ck(hipDeviceSynchronize(), "sync");
         up(R, h_R); up(hist, h_hist);
-        ck(cudaMemsetAsync(snap, 0, (size_t) MT * HS * 4, st), "memset");
-        ck(cudaStreamSynchronize(st), "sync");
+        ck(hipMemsetAsync(snap, 0, (size_t) MT * HS * 4, st), "memset");
+        ck(hipStreamSynchronize(st), "sync");
     };
     int fail = 0;
     for (int T = 1; T <= MT; ++T) {
@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
         for (int v = 0; v < 2; ++v) {
             reset();
             if (v == 0) reference(T); else fused(T);
-            ck(cudaStreamSynchronize(st), "sync");
+            ck(hipStreamSynchronize(st), "sync");
             out[v][0] = down(R, (size_t) T * D);
             out[v][1] = down(hist, HS);
             out[v][2] = down(snap, (size_t) T * HS);
@@ -142,10 +142,10 @@ int main(int argc, char** argv) {
                     }
                 std::vector<float> out[2][3];
                 for (int v = 0; v < 2; ++v) {
-                    ck(cudaDeviceSynchronize(), "sync");
+                    ck(hipDeviceSynchronize(), "sync");
                     up(R, h_R); up(hists, h_hists); up(dseg, tab);
-                    ck(cudaMemsetAsync(hsnap, 0, (size_t) MT * HS * 4, st), "memset");
-                    ck(cudaStreamSynchronize(st), "sync");
+                    ck(hipMemsetAsync(hsnap, 0, (size_t) MT * HS * 4, st), "memset");
+                    ck(hipStreamSynchronize(st), "sync");
                     if (v == 0) {
                         for (size_t s2 = 0, r0 = 0; s2 < lens.size(); r0 += (size_t) lens[s2], ++s2) {
                             k::PleWindowArgs a;
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
                         a.hist_snap = hsnap; a.scratch = win; a.T = T; a.segs = dseg;
                         k::native_ple_window(a, w, st);
                     }
-                    ck(cudaStreamSynchronize(st), "sync");
+                    ck(hipStreamSynchronize(st), "sync");
                     out[v][0] = down(R, (size_t) T * D);
                     // the histories held at each segment's first row
                     std::vector<float> hh = down(hists, (size_t) T * HS), sn = down(hsnap, (size_t) T * HS), keep;
@@ -185,21 +185,21 @@ int main(int argc, char** argv) {
         float ms[2];
         for (int v = 0; v < 2; ++v) {
             reset();
-            cudaGraph_t g;
-            cudaGraphExec_t ge;
-            ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal), "capture");
+            hipGraph_t g;
+            hipGraphExec_t ge;
+            ck(hipStreamBeginCapture(st, hipStreamCaptureModeThreadLocal), "capture");
             if (v == 0) reference(T); else fused(T);
-            ck(cudaStreamEndCapture(st, &g), "end capture");
-            ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-            for (int i = 0; i < 20; ++i) cudaGraphLaunch(ge, st);
-            cudaEvent_t e0, e1;
-            cudaEventCreate(&e0); cudaEventCreate(&e1);
-            cudaEventRecord(e0, st);
-            for (int i = 0; i < iters; ++i) cudaGraphLaunch(ge, st);
-            cudaEventRecord(e1, st);
-            ck(cudaEventSynchronize(e1), "bench");
-            cudaEventElapsedTime(&ms[v], e0, e1);
-            cudaGraphExecDestroy(ge); cudaGraphDestroy(g);
+            ck(hipStreamEndCapture(st, &g), "end capture");
+            ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+            for (int i = 0; i < 20; ++i) hipGraphLaunch(ge, st);
+            hipEvent_t e0, e1;
+            hipEventCreate(&e0); hipEventCreate(&e1);
+            hipEventRecord(e0, st);
+            for (int i = 0; i < iters; ++i) hipGraphLaunch(ge, st);
+            hipEventRecord(e1, st);
+            ck(hipEventSynchronize(e1), "bench");
+            hipEventElapsedTime(&ms[v], e0, e1);
+            hipGraphExecDestroy(ge); hipGraphDestroy(g);
         }
         std::printf("bench: T=%d  per-row chain %.2f us  window %.2f us\n", T, 1000.0f * ms[0] / iters, 1000.0f * ms[1] / iters);
     }
@@ -219,9 +219,9 @@ int main(int argc, char** argv) {
         float* hsnap = dalloc<float>((size_t) T * HS);
         float ms[2];
         for (int v = 0; v < 2; ++v) {
-            cudaGraph_t g;
-            cudaGraphExec_t ge;
-            ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal), "capture");
+            hipGraph_t g;
+            hipGraphExec_t ge;
+            ck(hipStreamBeginCapture(st, hipStreamCaptureModeThreadLocal), "capture");
             if (v == 0) {
                 for (size_t s2 = 0, r0 = 0; s2 < lens.size(); r0 += (size_t) lens[s2], ++s2) {
                     k::PleWindowArgs a;
@@ -236,17 +236,17 @@ int main(int argc, char** argv) {
                 a.hist_snap = hsnap; a.scratch = win; a.T = T; a.segs = dseg;
                 k::native_ple_window(a, w, st);
             }
-            ck(cudaStreamEndCapture(st, &g), "end capture");
-            ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-            for (int i = 0; i < 20; ++i) cudaGraphLaunch(ge, st);
-            cudaEvent_t e0, e1;
-            cudaEventCreate(&e0); cudaEventCreate(&e1);
-            cudaEventRecord(e0, st);
-            for (int i = 0; i < iters; ++i) cudaGraphLaunch(ge, st);
-            cudaEventRecord(e1, st);
-            ck(cudaEventSynchronize(e1), "bench");
-            cudaEventElapsedTime(&ms[v], e0, e1);
-            cudaGraphExecDestroy(ge); cudaGraphDestroy(g);
+            ck(hipStreamEndCapture(st, &g), "end capture");
+            ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+            for (int i = 0; i < 20; ++i) hipGraphLaunch(ge, st);
+            hipEvent_t e0, e1;
+            hipEventCreate(&e0); hipEventCreate(&e1);
+            hipEventRecord(e0, st);
+            for (int i = 0; i < iters; ++i) hipGraphLaunch(ge, st);
+            hipEventRecord(e1, st);
+            ck(hipEventSynchronize(e1), "bench");
+            hipEventElapsedTime(&ms[v], e0, e1);
+            hipGraphExecDestroy(ge); hipGraphDestroy(g);
         }
         std::printf("bench: 8 rows in %zu segments  per-segment calls %.2f us  one segment-table call %.2f us\n",
                     lens.size(), 1000.0f * ms[0] / iters, 1000.0f * ms[1] / iters);

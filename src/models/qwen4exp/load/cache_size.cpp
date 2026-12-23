@@ -25,7 +25,7 @@ int cache_size(Context& context) {
     auto& native_head = *context.native_head;
     auto& mtp_head = *context.mtp_head;
 
-    // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`
+    // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `hipMemGetInfo` inside `open`
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
     if (!basalt::core::Verifier::prepare_hc8(wt, g, *context.reads, err)) {   // before the cache sizes itself
@@ -42,13 +42,13 @@ int cache_size(Context& context) {
     if (o.peer_device >= 1) {
         int d0 = 0, count = 0;
         size_t f0 = 0, t0 = 0, f1 = 0, t1 = 0;
-        cudaGetDevice(&d0);
+        hipGetDevice(&d0);
         basalt::core::gpu_mem_info(&f0, &t0);
-        if (cudaGetDeviceCount(&count) == cudaSuccess && o.peer_device < count && cudaSetDevice(o.peer_device) == cudaSuccess) {
+        if (hipGetDeviceCount(&count) == hipSuccess && o.peer_device < count && hipSetDevice(o.peer_device) == hipSuccess) {
             basalt::core::gpu_mem_info(&f1, &t1);
-            (void) cudaSetDevice(d0);
+            (void) hipSetDevice(d0);
         }
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         const int max_t = std::max({o.spec, o.batch, 2});
         const int64_t hs = native_head.loaded()
             ? basalt::core::Verifier::hs_peer_bytes(native_head.row_bytes(), native_head.type(), n_vocab, g.n_embd, max_t,
@@ -102,7 +102,7 @@ int cache_size(Context& context) {
         // the GDN mixer split by key head loads CUDA0's share of the GDN layers after the cache is sized
         if (o.peer_device >= 1) {
             int d0 = 0;
-            cudaGetDevice(&d0);
+            hipGetDevice(&d0);
             late_b += basalt::core::Verifier::gs_cuda0_bytes(wt, g, d0, o.peer_device);
         }
         // the deferred checkpoint copy's spare device buffer is allocated after the cache, so it comes out of the reserve
@@ -117,18 +117,18 @@ int cache_size(Context& context) {
         if (o.serve && o.resident_cpu_experts && expert_total_bytes > 0) {
             void* probe = nullptr;
             const size_t pb = (size_t) 1 << 30;
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             size_t f0 = 0, f1 = 0, t0 = 0;
             basalt::core::gpu_mem_info(&f0, &t0);
-            if (cudaHostAlloc(&probe, pb, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess) {
+            if (hipHostMalloc(&probe, pb, hipHostMallocMapped | hipHostMallocPortable) == hipSuccess) {
                 basalt::core::gpu_mem_info(&f1, &t0);
-                cudaFreeHost(probe);
+                hipHostFree(probe);
                 const double per_gib = f0 > f1 ? (double) (f0 - f1) : 0.0;
                 const double outside = std::max(0.0, (double) expert_total_bytes -
                                                          (double) std::max<int64_t>((int64_t) free_b - base_b, 0));
                 late_b += (int64_t) (per_gib * outside / (double) pb);
             }
-            cudaGetLastError();
+            hipGetLastError();
         }
         const int64_t reserve = reserve_b + ((int64_t) prefill_mib << 20) + mtp_bind + late_b;
         const int64_t blob = (int64_t) cache_slot_bytes;
@@ -251,7 +251,7 @@ int cache_size(Context& context) {
         o.expert_cache = (int) sized_slots.size();
     }
     // --vram-elastic: the cache in physical segments (the VRAM command resizes it between requests).  One GPU, serve
-    // mode: anything else keeps the one cudaMalloc, said once.
+    // mode: anything else keeps the one hipMalloc, said once.
     if (o.vram_elastic) {
         const char* why = !o.serve ? "it works between requests of --serve"
                         : multi_gpu ? "a layer split has a cache per GPU"
@@ -314,7 +314,7 @@ int cache_size(Context& context) {
             }
             if (!ok) {
                 // A device allocation can also be charged to the system commit (RAM + page file), so with a small page
-                // file the cache's one big cudaMalloc fails while the VRAM is free.  An auto cache then tries three
+                // file the cache's one big hipMalloc fails while the VRAM is free.  An auto cache then tries three
                 // quarters of the size, a few times, instead of stopping the engine.
                 char commit[96] = "";
                 if (auto_cache && failed < 8 && shrink_to(cache_bytes() / 4 * 3)) {
@@ -326,8 +326,8 @@ int cache_size(Context& context) {
                 return fatal_start_error(err);
             }
             if (!auto_cache || attempt - failed >= 6) break;
-            cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
-            cudaDeviceSynchronize();
+            hipMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
+            hipDeviceSynchronize();
             size_t free_b = 0, total_b = 0;
             basalt::core::gpu_mem_info(&free_b, &total_b);
             const int64_t want = (int64_t) o.vram_reserve_mib << 20;

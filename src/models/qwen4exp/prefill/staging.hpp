@@ -51,7 +51,7 @@ struct Stager {
     std::atomic<uint64_t> n_direct{0}, n_fallback{0};
     std::vector<char> pinned;
     std::vector<std::vector<uint8_t>> pageable;   // the fallback when no more RAM can be pinned
-    std::vector<cudaEvent_t> dma_done;
+    std::vector<hipEvent_t> dma_done;
     std::vector<Job> jobs;
     std::unique_ptr<std::atomic<int>[]> ready;
     size_t ready_cap = 0;
@@ -74,15 +74,15 @@ struct Stager {
         dma_done.assign((size_t) kRing, nullptr);
         pageable.resize(kRing);
         for (int i = 0; i < kRing; ++i) {
-            pinned[i] = cudaHostAlloc((void**) &buf[i], cap, cudaHostAllocDefault) == cudaSuccess;
+            pinned[i] = hipHostMalloc((void**) &buf[i], cap, hipHostMallocDefault) == hipSuccess;
             if (!pinned[i]) {
-                cudaGetLastError();
+                hipGetLastError();
                 pageable[(size_t) i].resize(cap);
                 buf[i] = pageable[(size_t) i].data();
             }
-            if (cudaEventCreateWithFlags(&dma_done[i], cudaEventDisableTiming) != cudaSuccess) return false;
+            if (hipEventCreateWithFlags(&dma_done[i], hipEventDisableTiming) != hipSuccess) return false;
         }
-        cudaGetDevice(&device);
+        hipGetDevice(&device);
         for (int t = 0; t < nthreads; ++t) threads.emplace_back([this] { work(); });
         return true;
     }
@@ -95,12 +95,12 @@ struct Stager {
         cv.notify_all();
         for (auto& t : threads) t.join();
         for (int i = 0; i < kRing; ++i) {
-            if (dma_done[i]) cudaEventDestroy(dma_done[i]);
-            if (buf[i] && pinned[i]) cudaFreeHost(buf[i]);
+            if (dma_done[i]) hipEventDestroy(dma_done[i]);
+            if (buf[i] && pinned[i]) hipHostFree(buf[i]);
         }
     }
     void work() {
-        cudaSetDevice(device);
+        hipSetDevice(device);
         uint32_t seen = 0;
         for (;;) {
             {
@@ -119,7 +119,7 @@ struct Stager {
                 // and done - for a generation's first kRing jobs that is the previous generation's last DMA from
                 // the buffer, which nothing else waits for when a chunk ends without a sync (no MTP) or the DMA
                 // was a ring entry the routing skipped (an event never recorded returns at once)
-                cudaEventSynchronize(dma_done[b]);
+                hipEventSynchronize(dma_done[b]);
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
                     shift[(size_t) b] = read_blob(jb, buf[b]);
@@ -196,8 +196,8 @@ struct Stager {
         return buf[j % kRing] + shift[(size_t) (j % kRing)];
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
-    void issued_one(int j, cudaStream_t copy) {
-        cudaEventRecord(dma_done[j % kRing], copy);
+    void issued_one(int j, hipStream_t copy) {
+        hipEventRecord(dma_done[j % kRing], copy);
         issued.store(j + 1, std::memory_order_release);
     }
     /// No job is running after this (the end of a layer, or an early return in the middle of one).

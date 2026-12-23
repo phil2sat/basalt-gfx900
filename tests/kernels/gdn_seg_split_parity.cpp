@@ -5,7 +5,7 @@
 // Exit 77 without a GPU.
 #include "basalt/kernels/gdn_window.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstring>
@@ -18,13 +18,13 @@ namespace {
 
 std::mt19937 rng(7);
 std::normal_distribution<float> nd(0.f, 1.f);
-cudaStream_t S0;
+hipStream_t S0;
 int fails = 0;
 
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, h.size() * sizeof(T));
-    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hipMalloc(&d, h.size() * sizeof(T));
+    hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice);
     return d;
 }
 std::vector<float> randn(size_t n, float sd) {
@@ -44,15 +44,15 @@ std::vector<uint16_t> randbf(size_t n, float sd) {
 }
 void* zeros(size_t bytes) {
     void* d = nullptr;
-    cudaMalloc(&d, bytes);
-    cudaMemset(d, 0xff, bytes);   // unwritten bytes compare too
+    hipMalloc(&d, bytes);
+    hipMemset(d, 0xff, bytes);   // unwritten bytes compare too
     return d;
 }
 bool same(const char* what, const void* a, const void* b, size_t bytes) {
     std::vector<unsigned char> x(bytes), y(bytes);
-    cudaStreamSynchronize(S0);
-    cudaMemcpy(x.data(), a, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(y.data(), b, bytes, cudaMemcpyDeviceToHost);
+    hipStreamSynchronize(S0);
+    hipMemcpy(x.data(), a, bytes, hipMemcpyDeviceToHost);
+    hipMemcpy(y.data(), b, bytes, hipMemcpyDeviceToHost);
     size_t d = 0;
     for (size_t i = 0; i < bytes; ++i) d += x[i] != y[i];
     if (d) std::printf("  %s: %zu bytes differ\n", what, d);
@@ -126,7 +126,7 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
             dec_gdn_rec_seg_split(b, d_rows, 0, (int) seg.size(), max_n, rows, S0, dd[1], 0, 0, gates);
         }
     }
-    bool ok = cudaStreamSynchronize(S0) == cudaSuccess;
+    bool ok = hipStreamSynchronize(S0) == hipSuccess;
     for (int p = 1; p < 2; ++p) {
     ok = same("h", o[0].h, o[p].h, (size_t) 2 * kDecMaxT * C * 4) && ok;
     ok = same("gate", o[0].gate, o[p].gate, (size_t) 2 * kDecMaxT * g.h_v * 4) && ok;
@@ -141,14 +141,14 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     std::printf("%s%s%s: %s\n", use_dst ? ", dst" : "", gate == GdnGate::Silu ? ", silu" : "", in_place ? ", in place" : "",
                 ok ? "bitwise" : "FAIL");
     if (!ok) ++fails;
-    for (float* p : states) cudaFree(p);
+    for (float* p : states) hipFree(p);
     for (const void* p : {(const void*) d_rows, (const void*) a.qkv, (const void*) a.conv_w, (const void*) a.x, (const void*) a.w_alpha,
                           (const void*) a.w_beta, (const void*) a.dt, (const void*) a.ssm_a, (const void*) a.z, (const void*) a.gamma,
                           (const void*) dd[0], (const void*) dd[1], (const void*) gates})
-        cudaFree(const_cast<void*>(p));
+        hipFree(const_cast<void*>(p));
     for (Out& x : o) {
-        for (void* p : {(void*) x.h, (void*) x.gate, (void*) x.beta, (void*) x.qkv, (void*) x.y, (void*) x.y16, x.yq}) cudaFree(p);
-        if (!in_place) cudaFree(x.o);
+        for (void* p : {(void*) x.h, (void*) x.gate, (void*) x.beta, (void*) x.qkv, (void*) x.y, (void*) x.y16, x.yq}) hipFree(p);
+        if (!in_place) hipFree(x.o);
     }
 }
 
@@ -156,8 +156,8 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
-    cudaStreamCreate(&S0);
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) return 77;
+    hipStreamCreate(&S0);
     const Geo big{5120, 16, 48}, small{2560, 16, 32};
     const std::vector<std::vector<int>> mixes = {{1, 1}, {5, 3}, {8, 8}, {2, 14}, {16}, {4, 4, 4}, {9, 7}};
     for (const Geo& g : {big, small})

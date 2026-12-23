@@ -17,7 +17,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,13 +30,13 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    ck(cudaMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
-    ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
+    ck(hipMalloc(&d, h.size() * sizeof(T) + 64), "malloc");
+    ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "upload");
     return d;
 }
 float h2f(uint16_t b) { __half h; *reinterpret_cast<uint16_t*>(&h) = b; return __half2float(h); }
@@ -45,8 +45,8 @@ uint16_t f2h(float f) { __half h = __float2half(f); return *reinterpret_cast<uin
 int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2 q4_0
     if (fmt == 2) {   // mode 4 (Q4_0 KV) needs int8 tensor cores: without them the dispatcher keeps the old kernel
         int dev = 0, major = 0;
-        ck(cudaGetDevice(&dev), "device");
-        ck(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev), "cc");
+        ck(hipGetDevice(&dev), "device");
+        ck(hipDeviceGetAttribute(&major, hipDeviceAttributeComputeCapabilityMajor, dev), "cc");
         if (major < 8) {
             std::printf("SKIP q4_0 ctx %lld: the tensor-core kernel takes Q4_0 KV with int8 tensor cores only (this device: compute capability major %d)\n",
                         (long long) ctx, major);
@@ -145,9 +145,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     const float* d_q = up(q);
     float *d_old = nullptr, *d_new = nullptr, *scratch = nullptr;
     const int64_t batch = 32;
-    ck(cudaMalloc(&d_old, nq * NH * HD * 4), "malloc");
-    ck(cudaMalloc(&d_new, nq * NH * HD * 4), "malloc");
-    ck(cudaMalloc(&scratch, batch * k::qsa_decode_attn_scratch_floats(cap, s) * 4), "malloc");
+    ck(hipMalloc(&d_old, nq * NH * HD * 4), "malloc");
+    ck(hipMalloc(&d_new, nq * NH * HD * 4), "malloc");
+    ck(hipMalloc(&scratch, batch * k::qsa_decode_attn_scratch_floats(cap, s) * 4), "malloc");
     auto old_run = [&]() {
         for (int64_t t0 = 0; t0 < nq; t0 += batch)
             k::qsa_decode_attn_batch(d_q + t0 * NH * HD, pl, d_ids + t0 * cap, d_steps + t0 * k::kStepCount, cap, s,
@@ -161,10 +161,10 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     };
     old_run();
     new_run();
-    ck(cudaDeviceSynchronize(), "run");
+    ck(hipDeviceSynchronize(), "run");
     std::vector<float> o((size_t) (nq * NH * HD)), nw(o.size());
-    ck(cudaMemcpy(o.data(), d_old, o.size() * 4, cudaMemcpyDeviceToHost), "down");
-    ck(cudaMemcpy(nw.data(), d_new, nw.size() * 4, cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(o.data(), d_old, o.size() * 4, hipMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(nw.data(), d_new, nw.size() * 4, hipMemcpyDeviceToHost), "down");
     // 1. FP64 reference on a sample of queries
     double err_old = 0, err_new = 0, ref_scale = 0;
     for (int64_t i = 0; i < nq; i += std::max<int64_t>(1, nq / 16)) {
@@ -210,20 +210,20 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
         scale = std::max(scale, (double) std::fabs(o[i]));
     }
     // 3. speed
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     float ms_old = 0, ms_new = 0;
-    cudaEventRecord(e0);
+    hipEventRecord(e0);
     for (int r = 0; r < reps; ++r) old_run();
-    cudaEventRecord(e1);
-    ck(cudaEventSynchronize(e1), "time");
-    cudaEventElapsedTime(&ms_old, e0, e1);
-    cudaEventRecord(e0);
+    hipEventRecord(e1);
+    ck(hipEventSynchronize(e1), "time");
+    hipEventElapsedTime(&ms_old, e0, e1);
+    hipEventRecord(e0);
     for (int r = 0; r < reps; ++r) new_run();
-    cudaEventRecord(e1);
-    ck(cudaEventSynchronize(e1), "time");
-    cudaEventElapsedTime(&ms_new, e0, e1);
+    hipEventRecord(e1);
+    ck(hipEventSynchronize(e1), "time");
+    hipEventElapsedTime(&ms_new, e0, e1);
     // 3. batch independence: queries [at, at + m) computed as their own batch, at offsets off the kernel's tile
     // grid, a batch of one, and the chunk's tail
     bool same = true;
@@ -232,16 +232,16 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
         const int64_t at = sb[0], m = std::min<int64_t>(sb[1], nq - at);
         if (at < 0 || m <= 0) continue;
         float* d_sub = nullptr;
-        ck(cudaMalloc(&d_sub, m * NH * HD * 4), "malloc");
+        ck(hipMalloc(&d_sub, m * NH * HD * 4), "malloc");
         if (!k::qsa_prompt_attn_batch(d_q + at * NH * HD, pl, d_ids + at * cap, d_steps + at * k::kStepCount, cap, s, d_sub,
                                       m, nullptr))
             std::exit(2);
         std::vector<float> sub((size_t) (m * NH * HD));
-        ck(cudaMemcpy(sub.data(), d_sub, sub.size() * 4, cudaMemcpyDeviceToHost), "down");
+        ck(hipMemcpy(sub.data(), d_sub, sub.size() * 4, hipMemcpyDeviceToHost), "down");
         const bool eq = std::memcmp(sub.data(), nw.data() + at * NH * HD, sub.size() * 4) == 0;
         if (!eq) std::printf("  batch of %lld queries from %lld differs from the full chunk\n", (long long) m, (long long) at);
         same &= eq;
-        cudaFree(d_sub);
+        hipFree(d_sub);
     }
     const bool ok1 = fmt <= 1 ? err_new <= 1.5e-3 * ref_scale : err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale);
     const bool ok2 = (fmt <= 1 ? diff <= 2e-3 * scale : diff <= 1e-4 * scale) && same;
@@ -249,18 +249,18 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
                 "scale); batch-independent %s; %.3f -> %.3f ms per chunk (%.2fx)\n",
                 ok1 && ok2 ? "PASS" : "FAIL", fmt == 2 ? "q4_0" : fmt == 1 ? "int8" : "fp16", (long long) ctx, (long long) nq, err_old,
                 err_new, ref_scale, diff, diff / scale, same ? "yes" : "NO", ms_old / reps, ms_new / reps, ms_old / ms_new);
-    cudaFree((void*) d_ids); cudaFree((void*) d_steps); cudaFree((void*) d_q); cudaFree(d_old); cudaFree(d_new);
-    cudaFree(scratch);
-    cudaFree((void*) pl.k_q); cudaFree((void*) pl.v_q); cudaFree((void*) pl.k_scale); cudaFree((void*) pl.v_scale);
-    cudaFree((void*) pl.k_pool); cudaFree((void*) pl.v_pool); cudaFree((void*) pl.page_table);
-    cudaFree((void*) pl.k_q4); cudaFree((void*) pl.v_q4);
+    hipFree((void*) d_ids); hipFree((void*) d_steps); hipFree((void*) d_q); hipFree(d_old); hipFree(d_new);
+    hipFree(scratch);
+    hipFree((void*) pl.k_q); hipFree((void*) pl.v_q); hipFree((void*) pl.k_scale); hipFree((void*) pl.v_scale);
+    hipFree((void*) pl.k_pool); hipFree((void*) pl.v_pool); hipFree((void*) pl.page_table);
+    hipFree((void*) pl.k_q4); hipFree((void*) pl.v_q4);
     return ok1 && ok2 ? 0 : 1;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }

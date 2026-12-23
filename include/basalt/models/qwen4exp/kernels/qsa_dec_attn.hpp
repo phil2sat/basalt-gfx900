@@ -20,7 +20,7 @@ bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s);
 /// K and V pool bases must be 16-byte aligned for the asynchronous row copies.
 /// q_full / attn_gated non-null: also attn_gated = attn * sigmoid(gate half of q_full) per head.
 /// xq non-null (with the gated rows): the merge also writes the gated rows' q8_1 blocks (native_quantize_q8_1's).
-/// merge_after non-null: a cudaEvent_t the merge also waits for (the gate half of q_full written on another stream).
+/// merge_after non-null: a hipEvent_t the merge also waits for (the gate half of q_full written on another stream).
 void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
                   const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
                   const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr,

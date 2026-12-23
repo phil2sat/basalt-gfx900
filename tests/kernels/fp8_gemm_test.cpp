@@ -5,7 +5,7 @@
 #include "basalt/prefill/fp8_gemm.hpp"
 
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -31,7 +31,7 @@ void fill_w(uint8_t* d, size_t n, uint64_t seed) {
         if ((b & 0x7f) == 0x7f) b = 0x31;
         h[i] = b;
     }
-    cudaMemcpy(d, h.data(), n, cudaMemcpyHostToDevice);
+    hipMemcpy(d, h.data(), n, hipMemcpyHostToDevice);
 }
 void fill_x(float* d, size_t n, uint64_t seed) {
     std::vector<float> h(n);
@@ -40,13 +40,13 @@ void fill_x(float* d, size_t n, uint64_t seed) {
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
         h[i] = (float) (int32_t) (x >> 32) * (1.0f / 2147483648.0f);
     }
-    cudaMemcpy(d, h.data(), n * 4, cudaMemcpyHostToDevice);
+    hipMemcpy(d, h.data(), n * 4, hipMemcpyHostToDevice);
 }
 }  // namespace
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
     std::mt19937 rng(3);
     std::normal_distribution<float> nd;
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
@@ -57,41 +57,41 @@ int main(int argc, char** argv) {
             uint8_t* w;
             float *x, *y;
             void* act;
-            cudaMalloc(&w, (size_t) M * K);
+            hipMalloc(&w, (size_t) M * K);
             fill_w(w, (size_t) M * K, 1);
-            cudaMalloc(&x, (size_t) T * K * 4);
+            hipMalloc(&x, (size_t) T * K * 4);
             fill_x(x, (size_t) T * K, 2);
-            cudaMalloc(&y, (size_t) T * M * 4);
-            cudaMalloc(&act, fp8::act_bytes(T, K));
+            hipMalloc(&y, (size_t) T * M * 4);
+            hipMalloc(&act, fp8::act_bytes(T, K));
             fp8::quantize(x, T, K, K, act, nullptr);
             fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Store, nullptr);
-            cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
-            cudaEventRecord(a);
+            hipEvent_t a, b;
+            hipEventCreate(&a);
+            hipEventCreate(&b);
+            hipEventRecord(a);
             for (int i = 0; i < 10; ++i) fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Store, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            hipEventRecord(b);
+            hipEventSynchronize(b);
             float ms;
-            cudaEventElapsedTime(&ms, a, b);
+            hipEventElapsedTime(&ms, a, b);
             ms /= 10;
-            cudaEventRecord(a);
+            hipEventRecord(a);
             for (int i = 0; i < 10; ++i) fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Add, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            hipEventRecord(b);
+            hipEventSynchronize(b);
             float ma;
-            cudaEventElapsedTime(&ma, a, b);
+            hipEventElapsedTime(&ma, a, b);
             ma /= 10;
-            cudaEventRecord(a);
+            hipEventRecord(a);
             for (int i = 0; i < 10; ++i) fp8::quantize(x, T, K, K, act, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            hipEventRecord(b);
+            hipEventSynchronize(b);
             float mq;
-            cudaEventElapsedTime(&mq, a, b);
+            hipEventElapsedTime(&mq, a, b);
             std::printf("fp8 gemm [%lld x %lld] x %lld rows: %.3f ms (%.0f TFLOP/s), Add %.3f ms (%.0f); quantize %.3f ms\n",
                         (long long) M, (long long) K, (long long) T, ms, 2.0 * M * K * T / ms / 1e9, ma,
                         2.0 * M * K * T / ma / 1e9, mq / 10);
-            cudaFree(w); cudaFree(x); cudaFree(y); cudaFree(act);
+            hipFree(w); hipFree(x); hipFree(y); hipFree(act);
         }
         {   // the output projection with cold weights and a cold residual: 8 copies of each, rotated
             const int64_t M = 5120, K = 6144, C = 8;
@@ -100,26 +100,26 @@ int main(int argc, char** argv) {
             float* x;
             void* act;
             for (int i = 0; i < C; ++i) {
-                cudaMalloc(&ws[i], (size_t) M * K);
+                hipMalloc(&ws[i], (size_t) M * K);
                 fill_w(ws[i], (size_t) M * K, 10 + i);
-                cudaMalloc(&ys[i], (size_t) T * M * 4);
-                cudaMemset(ys[i], 0, (size_t) T * M * 4);
+                hipMalloc(&ys[i], (size_t) T * M * 4);
+                hipMemset(ys[i], 0, (size_t) T * M * 4);
             }
-            cudaMalloc(&x, (size_t) T * K * 4);
+            hipMalloc(&x, (size_t) T * K * 4);
             fill_x(x, (size_t) T * K, 2);
-            cudaMalloc(&act, fp8::act_bytes(T, K));
+            hipMalloc(&act, fp8::act_bytes(T, K));
             fp8::quantize(x, T, K, K, act, nullptr);
-            cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
+            hipEvent_t a, b;
+            hipEventCreate(&a);
+            hipEventCreate(&b);
             for (int e = 0; e < 2; ++e) {
-                cudaEventRecord(a);
+                hipEventRecord(a);
                 for (int i = 0; i < 4 * C; ++i)
                     fp8::gemm(ws[i % C], M, K, nullptr, act, T, ys[i % C], M, e ? fp8::Epilogue::Add : fp8::Epilogue::Store, nullptr);
-                cudaEventRecord(b);
-                cudaEventSynchronize(b);
+                hipEventRecord(b);
+                hipEventSynchronize(b);
                 float ms;
-                cudaEventElapsedTime(&ms, a, b);
+                hipEventElapsedTime(&ms, a, b);
                 ms /= 4 * C;
                 std::printf("fp8 gemm [%lld x %lld] cold weights and outputs, %s: %.3f ms (%.0f TFLOP/s)\n", (long long) M, (long long) K,
                             e ? "Add" : "Store", ms, 2.0 * M * K * T / ms / 1e9);
@@ -135,12 +135,12 @@ int main(int argc, char** argv) {
             void* act;
             int64_t tot = 0;
             for (int i = 0; i < ns; ++i) tot += sg[i];
-            cudaMalloc(&w, (size_t) tot * K);
+            hipMalloc(&w, (size_t) tot * K);
             fill_w(w, (size_t) tot * K, 3);
-            cudaMalloc(&x, (size_t) T2 * K * 4);
+            hipMalloc(&x, (size_t) T2 * K * 4);
             fill_x(x, (size_t) T2 * K, 4);
-            cudaMalloc(&y, (size_t) T2 * tot * 4);
-            cudaMalloc(&act, fp8::act_bytes(T2, K));
+            hipMalloc(&y, (size_t) T2 * tot * 4);
+            hipMalloc(&act, fp8::act_bytes(T2, K));
             fp8::quantize(x, T2, K, K, act, nullptr);
             fp8::Segment sv[3];
             int64_t wo = 0;
@@ -149,20 +149,20 @@ int main(int argc, char** argv) {
                 wo += sg[i];
             }
             fp8::gemm_segmented(sv, ns, K, act, T2, fp8::Epilogue::Store, nullptr);
-            cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
-            cudaEventRecord(a);
+            hipEvent_t a, b;
+            hipEventCreate(&a);
+            hipEventCreate(&b);
+            hipEventRecord(a);
             for (int i = 0; i < 10; ++i) fp8::gemm_segmented(sv, ns, K, act, T2, fp8::Epilogue::Store, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            hipEventRecord(b);
+            hipEventSynchronize(b);
             float ms;
-            cudaEventElapsedTime(&ms, a, b);
+            hipEventElapsedTime(&ms, a, b);
             ms /= 10;
             std::printf("fp8 gemm segmented [%lld + %lld%s x %lld] x %lld rows: %.3f ms (%.0f TFLOP/s)\n", (long long) sg[0],
                         (long long) sg[1], ns == 3 ? " + 1024" : "", (long long) K, (long long) T2, ms,
                         2.0 * tot * K * T2 / ms / 1e9);
-            cudaFree(w); cudaFree(x); cudaFree(y); cudaFree(act);
+            hipFree(w); hipFree(x); hipFree(y); hipFree(act);
         }
         return 0;
     }
@@ -179,23 +179,23 @@ int main(int argc, char** argv) {
     uint8_t* dw;
     float *dx, *dy, *dy2, *dws;
     void* act;
-    cudaMalloc(&dw, w.size());
-    cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
-    cudaMalloc(&dx, x.size() * 4);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaMalloc(&dy, (size_t) T * M * 4);
-    cudaMalloc(&dy2, (size_t) T * M * 4);
-    cudaMalloc(&act, fp8::act_bytes(T, K));
+    hipMalloc(&dw, w.size());
+    hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice);
+    hipMalloc(&dx, x.size() * 4);
+    hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+    hipMalloc(&dy, (size_t) T * M * 4);
+    hipMalloc(&dy2, (size_t) T * M * 4);
+    hipMalloc(&act, fp8::act_bytes(T, K));
     const float wsc = 0.03f;
-    cudaMalloc(&dws, 4);
-    cudaMemcpy(dws, &wsc, 4, cudaMemcpyHostToDevice);
+    hipMalloc(&dws, 4);
+    hipMemcpy(dws, &wsc, 4, hipMemcpyHostToDevice);
     fp8::quantize(dx, T, K, K, act, nullptr);
     fp8::gemm(dw, M, K, dws, act, T, dy, M, fp8::Epilogue::Store, nullptr);
     std::vector<uint8_t> codes((size_t) T * K);
     std::vector<float> sc(T), y((size_t) T * M);
-    cudaMemcpy(codes.data(), act, codes.size(), cudaMemcpyDeviceToHost);
-    cudaMemcpy(sc.data(), (const uint8_t*) act + (((size_t) T * K + 15) & ~(size_t) 15), T * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(y.data(), dy, y.size() * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(codes.data(), act, codes.size(), hipMemcpyDeviceToHost);
+    hipMemcpy(sc.data(), (const uint8_t*) act + (((size_t) T * K + 15) & ~(size_t) 15), T * 4, hipMemcpyDeviceToHost);
+    hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost);
     int fails = 0;
     // the quantizer: scale = amax / 448, codes the nearest E4M3 of x / scale
     double qerr = 0;
@@ -230,10 +230,10 @@ int main(int argc, char** argv) {
     fp8::quantize(dx, 130, K, K, act, nullptr);
     fp8::gemm(dw, M, K, dws, act, 130, dy2, M, fp8::Epilogue::Store, nullptr);
     std::vector<float> y2((size_t) 130 * M);
-    cudaMemcpy(y2.data(), dy2, y2.size() * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(y2.data(), dy2, y2.size() * 4, hipMemcpyDeviceToHost);
     const bool same = std::memcmp(y2.data(), y.data(), y2.size() * 4) == 0;
     fp8::gemm(dw, M, K, dws, act, 130, dy2, M, fp8::Epilogue::Add, nullptr);
-    cudaMemcpy(y2.data(), dy2, y2.size() * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(y2.data(), dy2, y2.size() * 4, hipMemcpyDeviceToHost);
     int bad = 0;
     for (size_t i = 0; i < y2.size(); ++i) bad += std::fabs(y2[i] - 2.0 * y[i]) > 1e-6 * (std::fabs(y[i]) + 1e-6);
     std::printf("fp8 gemm: rows bitwise at 130 and 300 rows: %s; Add epilogue: %s\n", same ? "yes" : "NO", bad ? "WRONG" : "ok");
@@ -246,14 +246,14 @@ int main(int argc, char** argv) {
         const float sv_[3] = {0.5f, 0.03f, 0.007f};
         uint8_t* wp[3] = {dw, dw + 128 * K, dw};
         float *sc3, *o1[3], *o2[3];
-        cudaMalloc(&sc3, 12);
-        cudaMemcpy(sc3, sv_, 12, cudaMemcpyHostToDevice);
+        hipMalloc(&sc3, 12);
+        hipMemcpy(sc3, sv_, 12, hipMemcpyHostToDevice);
         fp8::Segment sg1[3], sg2[3];
         for (int i = 0; i < 3; ++i) {
-            cudaMalloc(&o1[i], (size_t) T * LD[i] * 4);
-            cudaMalloc(&o2[i], (size_t) T * LD[i] * 4);
-            cudaMemset(o1[i], 0x3f, (size_t) T * LD[i] * 4);
-            cudaMemset(o2[i], 0x3f, (size_t) T * LD[i] * 4);
+            hipMalloc(&o1[i], (size_t) T * LD[i] * 4);
+            hipMalloc(&o2[i], (size_t) T * LD[i] * 4);
+            hipMemset(o1[i], 0x3f, (size_t) T * LD[i] * 4);
+            hipMemset(o2[i], 0x3f, (size_t) T * LD[i] * 4);
             sg1[i] = {wp[i], R[i], sc3 + i, o1[i], LD[i]};
             sg2[i] = {wp[i], R[i], sc3 + i, o2[i], LD[i]};
         }
@@ -264,8 +264,8 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 3; ++i) fp8::gemm(sg2[i].w, R[i], K, sc3 + i, act, T, o2[i], LD[i], e, nullptr);
             for (int i = 0; i < 3; ++i) {
                 std::vector<float> a((size_t) T * LD[i]), b((size_t) T * LD[i]);
-                cudaMemcpy(a.data(), o1[i], a.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(b.data(), o2[i], b.size() * 4, cudaMemcpyDeviceToHost);
+                hipMemcpy(a.data(), o1[i], a.size() * 4, hipMemcpyDeviceToHost);
+                hipMemcpy(b.data(), o2[i], b.size() * 4, hipMemcpyDeviceToHost);
                 segbad += std::memcmp(a.data(), b.data(), a.size() * 4) != 0;
             }
         }
@@ -277,17 +277,17 @@ int main(int argc, char** argv) {
         for (auto& v : nw) v = 1.0f + 0.1f * nd(rng);
         float *d_nw, *d_xn;
         void* act2;
-        cudaMalloc(&d_nw, K * 4);
-        cudaMalloc(&d_xn, (size_t) T * K * 4);
-        cudaMalloc(&act2, fp8::act_bytes(T, K));
-        cudaMemcpy(d_nw, nw.data(), K * 4, cudaMemcpyHostToDevice);
+        hipMalloc(&d_nw, K * 4);
+        hipMalloc(&d_xn, (size_t) T * K * 4);
+        hipMalloc(&act2, fp8::act_bytes(T, K));
+        hipMemcpy(d_nw, nw.data(), K * 4, hipMemcpyHostToDevice);
         fp8::rms_norm_quantize(dx, d_nw, 1e-6f, T, K, act, d_xn, nullptr);
         fp8::quantize(d_xn, T, K, K, act2, nullptr);
         std::vector<uint8_t> a1(fp8::act_bytes(T, K)), a2(a1.size());
         std::vector<float> xn((size_t) T * K);
-        cudaMemcpy(a1.data(), act, a1.size(), cudaMemcpyDeviceToHost);
-        cudaMemcpy(a2.data(), act2, a2.size(), cudaMemcpyDeviceToHost);
-        cudaMemcpy(xn.data(), d_xn, xn.size() * 4, cudaMemcpyDeviceToHost);
+        hipMemcpy(a1.data(), act, a1.size(), hipMemcpyDeviceToHost);
+        hipMemcpy(a2.data(), act2, a2.size(), hipMemcpyDeviceToHost);
+        hipMemcpy(xn.data(), d_xn, xn.size() * 4, hipMemcpyDeviceToHost);
         double nerr = 0;
         for (int64_t t = 0; t < T; ++t) {
             double ss = 0;
@@ -302,7 +302,7 @@ int main(int argc, char** argv) {
         std::printf("fp8 rms_norm_quantize: normed rows rel %.3g, codes and scales %s\n", nerr, same ? "bitwise quantize's" : "DIFFER");
         if (nerr > 1e-5 || !same) ++fails;
     }
-    if (cudaGetLastError() != cudaSuccess) ++fails;
+    if (hipGetLastError() != hipSuccess) ++fails;
     std::printf("%s\n", fails ? "FAILED" : "PASS");
     return fails ? 1 : 0;
 }

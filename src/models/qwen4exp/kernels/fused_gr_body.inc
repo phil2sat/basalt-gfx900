@@ -565,7 +565,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_deep_kernel(GrMulti m)
 }
 
 template <int MT>
-void launch_staged(int depth, const GrMulti& c, dim3 grid, size_t smem, cudaStream_t st) {
+void launch_staged(int depth, const GrMulti& c, dim3 grid, size_t smem, hipStream_t st) {
     const dim3 block(THREADS);
     if (depth >= 5) launch_pdl(gr_down_staged_deep_kernel<MT, 5>, grid, block, smem, st, c);
     else if (depth == 4) launch_pdl(gr_down_staged_deep_kernel<MT, 4>, grid, block, smem, st, c);
@@ -595,7 +595,7 @@ int down_chunk(bool staged, int* tile_out) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!attr[dev].load(std::memory_order_relaxed)) {
             int optin = 0;
-            cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+            hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, dev);
             // the down kernel stages n_tok*TILEV floats of dynamic shared memory, 80 KB at the full 8 tokens.  A card
             // whose opt-in is below that (or that reports none) slices the tokens; the down kernel's outputs (lo,
             // inject_out) are strictly per-token, so the chunk boundaries are safe, and the up kernel below still sees
@@ -617,9 +617,9 @@ int down_chunk(bool staged, int* tile_out) {
             gr_opt_in(gr_down_staged_deep_kernel<6, 3>, want_staged, optin);
             gr_opt_in(gr_down_staged_deep_kernel<6, 4>, want_staged, optin);
             gr_opt_in(gr_down_staged_deep_kernel<6, 5>, want_staged, optin);
-            cudaGetLastError();      // drop any error of a card that reports no opt-in
+            hipGetLastError();      // drop any error of a card that reports no opt-in
             int per_block = 0;
-            cudaDeviceGetAttribute(&per_block, cudaDevAttrMaxSharedMemoryPerBlock, dev);
+            hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
             const int usable = optin > 0 ? optin : per_block;
             const int capacity = usable / (int) (tv * sizeof(float));
             chunk[dev] = capacity < 1 ? 1 : (capacity > kFusedGrMaxT ? kFusedGrMaxT : capacity);
@@ -634,7 +634,7 @@ int down_chunk(bool staged, int* tile_out) {
 
 // The multi read as `variant` (kHcPlain, kHcSplit or kHcStaged): the norm, the down projection in launches of as
 // many tokens as fit the card, the up projection; the profile's stamps after the norm and after the down projection.
-void launch_multi(const GrMulti& m, int variant, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
+void launch_multi(const GrMulti& m, int variant, hipStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
     const int n_tok = m.T;
     if (variant >= kHcSplit) launch_pdl(gr_norm_split_kernel, dim3((unsigned) n_tok, HC), dim3(THREADS), 0, st, m);
     else launch_pdl(gr_norm_multi_kernel, dim3((unsigned) n_tok), dim3(THREADS), 0, st, m);
@@ -695,12 +695,12 @@ void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
     if (hc8_gr_read_multi(a, n_tok, N, HC, stream)) return;
     m.xn = xn_scratch;
     m.T = n_tok;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
     // v1, or the bitwise-equal v2 / v3 this card's check accepted
     launch_multi(m, fused_gr_variant(), st, stamp_buf, stamp_i0);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "fused_gr_read_multi: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "fused_gr_read_multi: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -717,12 +717,12 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
         std::exit(1);
     }
     if (hc8_gr_read_multi(&a, 1, N, HC, stream)) return;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
     gr_down_kernel<<<DOWN_BLOCKS + 1, THREADS, 0, st>>>(a);
     gr_up_kernel<<<UP_BLOCKS, THREADS, 0, st>>>(a);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "fused_gr_read: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "fused_gr_read: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -754,8 +754,8 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
     const size_t bytes = h_down.size() * 2 + h_up.size() * 2 + h_inj.size() * 2 +
                          (h_norm.size() + h_R.size() + h_bo.size() + h_ip.size() + NV * n_set) * 4 + 32 * 256;
     uint8_t* base = nullptr;
-    if (cudaMalloc((void**) &base, bytes) != cudaSuccess) {
-        cudaGetLastError();
+    if (hipMalloc((void**) &base, bytes) != hipSuccess) {
+        hipGetLastError();
         why[0] = "no room for the check (" + std::to_string(bytes >> 20) + " MiB)";
         return false;
     }
@@ -774,24 +774,24 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         x.lo = (float*) take((size_t) TM * LR * 4); x.rs = (float*) take((size_t) TM * HC * 4);
         x.inj = (float*) take((size_t) TM * HC * 4); x.mixed = (float*) take((size_t) TM * N * 4);
     }
-    cudaStream_t st = nullptr;
-    bool ok = off <= bytes && cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
-              cudaMemcpyAsync(d_down, h_down.data(), h_down.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_up, h_up.data(), h_up.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_inj, h_inj.data(), h_inj.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_norm, h_norm.data(), h_norm.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_R, h_R.data(), h_R.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_bo, h_bo.data(), h_bo.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_ip, h_ip.data(), h_ip.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess;
+    hipStream_t st = nullptr;
+    bool ok = off <= bytes && hipStreamCreateWithFlags(&st, hipStreamNonBlocking) == hipSuccess &&
+              hipMemcpyAsync(d_down, h_down.data(), h_down.size() * 2, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_up, h_up.data(), h_up.size() * 2, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_inj, h_inj.data(), h_inj.size() * 2, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_norm, h_norm.data(), h_norm.size() * 4, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_R, h_R.data(), h_R.size() * 4, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_bo, h_bo.data(), h_bo.size() * 4, hipMemcpyHostToDevice, st) == hipSuccess &&
+              hipMemcpyAsync(d_ip, h_ip.data(), h_ip.size() * 4, hipMemcpyHostToDevice, st) == hipSuccess;
     if (!ok) why[0] = "setting up the check failed";
     std::vector<float> h1, h2;
     // true when equal; false with the first difference in `w` (or a read-back failure in `ok`)
     auto same = [&](const float* d1, const float* d2, size_t n, const char* what, int T, int apply, std::string& w) {
         h1.resize(n);
         h2.resize(n);
-        if (cudaMemcpyAsync(h1.data(), d1, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaMemcpyAsync(h2.data(), d2, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaStreamSynchronize(st) != cudaSuccess) {
+        if (hipMemcpyAsync(h1.data(), d1, n * 4, hipMemcpyDeviceToHost, st) != hipSuccess ||
+            hipMemcpyAsync(h2.data(), d2, n * 4, hipMemcpyDeviceToHost, st) != hipSuccess ||
+            hipStreamSynchronize(st) != hipSuccess) {
             why[0] = "reading back the check failed";
             ok = false;
             return false;
@@ -824,7 +824,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
             FusedGrArgs a[NV][TM];
             for (int v = 0; v < NV; ++v) {
                 const size_t span = (size_t) ((uint8_t*) (set[v].mixed + (size_t) TM * N) - (uint8_t*) set[v].R_out);
-                ok = ok && cudaMemsetAsync(set[v].R_out, 0xFF, span, st) == cudaSuccess;   // the whole set
+                ok = ok && hipMemsetAsync(set[v].R_out, 0xFF, span, st) == hipSuccess;   // the whole set
                 for (int k = 0; k < T; ++k) {
                     FusedGrArgs& x = a[v][k];
                     x.R = d_R + (size_t) k * D; x.R_out = set[v].R_out + (size_t) k * D; x.apply = apply != 0;
@@ -842,7 +842,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
                 launch_multi(m, v + 1, st, nullptr, 0);
             }
             if (T == 1) basalt::kernels::fused_gr_read(a[3][0], st);   // the entry point, not this shape's copy
-            if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(st) != cudaSuccess) {
+            if (hipGetLastError() != hipSuccess || hipStreamSynchronize(st) != hipSuccess) {
                 why[0] = "a kernel of the check failed";
                 ok = false;
                 break;
@@ -857,11 +857,11 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        cudaStreamSynchronize(st);
-        cudaStreamDestroy(st);
+        hipStreamSynchronize(st);
+        hipStreamDestroy(st);
     }
-    cudaFree(base);
-    cudaGetLastError();
+    hipFree(base);
+    hipGetLastError();
     if (!ok) ok_variant[2] = ok_variant[3] = false;
     return ok;
 }
@@ -870,7 +870,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
 
 int fused_gr_variant() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
     if (v > 0) return v;
     return kHcPlain;   // not checked on this card
@@ -878,7 +878,7 @@ int fused_gr_variant() {
 
 void fused_gr_check() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
     const int want = kHcStaged;
     bool okv[4];

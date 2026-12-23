@@ -16,7 +16,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -31,9 +31,9 @@ namespace k = basalt::kernels;
 namespace tp = basalt::kernels::two_pass;
 
 namespace {
-void ck(cudaError_t e) {
-    if (e != cudaSuccess) {
-        std::printf("FAIL CUDA: %s\n", cudaGetErrorString(e));
+void ck(hipError_t e) {
+    if (e != hipSuccess) {
+        std::printf("FAIL CUDA: %s\n", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -138,22 +138,22 @@ Dev upload(const Chunk& ch, int64_t nq_cap, int64_t cap) {
     d.sbytes = k::qsa_two_pass_scratch_bytes(nq_cap, ch.max_blocks);
     d.n_sc = (size_t) (ch.nq * ch.max_blocks);
     d.n_id = (size_t) (ch.nq * cap);
-    ck(cudaMalloc(&d.pooled, ch.pooled.size() * 4)); ck(cudaMalloc(&d.dead, ch.dead.size() * 4));
-    ck(cudaMalloc(&d.q, ch.q.size() * 4)); ck(cudaMalloc(&d.steps, ch.steps.size() * 4));
-    ck(cudaMalloc(&d.ref, d.n_sc * 4)); ck(cudaMalloc(&d.two, d.n_sc * 4));
-    ck(cudaMalloc(&d.ref_ids, d.n_id * 4)); ck(cudaMalloc(&d.two_ids, d.n_id * 4)); ck(cudaMalloc(&d.scratch, d.sbytes));
-    ck(cudaMemcpy(d.pooled, ch.pooled.data(), ch.pooled.size() * 4, cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(d.dead, ch.dead.data(), ch.dead.size() * 4, cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(d.q, ch.q.data(), ch.q.size() * 4, cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(d.steps, ch.steps.data(), ch.steps.size() * 4, cudaMemcpyHostToDevice));
-    ck(cudaMemset(d.ref, 0x7f, d.n_sc * 4)); ck(cudaMemset(d.two, 0x3e, d.n_sc * 4));
-    ck(cudaMemset(d.ref_ids, 0xff, d.n_id * 4)); ck(cudaMemset(d.two_ids, 0xee, d.n_id * 4));
+    ck(hipMalloc(&d.pooled, ch.pooled.size() * 4)); ck(hipMalloc(&d.dead, ch.dead.size() * 4));
+    ck(hipMalloc(&d.q, ch.q.size() * 4)); ck(hipMalloc(&d.steps, ch.steps.size() * 4));
+    ck(hipMalloc(&d.ref, d.n_sc * 4)); ck(hipMalloc(&d.two, d.n_sc * 4));
+    ck(hipMalloc(&d.ref_ids, d.n_id * 4)); ck(hipMalloc(&d.two_ids, d.n_id * 4)); ck(hipMalloc(&d.scratch, d.sbytes));
+    ck(hipMemcpy(d.pooled, ch.pooled.data(), ch.pooled.size() * 4, hipMemcpyHostToDevice));
+    ck(hipMemcpy(d.dead, ch.dead.data(), ch.dead.size() * 4, hipMemcpyHostToDevice));
+    ck(hipMemcpy(d.q, ch.q.data(), ch.q.size() * 4, hipMemcpyHostToDevice));
+    ck(hipMemcpy(d.steps, ch.steps.data(), ch.steps.size() * 4, hipMemcpyHostToDevice));
+    ck(hipMemset(d.ref, 0x7f, d.n_sc * 4)); ck(hipMemset(d.two, 0x3e, d.n_sc * 4));
+    ck(hipMemset(d.ref_ids, 0xff, d.n_id * 4)); ck(hipMemset(d.two_ids, 0xee, d.n_id * 4));
     return d;
 }
 
 void release(Dev& d) {
-    ck(cudaFree(d.pooled)); ck(cudaFree(d.dead)); ck(cudaFree(d.q)); ck(cudaFree(d.steps)); ck(cudaFree(d.ref));
-    ck(cudaFree(d.two)); ck(cudaFree(d.ref_ids)); ck(cudaFree(d.two_ids)); ck(cudaFree(d.scratch));
+    ck(hipFree(d.pooled)); ck(hipFree(d.dead)); ck(hipFree(d.q)); ck(hipFree(d.steps)); ck(hipFree(d.ref));
+    ck(hipFree(d.two)); ck(hipFree(d.ref_ids)); ck(hipFree(d.two_ids)); ck(hipFree(d.scratch));
 }
 
 int64_t nbid_of(const Chunk& ch, int64_t i) { return ch.steps[(size_t) (i * k::kStepCount + k::kStepNBid)]; }
@@ -229,30 +229,30 @@ bool run(const Case& c, int64_t stride, Err& e3, Err& e1) {
         release(d);
         return false;
     }
-    ck(cudaDeviceSynchronize());
+    ck(hipDeviceSynchronize());
     if (!k::qsa_two_pass_stats(st, true, nullptr)) {
         std::printf("FAIL: counters\n");
         release(d);
         return false;
     }
     std::vector<int32_t> a(d.n_id), b(d.n_id), split(d.n_id);
-    ck(cudaMemcpy(a.data(), d.ref_ids, d.n_id * 4, cudaMemcpyDeviceToHost));
-    ck(cudaMemcpy(b.data(), d.two_ids, d.n_id * 4, cudaMemcpyDeviceToHost));
+    ck(hipMemcpy(a.data(), d.ref_ids, d.n_id * 4, hipMemcpyDeviceToHost));
+    ck(hipMemcpy(b.data(), d.two_ids, d.n_id * 4, hipMemcpyDeviceToHost));
     std::vector<float> r3(d.n_sc), r1(d.n_sc);
-    ck(cudaMemcpy(r3.data(), d.ref, d.n_sc * 4, cudaMemcpyDeviceToHost));
-    ck(cudaMemcpy(r1.data(), d.two, d.n_sc * 4, cudaMemcpyDeviceToHost));
+    ck(hipMemcpy(r3.data(), d.ref, d.n_sc * 4, hipMemcpyDeviceToHost));
+    ck(hipMemcpy(r1.data(), d.two, d.n_sc * 4, hipMemcpyDeviceToHost));
     // the same queries split into two calls: every query's ids as in the one call
     bool same_split = true;
     if (nq > 1) {
         const int64_t cut = nq > 37 ? 37 : nq / 2;
-        ck(cudaMemset(d.two_ids, 0xee, d.n_id * 4));
+        ck(hipMemset(d.two_ids, 0xee, d.n_id * 4));
         if (!two_pass_call(ch, d, 0, cut, nq_cap, cap, d.two, d.two_ids) ||
             !two_pass_call(ch, d, cut, nq - cut, nq_cap, cap, d.two, d.two_ids)) {
             std::printf("FAIL ctx %lld: a split call did not run\n", (long long) c.ctx);
             release(d);
             return false;
         }
-        ck(cudaMemcpy(split.data(), d.two_ids, d.n_id * 4, cudaMemcpyDeviceToHost));
+        ck(hipMemcpy(split.data(), d.two_ids, d.n_id * 4, hipMemcpyDeviceToHost));
         unsigned long long zero[tp::kStatCount];
         k::qsa_two_pass_stats(zero, true, nullptr);   // the split calls' counts are not reported
     }
@@ -295,8 +295,8 @@ void bench_one(int64_t ctx) {
     double blocks = 0.0;
     for (int64_t i = 0; i < ch.nq; ++i) blocks += (double) nbid_of(ch, i);
     const double flop1 = blocks * s.idx_n_head * s.idx_dim * 2.0, flop3 = 3.0 * flop1;
-    cudaEvent_t e0, e1, e2;
-    ck(cudaEventCreate(&e0)); ck(cudaEventCreate(&e1)); ck(cudaEventCreate(&e2));
+    hipEvent_t e0, e1, e2;
+    ck(hipEventCreate(&e0)); ck(hipEventCreate(&e1)); ck(hipEventCreate(&e2));
     constexpr int N = 24;
     for (int r = 0; r < 2; ++r) {   // warm-up
         k::qsa_block_scores_tc(d.pooled, d.dead, d.q, d.steps, ch.nq, ch.max_blocks, s, d.ref, nullptr, active);
@@ -304,24 +304,24 @@ void bench_one(int64_t ctx) {
         k::qsa_block_scores_two_pass(d.pooled, d.dead, d.q, d.steps, ch.nq, nq_cap, ch.max_blocks, s, d.two, d.scratch,
                                      d.sbytes, nullptr, active);
     }
-    ck(cudaEventRecord(e0));
+    ck(hipEventRecord(e0));
     for (int r = 0; r < N; ++r)
         k::qsa_block_scores_tc(d.pooled, d.dead, d.q, d.steps, ch.nq, ch.max_blocks, s, d.ref, nullptr, active);
-    ck(cudaEventRecord(e1));
+    ck(hipEventRecord(e1));
     for (int r = 0; r < N; ++r) {   // the key norms once per 8 calls, as for a 2,048-token chunk
         if (r % 8 == 0) k::qsa_two_pass_keys(d.pooled, last_nbid, nq_cap, ch.max_blocks, d.scratch, d.sbytes, nullptr);
         k::qsa_block_scores_two_pass(d.pooled, d.dead, d.q, d.steps, ch.nq, nq_cap, ch.max_blocks, s, d.two, d.scratch,
                                      d.sbytes, nullptr, active);
     }
-    ck(cudaEventRecord(e2));
-    ck(cudaEventSynchronize(e2));
+    ck(hipEventRecord(e2));
+    ck(hipEventSynchronize(e2));
     float t3 = 0, t2 = 0;
-    ck(cudaEventElapsedTime(&t3, e0, e1)); ck(cudaEventElapsedTime(&t2, e1, e2));
+    ck(hipEventElapsedTime(&t3, e0, e1)); ck(hipEventElapsedTime(&t2, e1, e2));
     const double us3 = 1000.0 * t3 / N, us2 = 1000.0 * t2 / N;
     std::printf("ctx %6lld, 256 queries: 3xTF32 scorer %8.1f us a call (%.1f TFLOP/s), two-pass %8.1f us a call with "
                 "the key norms once per 8 calls (%.1f TFLOP/s single-pass equivalent), %.2fx\n",
                 (long long) ctx, us3, flop3 / (us3 * 1e6), us2, flop1 / (us2 * 1e6), us3 / us2);
-    cudaEventDestroy(e0); cudaEventDestroy(e1); cudaEventDestroy(e2);
+    hipEventDestroy(e0); hipEventDestroy(e1); hipEventDestroy(e2);
     unsigned long long zero[tp::kStatCount];
     k::qsa_two_pass_stats(zero, true, nullptr);
     release(d);
@@ -331,7 +331,7 @@ void bench_one(int64_t ctx) {
 int main(int argc, char** argv) {
     const bool do_bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
         std::printf("SKIP: no CUDA device\n");
         return 0;
     }

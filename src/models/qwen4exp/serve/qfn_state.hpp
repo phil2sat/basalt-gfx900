@@ -60,7 +60,7 @@ namespace basalt::models::qwen4exp { std::shared_ptr<basalt::program::ProbePeerP
 #include "basalt/spec/draft_policy.hpp"
 #include "basalt/spec/suffix_drafter.hpp"
 #include "basalt/core/progress.hpp"
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 #include "basalt/vision/mmproj.hpp"
 #include "basalt/vision/preprocess.hpp"
 #include <cerrno>

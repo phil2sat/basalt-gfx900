@@ -14,7 +14,7 @@
 
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -36,14 +36,14 @@ constexpr int N = 2560, FF = 640, K = 10, GROUP = 16, Q2 = 42;   // GGML_TYPE_Q2
 constexpr size_t BLOB = 1382400, O_D_CODES = (size_t) 1280 * 640, O_GU_SC = O_D_CODES + (size_t) 2560 * 160,
                  O_D_SC = O_GU_SC + (size_t) 1280 * 40 * 2;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(hipMalloc(&p, n), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -138,7 +138,7 @@ struct MmqBufs {
           grp_gu(GROUP * mmq::matrix_bytes(Q2, 1280, N) + 4096), grp_d(GROUP * mmq::matrix_bytes(Q2, N, FF) + 4096) {}
 };
 void run_mmq(mmq::Context& ctx, MmqBufs& b, const Routing& r, const float* x_dev, const int32_t* src_dev,
-             const std::vector<const uint8_t*>& blob, int64_t rows, cudaStream_t s) {
+             const std::vector<const uint8_t*>& blob, int64_t rows, hipStream_t s) {
     const size_t gub = mmq::matrix_bytes(Q2, 1280, N), db = mmq::matrix_bytes(Q2, N, FF);
     const int E = (int) r.cnt.size();
     std::vector<int32_t> order;
@@ -150,7 +150,7 @@ void run_mmq(mmq::Context& ctx, MmqBufs& b, const Routing& r, const float* x_dev
     for (size_t g = 0; g < ng; ++g)
         for (size_t i = 0; i <= GROUP; ++i)
             bh[n + 1 + g * (GROUP + 1) + i] = bh[std::min(n, g * GROUP + i)] - bh[g * GROUP];
-    ck(cudaMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, cudaMemcpyHostToDevice, s), "bounds");
+    ck(hipMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, hipMemcpyHostToDevice, s), "bounds");
     mmq::iota(b.ident.as<int32_t>(), rows, s);
     mmq::quantize(x_dev, src_dev, b.xq.p, Q2, N, N, rows, s);
     for (size_t j = 0; j < n; ++j) {
@@ -163,8 +163,8 @@ void run_mmq(mmq::Context& ctx, MmqBufs& b, const Routing& r, const float* x_dev
         const int64_t r0 = bh[j0], nr = bh[j + 1] - r0;
         int64_t maxr = 0;
         for (size_t i = j0; i <= j; ++i) maxr = std::max<int64_t>(maxr, r.cnt[(size_t) order[i]]);
-        ck(cudaMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
-        ck(cudaMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
+        ck(hipMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
+        ck(hipMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
         mmq::Product gu;
         gu.w = b.grp_gu.p; gu.type = Q2; gu.w_rows = 1280; gu.w_cols = N; gu.expert_bytes = gub;
         gu.n = ngx; gu.xq = b.xq.p; gu.bounds = b.bounds.as<int32_t>() + j0; gu.ids = b.ident.as<int32_t>();
@@ -190,7 +190,7 @@ struct FusedBufs {
           ids((size_t) rows * 4) {}
 };
 void run_fused(FusedBufs& b, const float* x_dev, int T, int E, const std::vector<int>& cuts,
-               const std::vector<const uint8_t*>& blob, cudaStream_t s) {
+               const std::vector<const uint8_t*>& blob, hipStream_t s) {
     const int64_t rows = (int64_t) T * K;
     fused::quantize_act(x_dev, T, N, b.xa.p, s);
     fused::group(b.ids.as<int32_t>(), rows, K, E, b.scratch.p, b.slot.as<int32_t>(), b.src.as<int32_t>(), s);
@@ -234,17 +234,17 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
 
 std::vector<float> download(const Dev& d, size_t n) {
     std::vector<float> h(n);
-    ck(cudaMemcpy(h.data(), d.p, n * 4, cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d.p, n * 4, hipMemcpyDeviceToHost), "download");
     return h;
 }
 std::vector<int32_t> download_i(const Dev& d, size_t n) {
     std::vector<int32_t> h(n);
-    ck(cudaMemcpy(h.data(), d.p, n * 4, cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d.p, n * 4, hipMemcpyDeviceToHost), "download");
     return h;
 }
 
 // part 1: against the double-precision reference
-void reference_part(cudaStream_t s) {
+void reference_part(hipStream_t s) {
     constexpr int T = 256, E = 64, ZERO = 77;
     std::mt19937 rng(136);
     std::vector<std::vector<uint8_t>> host((size_t) E);
@@ -254,7 +254,7 @@ void reference_part(cudaStream_t s) {
         host[(size_t) e] = make_blob(rng);
         dev.push_back(std::make_unique<Dev>(BLOB + 4096 * (size_t) (e % 3)));   // unrelated addresses
         uint8_t* p = dev.back()->as<uint8_t>() + 256 * (size_t) (e % 3);       // 16-byte aligned, not 512
-        ck(cudaMemcpy(p, host[(size_t) e].data(), BLOB, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(p, host[(size_t) e].data(), BLOB, hipMemcpyHostToDevice), "blob");
         blob[(size_t) e] = p;
     }
     const std::vector<float> x = make_x(T, rng, ZERO);
@@ -265,20 +265,20 @@ void reference_part(cudaStream_t s) {
                 *std::max_element(r.cnt.begin(), r.cnt.end()), (int) std::count(r.cnt.begin(), r.cnt.end(), 0));
 
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, cudaMemcpyHostToDevice), "src");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, hipMemcpyHostToDevice), "src");
     mmq::Context ctx;
     MmqBufs mb(rows, E);
     // the uploads (legacy stream) must land before the non-blocking stream reads them (S20 found the kernels could run
     // on all-zero routing otherwise - every pair on one expert: fast and wrong)
-    ck(cudaDeviceSynchronize(), "uploads");
+    ck(hipDeviceSynchronize(), "uploads");
     run_mmq(ctx, mb, r, x_dev.as<float>(), src_dev.as<int32_t>(), blob, rows, s);
     FusedBufs fb(T, rows, E);
-    ck(cudaMemcpy(fb.ids.p, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "ids");
-    ck(cudaMemset(fb.dm.p, 0xff, (size_t) rows * N * 4), "sentinel");   // an unwritten row is NaN
-    ck(cudaDeviceSynchronize(), "uploads");
+    ck(hipMemcpy(fb.ids.p, ids.data(), ids.size() * 4, hipMemcpyHostToDevice), "ids");
+    ck(hipMemset(fb.dm.p, 0xff, (size_t) rows * N * 4), "sentinel");   // an unwritten row is NaN
+    ck(hipDeviceSynchronize(), "uploads");
     run_fused(fb, x_dev.as<float>(), T, E, {0, 1, 20, E}, blob, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const std::vector<float> y_mmq = download(mb.dm, (size_t) rows * N), y_f = download(fb.dm, (size_t) rows * N);
     const std::vector<int32_t> slot = download_i(fb.slot, (size_t) rows), fsrc = download_i(fb.src, (size_t) rows);
     for (int64_t i = 0; i < rows; ++i)
@@ -333,7 +333,7 @@ void reference_part(cudaStream_t s) {
 }
 
 // part 2: one layer at a real chunk, timed
-void timing_part(cudaStream_t s) {
+void timing_part(hipStream_t s) {
     constexpr int T = 2048, E = 512;
     std::mt19937 rng(1360);
     const int64_t rows = (int64_t) T * K;
@@ -343,7 +343,7 @@ void timing_part(cudaStream_t s) {
         std::vector<uint8_t> b = make_blob(rng);
         for (int e = 0; e < E; ++e) {
             b[(size_t) e * 7919 % O_GU_SC] ^= (uint8_t) e;   // not all equal
-            ck(cudaMemcpy(blobs.as<uint8_t>() + (size_t) e * BLOB, b.data(), BLOB, cudaMemcpyHostToDevice), "blob");
+            ck(hipMemcpy(blobs.as<uint8_t>() + (size_t) e * BLOB, b.data(), BLOB, hipMemcpyHostToDevice), "blob");
         }
     }
     std::vector<const uint8_t*> blob((size_t) E);
@@ -352,25 +352,25 @@ void timing_part(cudaStream_t s) {
     const std::vector<int32_t> ids = make_ids(T, E, rng, 0, 0);
     const Routing r = sort_rows(ids, E);
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, cudaMemcpyHostToDevice), "src");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, hipMemcpyHostToDevice), "src");
     mmq::Context ctx;
     MmqBufs mb(rows, E);
     FusedBufs fb(T, rows, E);
-    ck(cudaMemcpy(fb.ids.p, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "ids");
-    ck(cudaDeviceSynchronize(), "uploads");   // the legacy-stream uploads before the timed non-blocking stream
-    cudaEvent_t a, b;
-    ck(cudaEventCreate(&a), "event");
-    ck(cudaEventCreate(&b), "event");
+    ck(hipMemcpy(fb.ids.p, ids.data(), ids.size() * 4, hipMemcpyHostToDevice), "ids");
+    ck(hipDeviceSynchronize(), "uploads");   // the legacy-stream uploads before the timed non-blocking stream
+    hipEvent_t a, b;
+    ck(hipEventCreate(&a), "event");
+    ck(hipEventCreate(&b), "event");
     auto time = [&](auto&& f) {
         std::vector<float> ms;
         for (int rep = 0; rep < 6; ++rep) {
-            ck(cudaEventRecord(a, s), "record");
+            ck(hipEventRecord(a, s), "record");
             f();
-            ck(cudaEventRecord(b, s), "record");
-            ck(cudaEventSynchronize(b), "sync");
+            ck(hipEventRecord(b, s), "record");
+            ck(hipEventSynchronize(b), "sync");
             float t = 0;
-            ck(cudaEventElapsedTime(&t, a, b), "elapsed");
+            ck(hipEventElapsedTime(&t, a, b), "elapsed");
             if (rep > 0) ms.push_back(t);   // the first is the warm-up
         }
         std::sort(ms.begin(), ms.end());
@@ -394,8 +394,8 @@ void timing_part(cudaStream_t s) {
     std::printf("  fused path (quantize, group, 4 launches of 128):       %.3f ms  (%.2fx)\n", t_f, t_mmq / t_f);
     std::printf("  fused path, launches of 16 experts:                    %.3f ms\n", t_f1);
     std::printf("  fused vs MMQ: rel RMS %.3e  worst row max rel %.3e\n", efm.rms, efm.worst);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    hipEventDestroy(a);
+    hipEventDestroy(b);
     if (efm.rms > 0.05) throw std::runtime_error("the paths disagree at the real shape");
 }
 }  // namespace
@@ -403,14 +403,14 @@ void timing_part(cudaStream_t s) {
 int main(int argc, char** argv) {
     try {
         int n = 0;
-        if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+        if (hipGetDeviceCount(&n) != hipSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
         if (!fused::available()) { std::printf("the fused kernels need int8 tensor cores: skipped\n"); return 77; }
         if (!mmq::built()) { std::printf("no MMQ in this build\n"); return 1; }
-        cudaStream_t s = nullptr;
-        ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+        hipStream_t s = nullptr;
+        ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
         reference_part(s);
         if (!(argc > 1 && std::strcmp(argv[1], "--no-timing") == 0)) timing_part(s);
-        ck(cudaStreamDestroy(s), "destroy");
+        ck(hipStreamDestroy(s), "destroy");
         std::printf("prefill fused MoE parity passed\n");
         return 0;
     } catch (const std::exception& e) {

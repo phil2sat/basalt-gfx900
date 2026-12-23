@@ -809,16 +809,16 @@ __global__ void __launch_bounds__(THREADS, 2) prompt_attn_warp_kernel(const floa
 
 template <bool F16>
 bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-               const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+               const QsaShapes& s, float* attn, int64_t n_q, hipStream_t st) {
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device (a layer split runs this on several)
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     const int bytes = (int) sizeof(Smem3<F16>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(prompt_attn_warp_kernel<F16>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
-            cudaSuccess) {
-            cudaGetLastError();
+        if (hipFuncSetAttribute(reinterpret_cast<const void*>(prompt_attn_warp_kernel<F16>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+            hipSuccess) {
+            hipGetLastError();
             return false;
         }
         attr[dev].store(true, std::memory_order_release);
@@ -830,9 +830,9 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
             q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv,
             (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
     }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", hipGetErrorString(e));
         std::exit(1);
     }
     return true;
@@ -840,16 +840,16 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
 
 template <int KV_MODE>
 bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-            const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+            const QsaShapes& s, float* attn, int64_t n_q, hipStream_t st) {
     static std::atomic<bool> attr[64];   // per device, as above
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     const int bytes = (int) sizeof(Smem<KV_MODE>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(prompt_attn_kernel<KV_MODE>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
-            cudaSuccess) {
-            cudaGetLastError();
+        if (hipFuncSetAttribute(reinterpret_cast<const void*>(prompt_attn_kernel<KV_MODE>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+            hipSuccess) {
+            hipGetLastError();
             return false;
         }
         attr[dev].store(true, std::memory_order_release);
@@ -861,9 +861,9 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
             q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv,
             (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
     }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa_prompt_attn_batch: %s", hipGetErrorString(e));
         std::exit(1);
     }
     return true;
@@ -877,7 +877,7 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     if (n_q <= 0) return true;
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !ids || !steps || !pools.page_table)
         return false;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
     if (pools.k_q4 != nullptr) {   // Q4_0 K and V (--kv q4_0): mode 4
         if (pools.v_q4 == nullptr) return false;
         return launch<4>(q, pools, ids, steps, cap, s, attn, n_q, st);

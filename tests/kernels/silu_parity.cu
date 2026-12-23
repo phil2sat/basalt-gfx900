@@ -3,7 +3,7 @@
 // bit, NaNs included.  Exit 77 without a GPU.
 #include "basalt/kernels/silu.cuh"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstring>
@@ -30,21 +30,21 @@ __global__ void compare(unsigned long long start, unsigned long long* n_bad, Bad
 
 int main() {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
     unsigned long long* n_bad;
     Bad* bad;
-    if (cudaMalloc(&n_bad, 8) != cudaSuccess || cudaMalloc(&bad, 8 * sizeof(Bad)) != cudaSuccess) return 77;
-    cudaMemset(n_bad, 0, 8);
+    if (hipMalloc(&n_bad, 8) != hipSuccess || hipMalloc(&bad, 8 * sizeof(Bad)) != hipSuccess) return 77;
+    hipMemset(n_bad, 0, 8);
     const unsigned long long step = 1ull << 28;
     for (unsigned long long s = 0; s < (1ull << 32); s += step) compare<<<(unsigned) (step / 256), 256>>>(s, n_bad, bad);
-    if (cudaDeviceSynchronize() != cudaSuccess) {
-        std::printf("silu_quotient: %s\n", cudaGetErrorString(cudaGetLastError()));
+    if (hipDeviceSynchronize() != hipSuccess) {
+        std::printf("silu_quotient: %s\n", hipGetErrorString(hipGetLastError()));
         return 1;
     }
     unsigned long long n = 0;
     Bad h[8];
-    cudaMemcpy(&n, n_bad, 8, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h, bad, sizeof h, cudaMemcpyDeviceToHost);
+    hipMemcpy(&n, n_bad, 8, hipMemcpyDeviceToHost);
+    hipMemcpy(h, bad, sizeof h, hipMemcpyDeviceToHost);
     std::printf("silu_quotient vs g / (1 + exp(-g)): %llu of 2^32 inputs differ\n", n);
     for (unsigned long long k = 0; k < n && k < 8; ++k) {
         float in;

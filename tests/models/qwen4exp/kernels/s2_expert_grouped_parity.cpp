@@ -25,7 +25,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -54,21 +54,21 @@ constexpr size_t XROW = (size_t) NCH_GU * 34;   // one token's activation row of
 
 int g_fail = 0;
 
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 template <typename T> void up(T* d, const std::vector<T>& h) {
-    ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d");
+    ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "h2d");
 }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "d2h");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "d2h");
     return h;
 }
 
@@ -149,8 +149,8 @@ bool twice(const char* name, float* d_out, size_t out_floats, const Scratch& s,
            const std::function<void()>& call, Run* keep, bool expect_new = true) {
     Run r[2];
     for (int old = 1; old >= 0; --old) {
-        ck(cudaMemset(d_out, 0xA5, out_floats * 4), "sentinel out");
-        ck(cudaMemset(s.p, 0x5A, s.bytes), "sentinel scratch");
+        ck(hipMemset(d_out, 0xA5, out_floats * 4), "sentinel out");
+        ck(hipMemset(s.p, 0x5A, s.bytes), "sentinel scratch");
         k::moe_grouped_select_old(old);
         (void) k::moe_grouped_last_path();   // clear
         call();
@@ -161,8 +161,8 @@ bool twice(const char* name, float* d_out, size_t out_floats, const Scratch& s,
                         path == 1 ? "the new" : path == 0 ? "the previous" : "no", want ? "the new" : "the previous");
             ++g_fail;
         }
-        ck(cudaGetLastError(), name);
-        ck(cudaDeviceSynchronize(), name);
+        ck(hipGetLastError(), name);
+        ck(hipDeviceSynchronize(), name);
         Run& x = r[old ? 0 : 1];
         x.out = down(d_out, out_floats);
         x.scratch = down((const uint8_t*) s.p, (size_t) s.bytes);
@@ -340,9 +340,9 @@ void check_all() {
         const int T = 8, n = T * K;
         uint8_t* h_host = nullptr;
         uint8_t* d_host = nullptr;
-        ck(cudaHostAlloc((void**) &h_host, BLOB, cudaHostAllocMapped), "host blob");
+        ck(hipHostMalloc((void**) &h_host, BLOB, hipHostMallocMapped), "host blob");
         std::memcpy(h_host, fx.hb(fx.nb - 1), BLOB);
-        ck(cudaHostGetDevicePointer((void**) &d_host, h_host, 0), "host blob ptr");
+        ck(hipHostGetDevicePointer((void**) &d_host, h_host, 0), "host blob ptr");
         // group sizes: 8, 1, 5, 2, 7, 3, 1, 6, 4, ... up to n entries
         const int sizes[] = {8, 1, 5, 2, 7, 3, 1, 6, 4, 8, 1, 2, 3, 4, 5, 6, 7, 1, 1, 5};
         std::vector<int32_t> order(n);   // the output rows, in group order
@@ -390,7 +390,7 @@ void check_all() {
             }, &r);
             reference(name.c_str(), r, s, ent, x, scaled ? &xs : nullptr);
         }
-        ck(cudaFreeHost(h_host), "free host blob");
+        ck(hipHostFree(h_host), "free host blob");
     }
 
     // ---- 5. moe_group_resident + moe_grouped_s2: the MTP layer (experts resident at base + id * BLOB)
@@ -411,7 +411,7 @@ void check_all() {
         int32_t* d_edst = dalloc<int32_t>(n);
         int32_t* d_etok = dalloc<int32_t>(n);
         k::moe_group_resident(d_ids, n, K, fx.d, (int64_t) BLOB, d_gptr, d_gstart, d_counts, d_edst, d_etok, nullptr);
-        ck(cudaDeviceSynchronize(), "group_resident");
+        ck(hipDeviceSynchronize(), "group_resident");
         const std::vector<int32_t> edst = down(d_edst, n), etok = down(d_etok, n);
         std::vector<Entry> ent(n);   // entry e: dst = routing index, blob = its expert
         for (int e = 0; e < n; ++e) ent[e] = {fx.hb(ids[(size_t) edst[e]]), etok[e], edst[e]};
@@ -431,7 +431,7 @@ void check_all() {
     // ---- 6. a 2-byte aligned activation row: the new path must decline and the previous kernels run
     {
         uint8_t* d_x2 = dalloc<uint8_t>(x.size() + 2);
-        ck(cudaMemcpy(d_x2 + 2, x.data(), XROW, cudaMemcpyHostToDevice), "x2");
+        ck(hipMemcpy(d_x2 + 2, x.data(), XROW, hipMemcpyHostToDevice), "x2");
         const int n_hits = 3;
         std::vector<int32_t> slot{2, 5, 7}, dst{4, 0, 9};
         int32_t* d_slot = dalloc<int32_t>(n_hits);
@@ -468,7 +468,7 @@ void check_all() {
         // One allocation for both layouts: the BLOB + 4 strided copies first, then the same blobs BLOB apart from
         // `d_arena + 4` over them.
         for (int i = 0; i < nb; ++i)
-            ck(cudaMemcpy(d_arena + (size_t) i * STRIDE, fx.hb(i), BLOB, cudaMemcpyHostToDevice), "arena");
+            ck(hipMemcpy(d_arena + (size_t) i * STRIDE, fx.hb(i), BLOB, hipMemcpyHostToDevice), "arena");
         {
             Run r;
             twice("moe_hit_grouped_s2 (slot stride BLOB + 4)", d_out, (size_t) K * H, s, [&] {
@@ -478,7 +478,7 @@ void check_all() {
             reference("moe_hit_grouped_s2 (slot stride BLOB + 4)", r, s, ent, x, &xs);
         }
         for (int i = 0; i < nb; ++i)
-            ck(cudaMemcpy(d_arena + 4 + (size_t) i * BLOB, fx.hb(i), BLOB, cudaMemcpyHostToDevice), "arena");
+            ck(hipMemcpy(d_arena + 4 + (size_t) i * BLOB, fx.hb(i), BLOB, hipMemcpyHostToDevice), "arena");
         {
             Run r;
             twice("moe_hit_grouped_s2 (arena 4 mod 8)", d_out, (size_t) K * H, s, [&] {
@@ -495,9 +495,9 @@ void check_all() {
 // DRAM as the engine's do.  Reports microseconds per call and the codes' effective bandwidth.
 void bench() {
     int dev = 0;
-    cudaDeviceProp prop{};
-    ck(cudaGetDevice(&dev), "dev");
-    ck(cudaGetDeviceProperties(&prop, dev), "props");
+    hipDeviceProp_t prop{};
+    ck(hipGetDevice(&dev), "dev");
+    ck(hipGetDeviceProperties(&prop, dev), "props");
     const int nb = std::max(48, (int) (3ull * (size_t) prop.l2CacheSize / BLOB) + 8);
     std::printf("bench: %s, L2 %d MB, %d blobs (%.0f MB) cycled\n", prop.name, prop.l2CacheSize >> 20, nb,
                 nb * (double) BLOB / 1e6);
@@ -509,7 +509,7 @@ void bench() {
         std::vector<uint8_t> b(BLOB);
         for (int i = 0; i < nb; ++i) {
             fill_blob(b.data(), rng);
-            ck(cudaMemcpy(fx.d + (size_t) i * BLOB, b.data(), BLOB, cudaMemcpyHostToDevice), "blob");
+            ck(hipMemcpy(fx.d + (size_t) i * BLOB, b.data(), BLOB, hipMemcpyHostToDevice), "blob");
         }
     }
     std::vector<uint8_t> x;
@@ -520,18 +520,18 @@ void bench() {
     up(d_x, x);
     up(d_xs, xs);
     constexpr int K = 10, ITERS = 200, SETS = 16;
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "ev");
-    ck(cudaEventCreate(&e1), "ev");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "ev");
+    ck(hipEventCreate(&e1), "ev");
     auto time = [&](const std::function<void(int)>& call) {
         call(0);
-        ck(cudaDeviceSynchronize(), "warm");
-        ck(cudaEventRecord(e0), "rec");
+        ck(hipDeviceSynchronize(), "warm");
+        ck(hipEventRecord(e0), "rec");
         for (int i = 0; i < ITERS; ++i) call(i % SETS);
-        ck(cudaEventRecord(e1), "rec");
-        ck(cudaEventSynchronize(e1), "sync");
+        ck(hipEventRecord(e1), "rec");
+        ck(hipEventSynchronize(e1), "sync");
         float ms = 0;
-        ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+        ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
         return 1000.0 * ms / ITERS;
     };
     auto ab = [&](const char* name, double blobs_per_call, const std::function<void(int)>& call) {

@@ -11,7 +11,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -34,11 +34,11 @@ std::mt19937_64 g_rng(7);
 void fill(void* d, size_t bytes) {
     std::vector<uint8_t> h(bytes);
     for (uint8_t& b : h) b = (uint8_t) g_rng();
-    cudaMemcpy(d, h.data(), bytes, cudaMemcpyDefault);
+    hipMemcpy(d, h.data(), bytes, hipMemcpyDefault);
 }
 std::vector<uint8_t> get(const void* d, size_t bytes) {
     std::vector<uint8_t> h(bytes);
-    cudaMemcpy(h.data(), d, bytes, cudaMemcpyDefault);
+    hipMemcpy(h.data(), d, bytes, hipMemcpyDefault);
     return h;
 }
 
@@ -99,23 +99,23 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     SessionState ss, ps;
     void* sb = nullptr;
     void* pb = nullptr;
-    cudaSetDevice(0);
+    hipSetDevice(0);
     qsa_set_kv_resident(streamed ? qsa_kv_resident_min() : 0);
     const uint64_t sbytes = session_bytes(g, cells, K);
-    CHECK(cudaMalloc(&sb, sbytes) == cudaSuccess && session_init(g, cells, K, sb, ss) > 0);
+    CHECK(hipMalloc(&sb, sbytes) == hipSuccess && session_init(g, cells, K, sb, ss) > 0);
     qsa_set_kv_resident(0);
     CHECK(ss.qsa_states[ss.qsa_primary()].kv_mode == (streamed ? 1 : 0));
-    cudaSetDevice(dst_dev);
+    hipSetDevice(dst_dev);
     const uint64_t pbytes = prompt_session_bytes(g, cells, lb, g.n_layers);
-    CHECK(cudaMalloc(&pb, pbytes) == cudaSuccess);
+    CHECK(hipMalloc(&pb, pbytes) == hipSuccess);
     prompt_session_carve(g, cells, K, pb, ps, lb, g.n_layers);
     CHECK(ps.gdn_ord0 == g0 && ps.gdn_alloc == g.n_gdn_layers() - g0 && ps.qsa_ord0 == q0 &&
           ps.qsa_alloc == g.n_qsa_layers() - q0);
-    cudaStream_t st = nullptr;
-    cudaStreamCreate(&st);
+    hipStream_t st = nullptr;
+    hipStreamCreate(&st);
     prompt_session_clear(ps, g, st);
-    cudaStreamSynchronize(st);
-    cudaSetDevice(0);
+    hipStreamSynchronize(st);
+    hipSetDevice(0);
     fill_state(ss, g, gdn_row);
     StagedCopy in, back;
     CHECK(in.init(0, dst_dev, 1u << 20, err) && back.init(dst_dev, 0, 3u << 18, err));   // pieces off every array size
@@ -140,9 +140,9 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     }
     // ---- the stage reads its cells [a0, c1); then they go back, and nothing else of the whole session moves
     std::vector<std::vector<uint8_t>> before;
-    cudaSetDevice(dst_dev);
+    hipSetDevice(dst_dev);
     fill_state(ps, g, gdn_row);
-    cudaSetDevice(0);
+    hipSetDevice(0);
     for (int64_t q = 0; q < g.n_qsa_layers(); ++q)
         for (const Arr& a : arrays(ss.qsa_states[q], g)) before.push_back(get(a.p, a.bytes));
     const std::vector<uint8_t> gdn_before = get(ss.gdn_state, ss.gdn_alloc * gdn_row), ple_before = get(ss.ple_hist, z.ple);
@@ -208,19 +208,19 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     CHECK(!session_copy_state(ss, ps, g, lb - 4, g.n_layers, a0, c1, copy_back, err));
     std::printf("prompt_split_state_test: %s KV%s, tier card CUDA%d: %s\n", name, streamed ? " streamed" : "", dst_dev,
                 g_fail ? "FAILED" : "ok");
-    cudaSetDevice(dst_dev);
-    cudaStreamDestroy(st);
-    cudaFree(pb);
+    hipSetDevice(dst_dev);
+    hipStreamDestroy(st);
+    hipFree(pb);
     delete[] ps.qsa_states;
-    cudaSetDevice(0);
+    hipSetDevice(0);
     session_release(ss);
-    cudaFree(sb);
+    hipFree(sb);
 }
 }  // namespace
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n < 1) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n < 1) {
         std::printf("prompt_split_state_test: no GPU, skipped\n");
         return 77;
     }

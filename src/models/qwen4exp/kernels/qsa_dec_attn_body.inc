@@ -710,8 +710,8 @@ template <int MODE> void opt_in(void (*kernel)(AttnArgs), size_t bytes) {
     static std::atomic<bool> done[64];
     const int dev = opt_in_device("qsa_dec_attn");
     if (!done[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes), "qsa_dec_attn");
-        cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+        opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(kernel), hipFuncAttributeMaxDynamicSharedMemorySize, (int) bytes), "qsa_dec_attn");
+        hipFuncSetAttribute(reinterpret_cast<const void*>(kernel), hipFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
         done[dev].store(true, std::memory_order_release);
     }
 }
@@ -741,7 +741,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
     a.scratch = scratch; a.attn = attn;
     a.q_full = attn_gated != nullptr ? q_full : nullptr;
     a.attn_gated = q_full != nullptr ? attn_gated : nullptr;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
     a.xq = a.attn_gated != nullptr ? xq : nullptr;
     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     if (mode == 5) {   // Q4_0 stores rotated keys, so the unrotated draft path never uses it.
@@ -754,9 +754,9 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         static std::atomic<bool> done[64];
         const int dev = opt_in_device("draft_attn");
         if (!done[dev].load(std::memory_order_acquire)) {
-            opt_in_check(cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
+            opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(draft_attn_chunk), hipFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
                          "draft_attn");
-            cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+            hipFuncSetAttribute(reinterpret_cast<const void*>(draft_attn_chunk), hipFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
             done[dev].store(true, std::memory_order_release);
         }
         launch_pdl(draft_attn_chunk, dim3((unsigned) a.n_chunks, (unsigned) s.n_head_kv, 1u), dim3(DTHREADS), bytes, st, a);
@@ -770,12 +770,12 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS) * sizeof(float);
-    if (merge_after != nullptr) cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0);
+    if (merge_after != nullptr) hipStreamWaitEvent(st, (hipEvent_t) merge_after, 0);
     if (a.chunk == 0) launch_pdl(draft_merge, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
     else launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_dec_attn: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa_dec_attn: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -798,7 +798,7 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int
     a.scratch = scratch; a.attn = attn;
     a.q_full = attn_gated != nullptr ? q_full : nullptr;
     a.attn_gated = q_full != nullptr ? attn_gated : nullptr;
-    cudaStream_t st = (cudaStream_t) stream;
+    hipStream_t st = (hipStream_t) stream;
     a.xq = a.attn_gated != nullptr ? xq : nullptr;
     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     if (int8) {
@@ -812,9 +812,9 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS) * sizeof(float);
     launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "qsa_dec_attn_seg: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "qsa_dec_attn_seg: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }

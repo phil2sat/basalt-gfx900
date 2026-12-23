@@ -15,7 +15,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -28,8 +28,8 @@ int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "logs/iq_fixture";
     const char* names[] = {"IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_M", "IQ4_NL", "IQ4_XS", "Q2_0", "Q3_K"};
     int failures = 0, missing = 0;
-    cudaStream_t s;
-    cudaStreamCreate(&s);
+    hipStream_t s;
+    hipStreamCreate(&s);
     for (const char* nm : names) {
         std::FILE* f = std::fopen((dir + "/" + nm + ".bin").c_str(), "rb");
         std::FILE* g = std::fopen((dir + "/" + nm + ".f32").c_str(), "rb");
@@ -54,14 +54,14 @@ int main(int argc, char** argv) {
         std::fclose(g);
         void* dw = nullptr;
         float* dq = nullptr;
-        cudaMalloc(&dw, raw.size());
-        cudaMalloc(&dq, ref.size() * 4);
-        cudaMemcpy(dw, raw.data(), raw.size(), cudaMemcpyHostToDevice);
+        hipMalloc(&dw, raw.size());
+        hipMalloc(&dq, ref.size() * 4);
+        hipMemcpy(dw, raw.data(), raw.size(), hipMemcpyHostToDevice);
         double dq_err = 0.0;
         if (basalt::kernels::iq_supported(type) && ((size_t) rows * cols) % 256 == 0) {
             basalt::kernels::iq_dequant_f32(type, dw, (int64_t) rows * cols, dq, s);
             std::vector<float> got(ref.size());
-            cudaMemcpy(got.data(), dq, got.size() * 4, cudaMemcpyDeviceToHost);
+            hipMemcpy(got.data(), dq, got.size() * 4, hipMemcpyDeviceToHost);
             double num = 0, den = 0;
             for (size_t i = 0; i < ref.size(); ++i) { num += std::fabs(got[i] - ref[i]); den += std::fabs(ref[i]); }
             dq_err = num / (den + 1e-30);
@@ -76,10 +76,10 @@ int main(int argc, char** argv) {
         float* dx = nullptr;
         void* xq = nullptr;
         float* dy = nullptr;
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&xq, (size_t) MC * cols / 32 * 36);
-        cudaMalloc(&dy, (size_t) MC * rows * 4);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        hipMalloc(&dx, x.size() * 4);
+        hipMalloc(&xq, (size_t) MC * cols / 32 * 36);
+        hipMalloc(&dy, (size_t) MC * rows * 4);
+        hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
         basalt::kernels::quantize_q8_1_rows(dx, MC, cols, xq, s);
         std::vector<float> y((size_t) MC * rows), yn(y.size());
         int multi_bad = 0;
@@ -87,12 +87,12 @@ int main(int argc, char** argv) {
             for (int c = 0; c < MC; ++c)
                 basalt::kernels::native_mmvq(type, dw, (const uint8_t*) xq + (size_t) c * cols / 32 * 36,
                                              dy + (size_t) c * rows, cols, rows, 1, s);
-            cudaStreamSynchronize(s);
-            cudaMemcpy(y.data(), dy, y.size() * 4, cudaMemcpyDeviceToHost);
+            hipStreamSynchronize(s);
+            hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost);
             for (int nc = 2; nc <= MC; ++nc) {
                 basalt::kernels::native_mmvq(type, dw, xq, dy, cols, rows, nc, s);
-                cudaStreamSynchronize(s);
-                cudaMemcpy(yn.data(), dy, yn.size() * 4, cudaMemcpyDeviceToHost);
+                hipStreamSynchronize(s);
+                hipMemcpy(yn.data(), dy, yn.size() * 4, hipMemcpyDeviceToHost);
                 if (basalt::kernels::native_mmvq_multi_exact() &&
                     std::memcmp(yn.data(), y.data(), (size_t) nc * rows * 4) != 0) {
                     std::printf("%-8s mmvq ncols %d: not bitwise equal to the one-column calls\n", nm, nc);
@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
         std::printf("%-8s type %2d %4d x %5d  dequant rel %.2e  mmvq rel %.2e (ncols 1..%d)  %s\n", nm, type, rows, cols,
                     dq_err, mm_err, MC, ok ? "ok" : "FAIL");
         if (!ok) ++failures;
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(xq); cudaFree(dy);
+        hipFree(dw); hipFree(dq); hipFree(dx); hipFree(xq); hipFree(dy);
     }
     std::printf("iq_parity: %d failures\n", failures);
     // no fixture at all: the generator was skipped (no numpy / vendored gguf-py) - a skip (3), not a failure

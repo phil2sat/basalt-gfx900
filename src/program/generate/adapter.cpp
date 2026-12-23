@@ -18,7 +18,7 @@
 #include "basalt/program/options.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <chrono>
 #include <cstdio>
 

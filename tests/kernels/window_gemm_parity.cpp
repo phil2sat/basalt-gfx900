@@ -11,7 +11,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -48,18 +48,18 @@ uint16_t bf16_of(float v) { return __bfloat16_as_ushort(__float2bfloat16_rn(v));
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
     const size_t bytes = h.size() * sizeof(T);
-    const cudaError_t err = cudaMalloc(&d, bytes);
-    if (err != cudaSuccess) {
-        std::fprintf(stderr, "cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(err));
+    const hipError_t err = hipMalloc(&d, bytes);
+    if (err != hipSuccess) {
+        std::fprintf(stderr, "hipMalloc(%zu bytes) failed: %s\n", bytes, hipGetErrorString(err));
         std::exit(1);
     }
-    cudaMemcpy(d, h.data(), bytes, cudaMemcpyHostToDevice);
+    hipMemcpy(d, h.data(), bytes, hipMemcpyHostToDevice);
     return d;
 }
 template <class T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaDeviceSynchronize();
-    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    hipDeviceSynchronize();
+    hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost);
     return h;
 }
 
@@ -124,18 +124,18 @@ void need(const wg::Call& c) {
     size_t p, t;
     wg::workspace_need(c, p, t);
     if (p > ws.partial_floats || t > ws.tickets_n) {
-        cudaDeviceSynchronize();
-        cudaFree(ws.partial);
-        cudaFree(ws.tickets);
+        hipDeviceSynchronize();
+        hipFree(ws.partial);
+        hipFree(ws.tickets);
         ws.partial_floats = std::max(ws.partial_floats, p);
         ws.tickets_n = std::max(ws.tickets_n, t);
-        const cudaError_t e1 = cudaMalloc(&ws.partial, std::max<size_t>(ws.partial_floats, 1) * 4);
-        const cudaError_t e2 = cudaMalloc(&ws.tickets, ws.tickets_n * 4);
-        if (e1 != cudaSuccess || e2 != cudaSuccess) {
-            std::fprintf(stderr, "cudaMalloc(workspace) failed: %s / %s\n", cudaGetErrorString(e1), cudaGetErrorString(e2));
+        const hipError_t e1 = hipMalloc(&ws.partial, std::max<size_t>(ws.partial_floats, 1) * 4);
+        const hipError_t e2 = hipMalloc(&ws.tickets, ws.tickets_n * 4);
+        if (e1 != hipSuccess || e2 != hipSuccess) {
+            std::fprintf(stderr, "hipMalloc(workspace) failed: %s / %s\n", hipGetErrorString(e1), hipGetErrorString(e2));
             std::exit(1);
         }
-        cudaMemset(ws.tickets, 0, ws.tickets_n * 4);
+        hipMemset(ws.tickets, 0, ws.tickets_n * 4);
     }
 }
 
@@ -174,10 +174,10 @@ void parity(const Shape& sh) {
     uint8_t* d_w = up(m.bytes);
     float* d_x = up(x);
     void* act;
-    cudaMalloc(&act, wg::act_bytes(sh.K));
+    hipMalloc(&act, wg::act_bytes(sh.K));
     float *d_y, *d_y2, *d_sc;
-    cudaMalloc(&d_y, (size_t) R * sh.rows * 4);
-    cudaMalloc(&d_y2, (size_t) R * sh.rows * 4);
+    hipMalloc(&d_y, (size_t) R * sh.rows * 4);
+    hipMalloc(&d_y2, (size_t) R * sh.rows * 4);
     d_sc = up(std::vector<float>{0.03f});
     wg::Call c;
     c.fmt = sh.fmt;
@@ -201,18 +201,18 @@ void parity(const Shape& sh) {
             for (int64_t k = 0; k < sh.K; ++k) x2[(size_t) t * sh.K + k] = 1e3f * nd(rng);
         float* d_x2 = up(x2);
         wg::pack(d_x2, sh.K, sh.K, T, act, nullptr);
-        cudaMemset(d_y2, 0xFF, (size_t) R * sh.rows * 4);
+        hipMemset(d_y2, 0xFF, (size_t) R * sh.rows * 4);
         c.m[0].y = d_y2;
         wg::gemm(c, act, T, ws, nullptr);
         const auto yt = down(d_y2, (size_t) R * sh.rows);
         diff += std::memcmp(yt.data(), y16.data(), (size_t) T * sh.rows * 4) != 0;
         for (size_t i = (size_t) T * sh.rows; i < yt.size(); ++i) diff += !std::isnan(yt[i]);   // rows past T untouched
-        cudaFree(d_x2);
+        hipFree(d_x2);
     }
     std::printf("%-24s rows bitwise at T = 1..32: %s\n", sh.name, diff ? "DIFFER  FAIL" : "yes");
     if (diff) ++fails;
     const std::vector<float> base((size_t) R * sh.rows, 0.5f);
-    cudaMemcpy(d_y2, base.data(), base.size() * 4, cudaMemcpyHostToDevice);
+    hipMemcpy(d_y2, base.data(), base.size() * 4, hipMemcpyHostToDevice);
     wg::pack(d_x, sh.K, sh.K, R, act, nullptr);
     c.epi = wg::Epilogue::Add;
     wg::gemm(c, act, R, ws, nullptr);
@@ -234,9 +234,9 @@ void parity(const Shape& sh) {
         for (size_t i = 0; i < yb.size(); ++i) bad16 += yb[i] != bf16_of(bf16f(b16[i]) + y16[i]);
         std::printf("%-24s AddBf16 epilogue == bf16(x + W y): %s\n", sh.name, bad16 ? "NO  FAIL" : "yes");
         if (bad16) ++fails;
-        cudaFree(d_b16);
+        hipFree(d_b16);
     }
-    cudaFree(d_w); cudaFree(d_x); cudaFree(act); cudaFree(d_y); cudaFree(d_y2); cudaFree(d_sc);
+    hipFree(d_w); hipFree(d_x); hipFree(act); hipFree(d_y); hipFree(d_y2); hipFree(d_sc);
 }
 
 // gate and up as one SwiGLU call against the two products and the formula; rows bitwise across T
@@ -246,11 +246,11 @@ void parity_swiglu(int64_t rows, int64_t K) {
     uint8_t *d_g = up(g.bytes), *d_u = up(u.bytes);
     float* d_x = up(x);
     void* act;
-    cudaMalloc(&act, wg::act_bytes(K));
+    hipMalloc(&act, wg::act_bytes(K));
     float *d_yg, *d_yu, *d_h, *d_sg, *d_su;
-    cudaMalloc(&d_yg, (size_t) R * rows * 4);
-    cudaMalloc(&d_yu, (size_t) R * rows * 4);
-    cudaMalloc(&d_h, (size_t) R * rows * 4);
+    hipMalloc(&d_yg, (size_t) R * rows * 4);
+    hipMalloc(&d_yu, (size_t) R * rows * 4);
+    hipMalloc(&d_h, (size_t) R * rows * 4);
     d_sg = up(std::vector<float>{0.02f});
     d_su = up(std::vector<float>{0.05f});
     wg::pack(d_x, K, K, R, act, nullptr);
@@ -262,7 +262,7 @@ void parity_swiglu(int64_t rows, int64_t K) {
     c.m[0] = {d_g, rows, d_sg, d_h, rows};
     c.m[1] = {d_u, rows, d_su, nullptr, rows};
     void* d_h16;
-    cudaMalloc(&d_h16, wg::act_bytes(rows));
+    hipMalloc(&d_h16, wg::act_bytes(rows));
     c.act_out = d_h16;
     need(c);
     wg::gemm(c, act, R, ws, nullptr);
@@ -297,15 +297,15 @@ void parity_swiglu(int64_t rows, int64_t K) {
     if (!ok) ++fails;
     int diff = 0;
     for (int T : {1, 3, 8, 9, 16, 17, 32}) {
-        cudaMemset(d_h, 0xFF, (size_t) R * rows * 4);
+        hipMemset(d_h, 0xFF, (size_t) R * rows * 4);
         wg::gemm(c, act, T, ws, nullptr);
         const auto ht = down(d_h, (size_t) R * rows);
         diff += std::memcmp(ht.data(), h16.data(), (size_t) T * rows * 4) != 0;
     }
     std::printf("%-24s SwiGLU rows bitwise across T: %s\n", "FP4 gate+up", diff ? "DIFFER  FAIL" : "yes");
     if (diff) ++fails;
-    cudaFree(d_g); cudaFree(d_u); cudaFree(d_x); cudaFree(act); cudaFree(d_yg); cudaFree(d_yu); cudaFree(d_h);
-    cudaFree(d_sg); cudaFree(d_su); cudaFree(d_h16);
+    hipFree(d_g); hipFree(d_u); hipFree(d_x); hipFree(act); hipFree(d_yg); hipFree(d_yu); hipFree(d_h);
+    hipFree(d_sg); hipFree(d_su); hipFree(d_h16);
 }
 
 // Q8_0 blocks laid out as Q8 planes (q8_planes) against a double reference on code x scale (each rounded to bf16 in the
@@ -320,15 +320,15 @@ void parity_q8(int64_t rows, int64_t K) {
     }
     uint8_t* d_blk = up(blk);
     uint8_t* d_pl;
-    cudaMalloc(&d_pl, blk.size());
+    hipMalloc(&d_pl, blk.size());
     wg::q8_planes(d_blk, rows, K, d_pl, nullptr);
     const auto x = make_x(K);
     float* d_x = up(x);
     void* act;
-    cudaMalloc(&act, wg::act_bytes(K));
+    hipMalloc(&act, wg::act_bytes(K));
     float *d_y, *d_y2;
-    cudaMalloc(&d_y, (size_t) R * rows * 4);
-    cudaMalloc(&d_y2, (size_t) R * rows * 4);
+    hipMalloc(&d_y, (size_t) R * rows * 4);
+    hipMalloc(&d_y2, (size_t) R * rows * 4);
     wg::pack(d_x, K, K, R, act, nullptr);
     wg::Call c;
     c.fmt = wg::Format::Q8;
@@ -354,7 +354,7 @@ void parity_q8(int64_t rows, int64_t K) {
         }
     int diff = 0;
     for (int T : {1, 5, 8, 9, 16, 17, 32}) {
-        cudaMemset(d_y2, 0, (size_t) R * rows * 4);
+        hipMemset(d_y2, 0, (size_t) R * rows * 4);
         c.m[0].y = d_y2;
         wg::gemm(c, act, T, ws, nullptr);
         diff += std::memcmp(down(d_y2, (size_t) T * rows).data(), y.data(), (size_t) T * rows * 4) != 0;
@@ -363,7 +363,7 @@ void parity_q8(int64_t rows, int64_t K) {
     std::printf("%-24s vs double (bf16 weights): %.3g; rows bitwise across T: %s%s\n", "Q8 5120x5120", worst, diff ? "NO" : "yes",
                 ok ? "" : "  FAIL");
     if (!ok) ++fails;
-    cudaFree(d_blk); cudaFree(d_pl); cudaFree(d_x); cudaFree(act); cudaFree(d_y); cudaFree(d_y2);
+    hipFree(d_blk); hipFree(d_pl); hipFree(d_x); hipFree(act); hipFree(d_y); hipFree(d_y2);
 }
 
 // q, k, v as one call: each matrix against the reference
@@ -373,7 +373,7 @@ void parity_multi() {
     const auto x = make_x(K);
     float* d_x = up(x);
     void* act;
-    cudaMalloc(&act, wg::act_bytes(K));
+    hipMalloc(&act, wg::act_bytes(K));
     wg::pack(d_x, K, K, R, act, nullptr);
     const Mat* ms[3] = {&q, &k, &v};
     wg::Call c;
@@ -384,7 +384,7 @@ void parity_multi() {
     float* dy[3];
     for (int i = 0; i < 3; ++i) {
         dw[i] = up(ms[i]->bytes);
-        cudaMalloc(&dy[i], (size_t) R * ms[i]->rows * 4);
+        hipMalloc(&dy[i], (size_t) R * ms[i]->rows * 4);
         c.m[i] = {dw[i], ms[i]->rows, nullptr, dy[i], ms[i]->rows};
     }
     need(c);
@@ -396,8 +396,8 @@ void parity_multi() {
     const bool ok = worst < 5e-5;
     std::printf("%-24s vs double: %.3g%s\n", "F8 q,k,v in one call", worst, ok ? "" : "  FAIL");
     if (!ok) ++fails;
-    for (int i = 0; i < 3; ++i) { cudaFree(dw[i]); cudaFree(dy[i]); }
-    cudaFree(d_x); cudaFree(act);
+    for (int i = 0; i < 3; ++i) { hipFree(dw[i]); hipFree(dy[i]); }
+    hipFree(d_x); hipFree(act);
 }
 
 // norm_pack against rms_norm_rows followed by pack, bit for bit
@@ -408,11 +408,11 @@ void parity_packs() {
     std::normal_distribution<float> nd;
     for (auto& v : w) v = 1.0f + 0.1f * nd(rng);
     float *d_x = up(x), *d_w = up(w), *d_xn, *d_xn2;
-    cudaMalloc(&d_xn, (size_t) R * K * 4);
-    cudaMalloc(&d_xn2, (size_t) R * K * 4);
+    hipMalloc(&d_xn, (size_t) R * K * 4);
+    hipMalloc(&d_xn2, (size_t) R * K * 4);
     void *a1, *a2;
-    cudaMalloc(&a1, wg::act_bytes(K));
-    cudaMalloc(&a2, wg::act_bytes(K));
+    hipMalloc(&a1, wg::act_bytes(K));
+    hipMalloc(&a2, wg::act_bytes(K));
     basalt::kernels::rms_norm_rows(d_x, d_w, d_xn, R, K, 1e-6f, nullptr);
     wg::pack(d_xn, K, K, R, a1, nullptr);
     wg::norm_pack(d_x, d_w, 1e-6f, K, R, a2, d_xn2, nullptr);
@@ -433,9 +433,9 @@ void parity_packs() {
         const bool ok16 = c1 == c2 && std::memcmp(m1.data(), m2.data(), m1.size() * 4) == 0;
         std::printf("%-24s norm_pack (BF16 rows) == rms_norm_rows + pack: %s\n", "packs", ok16 ? "yes" : "NO  FAIL");
         if (!ok16) ++fails;
-        cudaFree(d_x16);
+        hipFree(d_x16);
     }
-    cudaFree(d_x); cudaFree(d_w); cudaFree(d_xn); cudaFree(d_xn2); cudaFree(a1); cudaFree(a2);
+    hipFree(d_x); hipFree(d_w); hipFree(d_xn); hipFree(d_xn2); hipFree(a1); hipFree(a2);
 }
 
 // An F8 matrix with a scale per row: against the double reference (row r scaled by its own), rows bitwise across T, its
@@ -453,10 +453,10 @@ void parity_row_scales(int64_t rows, int64_t K) {
     float* d_sc = up(std::vector<float>{0.03f});
     float* d_rs1 = up(std::vector<float>((size_t) rows, 0.03f));
     void* act;
-    cudaMalloc(&act, wg::act_bytes(K));
+    hipMalloc(&act, wg::act_bytes(K));
     float *d_y, *d_y2;
-    cudaMalloc(&d_y, (size_t) R * rows * 4);
-    cudaMalloc(&d_y2, (size_t) R * rows * 4);
+    hipMalloc(&d_y, (size_t) R * rows * 4);
+    hipMalloc(&d_y2, (size_t) R * rows * 4);
     wg::Call c;
     c.fmt = wg::Format::F8;
     c.K = K;
@@ -493,12 +493,12 @@ void parity_row_scales(int64_t rows, int64_t K) {
             for (int64_t k = 0; k < K; ++k) x2[(size_t) t * K + k] = 1e3f * nd(rng);
         float* d_x2 = up(x2);
         wg::pack(d_x2, K, K, T, act, nullptr);
-        cudaMemset(d_y2, 0xFF, (size_t) R * rows * 4);
+        hipMemset(d_y2, 0xFF, (size_t) R * rows * 4);
         c.m[0].y = d_y2;
         wg::gemm(c, act, T, ws, nullptr);
         const auto yt = down(d_y2, (size_t) R * rows);
         diff += std::memcmp(yt.data(), y.data(), (size_t) T * rows * 4) != 0;
-        cudaFree(d_x2);
+        hipFree(d_x2);
     }
     std::printf("%-24s rows bitwise at T = 1..32: %s\n", "F8 row scales", diff ? "DIFFER  FAIL" : "yes");
     if (diff) ++fails;
@@ -520,7 +520,7 @@ void parity_row_scales(int64_t rows, int64_t K) {
     const bool same = std::memcmp(ys.data(), yr.data(), ys.size() * 4) == 0;
     std::printf("%-24s equal row scales == tensor scale bitwise: %s\n", "F8 row scales", same ? "yes" : "NO  FAIL");
     if (!same) ++fails;
-    cudaFree(d_w); cudaFree(d_x); cudaFree(d_rs); cudaFree(d_sc); cudaFree(d_rs1); cudaFree(act); cudaFree(d_y); cudaFree(d_y2);
+    hipFree(d_w); hipFree(d_x); hipFree(d_rs); hipFree(d_sc); hipFree(d_rs1); hipFree(act); hipFree(d_y); hipFree(d_y2);
 }
 
 void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool swiglu) {
@@ -530,15 +530,15 @@ void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool 
     const int copies = (int) std::max<size_t>(2, (512u << 20) / per + 1);
     std::vector<uint8_t*> d_w((size_t) copies * (swiglu ? 2 : 1));
     for (auto& p : d_w) {
-        cudaMalloc(&p, wb);
-        cudaMemset(p, 0x31, wb);
+        hipMalloc(&p, wb);
+        hipMemset(p, 0x31, wb);
     }
     std::vector<float> x((size_t) R * K, 0.5f);
     float* d_x = up(x);
     void* act;
-    cudaMalloc(&act, wg::act_bytes(K));
+    hipMalloc(&act, wg::act_bytes(K));
     float* d_y;
-    cudaMalloc(&d_y, (size_t) R * rows * 4);
+    hipMalloc(&d_y, (size_t) R * rows * 4);
     wg::pack(d_x, K, K, R, act, nullptr);
     wg::Call c;
     c.fmt = fmt;
@@ -563,9 +563,9 @@ void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool 
         std::printf("%-24s tiles %zu, slices %zu\n", name, t, p ? p / R / (swiglu ? 2 * rows : rows) : 1);
     }
     basalt::kernels::PdlScope pdl(true);   // as a decode window launches them
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (int T : {1, 8, 16, 32}) {
         int it = 0;
         for (int i = 0; i < copies; ++i) {
@@ -573,27 +573,27 @@ void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool 
             wg::gemm(c, act, T, ws, nullptr);
         }
         const int n = 6 * copies;
-        cudaEventRecord(e0);
+        hipEventRecord(e0);
         for (int i = 0; i < n; ++i) {
             set(it++ % copies);
             wg::gemm(c, act, T, ws, nullptr);
         }
-        cudaEventRecord(e1);
-        cudaEventSynchronize(e1);
+        hipEventRecord(e1);
+        hipEventSynchronize(e1);
         float ms;
-        cudaEventElapsedTime(&ms, e0, e1);
+        hipEventElapsedTime(&ms, e0, e1);
         const double us = 1000.0 * ms / n;
         std::printf("%-24s %6.1f MB  T=%2d %7.1f us (%5.0f GB/s)\n", name, per / 1e6, T, us, per / us / 1e3);
     }
-    for (auto p : d_w) cudaFree(p);
-    cudaFree(d_x); cudaFree(act); cudaFree(d_y);
+    for (auto p : d_w) hipFree(p);
+    hipFree(d_x); hipFree(act); hipFree(d_y);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return 77;
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) return 77;
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
         for (const Shape& sh : kShapes) bench_call(sh.name, sh.fmt, sh.rows, sh.K, false);
         bench_call("FP4 gate+up SwiGLU", wg::Format::Nvfp4, 17408, 5120, true);

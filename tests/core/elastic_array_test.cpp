@@ -3,7 +3,7 @@
 #include "basalt/core/elastic_array.hpp"
 #include "basalt/core/vmm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -22,7 +22,7 @@ void check(bool ok, const char* what) {
 // the bytes [from, to) of the array, read back
 std::vector<uint8_t> read(const basalt::core::ElasticArray& a, uint64_t from, uint64_t to) {
     std::vector<uint8_t> h(to - from);
-    if (cudaMemcpy(h.data(), a.data() + from, h.size(), cudaMemcpyDeviceToHost) != cudaSuccess) h.clear();
+    if (hipMemcpy(h.data(), a.data() + from, h.size(), hipMemcpyDeviceToHost) != hipSuccess) h.clear();
     return h;
 }
 
@@ -31,8 +31,8 @@ uint8_t pattern(uint64_t i) { return (uint8_t) (i * 131u + 7u); }
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || !basalt::core::vmm::supported()) {
-        cudaGetLastError();
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0 || !basalt::core::vmm::supported()) {
+        hipGetLastError();
         std::puts("no CUDA device with virtual memory management: skipped");
         return 77;
     }
@@ -50,7 +50,7 @@ int main() {
     uint8_t* const base = a.data();
     std::vector<uint8_t> want(step);
     for (uint64_t i = 0; i < step; ++i) want[i] = pattern(i);
-    check(cudaMemcpy(base, want.data(), step, cudaMemcpyHostToDevice) == cudaSuccess, "write a pattern into the backed bytes");
+    check(hipMemcpy(base, want.data(), step, hipMemcpyHostToDevice) == hipSuccess, "write a pattern into the backed bytes");
     // grow past each step boundary: the old bytes stay where they were, the new ones are zero, the address does not move
     for (int k = 2; k <= 9; ++k) {
         const uint64_t ask = step * (uint64_t) (k - 1) + 1;
@@ -64,7 +64,7 @@ int main() {
         for (uint8_t b : fresh) zero = zero && b == 0;
         check(zero, "the bytes a grow adds are zero");
         want.resize(a.backed(), (uint8_t) k);
-        check(cudaMemcpy(base + before, want.data() + before, step, cudaMemcpyHostToDevice) == cudaSuccess, "write the new step");
+        check(hipMemcpy(base + before, want.data() + before, step, hipMemcpyHostToDevice) == hipSuccess, "write the new step");
     }
     // trim: whole steps past `bytes` go, the range stays; a grow again gives zeroed bytes at the same addresses
     a.trim(step * 3);
@@ -78,7 +78,7 @@ int main() {
     for (uint8_t b : again) zero = zero && b == 0;
     check(zero, "bytes backed again after a trim are zero");
     check(!a.ensure(a.capacity() + 1, 0, err), "an ensure past the range is refused");
-    check(cudaGetLastError() == cudaSuccess, "no sticky error");
+    check(hipGetLastError() == hipSuccess, "no sticky error");
     std::printf(fails == 0 ? "elastic_array_test: ok\n" : "elastic_array_test: %d failures\n", fails);
     return fails == 0 ? 0 : 1;
 }

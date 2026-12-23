@@ -50,7 +50,7 @@ bool PromptPath::init(std::string& err) {
             err = "cannot create the prompt's events";
             return false;
         }
-    if (hipHostAlloc((void**) &io_h_, (size_t) 2 * kChunk * 4, hipHostAllocDefault) != hipSuccess) {
+    if (hipHostAlloc((void**) &io_h_, (size_t) 2 * kChunk * 4, hipHostMallocDefault) != hipSuccess) {
         io_h_ = nullptr;
         err = "cannot pin the prompt's staging";
         return false;

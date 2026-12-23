@@ -11,7 +11,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/elementwise.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <chrono>
 #include <cstdint>
@@ -46,20 +46,20 @@ struct TempDirectory {
     }
 };
 
-// the alias is a device address (cudaHostGetDevicePointer), not the host pointer: on a driver that does not map registered
+// the alias is a device address (hipHostGetDevicePointer), not the host pointer: on a driver that does not map registered
 // host memory at its own address the two differ, so the check is that the alias reads back the host bytes
 void require_alias_maps(const void* alias, const uint8_t* host, size_t bytes, const char* what) {
     require(alias != nullptr, std::string(what) + ": no device alias");
     std::vector<uint8_t> via(bytes);
-    require(cudaMemcpy(via.data(), alias, bytes, cudaMemcpyDeviceToHost) == cudaSuccess, std::string(what) + ": copy through the alias");
+    require(hipMemcpy(via.data(), alias, bytes, hipMemcpyDeviceToHost) == hipSuccess, std::string(what) + ": copy through the alias");
     require(std::memcmp(via.data(), host, bytes) == 0, std::string(what) + ": the alias maps the host bytes");
 }
 
 bool registered(const void* p) {
-    cudaPointerAttributes a{};
-    const cudaError_t e = cudaPointerGetAttributes(&a, p);
-    (void) cudaGetLastError();
-    return e == cudaSuccess && a.type == cudaMemoryTypeHost;
+    hipPointerAttribute_t a{};
+    const hipError_t e = hipPointerGetAttributes(&a, p);
+    (void) hipGetLastError();
+    return e == hipSuccess && a.type == hipMemoryTypeHost;
 }
 
 int run() {
@@ -123,22 +123,22 @@ int run() {
     if (allocation_pinned) {
         for (int cycle = 0; cycle < 2; ++cycle) {
             require(!src.unpin_complement(err) && err.find("host VMM") != std::string::npos,
-                    "allocation-backed pins must not be passed to cudaHostUnregister");
+                    "allocation-backed pins must not be passed to hipHostUnregister");
             require(!src.complement_unpinned(), "allocation-backed sleep lost pin state");
             src.repin_start(2);
             require(src.repin_finish(err), "allocation-backed wake");
             int32_t* gpu = nullptr;
-            require(cudaMalloc(&gpu, 128) == cudaSuccess, "mapped-read buffer");
+            require(hipMalloc(&gpu, 128) == hipSuccess, "mapped-read buffer");
             for (size_t k = 0; k < probe.size(); ++k) {
                 const auto& [l, e] = probe[k];
                 require(src.device_alias(l, e) == alias[k] && src.pinned(l, e), "allocation-backed wake changed aliases");
                 require(std::memcmp(src.blob(l, e), bytes[k].data(), (size_t) blob) == 0, "wake changed expert weights");
                 basalt::kernels::copy_i32_from_mapped(gpu, (const int32_t*) src.device_alias(l, e), 32, nullptr);
                 int32_t back[32]{};
-                require(cudaMemcpy(back, gpu, sizeof back, cudaMemcpyDeviceToHost) == cudaSuccess, "mapped kernel read");
+                require(hipMemcpy(back, gpu, sizeof back, hipMemcpyDeviceToHost) == hipSuccess, "mapped kernel read");
                 require(std::memcmp(back, bytes[k].data(), sizeof back) == 0, "mapped kernel changed expert bytes");
             }
-            require(cudaFree(gpu) == cudaSuccess, "mapped-read cleanup");
+            require(hipFree(gpu) == hipSuccess, "mapped-read cleanup");
         }
     } else if (!host_alias) {
         // the sleep is refused where the device alias is not the host address (one registered range read at its host
@@ -171,7 +171,7 @@ int run() {
     const int32_t slot = 0;
     require(cache.fill_slot_blocking(slot, src.blob(probe[0].first, probe[0].second), err, (int64_t) blob), err);
     std::vector<uint8_t> back((size_t) blob);
-    require(cudaMemcpy(back.data(), cache.device_slot(slot), (size_t) blob, cudaMemcpyDeviceToHost) == cudaSuccess,
+    require(hipMemcpy(back.data(), cache.device_slot(slot), (size_t) blob, hipMemcpyDeviceToHost) == hipSuccess,
             "copy back");
     require(back == bytes[0], "the slot holds the expert's bytes");
     // a sleep left in place at the end: closing frees an unregistered copy
@@ -191,7 +191,7 @@ int run() {
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
         std::puts("no CUDA device: skipped");
         return 77;
     }

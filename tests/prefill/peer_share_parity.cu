@@ -9,7 +9,7 @@
 #include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/prefill/peer_share.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -27,8 +27,8 @@ namespace mmq = basalt::prefill::mmq;
 constexpr int N = 4096, FF = 2048, K = 6, E = 48, T = 2048;
 constexpr ggml_type kGu = GGML_TYPE_Q2_K, kDown = GGML_TYPE_Q3_K;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Geo {
@@ -70,7 +70,7 @@ __global__ void k_swiglu(const float* gu, float* h, int64_t n) {
 }
 void swiglu(const float* gu, float* h, int64_t rows, void* stream) {
     const int64_t n = rows * FF;
-    if (n > 0) k_swiglu<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(gu, h, n);
+    if (n > 0) k_swiglu<<<(unsigned) ((n + 255) / 256), 256, 0, (hipStream_t) stream>>>(gu, h, n);
 }
 
 struct Routed {
@@ -106,28 +106,28 @@ std::vector<float> main_rows(const Geo& g, const std::vector<std::vector<uint8_t
     rows_out = R;
     void *w, *xq, *hq, *dtok, *dpair, *dbnd, *ident;
     float *gu, *h, *rows;
-    ck(cudaMalloc(&w, g.stride * E), "w");
-    for (int e = 0; e < E; ++e) ck(cudaMemcpy((uint8_t*) w + g.stride * e, blobs[(size_t) e].data(), g.bytes, cudaMemcpyHostToDevice), "w up");
-    ck(cudaMalloc(&xq, mmq::q8_bytes(R, N)), "xq");
-    ck(cudaMalloc(&hq, mmq::q8_bytes(R, FF)), "hq");
-    ck(cudaMalloc(&gu, (size_t) R * 2 * FF * 4), "gu");
-    ck(cudaMalloc(&h, (size_t) R * FF * 4), "h");
-    ck(cudaMalloc(&rows, (size_t) T * K * N * 4), "rows");
-    ck(cudaMalloc(&dtok, (size_t) R * 4), "tok");
-    ck(cudaMalloc(&dpair, (size_t) R * 4), "pair");
-    ck(cudaMalloc(&dbnd, (size_t) (E + 1) * 4), "bounds");
-    ck(cudaMalloc(&ident, (size_t) R * 4), "ident");
-    cudaMemcpy(dtok, tok.data(), (size_t) R * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dpair, pair.data(), (size_t) R * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dbnd, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice);
+    ck(hipMalloc(&w, g.stride * E), "w");
+    for (int e = 0; e < E; ++e) ck(hipMemcpy((uint8_t*) w + g.stride * e, blobs[(size_t) e].data(), g.bytes, hipMemcpyHostToDevice), "w up");
+    ck(hipMalloc(&xq, mmq::q8_bytes(R, N)), "xq");
+    ck(hipMalloc(&hq, mmq::q8_bytes(R, FF)), "hq");
+    ck(hipMalloc(&gu, (size_t) R * 2 * FF * 4), "gu");
+    ck(hipMalloc(&h, (size_t) R * FF * 4), "h");
+    ck(hipMalloc(&rows, (size_t) T * K * N * 4), "rows");
+    ck(hipMalloc(&dtok, (size_t) R * 4), "tok");
+    ck(hipMalloc(&dpair, (size_t) R * 4), "pair");
+    ck(hipMalloc(&dbnd, (size_t) (E + 1) * 4), "bounds");
+    ck(hipMalloc(&ident, (size_t) R * 4), "ident");
+    hipMemcpy(dtok, tok.data(), (size_t) R * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dpair, pair.data(), (size_t) R * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dbnd, bounds.data(), bounds.size() * 4, hipMemcpyHostToDevice);
     mmq::iota((int32_t*) ident, R, nullptr);
     mmq::Context ctx;
-    cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+    hipEvent_t a, b;
+    hipEventCreate(&a);
+    hipEventCreate(&b);
     for (int rep = 0; rep < 3; ++rep) {   // the last one timed
         mmq::quantize(dx, (const int32_t*) dtok, xq, kGu, N, N, R, nullptr);
-        cudaEventRecord(a, nullptr);
+        hipEventRecord(a, nullptr);
         mmq::Product p;
         p.type = kGu;
         p.w_rows = 2 * FF;
@@ -164,17 +164,17 @@ std::vector<float> main_rows(const Geo& g, const std::vector<std::vector<uint8_t
         d.dst = rows;
         d.ld_dst = N;
         launches(d);
-        cudaEventRecord(b, nullptr);
+        hipEventRecord(b, nullptr);
     }
-    ck(cudaDeviceSynchronize(), "main products");
+    ck(hipDeviceSynchronize(), "main products");
     float t = 0;
-    cudaEventElapsedTime(&t, a, b);
+    hipEventElapsedTime(&t, a, b);
     ms = t;
     std::vector<float> out((size_t) T * K * N);
-    cudaMemcpy(out.data(), rows, out.size() * 4, cudaMemcpyDeviceToHost);
-    for (void* p : {w, xq, hq, (void*) gu, (void*) h, (void*) rows, dtok, dpair, dbnd, ident}) cudaFree(p);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    hipMemcpy(out.data(), rows, out.size() * 4, hipMemcpyDeviceToHost);
+    for (void* p : {w, xq, hq, (void*) gu, (void*) h, (void*) rows, dtok, dpair, dbnd, ident}) hipFree(p);
+    hipEventDestroy(a);
+    hipEventDestroy(b);
     return out;
 }
 
@@ -205,7 +205,7 @@ Err compare(const std::vector<float>& a, const std::vector<float>& b, const Rout
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 2) {
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev < 2) {
         std::printf("peer_share_parity: needs two GPUs, skipped\n");
         return 77;
     }
@@ -220,23 +220,23 @@ int main() {
         for (float& v : x) v = nd(rng);
         const Routed rt = route(rng);
 
-        ck(cudaSetDevice(0), "device 0");
+        ck(hipSetDevice(0), "device 0");
         float* dx = nullptr;
-        ck(cudaMalloc(&dx, x.size() * 4), "x");
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        ck(hipMalloc(&dx, x.size() * 4), "x");
+        hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
         {   // gathered rows of a whole quantized layer against quantizing those rows directly: the same bytes
             const int Rg = 1000;
             std::vector<int32_t> ids(Rg);
             for (int i = 0; i < Rg; ++i) ids[(size_t) i] = (int32_t) ((i * 7919) % T);
             int32_t* dids = nullptr;
             void *all = nullptr, *a = nullptr, *b = nullptr;
-            ck(cudaMalloc(&dids, Rg * 4), "ids");
-            ck(cudaMalloc(&all, mmq::q8_bytes(T, N)), "q8 all");
-            ck(cudaMalloc(&a, mmq::q8_bytes(Rg, N)), "q8 a");
-            ck(cudaMalloc(&b, mmq::q8_bytes(Rg, N)), "q8 b");
-            cudaMemcpy(dids, ids.data(), Rg * 4, cudaMemcpyHostToDevice);
-            cudaMemset(a, 0, mmq::q8_bytes(Rg, N));
-            cudaMemset(b, 0, mmq::q8_bytes(Rg, N));
+            ck(hipMalloc(&dids, Rg * 4), "ids");
+            ck(hipMalloc(&all, mmq::q8_bytes(T, N)), "q8 all");
+            ck(hipMalloc(&a, mmq::q8_bytes(Rg, N)), "q8 a");
+            ck(hipMalloc(&b, mmq::q8_bytes(Rg, N)), "q8 b");
+            hipMemcpy(dids, ids.data(), Rg * 4, hipMemcpyHostToDevice);
+            hipMemset(a, 0, mmq::q8_bytes(Rg, N));
+            hipMemset(b, 0, mmq::q8_bytes(Rg, N));
             int bad = 0, nt = 0;
             for (ggml_type t : {kGu, kDown, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4,
                                 GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0}) {
@@ -244,10 +244,10 @@ int main() {
                 mmq::quantize(dx, nullptr, all, t, N, N, T, nullptr);
                 mmq::gather_q8(all, T, dids, a, Rg, N, nullptr);
                 mmq::quantize(dx, dids, b, t, N, N, Rg, nullptr);
-                ck(cudaDeviceSynchronize(), "gather");
+                ck(hipDeviceSynchronize(), "gather");
                 std::vector<uint8_t> ha(mmq::q8_bytes(Rg, N)), hb(ha.size());
-                cudaMemcpy(ha.data(), a, ha.size(), cudaMemcpyDeviceToHost);
-                cudaMemcpy(hb.data(), b, hb.size(), cudaMemcpyDeviceToHost);
+                hipMemcpy(ha.data(), a, ha.size(), hipMemcpyDeviceToHost);
+                hipMemcpy(hb.data(), b, hb.size(), hipMemcpyDeviceToHost);
                 bad += std::memcmp(ha.data(), hb.data(), ha.size()) != 0;
             }
             std::printf("gather_q8 vs quantize with ids, %d formats, %d rows of %d: %s\n", nt, Rg, T, bad ? "DIFFER" : "bitwise identical");
@@ -255,7 +255,7 @@ int main() {
                 std::printf("peer_share_parity: FAIL\n");
                 return 1;
             }
-            for (void* p : {(void*) dids, all, a, b}) cudaFree(p);
+            for (void* p : {(void*) dids, all, a, b}) hipFree(p);
         }
         double main_ms = 0;
         int64_t R = 0;
@@ -273,12 +273,12 @@ int main() {
         {
             const basalt::core::OnDevice od(1);
             for (int e = 0; e < E / 2; ++e) {
-                ck(cudaMalloc(&peer_blob[(size_t) e], g.stride), "peer blob");
-                cudaMemcpy(peer_blob[(size_t) e], blobs[(size_t) e].data(), g.bytes, cudaMemcpyHostToDevice);
+                ck(hipMalloc(&peer_blob[(size_t) e], g.stride), "peer blob");
+                hipMemcpy(peer_blob[(size_t) e], blobs[(size_t) e].data(), g.bytes, hipMemcpyHostToDevice);
             }
         }
         for (int e = E / 2; e < E; ++e) {
-            ck(cudaHostAlloc((void**) &peer_blob[(size_t) e], g.stride, cudaHostAllocPortable), "host blob");
+            ck(hipHostMalloc((void**) &peer_blob[(size_t) e], g.stride, hipHostMallocPortable), "host blob");
             std::memcpy(peer_blob[(size_t) e], blobs[(size_t) e].data(), g.bytes);
         }
         std::vector<std::vector<int32_t>> tok(E);
@@ -305,9 +305,9 @@ int main() {
         };
 
         float* ddst = nullptr;
-        ck(cudaMalloc(&ddst, (size_t) T * K * N * 4), "dst");
-        cudaStream_t st;
-        ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stream");
+        ck(hipMalloc(&ddst, (size_t) T * K * N * 4), "dst");
+        hipStream_t st;
+        ck(hipStreamCreateWithFlags(&st, hipStreamNonBlocking), "stream");
         int fail = 0;
         double peer_ms = 0;
         struct Cut { int experts; int64_t rows; };
@@ -326,25 +326,25 @@ int main() {
             basalt::prefill::PeerShare share;
             std::string err;
             if (!share.open(0, 1, d, err)) throw std::runtime_error(err);
-            cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
+            hipEvent_t a, b;
+            hipEventCreate(&a);
+            hipEventCreate(&b);
             for (int rep = 0; rep < 3; ++rep) {   // the last one timed: the whole share, transport included
-                cudaMemsetAsync(ddst, 0, (size_t) T * K * N * 4, st);
-                cudaEventRecord(a, st);
+                hipMemsetAsync(ddst, 0, (size_t) T * K * N * 4, st);
+                hipEventRecord(a, st);
                 if (!share.run(L, dx, T, ex, ddst, st, err)) throw std::runtime_error(err);
                 if (!share.join(st, err)) throw std::runtime_error(err);
-                cudaEventRecord(b, st);
+                hipEventRecord(b, st);
             }
-            ck(cudaStreamSynchronize(st), "share");
+            ck(hipStreamSynchronize(st), "share");
             float t = 0;
-            cudaEventElapsedTime(&t, a, b);
+            hipEventElapsedTime(&t, a, b);
             if (c.experts == 8) peer_ms = t;
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
+            hipEventDestroy(a);
+            hipEventDestroy(b);
             // the share's rows lie expert by expert; put each at its pair
             std::vector<float> block((size_t) T * K * N), got((size_t) T * K * N);
-            cudaMemcpy(block.data(), ddst, block.size() * 4, cudaMemcpyDeviceToHost);
+            hipMemcpy(block.data(), ddst, block.size() * 4, hipMemcpyDeviceToHost);
             size_t r = 0;
             for (int e = 0; e < E; ++e)
                 for (int32_t p : rt.pairs[(size_t) e]) std::memcpy(got.data() + (size_t) p * N, block.data() + N * r++, (size_t) N * 4);

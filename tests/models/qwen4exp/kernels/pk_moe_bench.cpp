@@ -17,7 +17,7 @@
 #include "basalt/models/qwen4exp/kernels/pk_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -34,17 +34,17 @@ namespace K = basalt::kernels;
 
 namespace {
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 uint16_t bf16(float x) {
@@ -69,7 +69,7 @@ std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& r
 
 uint8_t* upload(const std::vector<uint8_t>& v) {
     uint8_t* d = dalloc<uint8_t>(v.size());
-    ck(cudaMemcpy(d, v.data(), v.size(), cudaMemcpyHostToDevice), "upload");
+    ck(hipMemcpy(d, v.data(), v.size(), hipMemcpyHostToDevice), "upload");
     return d;
 }
 uint16_t* upload_bf16(size_t n, float sc, std::mt19937& rng) {
@@ -77,7 +77,7 @@ uint16_t* upload_bf16(size_t n, float sc, std::mt19937& rng) {
     std::vector<uint16_t> v(n);
     for (auto& x : v) x = bf16(sc * nd(rng));
     uint16_t* d = dalloc<uint16_t>(n);
-    ck(cudaMemcpy(d, v.data(), n * 2, cudaMemcpyHostToDevice), "upload");
+    ck(hipMemcpy(d, v.data(), n * 2, hipMemcpyHostToDevice), "upload");
     return d;
 }
 
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
         std::vector<float> wn(D);
         for (auto& x : wn) x = 1.0f + 0.3f * nd(rng);
         y.wn = dalloc<float>(D);
-        ck(cudaMemcpy(y.wn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice), "wn");
+        ck(hipMemcpy(y.wn, wn.data(), wn.size() * 4, hipMemcpyHostToDevice), "wn");
         K::hc8_prepare(y.wd, LR, D);
         K::hc8_prepare(y.wu, D, LR);
         K::hc8_prepare(y.wi, HC, D);
@@ -166,11 +166,11 @@ int main(int argc, char** argv) {
         for (int e = 0; e < NE; ++e) {
             uint8_t* d = y.arena + slot * (size_t) e;
             if (hot) { p[e] = (unsigned long long) blobs[e % nblobs]; continue; }
-            ck(cudaMemcpy(d, blobs[(e * 7 + l * 13 + e / nblobs) % nblobs], L.bytes, cudaMemcpyDeviceToDevice), "blob");
+            ck(hipMemcpy(d, blobs[(e * 7 + l * 13 + e / nblobs) % nblobs], L.bytes, hipMemcpyDeviceToDevice), "blob");
             p[e] = (unsigned long long) d;
         }
         y.ptab = dalloc<unsigned long long>(NE);
-        ck(cudaMemcpy(y.ptab, p.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+        ck(hipMemcpy(y.ptab, p.data(), NE * 8, hipMemcpyHostToDevice), "ptab");
     }
 
     // ---- activations: tokens share a base row (corr scales the per-token part), so their routes overlap
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
     }
     auto up_f = [&](const std::vector<float>& v) {
         float* d = dalloc<float>(v.size());
-        ck(cudaMemcpy(d, v.data(), v.size() * 4, cudaMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d, v.data(), v.size() * 4, hipMemcpyHostToDevice), "up");
         return d;
     };
     float *dR = up_f(Rh), *dbo = up_f(boh), *dinj = up_f(injh);
@@ -201,8 +201,8 @@ int main(int argc, char** argv) {
     void* scratch = dalloc<uint8_t>(std::max(K::native_expert_scratch_bytes(K::kDmCap, FF), K::pk_moe_scratch_bytes(FF)) + 4096);
     K::DmPlan* plan = dalloc<K::DmPlan>(1);
     uint32_t *m_w = nullptr, *m_flag = nullptr;
-    ck(cudaHostAlloc((void**) &m_w, 256, cudaHostAllocMapped), "hostalloc");
-    ck(cudaHostAlloc((void**) &m_flag, 256, cudaHostAllocMapped), "hostalloc");
+    ck(hipHostMalloc((void**) &m_w, 256, hipHostMallocMapped), "hostalloc");
+    ck(hipHostMalloc((void**) &m_flag, 256, hipHostMallocMapped), "hostalloc");
     std::memset(m_w, 0, 256); std::memset(m_flag, 0, 256);
     float* m_rows = dalloc<float>(1);
     unsigned int* sync = dalloc<unsigned int>(K::kPkSyncWords);
@@ -211,16 +211,16 @@ int main(int argc, char** argv) {
           *shared = dalloc<float>((size_t) TM * N);
     void* sh_xq = dalloc<uint8_t>((size_t) TM * (N / 32) * 36 + 4096);
 
-    cudaStream_t cs, sh;
+    hipStream_t cs, sh;
     int lo_p = 0, hi_p = 0;
-    ck(cudaDeviceGetStreamPriorityRange(&lo_p, &hi_p), "prio");
-    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
-    ck(cudaStreamCreateWithPriority(&sh, cudaStreamNonBlocking, hi_p), "stream");
-    cudaEvent_t ev_fork, ev_join, e0, e1;
-    ck(cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming), "event");
-    ck(cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming), "event");
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    ck(hipDeviceGetStreamPriorityRange(&lo_p, &hi_p), "prio");
+    ck(hipStreamCreateWithFlags(&cs, hipStreamNonBlocking), "stream");
+    ck(hipStreamCreateWithPriority(&sh, hipStreamNonBlocking, hi_p), "stream");
+    hipEvent_t ev_fork, ev_join, e0, e1;
+    ck(hipEventCreateWithFlags(&ev_fork, hipEventDisableTiming), "event");
+    ck(hipEventCreateWithFlags(&ev_join, hipEventDisableTiming), "event");
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
 
     // the layer's hc read 2 with the router (q8_1 rows of `mixed` and top-10)
     auto hc = [&](int l, int T, bool first_plain) {
@@ -233,8 +233,8 @@ int main(int argc, char** argv) {
         K::hc_fused_read(h, cs);
     };
     auto shared_chain = [&](int l, int T, bool flag) {
-        ck(cudaEventRecord(ev_fork, cs), "record");
-        ck(cudaStreamWaitEvent(sh, ev_fork, 0), "wait");
+        ck(hipEventRecord(ev_fork, cs), "record");
+        ck(hipStreamWaitEvent(sh, ev_fork, 0), "wait");
         K::NativeSharedWeights nsw;
         nsw.gate_type = 8; nsw.gate_data = lay[l].sg; nsw.up_type = 8; nsw.up_data = lay[l].su;
         nsw.down_type = 8; nsw.down_data = lay[l].sdn; nsw.q8_1 = sh_xq;
@@ -243,8 +243,8 @@ int main(int argc, char** argv) {
         if (flag) K::pk_moe_shared_done(sync, sh);
     };
     auto join_side = [&]() {
-        ck(cudaEventRecord(ev_join, sh), "record");
-        ck(cudaStreamWaitEvent(cs, ev_join, 0), "wait");
+        ck(hipEventRecord(ev_join, sh), "record");
+        ck(hipStreamWaitEvent(cs, ev_join, 0), "wait");
     };
     auto ref = [&](int l, int T, bool first_plain) {
         hc(l, T, first_plain);
@@ -255,8 +255,8 @@ int main(int argc, char** argv) {
             ga.ids = ids; ga.ptab = lay[l].ptab; ga.n_tok = T; ga.k = KT; ga.n_expert = NE; ga.plan = plan; ga.xq = xq;
             K::dec_moe_glue(L, ga, scratch, parts, T * KT, cs);
         }
-        ck(cudaEventRecord(ev_join, sh), "record");
-        ck(cudaStreamWaitEvent(cs, ev_join, 0), "wait");
+        ck(hipEventRecord(ev_join, sh), "record");
+        ck(hipStreamWaitEvent(cs, ev_join, 0), "wait");
         if (with_wait) {
             K::PdlScope ps(false);
             K::dec_moe_wait(plan, m_w + 16, m_flag, (uint32_t) (l + 1), cs, nullptr, l, true);
@@ -288,12 +288,12 @@ int main(int argc, char** argv) {
         for (int l = 0; l < NL; ++l) {
             for (int v = 0; v < 2; ++v) {
                 float* o = v == 0 ? out_ref : out_pk;
-                ck(cudaMemset(o, 0xFF, (size_t) TM * N * 4), "memset");
+                ck(hipMemset(o, 0xFF, (size_t) TM * N * 4), "memset");
                 std::printf("  run %s layer %d\n", v == 0 ? "ref" : "pk", l);
                 if (v == 0) ref(l, T, true); else pk(l, T, true);
-                ck(cudaStreamSynchronize(cs), "sync");
-                ck(cudaStreamSynchronize(sh), "sync");
-                ck(cudaMemcpy(v == 0 ? hr.data() : hp.data(), o, (size_t) T * N * 4, cudaMemcpyDeviceToHost), "copy");
+                ck(hipStreamSynchronize(cs), "sync");
+                ck(hipStreamSynchronize(sh), "sync");
+                ck(hipMemcpy(v == 0 ? hr.data() : hp.data(), o, (size_t) T * N * 4, hipMemcpyDeviceToHost), "copy");
             }
             for (size_t i = 0; i < (size_t) T * N; ++i) {
                 uint32_t a, b;
@@ -302,7 +302,7 @@ int main(int argc, char** argv) {
                 nonfinite += !std::isfinite(hr[i]);
             }
             std::vector<int32_t> hid((size_t) T * KT);
-            ck(cudaMemcpy(hid.data(), ids, hid.size() * 4, cudaMemcpyDeviceToHost), "ids");
+            ck(hipMemcpy(hid.data(), ids, hid.size() * 4, hipMemcpyDeviceToHost), "ids");
             groups += std::set<int32_t>(hid.begin(), hid.end()).size();
         }
         std::printf("T %d: %.1f distinct experts/layer; pk vs ref over %d layers: %s (%zu differ, %zu non-finite ref)\n", T,
@@ -320,14 +320,14 @@ int main(int argc, char** argv) {
                 std::vector<unsigned long long> init(PK_T_SLOTS, 0);
                 for (int s2 : {PK_T_ENTRY_MIN, PK_T_WAIT_MIN, PK_T_PLAN_MIN, PK_T_GU_FIRST, PK_T_GU_END_MIN, PK_T_DOWN_FIRST, PK_T_BLOCK_END_MIN})
                     init[s2] = ~0ull;
-                ck(cudaMemcpy(d_trace, init.data(), init.size() * 8, cudaMemcpyHostToDevice), "trace init");
+                ck(hipMemcpy(d_trace, init.data(), init.size() * 8, hipMemcpyHostToDevice), "trace init");
                 pk(l, T, true);
-                ck(cudaStreamSynchronize(cs), "sync");
-                ck(cudaStreamSynchronize(sh), "sync");
+                ck(hipStreamSynchronize(cs), "sync");
+                ck(hipStreamSynchronize(sh), "sync");
                 std::vector<unsigned long long> h(PK_T_SLOTS);
-                ck(cudaMemcpy(h.data(), d_trace, h.size() * 8, cudaMemcpyDeviceToHost), "trace");
+                ck(hipMemcpy(h.data(), d_trace, h.size() * 8, hipMemcpyDeviceToHost), "trace");
                 std::vector<int32_t> hid((size_t) T * KT);
-                ck(cudaMemcpy(hid.data(), ids, hid.size() * 4, cudaMemcpyDeviceToHost), "ids");
+                ck(hipMemcpy(hid.data(), ids, hid.size() * 4, hipMemcpyDeviceToHost), "ids");
                 if (i < 6) continue;
                 distinct += std::set<int32_t>(hid.begin(), hid.end()).size();
                 const double t0 = (double) h[PK_T_WAIT_MIN];
@@ -357,31 +357,31 @@ int main(int argc, char** argv) {
         }
 
         // ---- time: NL layers per graph, ref and pk alternating
-        cudaGraph_t g[2];
-        cudaGraphExec_t ge[2];
+        hipGraph_t g[2];
+        hipGraphExec_t ge[2];
         for (int v = 0; v < 2; ++v) {
-            ck(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "capture");
+            ck(hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal), "capture");
             for (int l = 0; l < NL; ++l) { if (v == 0) ref(l, T, l == 0); else pk(l, T, l == 0); }
             if (v == 1) join_side();
-            ck(cudaStreamEndCapture(cs, &g[v]), "capture");
-            ck(cudaGraphInstantiate(&ge[v], g[v], 0), "instantiate");
+            ck(hipStreamEndCapture(cs, &g[v]), "capture");
+            ck(hipGraphInstantiate(&ge[v], g[v], 0), "instantiate");
         }
         std::vector<float> t[2];
         for (int i = 0; i < 8 + reps; ++i)
             for (int v = 0; v < 2; ++v) {
                 const int vv = (i & 1) ? 1 - v : v;
                 if (only >= 0 && vv != only) continue;
-                ck(cudaEventRecord(e0, cs), "record");
-                ck(cudaGraphLaunch(ge[vv], cs), "launch");
-                ck(cudaEventRecord(e1, cs), "record");
-                ck(cudaEventSynchronize(e1), "bench");
+                ck(hipEventRecord(e0, cs), "record");
+                ck(hipGraphLaunch(ge[vv], cs), "launch");
+                ck(hipEventRecord(e1, cs), "record");
+                ck(hipEventSynchronize(e1), "bench");
                 float ms = 0;
-                ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
                 if (i >= 8) t[vv].push_back(1e3f * ms / NL);
             }
         std::printf("  T %d: ref %.1f us/layer   pk %.1f us/layer   (median of %d graphs of %d layers)\n", T, t[0].empty() ? 0.f : median(t[0]),
                     t[1].empty() ? 0.f : median(t[1]), reps, NL);
-        for (int v = 0; v < 2; ++v) { cudaGraphExecDestroy(ge[v]); cudaGraphDestroy(g[v]); }
+        for (int v = 0; v < 2; ++v) { hipGraphExecDestroy(ge[v]); hipGraphDestroy(g[v]); }
     }
     std::printf("%s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;

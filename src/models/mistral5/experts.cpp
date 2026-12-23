@@ -244,7 +244,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     p.jobs.resize((size_t) kMoePairs);
     p.job_of.assign((size_t) g.n_expert, -1);
     p.acts = (uint8_t*) platform::alloc_aligned((size_t) kRows * cpu::kNativeActBytes, 64);
-    const unsigned mapped = hipHostAllocMapped | hipHostAllocPortable;
+    const unsigned mapped = hipHostMallocMapped | hipHostMallocPortable;
     const auto device_alloc = [](auto** pointer, size_t bytes) {
         return hipMalloc(reinterpret_cast<void**>(pointer), bytes);
     };
@@ -255,10 +255,10 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         return hipHostGetDevicePointer(reinterpret_cast<void**>(device), host, 0);
     };
     if (!p.acts || device_alloc(&p.d_tab, tab_n * sizeof(unsigned long long)) != hipSuccess ||
-        host_alloc(&p.h_tab, tab_n * sizeof(unsigned long long), hipHostAllocDefault) != hipSuccess ||
+        host_alloc(&p.h_tab, tab_n * sizeof(unsigned long long), hipHostMallocDefault) != hipSuccess ||
         device_alloc(&p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t)) != hipSuccess ||
-        host_alloc(&p.h_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t), hipHostAllocDefault) != hipSuccess ||
-        host_alloc(&p.bell, sizeof(MoeBell), hipHostAllocMapped) != hipSuccess ||
+        host_alloc(&p.h_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t), hipHostMallocDefault) != hipSuccess ||
+        host_alloc(&p.bell, sizeof(MoeBell), hipHostMallocMapped) != hipSuccess ||
         mapped_pointer(&p.bell_dev, p.bell) != hipSuccess ||
         host_alloc(&p.x_m, (size_t) kRows * p.width * sizeof(float), mapped) != hipSuccess ||
         mapped_pointer(&p.x_dev, p.x_m) != hipSuccess ||

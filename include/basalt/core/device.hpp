@@ -1,13 +1,13 @@
 // include/basalt/core/device.hpp - the device arena and the runtime's device facts.
 //
-// `DeviceArena` is ONE cudaMalloc per planner region with bump sub-allocation below it and no frees.  That is
+// `DeviceArena` is ONE hipMalloc per planner region with bump sub-allocation below it and no frees.  That is
 // not a simplification: the memory plan is fixed at startup, so the set of
 // regions and their sizes is known before anything is allocated, and an allocator that can free would be
 // solving a problem the engine does not have while adding fragmentation and failure modes it does.
 //
 // The reason to get this in early is that the VRAM budget is the binding constraint of the whole design
 // (5.95 GB pooled between KV and the expert cache, 33.97 GB of experts in DRAM).  A runtime that discovers at
-// token 4000 that it has overcommitted has already lost; the plan is printed against `cudaMemGetInfo` at
+// token 4000 that it has overcommitted has already lost; the plan is printed against `hipMemGetInfo` at
 // startup so the discrepancy is visible immediately.
 #pragma once
 
@@ -22,7 +22,7 @@ struct DeviceInfo {
     int ordinal = -1;
     std::string name;
     int cc_major = 0, cc_minor = 0;
-    uint64_t total_bytes = 0;      // as reported by cudaMemGetInfo at query time
+    uint64_t total_bytes = 0;      // as reported by hipMemGetInfo at query time
     uint64_t free_bytes = 0;
     int driver_version = 0, runtime_version = 0;
     int multi_processor_count = 0;
@@ -51,7 +51,7 @@ struct DeviceRates {
 DeviceRates device_rates(int ordinal);
 
 // The free and total memory of `ordinal`'s card (negative: the current one). On failure `why` names the call, the error
-// and the card: "cudaMemGetInfo: out of memory (code 2), device 0 of 2".
+// and the card: "hipMemGetInfo: out of memory (code 2), device 0 of 2".
 bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std::string& why);
 
 // Whether the runtime still serves every card in `ordinals`: a free-memory query and a 1 MiB allocation on each. A
@@ -88,7 +88,7 @@ private:
     int code_;
 };
 
-// One cudaMalloc, bump-allocated below.  `poison` fills new allocations with a NaN-ish pattern in a debug
+// One hipMalloc, bump-allocated below.  `poison` fills new allocations with a NaN-ish pattern in a debug
 // build so that reading uninitialised VRAM gives a NaN rather than a plausible number - the same reasoning as
 // the harness work in Phase 1: a wrong value that looks right is the expensive kind.
 class DeviceArena {

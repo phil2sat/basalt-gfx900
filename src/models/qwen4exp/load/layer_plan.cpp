@@ -44,9 +44,9 @@ int layer_plan(Context& context) {
     auto stage_room = [&](int dev, bool later, int64_t extra_mib) -> int64_t {
         const basalt::core::OnDevice on(dev);
         size_t fb = 0, tb = 0;
-        if (const cudaError_t e = basalt::core::gpu_mem_info(&fb, &tb); e != cudaSuccess)
+        if (const hipError_t e = basalt::core::gpu_mem_info(&fb, &tb); e != hipSuccess)
             basalt::log::warn("basalt generate", "layer split: CUDA%d free memory: %s", dev < 0 ? 0 : dev,
-                         cudaGetErrorString(e));
+                         hipGetErrorString(e));
         const int64_t reserve = ((int64_t) o.vram_reserve_mib + split_pf_mib + (later ? kWindowMib + (pipe_want ? kPairMibLater : 0) : 0) +
                                  extra_mib) << 20;
         return std::max<int64_t>((int64_t) fb - reserve, 0);

@@ -13,7 +13,7 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -28,9 +28,9 @@ namespace {
 constexpr int S = 128, HK = 16, HV = 48, C = 10240;
 constexpr float EPS = 1e-6f;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -209,12 +209,12 @@ __global__ void fill_gates(float* gate, float* beta, int64_t n, uint64_t seed, i
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
+    ck(hipMalloc((void**) &p, n * sizeof(T) + 256), "hipMalloc");
     return p;
 }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> v(n);
-    ck(cudaMemcpy(v.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(v.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "download");
     return v;
 }
 
@@ -230,15 +230,15 @@ struct Inputs {
         gamma = dalloc<float>(S);
         state0 = dalloc<float>((size_t) S * HV * S);
         fill_gauss<<<4096, 256>>>(h, T * C, 1.0f, seed);
-        ck(cudaMemcpy(hn, h, (size_t) T * C * 4, cudaMemcpyDeviceToDevice), "copy");
+        ck(hipMemcpy(hn, h, (size_t) T * C * 4, hipMemcpyDeviceToDevice), "copy");
         gdn_l2_kernel<<<dim3(2 * HK, (unsigned) T), S>>>(hn, EPS);   // what the old kernel read
         fill_gates<<<1024, 256>>>(gate, beta, T * HV, seed + 1, mode);
         fill_gauss<<<4096, 256>>>(z, T * HV * S, 1.0f, seed + 2);
         fill_gauss<<<1, 128>>>(gamma, S, 0.1f, seed + 3, 1.0f);
         fill_gauss<<<1024, 256>>>(state0, (int64_t) S * HV * S, 0.05f, seed + 4);
-        ck(cudaDeviceSynchronize(), "inputs");
+        ck(hipDeviceSynchronize(), "inputs");
     }
-    ~Inputs() { cudaFree(h); cudaFree(hn); cudaFree(gate); cudaFree(beta); cudaFree(z); cudaFree(gamma); cudaFree(state0); }
+    ~Inputs() { hipFree(h); hipFree(hn); hipFree(gate); hipFree(beta); hipFree(z); hipFree(gamma); hipFree(state0); }
 };
 
 struct Bufs {
@@ -249,17 +249,17 @@ struct Bufs {
         state = dalloc<float>((size_t) S * HV * S);
         y = dalloc<float>((size_t) T * HV * S);
         y16 = dalloc<uint16_t>((size_t) T * HV * S);
-        ck(cudaMalloc(&work, basalt::prefill::gdn_work_bytes(T) + 256), "work");
+        ck(hipMalloc(&work, basalt::prefill::gdn_work_bytes(T) + 256), "work");
     }
-    ~Bufs() { cudaFree(state); cudaFree(y); cudaFree(y16); cudaFree(work); }
+    ~Bufs() { hipFree(state); hipFree(y); hipFree(y16); hipFree(work); }
 };
 void run_old(const Inputs& in, Bufs& b, int64_t T) {
-    ck(cudaMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "state");
+    ck(hipMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, hipMemcpyDeviceToDevice), "state");
     gdn_rec_wl_kernel<<<HK * GDN_WNCB, GDN_WC * 8>>>(b.state, in.hn, in.gate, in.beta, b.y, T);
     gdn_out_norm_kernel<<<dim3((unsigned) T, HV), S>>>(in.z, in.gamma, EPS, b.y, b.y16);
 }
 void run_new(const Inputs& in, Bufs& b, int64_t T) {
-    ck(cudaMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "state");
+    ck(hipMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, hipMemcpyDeviceToDevice), "state");
     basalt::prefill::gdn_recurrence(b.state, in.h, in.gate, in.beta, in.z, in.gamma, EPS, b.work, b.y, b.y16, T, nullptr);
 }
 
@@ -328,7 +328,7 @@ int check(int64_t T, uint64_t seed, int mode = 0) {
     Bufs o(T), n(T);
     run_old(in, o, T);
     run_new(in, n, T);
-    ck(cudaDeviceSynchronize(), "run");
+    ck(hipDeviceSynchronize(), "run");
     const auto yo = down(o.y, y_n), yn = down(n.y, y_n), so = down(o.state, st_n), sn = down(n.state, st_n);
     const Err ey = compare_f(yn, yo), es = compare_f(sn, so);
     int fails = 0;
@@ -368,11 +368,11 @@ int check(int64_t T, uint64_t seed, int mode = 0) {
     // split: the same tokens in two calls, the second off the 16-token grid
     if (T > 40) {
         const int64_t T1 = 37 + (T / 3 / 16) * 16;
-        ck(cudaMemcpy(n.state, in.state0, st_n * 4, cudaMemcpyDeviceToDevice), "state");
+        ck(hipMemcpy(n.state, in.state0, st_n * 4, hipMemcpyDeviceToDevice), "state");
         basalt::prefill::gdn_recurrence(n.state, in.h, in.gate, in.beta, in.z, in.gamma, EPS, n.work, n.y, n.y16, T1, nullptr);
         basalt::prefill::gdn_recurrence(n.state, in.h + T1 * C, in.gate + T1 * HV, in.beta + T1 * HV, in.z + T1 * HV * S,
                                         in.gamma, EPS, n.work, n.y + T1 * HV * S, n.y16 + T1 * HV * S, T - T1, nullptr);
-        ck(cudaDeviceSynchronize(), "split");
+        ck(hipDeviceSynchronize(), "split");
         const auto ys = down(n.y, y_n), ss = down(n.state, st_n);
         const Err e1 = compare_f(ys, yn), e2 = compare_f(ss, sn);
         std::printf("         split at %lld vs one call: output rel RMS %.2e worst %.2e%s, state rel RMS %.2e worst %.2e%s\n",
@@ -388,16 +388,16 @@ float median(std::vector<float> v) {
 void bench(int64_t T) {
     Inputs in(T, 0xB3);
     Bufs b(T);
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
     const int warm = 3, rounds = 10;
     std::vector<float> tm[2];
     for (int i = 0; i < warm + rounds; ++i)
         for (int j = 0; j < 2; ++j) {
             const int v = (i + j) % 2;
-            if (v == 0) ck(cudaMemcpy(in.hn, in.h, (size_t) T * C * 4, cudaMemcpyDeviceToDevice), "copy");
-            cudaEventRecord(e0);
+            if (v == 0) ck(hipMemcpy(in.hn, in.h, (size_t) T * C * 4, hipMemcpyDeviceToDevice), "copy");
+            hipEventRecord(e0);
             if (v == 0) {   // the old path: the norm pass, the recurrence, the output norm
                 gdn_l2_kernel<<<dim3(2 * HK, (unsigned) T), S>>>(in.hn, EPS);
                 gdn_rec_wl_kernel<<<HK * GDN_WNCB, GDN_WC * 8>>>(b.state, in.hn, in.gate, in.beta, b.y, T);
@@ -406,10 +406,10 @@ void bench(int64_t T) {
                 basalt::prefill::gdn_recurrence(b.state, in.h, in.gate, in.beta, in.z, in.gamma, EPS, b.work, b.y, b.y16, T,
                                                 nullptr);
             }
-            cudaEventRecord(e1);
-            ck(cudaEventSynchronize(e1), "timed");
+            hipEventRecord(e1);
+            ck(hipEventSynchronize(e1), "timed");
             float ms = 0.0f;
-            cudaEventElapsedTime(&ms, e0, e1);
+            hipEventElapsedTime(&ms, e0, e1);
             if (i >= warm) tm[v].push_back(ms);
         }
     const float r0 = median(tm[0]), r1 = median(tm[1]);
@@ -418,8 +418,8 @@ void bench(int64_t T) {
     std::printf("  T = %6lld one layer: old (l2 + recurrence + norm) %7.2f ms, new (prepare + chunks + norm) %7.2f ms  "
                 "%.2fx; x36 layers: %.0f -> %.0f ms (%.1f TFLOP/s on the state products)\n",
                 (long long) T, r0, r1, r0 / r1, 36 * r0, 36 * r1, tf / (r1 * 1e-3));
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
 }
 
 }  // namespace
@@ -431,8 +431,8 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--bench")) do_bench = true;
         else seed = std::strtoull(argv[i], nullptr, 0);
     }
-    cudaDeviceProp p{};
-    ck(cudaGetDeviceProperties(&p, 0), "props");
+    hipDeviceProp_t p{};
+    ck(hipGetDeviceProperties(&p, 0), "props");
     std::printf("gdn_chunk_parity on %s (sm_%d%d), seed %llu\n", p.name, p.major, p.minor, (unsigned long long) seed);
     int fails = 0;
     if (do_bench) {
@@ -444,10 +444,10 @@ int main(int argc, char** argv) {
         fails += check(32768, seed + 32768);
         fails += check(32768, seed + 32769, 1);
         int ndev = 0;
-        ck(cudaGetDeviceCount(&ndev), "devices");
+        ck(hipGetDeviceCount(&ndev), "devices");
         // the launch's shared-memory opt-in is per device: every other device must run it too
         for (int d = 1; d < ndev; ++d) {
-            ck(cudaSetDevice(d), "set device");
+            ck(hipSetDevice(d), "set device");
             std::printf("device %d\n", d);
             fails += check(1000, seed + 1000);
         }

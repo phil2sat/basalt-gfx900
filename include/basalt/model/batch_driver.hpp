@@ -12,7 +12,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/batch_window.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -33,7 +33,7 @@ struct BatchView {
     const DecodeRequest* reqs;
     const int* head;
     int n;
-    cudaStream_t stream;
+    hipStream_t stream;
 };
 
 /// What every session of one model shares for its batch windows: the graphs by composition. A model keeps one beside its
@@ -69,13 +69,13 @@ public:
         BatchWindow w;
         std::string err;
         if (!w.build(reqs, n, batch_rows(), batch_context(), err)) return {Status::Error, who + ": " + err};
-        const cudaStream_t st = batch_stream();
+        const hipStream_t st = batch_stream();
         // every session readies first (what each queues on its own stream runs side by side), then the shared scratch and
         // the caches are the leader's stream's: whatever another session queued has run
         for (int i = 0; i < n; ++i)
             if (!ss[(size_t) i]->batch_reserve(reqs[i], err)) return {Status::Refused, who + ": " + err};
         for (int i = 1; i < n; ++i)
-            if (cudaStreamSynchronize(ss[(size_t) i]->batch_stream()) != cudaSuccess) return {Status::Error, who + ": a session's stream failed"};
+            if (hipStreamSynchronize(ss[(size_t) i]->batch_stream()) != hipSuccess) return {Status::Error, who + ": a session's stream failed"};
         std::vector<int> head((size_t) n, 0);
         for (int i = 0; i < n; ++i) {
             const DecodeRequest& r = reqs[i];
@@ -101,7 +101,7 @@ public:
         BatchShared& sh = batch_shared();
         if (!batch_captured()) {
             if (!batch_forward(v, err)) {
-                cudaStreamSynchronize(st);
+                hipStreamSynchronize(st);
                 return {Status::Error, who + ": " + err};
             }
         } else if (core::CapturedGraph* g = sh.graphs.find(key)) {
@@ -118,10 +118,10 @@ public:
             core::CapturedGraph fresh;
             if (!fresh.begin(st, err)) return {Status::Error, who + ": " + err};
             const auto drop = [&] {   // the stream leaves the capture before the window's end syncs it
-                cudaGraph_t dropped = nullptr;
-                cudaStreamEndCapture(st, &dropped);
-                if (dropped) cudaGraphDestroy(dropped);
-                cudaGetLastError();
+                hipGraph_t dropped = nullptr;
+                hipStreamEndCapture(st, &dropped);
+                if (dropped) hipGraphDestroy(dropped);
+                hipGetLastError();
             };
             bool ok = false;
             try {
@@ -137,8 +137,8 @@ public:
             if (!fresh.end(st, err)) {
                 // the graph's own device memory is what the card is short of: this window ran direct above and the
                 // composition keeps running without a graph; any other failure fails the window
-                if (fresh.status() != cudaErrorMemoryAllocation) return {Status::Error, who + ": " + err};
-                (void) cudaGetLastError();
+                if (fresh.status() != hipErrorMemoryAllocation) return {Status::Error, who + ": " + err};
+                (void) hipGetLastError();
                 err.clear();
                 if (!sh.graph_short_noted) {
                     sh.graph_short_noted = true;
@@ -150,7 +150,7 @@ public:
                 sh.graphs.insert(std::move(key), std::move(fresh));
             }
         }
-        if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) return {Status::Error, who + ": CUDA: " + cudaGetErrorString(e)};
+        if (const hipError_t e = hipGetLastError(); e != hipSuccess) return {Status::Error, who + ": CUDA: " + hipGetErrorString(e)};
         // each session its rows back, then its draws, all queued; one sync, then the picks
         std::vector<const int32_t*> picks((size_t) n, nullptr);
         for (int i = 0; i < n; ++i) {
@@ -158,10 +158,10 @@ public:
             if (head[(size_t) i] > 0 && (picks[(size_t) i] = ss[(size_t) i]->batch_draw(v, i, err)) == nullptr)
                 return {Status::Error, who + ": " + err};
         }
-        const cudaError_t synced = cudaStreamSynchronize(st);
+        const hipError_t synced = hipStreamSynchronize(st);
         end.open = false;
-        if (!batch_end(synced) || synced != cudaSuccess)
-            return {Status::Error, who + (synced == cudaSuccess ? ": the window was stopped" : ": the batch window failed")};
+        if (!batch_end(synced) || synced != hipSuccess)
+            return {Status::Error, who + (synced == hipSuccess ? ": the window was stopped" : ": the batch window failed")};
         for (int i = 0; i < n; ++i) {
             const DecodeRequest& r = reqs[i];
             const int h = head[(size_t) i];
@@ -182,7 +182,7 @@ protected:
     /// The model's shared batch state (the same object for every session of one model).
     virtual BatchShared& batch_shared() = 0;
     /// The stream this session's work runs on; a batch runs on its leader's.
-    virtual cudaStream_t batch_stream() const = 0;
+    virtual hipStream_t batch_stream() const = 0;
     /// Room for the request's positions in this session's caches, and whatever the session queues on its own stream before
     /// a window (the last window's commit); every session's runs before the driver waits on any (false: the batch is
     /// refused).
@@ -213,7 +213,7 @@ protected:
     /// On the leader, once on every exit after a successful batch_stage: `synced` holds the status of the batch's stream
     /// sync after every take and draw, and is empty on an earlier exit. False: the window was stopped and nothing of it
     /// is taken.
-    virtual bool batch_end(std::optional<cudaError_t> synced) { return synced == cudaSuccess; }
+    virtual bool batch_end(std::optional<hipError_t> synced) { return synced == hipSuccess; }
 };
 
 }  // namespace basalt::model

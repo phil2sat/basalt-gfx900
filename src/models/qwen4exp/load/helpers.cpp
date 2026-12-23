@@ -18,10 +18,10 @@ int fatal_start_error(const std::string& text) {
 }
 // " (N MiB of M MiB VRAM free on this GPU)" for an allocation's failure message (clears the error first)
 std::string vram_free_note() {
-    (void) cudaGetLastError();
+    (void) hipGetLastError();
     size_t free_b = 0, total_b = 0;
-    if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (basalt::core::gpu_mem_info(&free_b, &total_b) != hipSuccess) {
+        (void) hipGetLastError();
         return {};
     }
     char buf[96];

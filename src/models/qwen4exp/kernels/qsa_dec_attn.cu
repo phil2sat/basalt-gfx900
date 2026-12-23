@@ -13,7 +13,7 @@
 
 #include "basalt/kernels/f16_bits.hpp"
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <type_traits>

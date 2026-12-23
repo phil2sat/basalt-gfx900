@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "basalt/log.hpp"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/file.hpp"

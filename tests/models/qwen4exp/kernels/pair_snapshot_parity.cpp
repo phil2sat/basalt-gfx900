@@ -11,7 +11,7 @@
 //
 // --bench: the list copy of a full snapshot (32 ranges of the indexer's rows) against one copy call per range, in
 // microseconds.
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -34,9 +34,9 @@ constexpr int kKeyDim = 128;       // the model's indexer key dimension
 constexpr int kRows = 4;           // pooled rows a window's commit can complete
 constexpr int kRowWords = kRows * kKeyDim;
 
-bool ck(cudaError_t e, const char* what) {
-    if (e == cudaSuccess) return true;
-    std::fprintf(stderr, "pair_snapshot_parity: %s: %s\n", what, cudaGetErrorString(e));
+bool ck(hipError_t e, const char* what) {
+    if (e == hipSuccess) return true;
+    std::fprintf(stderr, "pair_snapshot_parity: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 
@@ -49,11 +49,11 @@ bool test_list(bool bench) {
     std::mt19937 rng(7);
     constexpr size_t kWords = 1 << 20;
     int32_t *d_src = nullptr, *d_dst = nullptr;
-    if (!ck(cudaMalloc((void**) &d_src, kWords * 4), "malloc src") || !ck(cudaMalloc((void**) &d_dst, kWords * 4), "malloc dst"))
+    if (!ck(hipMalloc((void**) &d_src, kWords * 4), "malloc src") || !ck(hipMalloc((void**) &d_dst, kWords * 4), "malloc dst"))
         return false;
     std::vector<int32_t> src(kWords), dst(kWords), ref;
     for (int32_t& v : src) v = (int32_t) rng();
-    if (!ck(cudaMemcpy(d_src, src.data(), kWords * 4, cudaMemcpyHostToDevice), "upload src")) return false;
+    if (!ck(hipMemcpy(d_src, src.data(), kWords * 4, hipMemcpyHostToDevice), "upload src")) return false;
     size_t bad = 0, trials = 0;
     for (int trial = 0; trial < 300; ++trial) {
         const int n = 1 + (int) (rng() % (unsigned) kWordCopyMax);
@@ -72,10 +72,10 @@ bool test_list(bool bench) {
             at = (size_t) (e.dst - d_dst) + (size_t) words + 1 + rng() % 40;
             if (at > kWords - 2 * kRowWords) { list.n = i + 1; break; }
         }
-        if (!ck(cudaMemcpy(d_dst, dst.data(), kWords * 4, cudaMemcpyHostToDevice), "upload dst")) return false;
+        if (!ck(hipMemcpy(d_dst, dst.data(), kWords * 4, hipMemcpyHostToDevice), "upload dst")) return false;
         word_copy_list(list, nullptr);
-        if (!ck(cudaDeviceSynchronize(), "word_copy_list")) return false;
-        if (!ck(cudaMemcpy(dst.data(), d_dst, kWords * 4, cudaMemcpyDeviceToHost), "read back")) return false;
+        if (!ck(hipDeviceSynchronize(), "word_copy_list")) return false;
+        if (!ck(hipMemcpy(dst.data(), d_dst, kWords * 4, hipMemcpyDeviceToHost), "read back")) return false;
         ++trials;
         if (std::memcmp(dst.data(), ref.data(), kWords * 4) != 0) ++bad;
     }
@@ -92,22 +92,22 @@ bool test_list(bool bench) {
         }
         auto time_it = [&](auto&& fn) {
             for (int w = 0; w < 20; ++w) fn();
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             const auto t0 = std::chrono::steady_clock::now();
             for (int r = 0; r < 200; ++r) fn();
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             return us_since(t0) / 200.0;
         };
         const double one = time_it([&] { word_copy_list(list, nullptr); });
         const double many = time_it([&] {
             for (int i = 0; i < list.n; ++i)
-                cudaMemcpyAsync(list.e[i].dst, list.e[i].src, (size_t) list.e[i].n * 4, cudaMemcpyDeviceToDevice, nullptr);
+                hipMemcpyAsync(list.e[i].dst, list.e[i].src, (size_t) list.e[i].n * 4, hipMemcpyDeviceToDevice, nullptr);
         });
         std::printf("bench: %d ranges of %d words: one launch %.1f us, one copy per range %.1f us\n", list.n, kRowWords, one,
                     many);
     }
-    cudaFree(d_src);
-    cudaFree(d_dst);
+    hipFree(d_src);
+    hipFree(d_dst);
     return true;
 }
 
@@ -115,23 +115,23 @@ bool test_list(bool bench) {
 bool test_signal() {
     uint32_t *h_flag = nullptr, *d_flag = nullptr, *h_gate = nullptr, *d_gate = nullptr;
     int32_t *h_data = nullptr, *d_data = nullptr, *d_src = nullptr;
-    if (!ck(cudaHostAlloc((void**) &h_flag, 64, cudaHostAllocMapped | cudaHostAllocPortable), "alloc flag") ||
-        !ck(cudaHostAlloc((void**) &h_gate, 64, cudaHostAllocMapped | cudaHostAllocPortable), "alloc gate") ||
-        !ck(cudaHostAlloc((void**) &h_data, kRowWords * 4, cudaHostAllocMapped | cudaHostAllocPortable), "alloc data") ||
-        !ck(cudaHostGetDevicePointer((void**) &d_flag, h_flag, 0), "flag pointer") ||
-        !ck(cudaHostGetDevicePointer((void**) &d_gate, h_gate, 0), "gate pointer") ||
-        !ck(cudaHostGetDevicePointer((void**) &d_data, h_data, 0), "data pointer") ||
-        !ck(cudaMalloc((void**) &d_src, kRowWords * 4), "malloc src"))
+    if (!ck(hipHostMalloc((void**) &h_flag, 64, hipHostMallocMapped | hipHostMallocPortable), "alloc flag") ||
+        !ck(hipHostMalloc((void**) &h_gate, 64, hipHostMallocMapped | hipHostMallocPortable), "alloc gate") ||
+        !ck(hipHostMalloc((void**) &h_data, kRowWords * 4, hipHostMallocMapped | hipHostMallocPortable), "alloc data") ||
+        !ck(hipHostGetDevicePointer((void**) &d_flag, h_flag, 0), "flag pointer") ||
+        !ck(hipHostGetDevicePointer((void**) &d_gate, h_gate, 0), "gate pointer") ||
+        !ck(hipHostGetDevicePointer((void**) &d_data, h_data, 0), "data pointer") ||
+        !ck(hipMalloc((void**) &d_src, kRowWords * 4), "malloc src"))
         return false;
-    cudaStream_t s = nullptr;
-    if (!ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream")) return false;
+    hipStream_t s = nullptr;
+    if (!ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream")) return false;
     std::mt19937 rng(11);
     size_t bad = 0;
     const int rounds = 100;
     for (int r = 1; r <= rounds; ++r) {
         std::vector<int32_t> pat(kRowWords);
         for (int32_t& v : pat) v = (int32_t) rng();
-        if (!ck(cudaMemcpy(d_src, pat.data(), kRowWords * 4, cudaMemcpyHostToDevice), "upload pattern")) return false;
+        if (!ck(hipMemcpy(d_src, pat.data(), kRowWords * 4, hipMemcpyHostToDevice), "upload pattern")) return false;
         std::memset(h_data, 0, kRowWords * 4);
         *(volatile uint32_t*) h_gate = 0;
         // the stream waits for the gate, writes the pattern into host memory, then raises the flag
@@ -148,15 +148,15 @@ bool test_signal() {
         while (*(volatile uint32_t*) h_flag < (uint32_t) r && us_since(t0) < 5e6) std::this_thread::yield();
         if (*(volatile uint32_t*) h_flag < (uint32_t) r) { ++bad; std::fprintf(stderr, "flag never raised\n"); break; }
         if (std::memcmp(h_data, pat.data(), kRowWords * 4) != 0) { ++bad; std::fprintf(stderr, "data behind the flag differs\n"); }
-        if (!ck(cudaStreamSynchronize(s), "sync")) return false;
+        if (!ck(hipStreamSynchronize(s), "sync")) return false;
     }
     std::printf("signal_flag: %d rounds (gated stream writes %d words to host memory, then raises the flag): %s\n", rounds,
                 kRowWords, bad == 0 ? "ORDERED" : "FAILED");
-    cudaStreamDestroy(s);
-    cudaFreeHost(h_flag);
-    cudaFreeHost(h_gate);
-    cudaFreeHost(h_data);
-    cudaFree(d_src);
+    hipStreamDestroy(s);
+    hipHostFree(h_flag);
+    hipHostFree(h_gate);
+    hipHostFree(h_data);
+    hipFree(d_src);
     return bad == 0;
 }
 
@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
     bool bench = false;
     for (int i = 1; i < argc; ++i) bench = bench || std::strcmp(argv[i], "--bench") == 0;
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n < 1) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n < 1) {
         std::printf("pair_snapshot_parity: no GPU\n");
         return 77;
     }

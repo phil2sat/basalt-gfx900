@@ -17,6 +17,7 @@
 
 namespace basalt::core {
 using namespace verify_detail;
+namespace runtime = basalt::models::qwen4exp::runtime;
 
 namespace verify_detail {
 bool g_commit_async = false;   // see Verifier::set_commit_async

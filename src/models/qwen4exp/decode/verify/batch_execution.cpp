@@ -150,7 +150,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     const bool dm = dm_ != nullptr && batch_dm_;
     if (dm && !dm_begin(err, nullptr)) return false;
     if (dm && !dm_stage_places(err)) return false;
-    order_after_commit();
+    if (!order_after_commit(err)) return false;
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     const hipError_t le = hipGraphLaunch(exec_bm_[bkey(R)], cs_);
@@ -251,7 +251,7 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
         }
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    order_after_commit();
+    if (!order_after_commit(err)) return false;
     const hipError_t le = hipGraphLaunch(commit_bm_[last_t_], cs_);
     if (le != hipSuccess) { err = std::string("verify: batch commit launch: ") + hipGetErrorString(le); return false; }
     // (the PLE history the commit leaves is known from the tokens: it advances now, the graph runs beside the caller)

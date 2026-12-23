@@ -52,7 +52,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/qwen4exp/kernels/rope.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,9 +69,9 @@ namespace {
 using basalt::kernels::f16_from_f32;
 using basalt::kernels::f32_from_f16;
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -83,20 +83,20 @@ struct Dev {
     T* p = nullptr;
     Dev() = default;
     explicit Dev(size_t n) { alloc(n); }
-    ~Dev() { if (p) cudaFree(p); }
+    ~Dev() { if (p) hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     void alloc(size_t n) {
-        if (p) { cudaFree(p); p = nullptr; }
-        if (n) check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+        if (p) { hipFree(p); p = nullptr; }
+        if (n) check(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
     }
     void put(const std::vector<T>& v) {
         if (!p) alloc(v.size());
-        check(cudaMemcpy(p, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice), "H2D");
+        check(hipMemcpy(p, v.data(), v.size() * sizeof(T), hipMemcpyHostToDevice), "H2D");
     }
     std::vector<T> get(size_t n) const {
         std::vector<T> v(n);
-        check(cudaMemcpy(v.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost), "D2H");
+        check(hipMemcpy(v.data(), p, n * sizeof(T), hipMemcpyDeviceToHost), "D2H");
         return v;
     }
 };
@@ -568,16 +568,16 @@ int main(int argc, char** argv) {
     Dev<float> dpooled(pooled_n), ddead((size_t) IDXD), dtail((size_t) (R - 1) * IDXD);
     Dev<int32_t> dblockpos(1);      // the rotation position, which only the DEVICE may read
     // The POSITION is a device value now, because a host scalar would be baked into a captured graph.  One
-    // `cudaMemcpy` per cell here; the layer keeps this buffer and updates it per token.
+    // `hipMemcpy` per cell here; the layer keeps this buffer and updates it per token.
     Dev<int32_t> dpos(1);
     {
         basalt::kernels::QsaIndexerBuffers bufs{dtail.p, ddead.p, dpooled.p, dblockpos.p};
         Dev<float> draw((size_t) IDXD);
         for (int64_t t = 0; t < NT; ++t) {      // one cell at a time: the tail is a ring and the spare row MOVES
-            check(cudaMemcpy(draw.p, &raw_flat[(size_t) t * IDXD], (size_t) IDXD * 4, cudaMemcpyHostToDevice),
+            check(hipMemcpy(draw.p, &raw_flat[(size_t) t * IDXD], (size_t) IDXD * 4, hipMemcpyHostToDevice),
                   "raw");
             const int32_t tpos = (int32_t) t;
-            check(cudaMemcpy(dpos.p, &tpos, 4, cudaMemcpyHostToDevice), "pos");
+            check(hipMemcpy(dpos.p, &tpos, 4, hipMemcpyHostToDevice), "pos");
             basalt::kernels::indexer_key_append(draw.p, dpos.p, POS_BASE, dw_kn.p, EPS, bufs, S, dcos.p, dsin.p,
                                                 nullptr);
         }
@@ -768,15 +768,15 @@ int main(int argc, char** argv) {
         pooled.put(std::vector<float>((size_t) max_blocks * IDXD, 0.0f));
         query.put(std::vector<float>((size_t) IDXN * IDXD, 0.0f));
 
-        cudaStream_t stream;
-        cudaGraph_t graph;
-        cudaGraphExec_t exec;
-        check(cudaStreamCreate(&stream), "tail stream");
-        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "tail capture begin");
+        hipStream_t stream;
+        hipGraph_t graph;
+        hipGraphExec_t exec;
+        check(hipStreamCreate(&stream), "tail stream");
+        check(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal), "tail capture begin");
         basalt::kernels::qsa_index_step(pooled.p, query.p, nullptr, S, step.p, max_blocks, scores.p, stream);
         basalt::kernels::topk_512_step(scores.p, S, cap, step.p, ids.p, stream);
-        check(cudaStreamEndCapture(stream, &graph), "tail capture end");
-        check(cudaGraphInstantiate(&exec, graph, 0), "tail instantiate");
+        check(hipStreamEndCapture(stream, &graph), "tail capture end");
+        check(hipGraphInstantiate(&exec, graph, 0), "tail instantiate");
 
         const std::vector<int64_t> counts = {
             1, 2, 3, 4, 511, 512, 513, 2046, 2047, 2048, 2049, 2050, 2051,
@@ -796,8 +796,8 @@ int main(int argc, char** argv) {
             std::vector<int32_t> values(basalt::kernels::kStepCount);
             basalt::kernels::qsa_step_fill(values.data(), n - 1, S);
             step.put(values);
-            check(cudaGraphLaunch(exec, stream), "tail replay");
-            check(cudaStreamSynchronize(stream), "tail replay sync");
+            check(hipGraphLaunch(exec, stream), "tail replay");
+            check(hipStreamSynchronize(stream), "tail replay sync");
             require("tail captured n=" + std::to_string(n), ids.get((size_t) width) == want);
             const auto actual_scores = scores.get((size_t) n);
             bool exact_scores = true;
@@ -807,9 +807,9 @@ int main(int argc, char** argv) {
             }
             require("  only incomplete cells receive the bias", exact_scores);
         }
-        check(cudaGraphExecDestroy(exec), "tail exec destroy");
-        check(cudaGraphDestroy(graph), "tail graph destroy");
-        check(cudaStreamDestroy(stream), "tail stream destroy");
+        check(hipGraphExecDestroy(exec), "tail exec destroy");
+        check(hipGraphDestroy(graph), "tail graph destroy");
+        check(hipStreamDestroy(stream), "tail stream destroy");
     }
 
     // ================= 4. topk_512, against an independent sort =================
@@ -1029,9 +1029,9 @@ int main(int argc, char** argv) {
         Dev<float> draw((size_t) IDXD);
         basalt::kernels::QsaIndexerBuffers bufs{dptail.p, dpdead.p, dpp.p, dblockpos2.p};
         for (int64_t t = 0; t < T; ++t) {
-            check(cudaMemcpy(draw.p, &praw[(size_t) t * IDXD], (size_t) IDXD * 4, cudaMemcpyHostToDevice), "raw");
+            check(hipMemcpy(draw.p, &praw[(size_t) t * IDXD], (size_t) IDXD * 4, hipMemcpyHostToDevice), "raw");
             const int32_t tpos = (int32_t) t;
-            check(cudaMemcpy(dpos2.p, &tpos, 4, cudaMemcpyHostToDevice), "pos2");
+            check(hipMemcpy(dpos2.p, &tpos, 4, hipMemcpyHostToDevice), "pos2");
             basalt::kernels::indexer_key_append(draw.p, dpos2.p, 0, dw_kn.p, EPS, bufs, S, dcos.p, dsin.p,
                                                 nullptr);
         }
@@ -1249,20 +1249,20 @@ int main(int argc, char** argv) {
         dq.put(qv);
 
         auto timeit = [&](const std::string& name, int reps, const std::function<void()>& fn) {
-            cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
+            hipEvent_t a, b;
+            hipEventCreate(&a);
+            hipEventCreate(&b);
             fn();
-            cudaDeviceSynchronize();
-            cudaEventRecord(a);
+            hipDeviceSynchronize();
+            hipEventRecord(a);
             for (int i = 0; i < reps; ++i) fn();
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            hipEventRecord(b);
+            hipEventSynchronize(b);
             float ms = 0;
-            cudaEventElapsedTime(&ms, a, b);
+            hipEventElapsedTime(&ms, a, b);
             std::printf("  %-48s %8.1f us\n", name.c_str(), ms * 1000.0f / (float) reps);
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
+            hipEventDestroy(a);
+            hipEventDestroy(b);
         };
         const int reps = 20;
         timeit("qsa_index  (8193 pooled rows x 4 heads)", reps,
@@ -1313,36 +1313,36 @@ int main(int argc, char** argv) {
         basalt::kernels::QsaIndexerBuffers bufs2{tail2.p, dead2.p, pooled2.p, bpos2.p};
 
         // capture ONE call, on its own stream
-        cudaStream_t cs = nullptr;
-        check(cudaStreamCreate(&cs), "cs");
-        check(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "begincap");
+        hipStream_t cs = nullptr;
+        check(hipStreamCreate(&cs), "cs");
+        check(hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal), "begincap");
         basalt::kernels::indexer_key_append(raw2d.p, pos2.p, POS_BASE, dw_kn.p, EPS, bufs2, S, dcos.p, dsin.p,
                                             (void*) cs);
-        cudaGraph_t g2 = nullptr;
-        check(cudaStreamEndCapture(cs, &g2), "endcap");
-        check(cudaStreamDestroy(cs), "csd");
+        hipGraph_t g2 = nullptr;
+        check(hipStreamEndCapture(cs, &g2), "endcap");
+        check(hipStreamDestroy(cs), "csd");
         size_t nodes2 = 0;
-        check(cudaGraphGetNodes(g2, nullptr, &nodes2), "nodes");
-        cudaGraphExec_t ex2 = nullptr;
-        check(cudaGraphInstantiate(&ex2, g2, 0), "inst");
+        check(hipGraphGetNodes(g2, nullptr, &nodes2), "nodes");
+        hipGraphExec_t ex2 = nullptr;
+        check(hipGraphInstantiate(&ex2, g2, 0), "inst");
 
         // replay A: cells 0..3, which completes block 0
         for (int t = 0; t < 4; ++t) {
-            check(cudaMemcpy(raw2d.p, &raw2[(size_t) t * IDXD2], IDXD2 * 4, cudaMemcpyHostToDevice), "r2");
+            check(hipMemcpy(raw2d.p, &raw2[(size_t) t * IDXD2], IDXD2 * 4, hipMemcpyHostToDevice), "r2");
             const int32_t tp = t;
-            check(cudaMemcpy(pos2.p, &tp, 4, cudaMemcpyHostToDevice), "p2");
-            check(cudaGraphLaunch(ex2, nullptr), "launchA");
+            check(hipMemcpy(pos2.p, &tp, 4, hipMemcpyHostToDevice), "p2");
+            check(hipGraphLaunch(ex2, nullptr), "launchA");
         }
         const std::vector<float> afterA = pooled2.get((size_t) (nb2 + 2) * IDXD2);
 
         // replay B: cells 4..7 through the SAME graph, which completes block 1
         for (int t = 4; t < 8; ++t) {
-            check(cudaMemcpy(raw2d.p, &raw2[(size_t) t * IDXD2], IDXD2 * 4, cudaMemcpyHostToDevice), "r3");
+            check(hipMemcpy(raw2d.p, &raw2[(size_t) t * IDXD2], IDXD2 * 4, hipMemcpyHostToDevice), "r3");
             const int32_t tp = t;
-            check(cudaMemcpy(pos2.p, &tp, 4, cudaMemcpyHostToDevice), "p3");
-            check(cudaGraphLaunch(ex2, nullptr), "launchB");
+            check(hipMemcpy(pos2.p, &tp, 4, hipMemcpyHostToDevice), "p3");
+            check(hipGraphLaunch(ex2, nullptr), "launchB");
         }
-        check(cudaDeviceSynchronize(), "sync2");
+        check(hipDeviceSynchronize(), "sync2");
         const std::vector<float> afterB = pooled2.get((size_t) (nb2 + 2) * IDXD2);
 
         std::printf("  %-44s %zu nodes for one call\n", "the pooled kernel is capturable", nodes2);
@@ -1373,8 +1373,8 @@ int main(int argc, char** argv) {
         // assertions together are the negative control for the refactor.
         if (rows_differ != (int) IDXD2) ++g_bad;
 
-        check(cudaGraphExecDestroy(ex2), "exd");
-        check(cudaGraphDestroy(g2), "gd");
+        check(hipGraphExecDestroy(ex2), "exd");
+        check(hipGraphDestroy(g2), "gd");
     }
 
     // ================= the NATIVE indexer's batched append vs the sequential one =================
@@ -1402,8 +1402,8 @@ int main(int argc, char** argv) {
         for (int64_t t = 0; t < NB; ++t)
             for (int64_t d = 0; d < IDXD; ++d)
                 raws[(size_t) t * IDXD + d] = (float) (gauss(rng) * std::pow(4.0, (double) (t % 4)));
-        cudaStream_t cs = nullptr;
-        check(cudaStreamCreate(&cs), "cs");
+        hipStream_t cs = nullptr;
+        check(hipStreamCreate(&cs), "cs");
         std::vector<float> none_pooled;
         for (const Variant& var : variants) {
             basalt::kernels::RopeScaling sc;
@@ -1414,21 +1414,21 @@ int main(int argc, char** argv) {
             Dev<float> pooledA(prows), deadA(IDXD), tailA(trows), pooledB(prows), deadB(IDXD), tailB(trows);
             Dev<int32_t> bposA(1), bposB(1), dpos(1);
             for (Dev<float>* dp : {&pooledA, &deadA, &tailA, &pooledB, &deadB, &tailB})
-                check(cudaMemset(dp->p, 0, dp == &pooledA || dp == &pooledB ? prows * 4
+                check(hipMemset(dp->p, 0, dp == &pooledA || dp == &pooledB ? prows * 4
                                 : dp == &deadA || dp == &deadB ? IDXD * 4 : trows * 4), "zero");
-            check(cudaMemset(bposA.p, 0, 4), "zero"); check(cudaMemset(bposB.p, 0, 4), "zero");
+            check(hipMemset(bposA.p, 0, 4), "zero"); check(hipMemset(bposB.p, 0, 4), "zero");
             Dev<float> draw((size_t) IDXD), drawAll;
             drawAll.put(raws);
             basalt::kernels::QsaIndexerBuffers bufsA{tailA.p, deadA.p, pooledA.p, bposA.p};
             basalt::kernels::QsaIndexerBuffers bufsB{tailB.p, deadB.p, pooledB.p, bposB.p};
             for (int64_t t = 0; t < NB; ++t) {         // the sequential side: one cell, its device position
-                check(cudaMemcpy(draw.p, &raws[(size_t) t * IDXD], (size_t) IDXD * 4, cudaMemcpyHostToDevice), "raw");
+                check(hipMemcpy(draw.p, &raws[(size_t) t * IDXD], (size_t) IDXD * 4, hipMemcpyHostToDevice), "raw");
                 const int32_t tp = (int32_t) t;
-                check(cudaMemcpy(dpos.p, &tp, 4, cudaMemcpyHostToDevice), "pos");
+                check(hipMemcpy(dpos.p, &tp, 4, hipMemcpyHostToDevice), "pos");
                 basalt::kernels::native_qsa_indexer_append(draw.p, dpos.p, BASE, dw_kn.p, EPS, bufsA, S, MC, sc, cs);
             }
             basalt::kernels::native_qsa_indexer_append_batch(drawAll.p, NB, 0, BASE, dw_kn.p, EPS, bufsB, S, MC, sc, cs);
-            check(cudaStreamSynchronize(cs), "sync");
+            check(hipStreamSynchronize(cs), "sync");
             const std::vector<float> pa = pooledA.get(prows), pb = pooledB.get(prows);
             const std::vector<float> da = deadA.get((size_t) IDXD), db = deadB.get((size_t) IDXD);
             const std::vector<float> ta = tailA.get(trows), tbb = tailB.get(trows);
@@ -1451,7 +1451,7 @@ int main(int argc, char** argv) {
                 if (!moved) { std::printf("    *** the batched append ignored its scaling ***\n"); ++g_bad; }
             }
         }
-        check(cudaStreamDestroy(cs), "csd");
+        check(hipStreamDestroy(cs), "csd");
     }
 
     // ================= the spare (position 0) under rope scaling: the table indexer vs the native one =========
@@ -1477,19 +1477,19 @@ int main(int argc, char** argv) {
         draw0.put(raw0);
         Dev<int32_t> dpos0(1);
         const int32_t zero = 0;
-        check(cudaMemcpy(dpos0.p, &zero, 4, cudaMemcpyHostToDevice), "pos0");
-        cudaStream_t cs = nullptr;
-        check(cudaStreamCreate(&cs), "cs");
+        check(hipMemcpy(dpos0.p, &zero, 4, hipMemcpyHostToDevice), "pos0");
+        hipStream_t cs = nullptr;
+        check(hipStreamCreate(&cs), "cs");
         const size_t prows = (size_t) (MC / R + 1) * IDXD, trows = (size_t) (R - 1) * IDXD;
         // one cell at position 0 through either kernel; returns (dead, pooled[0])
         auto spare = [&](bool native, const basalt::kernels::RopeScaling& sc, std::vector<float>& dead,
                          std::vector<float>& pooled0) {
             Dev<float> pooled(prows), dd((size_t) IDXD), tail(trows);
             Dev<int32_t> bpos(1);
-            check(cudaMemset(pooled.p, 0, prows * 4), "zero");
-            check(cudaMemset(dd.p, 0, (size_t) IDXD * 4), "zero");
-            check(cudaMemset(tail.p, 0, trows * 4), "zero");
-            check(cudaMemset(bpos.p, 0, 4), "zero");
+            check(hipMemset(pooled.p, 0, prows * 4), "zero");
+            check(hipMemset(dd.p, 0, (size_t) IDXD * 4), "zero");
+            check(hipMemset(tail.p, 0, trows * 4), "zero");
+            check(hipMemset(bpos.p, 0, 4), "zero");
             basalt::kernels::QsaIndexerBuffers bufs{tail.p, dd.p, pooled.p, bpos.p};
             if (native) {
                 basalt::kernels::native_qsa_indexer_append(draw0.p, dpos0.p, 0, dw_kn.p, EPS, bufs, S, MC, sc, cs);
@@ -1501,7 +1501,7 @@ int main(int argc, char** argv) {
                 dsn.put(ts);
                 basalt::kernels::indexer_key_append(draw0.p, dpos0.p, 0, dw_kn.p, EPS, bufs, S, dc.p, dsn.p, cs);
             }
-            check(cudaStreamSynchronize(cs), "sync");
+            check(hipStreamSynchronize(cs), "sync");
             dead = dd.get((size_t) IDXD);
             pooled0 = pooled.get((size_t) IDXD);
         };
@@ -1545,7 +1545,7 @@ int main(int argc, char** argv) {
                         "row0 cos " + std::to_string(row0c[0]) + ", " + std::to_string(moved) + " dims moved");
             }
         }
-        check(cudaStreamDestroy(cs), "csd");
+        check(hipStreamDestroy(cs), "csd");
     }
 
     std::printf("\nqsa: %d failures\n", g_bad);

@@ -6,7 +6,7 @@
 #include "basalt/prefill/fp4_dense.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -68,8 +68,8 @@ std::vector<float> decode_act(const std::vector<uint8_t>& act, int64_t T, int64_
 
 template <class T> T* dev_copy(const std::vector<T>& v) {
     T* d;
-    cudaMalloc(&d, v.size() * sizeof(T));
-    cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hipMalloc(&d, v.size() * sizeof(T));
+    hipMemcpy(d, v.data(), v.size() * sizeof(T), hipMemcpyHostToDevice);
     return d;
 }
 // BF16 bits to float (exact)
@@ -84,7 +84,7 @@ std::vector<float> from_bf16(const std::vector<uint16_t>& h) {
 
 template <class T> std::vector<T> host_copy(const T* d, size_t n) {
     std::vector<T> v(n);
-    cudaMemcpy(v.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    hipMemcpy(v.data(), d, n * sizeof(T), hipMemcpyDeviceToHost);
     return v;
 }
 
@@ -117,7 +117,7 @@ int bench();
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return bench();
 
     const int64_t R = 512, K = 1280, T = 1100, T2 = 1000;   // R a multiple of 256: the SwiGLU output is quantized again
@@ -136,12 +136,12 @@ int main(int argc, char** argv) {
     void* act;
     float *gs, *y, *y2, *y1;
     uint16_t* yh;
-    cudaMalloc(&act, fd::act_bytes(T, K));
-    cudaMalloc(&gs, T * 4);
-    cudaMalloc(&y, (size_t) T * R * 4);
-    cudaMalloc(&y2, (size_t) T * R * 4);
-    cudaMalloc(&y1, (size_t) R * 4);
-    cudaMalloc(&yh, (size_t) T * R * 2);
+    hipMalloc(&act, fd::act_bytes(T, K));
+    hipMalloc(&gs, T * 4);
+    hipMalloc(&y, (size_t) T * R * 4);
+    hipMalloc(&y2, (size_t) T * R * 4);
+    hipMalloc(&y1, (size_t) R * 4);
+    hipMalloc(&yh, (size_t) T * R * 2);
 
     fd::quantize(dx, T, K, K, act, gs, nullptr);
     fd::product(dwg, dsc, R, K, act, gs, T, y, R, false, nullptr);
@@ -156,10 +156,10 @@ int main(int argc, char** argv) {
     fd::product(dwg, dsc, R, K, act, gs, T2, y2, R, false, nullptr);
     fd::quantize(dx, 1, K, K, act, gs, nullptr);
     fd::product(dwg, dsc, R, K, act, gs, 1, y1, R, false, nullptr);
-    const bool launch_err = cudaDeviceSynchronize() != cudaSuccess;
+    const bool launch_err = hipDeviceSynchronize() != hipSuccess;
 
     fd::quantize(dx, T, K, K, act, gs, nullptr);
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     const auto actb = host_copy((const uint8_t*) act, fd::act_bytes(T, K));
     const auto gsh = host_copy(gs, T);
     const auto xd = decode_act(actb, T, K);
@@ -201,12 +201,12 @@ int main(int argc, char** argv) {
         float* dnw = dev_copy(nw);
         float *dxn, *gs2;
         void* act2;
-        cudaMalloc(&dxn, (size_t) T * K * 4);
-        cudaMalloc(&gs2, T * 4);
-        cudaMalloc(&act2, fd::act_bytes(T, K));
+        hipMalloc(&dxn, (size_t) T * K * 4);
+        hipMalloc(&gs2, T * 4);
+        hipMalloc(&act2, fd::act_bytes(T, K));
         fd::rms_norm_quantize(dx, dnw, 1e-6f, T, K, act, gs, dxn, nullptr);
         fd::quantize(dxn, T, K, K, act2, gs2, nullptr);
-        cudaDeviceSynchronize();
+        hipDeviceSynchronize();
         norm_same = host_copy((const uint8_t*) act, fd::act_bytes(T, K)) == host_copy((const uint8_t*) act2, fd::act_bytes(T, K)) &&
                     host_copy(gs, T) == host_copy(gs2, T);
         std::printf("fp4 dense rms_norm_quantize: codes and scales %s\n", norm_same ? "bitwise quantize's of its normed rows" : "DIFFER");
@@ -216,18 +216,18 @@ int main(int argc, char** argv) {
     {
         float *hmax, *gs3, *gs4;
         void *a3, *a4;
-        cudaMalloc(&hmax, T * 4);
-        cudaMalloc(&gs3, T * 4);
-        cudaMalloc(&gs4, T * 4);
-        cudaMalloc(&a3, fd::act_bytes(T, R));
-        cudaMalloc(&a4, fd::act_bytes(T, R));
+        hipMalloc(&hmax, T * 4);
+        hipMalloc(&gs3, T * 4);
+        hipMalloc(&gs4, T * 4);
+        hipMalloc(&a3, fd::act_bytes(T, R));
+        hipMalloc(&a4, fd::act_bytes(T, R));
         fd::quantize(dx, T, K, K, act, gs, nullptr);
         fd::swiglu(dwg, dwu, dsc, dsc + 1, R, K, act, gs, T, yh, R, nullptr, hmax);
-        cudaDeviceSynchronize();
+        hipDeviceSynchronize();
         float* yf = dev_copy(from_bf16(host_copy(yh, (size_t) T * R)));   // the same values as FP32 rows
         fd::quantize(yf, T, R, R, a3, gs3, nullptr);
         fd::quantize_amax(yh, hmax, T, R, R, a4, gs4, nullptr);
-        cudaDeviceSynchronize();
+        hipDeviceSynchronize();
         amax_same = host_copy((const uint8_t*) a3, fd::act_bytes(T, R)) == host_copy((const uint8_t*) a4, fd::act_bytes(T, R)) &&
                     host_copy(gs3, T) == host_copy(gs4, T);
         std::printf("fp4 dense swiglu amax + quantize_amax: %s\n", amax_same ? "bitwise quantize's" : "DIFFER");
@@ -252,16 +252,16 @@ uint8_t rnd() {
 
 template <class F> float time_ms(F&& f, int iters = 20) {
     for (int i = 0; i < 3; ++i) f();
-    cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaDeviceSynchronize();
-    cudaEventRecord(a);
+    hipEvent_t a, b;
+    hipEventCreate(&a);
+    hipEventCreate(&b);
+    hipDeviceSynchronize();
+    hipEventRecord(a);
     for (int i = 0; i < iters; ++i) f();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    hipEventRecord(b);
+    hipEventSynchronize(b);
     float ms;
-    cudaEventElapsedTime(&ms, a, b);
+    hipEventElapsedTime(&ms, a, b);
     return ms / iters;
 }
 
@@ -278,9 +278,9 @@ int bench() {
     const auto bg = bench_planes(gate_rows, K1), bu = bench_planes(gate_rows, K1), bd = bench_planes(down_rows, K2);
     uint8_t *wg = dev_copy(bg), *wu = dev_copy(bu), *wd = dev_copy(bd);
     uint8_t *cg, *cu, *cd;   // the same matrices as ggml blocks for the cp.async path
-    cudaMalloc(&cg, bg.size());
-    cudaMalloc(&cu, bg.size());
-    cudaMalloc(&cd, bd.size());
+    hipMalloc(&cg, bg.size());
+    hipMalloc(&cu, bg.size());
+    hipMalloc(&cd, bd.size());
     np::to_blocks(wg, gate_rows, K1, cg, nullptr);
     np::to_blocks(wu, gate_rows, K1, cu, nullptr);
     np::to_blocks(wd, down_rows, K2, cd, nullptr);
@@ -296,17 +296,17 @@ int bench() {
         float *dx1 = dev_copy(x1), *dx2 = dev_copy(x2), *gs, *out, *out2;
         void *act1, *act2, *a4a, *a4b;
         int32_t *bounds, *toff;
-        cudaMalloc(&act1, fd::act_bytes(T, K1));
-        cudaMalloc(&act2, fd::act_bytes(T, K2));
-        cudaMalloc(&a4a, fp4::a4_bytes(T, K1, 1));
-        cudaMalloc(&a4b, fp4::a4_bytes(T, K2, 1));
-        cudaMalloc(&gs, fp4::scale_count(T, 1) * 4);
-        cudaMalloc(&out, (size_t) T * gate_rows * 4);
-        cudaMalloc(&out2, (size_t) T * gate_rows * 4);
-        cudaMalloc(&bounds, 8);
-        cudaMalloc(&toff, 4 * (fp4::kMaxExperts + 1));
+        hipMalloc(&act1, fd::act_bytes(T, K1));
+        hipMalloc(&act2, fd::act_bytes(T, K2));
+        hipMalloc(&a4a, fp4::a4_bytes(T, K1, 1));
+        hipMalloc(&a4b, fp4::a4_bytes(T, K2, 1));
+        hipMalloc(&gs, fp4::scale_count(T, 1) * 4);
+        hipMalloc(&out, (size_t) T * gate_rows * 4);
+        hipMalloc(&out2, (size_t) T * gate_rows * 4);
+        hipMalloc(&bounds, 8);
+        hipMalloc(&toff, 4 * (fp4::kMaxExperts + 1));
         const int32_t b[2] = {0, (int32_t) T};
-        cudaMemcpy(bounds, b, 8, cudaMemcpyHostToDevice);
+        hipMemcpy(bounds, b, 8, hipMemcpyHostToDevice);
         fp4::plan(bounds, 1, toff, nullptr);
 
         const double flop_gu = 2.0 * T * (2 * gate_rows) * K1, flop_d = 2.0 * T * down_rows * K2;
@@ -349,9 +349,9 @@ int bench() {
                     (long long) T, n_d, tf(flop_d, n_d), n_da, tf(flop_d, n_da), o_d, tf(flop_d, o_d));
         std::printf("T=%lld  quantize K=5120: %.3f ms (cp.async path %.3f)  K=17408: %.3f ms (cp.async path %.3f)\n", (long long) T, q1,
                     oq1, q2, oq2);
-        if (cudaGetLastError() != cudaSuccess) rc = 1;
+        if (hipGetLastError() != hipSuccess) rc = 1;
         for (void* p : {(void*) dx1, (void*) dx2, act1, act2, a4a, a4b, (void*) gs, (void*) out, (void*) out2, (void*) bounds, (void*) toff})
-            cudaFree(p);
+            hipFree(p);
     }
     return rc;
 }

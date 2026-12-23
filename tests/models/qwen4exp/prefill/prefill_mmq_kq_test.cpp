@@ -19,7 +19,7 @@
 
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -39,14 +39,14 @@ namespace mmq = basalt::prefill::mmq;
 
 constexpr int N = 2560, FF = 640, K = 10, GROUP = 16;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(hipMalloc(&p, std::max<size_t>(n, 16)), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -193,7 +193,7 @@ struct MmqBufs {
 };
 // `direct`: no gathers - the products read the blobs where they are (a fixed stride apart, every expert with rows)
 void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const Routing& r, const float* x_dev,
-             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, int64_t rows, cudaStream_t s,
+             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, int64_t rows, hipStream_t s,
              bool direct = false, size_t stride = 0) {
     const size_t gub = mmq::matrix_bytes(p.gu, 1280, N), db = mmq::matrix_bytes(p.d, N, FF);
     const int E = (int) r.cnt.size();
@@ -206,7 +206,7 @@ void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const
     for (size_t g = 0; g < ng; ++g)
         for (size_t i = 0; i <= GROUP; ++i)
             bh[n + 1 + g * (GROUP + 1) + i] = bh[std::min(n, g * GROUP + i)] - bh[g * GROUP];
-    ck(cudaMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, cudaMemcpyHostToDevice, s), "bounds");
+    ck(hipMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, hipMemcpyHostToDevice, s), "bounds");
     mmq::iota(b.ident.as<int32_t>(), rows, s);
     mmq::quantize(x_dev, src_dev, b.xq.p, (int) p.gu, N, N, rows, s);
     for (size_t j = 0; j < n; ++j) {
@@ -222,8 +222,8 @@ void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const
         int64_t maxr = 0;
         for (size_t i = j0; i <= j; ++i) maxr = std::max<int64_t>(maxr, r.cnt[(size_t) order[i]]);
         if (!direct) {
-            ck(cudaMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
-            ck(cudaMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
+            ck(hipMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
+            ck(hipMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
         }
         const uint8_t* b0 = blob[(size_t) order[j0]];
         mmq::Product gu;
@@ -253,7 +253,7 @@ struct F16Bufs {
           dq_gu((size_t) 1280 * N * 2), dq_d((size_t) N * FF * 2) {}
 };
 void run_f16(const Pair& p, const Geo& geo, basalt::prefill::Gemm& gemm, F16Bufs& b, const Routing& r,
-             const std::vector<const uint8_t*>& blob, cudaStream_t s) {
+             const std::vector<const uint8_t*>& blob, hipStream_t s) {
     const int E = (int) r.cnt.size();
     for (int e = 0; e < E; ++e) {
         const int64_t ne = r.cnt[(size_t) e], o0 = r.off[(size_t) e];
@@ -261,10 +261,10 @@ void run_f16(const Pair& p, const Geo& geo, basalt::prefill::Gemm& gemm, F16Bufs
         const uint8_t* bl = blob[(size_t) e];
         basalt::kernels::iq_dequant_gu_f16((int) p.gu, bl, bl + geo.up_off, FF, N, b.dq_gu.as<uint16_t>(), s);
         basalt::kernels::iq_dequant_f16((int) p.d, bl + geo.down_off, (int64_t) N * FF, b.dq_d.as<uint16_t>(), s);
-        ck(cudaGetLastError(), "dequant");
+        ck(hipGetLastError(), "dequant");
         gemm.f16(b.xs.as<uint16_t>() + o0 * N, b.dq_gu.as<uint16_t>(), b.gu.as<float>() + o0 * 1280, ne, 1280, N);
         basalt::prefill::swiglu_interleaved(b.gu.as<float>() + o0 * 1280, b.hh.as<uint16_t>() + o0 * FF, ne, s);
-        ck(cudaGetLastError(), "swiglu");
+        ck(hipGetLastError(), "swiglu");
         gemm.f16(b.hh.as<uint16_t>() + o0 * FF, b.dq_d.as<uint16_t>(), b.dm.as<float>() + o0 * N, ne, N, FF);
     }
 }
@@ -273,7 +273,7 @@ void upload_xs(const std::vector<float>& x, const Routing& r, F16Bufs& b) {
     std::vector<ggml_fp16_t> h(r.src.size() * N);
     for (size_t i = 0; i < r.src.size(); ++i)
         for (int k = 0; k < N; ++k) h[i * N + k] = ggml_fp32_to_fp16(x[(size_t) r.src[i] * N + k]);
-    ck(cudaMemcpy(b.xs.p, h.data(), h.size() * 2, cudaMemcpyHostToDevice), "xs");
+    ck(hipMemcpy(b.xs.p, h.data(), h.size() * 2, hipMemcpyHostToDevice), "xs");
 }
 
 struct Err {
@@ -307,7 +307,7 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
 
 std::vector<float> download(const Dev& d, size_t n) {
     std::vector<float> h(n);
-    ck(cudaMemcpy(h.data(), d.p, n * 4, cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d.p, n * 4, hipMemcpyDeviceToHost), "download");
     return h;
 }
 
@@ -320,7 +320,7 @@ void print_err(const char* what, const Err& e) {
 bool has_f16(const Pair& p) { return p.gu != GGML_TYPE_Q6_K; }
 
 // part 1
-void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
+void run_pair(const Pair& p, bool outliers, hipStream_t s) {
     constexpr int T = 256, E = 64;
     const Geo geo(p);
     std::mt19937 rng(11 + (unsigned) p.gu * 7 + (unsigned) p.d + (outliers ? 1000u : 0u));
@@ -331,7 +331,7 @@ void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
         host[(size_t) e] = make_blob(p, geo, rng);
         dev.push_back(std::make_unique<Dev>(geo.bytes + 64));
         uint8_t* q = dev.back()->as<uint8_t>();   // the FP16 path's dequantizers need aligned blobs
-        ck(cudaMemcpy(q, host[(size_t) e].data(), geo.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(q, host[(size_t) e].data(), geo.bytes, hipMemcpyHostToDevice), "blob");
         blob[(size_t) e] = q;
     }
     const std::vector<float> x = make_x(T, rng, 5, outliers);
@@ -344,12 +344,12 @@ void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
                 outliers ? "with outliers" : "plain", T, used, maxr);
 
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, cudaMemcpyHostToDevice), "src");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, hipMemcpyHostToDevice), "src");
     mmq::Context ctx;
     MmqBufs mb(p, rows, E);
     run_mmq(p, geo, ctx, mb, r, x_dev.as<float>(), src_dev.as<int32_t>(), blob, rows, s);
-    ck(cudaStreamSynchronize(s), "mmq");
+    ck(hipStreamSynchronize(s), "mmq");
     const std::vector<float> y_mmq = download(mb.dm, (size_t) rows * N);
 
     const bool f16 = has_f16(p);
@@ -361,7 +361,7 @@ void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
         F16Bufs fb(rows);
         upload_xs(x, r, fb);
         run_f16(p, geo, gemm, fb, r, blob, s);
-        ck(cudaStreamSynchronize(s), "f16");
+        ck(hipStreamSynchronize(s), "f16");
         y_f16 = download(fb.dm, (size_t) rows * N);
     }
 
@@ -436,11 +436,11 @@ void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
             const Routing r1 = sort_rows(ids1, E);
             const int64_t rows1 = (int64_t) Tn * K;
             Dev x1d(x1.size() * 4), s1d((size_t) rows1 * 4);
-            ck(cudaMemcpy(x1d.p, x1.data(), x1.size() * 4, cudaMemcpyHostToDevice), "x1");
-            ck(cudaMemcpy(s1d.p, r1.src.data(), r1.src.size() * 4, cudaMemcpyHostToDevice), "src1");
+            ck(hipMemcpy(x1d.p, x1.data(), x1.size() * 4, hipMemcpyHostToDevice), "x1");
+            ck(hipMemcpy(s1d.p, r1.src.data(), r1.src.size() * 4, hipMemcpyHostToDevice), "src1");
             MmqBufs mb1(p, rows1, E);
             run_mmq(p, geo, ctx, mb1, r1, x1d.as<float>(), s1d.as<int32_t>(), blob, rows1, s);
-            ck(cudaStreamSynchronize(s), "mmq alone");
+            ck(hipStreamSynchronize(s), "mmq alone");
             const std::vector<float> y1 = download(mb1.dm, (size_t) rows1 * N);
             for (int k = 0; k < K; ++k) {
                 const float* a = y1.data() + (size_t) r1.row_of[(size_t) at * K + k] * N;
@@ -466,40 +466,40 @@ void run_pair(const Pair& p, bool outliers, cudaStream_t s) {
 }
 
 // part 2: one group of 16 experts at R rows each
-template <typename F> double time_ms(F f, cudaStream_t s, int reps) {
-    cudaEvent_t a, b;
-    ck(cudaEventCreate(&a), "event");
-    ck(cudaEventCreate(&b), "event");
+template <typename F> double time_ms(F f, hipStream_t s, int reps) {
+    hipEvent_t a, b;
+    ck(hipEventCreate(&a), "event");
+    ck(hipEventCreate(&b), "event");
     f();
-    ck(cudaStreamSynchronize(s), "warm");
+    ck(hipStreamSynchronize(s), "warm");
     std::vector<double> v;
     for (int i = 0; i < reps; ++i) {
-        ck(cudaEventRecord(a, s), "record");
+        ck(hipEventRecord(a, s), "record");
         f();
-        ck(cudaEventRecord(b, s), "record");
-        ck(cudaEventSynchronize(b), "sync");
+        ck(hipEventRecord(b, s), "record");
+        ck(hipEventSynchronize(b), "sync");
         float ms = 0;
-        ck(cudaEventElapsedTime(&ms, a, b), "elapsed");
+        ck(hipEventElapsedTime(&ms, a, b), "elapsed");
         v.push_back(ms);
     }
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    hipEventDestroy(a);
+    hipEventDestroy(b);
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
 }
 
-void bench_pair(const Pair& p, cudaStream_t s) {
+void bench_pair(const Pair& p, hipStream_t s) {
     constexpr int E = GROUP;
     const Geo geo(p);
     std::mt19937 rng(5 + (unsigned) p.gu);
     // the experts at a fixed stride (the "direct" layout), each blob 256-byte aligned
     const size_t stride = (geo.bytes + 255) / 256 * 256;
     Dev blobs(stride * E + 4096);
-    ck(cudaMemset(blobs.p, 0, stride * E + 4096), "zero");
+    ck(hipMemset(blobs.p, 0, stride * E + 4096), "zero");
     std::vector<const uint8_t*> blob((size_t) E);
     for (int e = 0; e < E; ++e) {
         const std::vector<uint8_t> h = make_blob(p, geo, rng);
-        ck(cudaMemcpy(blobs.as<uint8_t>() + (size_t) e * stride, h.data(), geo.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(blobs.as<uint8_t>() + (size_t) e * stride, h.data(), geo.bytes, hipMemcpyHostToDevice), "blob");
         blob[(size_t) e] = blobs.as<uint8_t>() + (size_t) e * stride;
     }
     const bool f16 = has_f16(p);
@@ -521,8 +521,8 @@ void bench_pair(const Pair& p, cudaStream_t s) {
         const int64_t rows = (int64_t) T * K;
         std::vector<float> x = make_x(T, rng, -1, false);
         Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-        ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-        ck(cudaMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, cudaMemcpyHostToDevice), "src");
+        ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+        ck(hipMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, hipMemcpyHostToDevice), "src");
         MmqBufs mb(p, rows, E);
         F16Bufs fb(f16 ? rows : 1);
         if (f16) upload_xs(x, r, fb);
@@ -549,7 +549,7 @@ void bench_pair(const Pair& p, cudaStream_t s) {
 int main(int argc, char** argv) {
     try {
         int n_dev = 0;
-        if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
             std::printf("no CUDA device - skipped\n");
             return 77;
         }
@@ -569,14 +569,14 @@ int main(int argc, char** argv) {
         for (const Pair& p : pairs)
             if (!mmq::fits((int) p.gu, 1280) || !mmq::fits((int) p.d, N))
                 throw std::runtime_error(std::string(p.name) + ": MMQ does not take this pair");
-        cudaStream_t s = nullptr;
-        ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+        hipStream_t s = nullptr;
+        ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
         if (ref)
             for (const Pair& p : pairs)
                 for (bool outliers : {false, true}) run_pair(p, outliers, s);
         if (bench)
             for (const Pair& p : pairs) bench_pair(p, s);
-        ck(cudaStreamDestroy(s), "destroy");
+        ck(hipStreamDestroy(s), "destroy");
         std::printf("prefill K-quant MMQ parity passed\n");
         return 0;
     } catch (const std::exception& e) {

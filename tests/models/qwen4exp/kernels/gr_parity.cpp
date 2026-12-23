@@ -21,7 +21,7 @@
 #include "basalt/models/qwen4exp/kernels/gr.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -34,9 +34,9 @@
 
 namespace {
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -163,12 +163,12 @@ int scalar_activation_contract() {
     float *d_R = nullptr, *d_norm = nullptr, *d_mixed = nullptr, *d_inject = nullptr;
     uint16_t* d_weights = nullptr;
     void* d_scratch = nullptr;
-    check(cudaMalloc(&d_R, 2 * sizeof(float)), "scalar R");
-    check(cudaMalloc(&d_norm, 2 * sizeof(float)), "scalar norm");
-    check(cudaMalloc(&d_mixed, 2 * sizeof(float)), "scalar mixed");
-    check(cudaMalloc(&d_inject, sizeof(float)), "scalar inject");
-    check(cudaMalloc(&d_weights, 10 * sizeof(uint16_t)), "scalar weights");
-    check(cudaMalloc(&d_scratch, gr_workspace_bytes(sh)), "scalar scratch");
+    check(hipMalloc(&d_R, 2 * sizeof(float)), "scalar R");
+    check(hipMalloc(&d_norm, 2 * sizeof(float)), "scalar norm");
+    check(hipMalloc(&d_mixed, 2 * sizeof(float)), "scalar mixed");
+    check(hipMalloc(&d_inject, sizeof(float)), "scalar inject");
+    check(hipMalloc(&d_weights, 10 * sizeof(uint16_t)), "scalar weights");
+    check(hipMalloc(&d_scratch, gr_workspace_bytes(sh)), "scalar scratch");
     GrWorkspace ws;
     gr_workspace_init(sh, d_scratch, ws);
     const float ones[] = {1.0f, 1.0f};
@@ -177,35 +177,35 @@ int scalar_activation_contract() {
         bf16_bits(1.5f), 0, bf16_bits(1.5f), 0, // both gate rows consume lo[0]
         bf16_bits(2.0f), 0                     // injection: 2*xn[0]
     };
-    check(cudaMemcpy(d_R, ones, sizeof(ones), cudaMemcpyHostToDevice), "scalar upload R");
-    check(cudaMemcpy(d_weights, weights, sizeof(weights), cudaMemcpyHostToDevice), "scalar upload weights");
-    cudaStream_t stream;
-    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "scalar stream");
+    check(hipMemcpy(d_R, ones, sizeof(ones), hipMemcpyHostToDevice), "scalar upload R");
+    check(hipMemcpy(d_weights, weights, sizeof(weights), hipMemcpyHostToDevice), "scalar upload weights");
+    hipStream_t stream;
+    check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "scalar stream");
     int bad = 0;
     for (float gamma : {1.0f, 1.00390625f}) {
         const float gammas[] = {gamma, gamma};
-        check(cudaMemcpy(d_norm, gammas, sizeof(gammas), cudaMemcpyHostToDevice), "scalar upload norm");
+        check(hipMemcpy(d_norm, gammas, sizeof(gammas), hipMemcpyHostToDevice), "scalar upload norm");
         float mixed_out[2] = {}, inject_out = 0.0f;
         {
             gr_read(d_R, d_norm, d_weights, d_weights + 4, d_weights + 8, 0.0f,
                     sh, ws, d_mixed, d_inject, stream);
-            check(cudaStreamSynchronize(stream), "scalar warmup");
-            cudaGraph_t graph;
-            cudaGraphExec_t executable;
-            check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "scalar capture begin");
+            check(hipStreamSynchronize(stream), "scalar warmup");
+            hipGraph_t graph;
+            hipGraphExec_t executable;
+            check(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal), "scalar capture begin");
             gr_read(d_R, d_norm, d_weights, d_weights + 4, d_weights + 8, 0.0f,
                     sh, ws, d_mixed, d_inject, stream);
-            check(cudaStreamEndCapture(stream, &graph), "scalar capture end");
-            check(cudaGraphInstantiate(&executable, graph, nullptr, nullptr, 0), "scalar instantiate");
+            check(hipStreamEndCapture(stream, &graph), "scalar capture end");
+            check(hipGraphInstantiate(&executable, graph, nullptr, nullptr, 0), "scalar instantiate");
             // Warmup results must not make a missing/no-op captured launch pass.
             // Poison the outputs and intermediate workspace before replay.
-            check(cudaMemsetAsync(d_mixed, 0xa5, 2 * sizeof(float), stream), "scalar poison mixed");
-            check(cudaMemsetAsync(d_inject, 0xa5, sizeof(float), stream), "scalar poison inject");
-            check(cudaMemsetAsync(d_scratch, 0xa5, ws.bytes, stream), "scalar poison workspace");
-            check(cudaGraphLaunch(executable, stream), "scalar replay");
-            check(cudaStreamSynchronize(stream), "scalar replay sync");
-            check(cudaMemcpy(mixed_out, d_mixed, 2 * sizeof(float), cudaMemcpyDeviceToHost), "scalar mixed copy");
-            check(cudaMemcpy(&inject_out, d_inject, sizeof(float), cudaMemcpyDeviceToHost), "scalar inject copy");
+            check(hipMemsetAsync(d_mixed, 0xa5, 2 * sizeof(float), stream), "scalar poison mixed");
+            check(hipMemsetAsync(d_inject, 0xa5, sizeof(float), stream), "scalar poison inject");
+            check(hipMemsetAsync(d_scratch, 0xa5, ws.bytes, stream), "scalar poison workspace");
+            check(hipGraphLaunch(executable, stream), "scalar replay");
+            check(hipStreamSynchronize(stream), "scalar replay sync");
+            check(hipMemcpy(mixed_out, d_mixed, 2 * sizeof(float), hipMemcpyDeviceToHost), "scalar mixed copy");
+            check(hipMemcpy(&inject_out, d_inject, sizeof(float), hipMemcpyDeviceToHost), "scalar inject copy");
             // The FP32 contract and the BF16-rounded rival, each as an explicit scalar reference.
             auto expect = [&](bool round, float& inject_ref) {
                 const float activation = round ? to_bf16(gamma) : gamma;
@@ -226,17 +226,17 @@ int scalar_activation_contract() {
             std::printf("  scalar gamma %.8f FP32 activation/capture %s (mixed %.9f, ref %.9f)\n",
                         gamma, ok ? "pass" : "FAIL", mixed_out[0], expected_mixed);
             if (!ok) ++bad;
-            check(cudaGraphExecDestroy(executable), "scalar graph exec destroy");
-            check(cudaGraphDestroy(graph), "scalar graph destroy");
+            check(hipGraphExecDestroy(executable), "scalar graph exec destroy");
+            check(hipGraphDestroy(graph), "scalar graph destroy");
 
             const float sentinel = -73.25f;
-            check(cudaMemcpy(d_inject, &sentinel, sizeof(float), cudaMemcpyHostToDevice), "scalar sentinel");
+            check(hipMemcpy(d_inject, &sentinel, sizeof(float), hipMemcpyHostToDevice), "scalar sentinel");
             gr_read(d_R, d_norm, d_weights, d_weights + 4, nullptr, 0.0f,
                     sh, ws, d_mixed, d_inject, stream);
-            check(cudaStreamSynchronize(stream), "scalar final mixer sync");
+            check(hipStreamSynchronize(stream), "scalar final mixer sync");
             float final_mixed[2] = {}, untouched = 0.0f;
-            check(cudaMemcpy(final_mixed, d_mixed, sizeof(final_mixed), cudaMemcpyDeviceToHost), "scalar final mixed");
-            check(cudaMemcpy(&untouched, d_inject, sizeof(float), cudaMemcpyDeviceToHost), "scalar sentinel copy");
+            check(hipMemcpy(final_mixed, d_mixed, sizeof(final_mixed), hipMemcpyDeviceToHost), "scalar final mixed");
+            check(hipMemcpy(&untouched, d_inject, sizeof(float), hipMemcpyDeviceToHost), "scalar sentinel copy");
             const bool final_ok = std::memcmp(final_mixed, mixed_out, sizeof(final_mixed)) == 0 && untouched == sentinel;
             std::printf("  scalar final mixer %s\n", final_ok ? "pass" : "FAIL");
             if (!final_ok) ++bad;
@@ -246,9 +246,9 @@ int scalar_activation_contract() {
             }
         }
     }
-    check(cudaStreamDestroy(stream), "scalar stream destroy");
-    cudaFree(d_R); cudaFree(d_norm); cudaFree(d_mixed); cudaFree(d_inject);
-    cudaFree(d_weights); cudaFree(d_scratch);
+    check(hipStreamDestroy(stream), "scalar stream destroy");
+    hipFree(d_R); hipFree(d_norm); hipFree(d_mixed); hipFree(d_inject);
+    hipFree(d_weights); hipFree(d_scratch);
     return bad;
 }
 
@@ -265,18 +265,18 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
 
     float *d_r = nullptr, *d_r_out = nullptr, *d_bo = nullptr, *d_inj = nullptr;
     float *d_lo = nullptr, *d_rs = nullptr, *d_inj_out = nullptr, *d_mixed = nullptr, *d_xn = nullptr;
-    check(cudaMalloc(&d_r, r.size() * sizeof(float)), "multi R");
-    check(cudaMalloc(&d_r_out, r.size() * sizeof(float)), "multi R_out");
-    check(cudaMalloc(&d_bo, bo.size() * sizeof(float)), "multi bo");
-    check(cudaMalloc(&d_inj, inj.size() * sizeof(float)), "multi inj");
-    check(cudaMalloc(&d_lo, (size_t) T * LR * sizeof(float)), "multi lo");
-    check(cudaMalloc(&d_rs, (size_t) T * HC * sizeof(float)), "multi rs");
-    check(cudaMalloc(&d_inj_out, (size_t) T * HC * sizeof(float)), "multi injection");
-    check(cudaMalloc(&d_mixed, (size_t) T * N * sizeof(float)), "multi mixed");
-    check(cudaMalloc(&d_xn, (size_t) T * D * sizeof(float)), "multi xn");
-    check(cudaMemcpy(d_r, r.data(), r.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy R");
-    check(cudaMemcpy(d_bo, bo.data(), bo.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy bo");
-    check(cudaMemcpy(d_inj, inj.data(), inj.size() * sizeof(float), cudaMemcpyHostToDevice), "multi copy inj");
+    check(hipMalloc(&d_r, r.size() * sizeof(float)), "multi R");
+    check(hipMalloc(&d_r_out, r.size() * sizeof(float)), "multi R_out");
+    check(hipMalloc(&d_bo, bo.size() * sizeof(float)), "multi bo");
+    check(hipMalloc(&d_inj, inj.size() * sizeof(float)), "multi inj");
+    check(hipMalloc(&d_lo, (size_t) T * LR * sizeof(float)), "multi lo");
+    check(hipMalloc(&d_rs, (size_t) T * HC * sizeof(float)), "multi rs");
+    check(hipMalloc(&d_inj_out, (size_t) T * HC * sizeof(float)), "multi injection");
+    check(hipMalloc(&d_mixed, (size_t) T * N * sizeof(float)), "multi mixed");
+    check(hipMalloc(&d_xn, (size_t) T * D * sizeof(float)), "multi xn");
+    check(hipMemcpy(d_r, r.data(), r.size() * sizeof(float), hipMemcpyHostToDevice), "multi copy R");
+    check(hipMemcpy(d_bo, bo.data(), bo.size() * sizeof(float), hipMemcpyHostToDevice), "multi copy bo");
+    check(hipMemcpy(d_inj, inj.data(), inj.size() * sizeof(float), hipMemcpyHostToDevice), "multi copy inj");
 
     std::vector<FusedGrArgs> args(T);
     for (int t = 0; t < T; ++t) {
@@ -307,11 +307,11 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
         s.rs.resize((size_t) T * HC);
         s.inject.resize((size_t) T * HC);
         s.mixed.resize((size_t) T * N);
-        check(cudaMemcpy(s.r_out.data(), d_r_out, s.r_out.size() * sizeof(float), cudaMemcpyDeviceToHost), "multi read R_out");
-        check(cudaMemcpy(s.lo.data(), d_lo, s.lo.size() * sizeof(float), cudaMemcpyDeviceToHost), "multi read lo");
-        check(cudaMemcpy(s.rs.data(), d_rs, s.rs.size() * sizeof(float), cudaMemcpyDeviceToHost), "multi read rs");
-        check(cudaMemcpy(s.inject.data(), d_inj_out, s.inject.size() * sizeof(float), cudaMemcpyDeviceToHost), "multi read inject");
-        check(cudaMemcpy(s.mixed.data(), d_mixed, s.mixed.size() * sizeof(float), cudaMemcpyDeviceToHost), "multi read mixed");
+        check(hipMemcpy(s.r_out.data(), d_r_out, s.r_out.size() * sizeof(float), hipMemcpyDeviceToHost), "multi read R_out");
+        check(hipMemcpy(s.lo.data(), d_lo, s.lo.size() * sizeof(float), hipMemcpyDeviceToHost), "multi read lo");
+        check(hipMemcpy(s.rs.data(), d_rs, s.rs.size() * sizeof(float), hipMemcpyDeviceToHost), "multi read rs");
+        check(hipMemcpy(s.inject.data(), d_inj_out, s.inject.size() * sizeof(float), hipMemcpyDeviceToHost), "multi read inject");
+        check(hipMemcpy(s.mixed.data(), d_mixed, s.mixed.size() * sizeof(float), hipMemcpyDeviceToHost), "multi read mixed");
         return s;
     };
     // the multi read's kernels are compared with the single-token kernel bit for bit
@@ -336,14 +336,14 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
                std::memcmp(a.mixed.data(), b.mixed.data(), a.mixed.size() * sizeof(float)) == 0;
     };
 
-    cudaStream_t stream = nullptr;
-    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "multi stream");
+    hipStream_t stream = nullptr;
+    check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "multi stream");
     // Max T forces the kernel's full dynamic shared-memory request: 8 * 1280 * sizeof(float) = 40 KiB.
     fused_gr_read_multi(args.data(), T, d_xn, stream);
-    check(cudaStreamSynchronize(stream), "multi max-T sync");
+    check(hipStreamSynchronize(stream), "multi max-T sync");
     const Snapshot multi = snapshot();
     for (int t = 0; t < T; ++t) fused_gr_read(args[t], stream);
-    check(cudaStreamSynchronize(stream), "single reference sync");
+    check(hipStreamSynchronize(stream), "single reference sync");
     const Snapshot single = snapshot();
     int bad = 0;
     if (!same(multi, single)) {
@@ -351,14 +351,14 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
         ++bad;
     }
 
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t graph_exec = nullptr;
-    check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "multi graph begin");
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graph_exec = nullptr;
+    check(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal), "multi graph begin");
     fused_gr_read_multi(args.data(), T, d_xn, stream);
-    check(cudaStreamEndCapture(stream, &graph), "multi graph end");
-    check(cudaGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0), "multi graph instantiate");
-    check(cudaGraphLaunch(graph_exec, stream), "multi graph initial replay");
-    check(cudaStreamSynchronize(stream), "multi graph initial sync");
+    check(hipStreamEndCapture(stream, &graph), "multi graph end");
+    check(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0), "multi graph instantiate");
+    check(hipGraphLaunch(graph_exec, stream), "multi graph initial replay");
+    check(hipStreamSynchronize(stream), "multi graph initial sync");
     const Snapshot captured = snapshot();
     if (!same(multi, captured)) {
         std::printf("  fused GR multi captured graph differs from direct max-T call\n");
@@ -369,18 +369,18 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
     for (size_t i = 0; i < r.size(); ++i) r[i] = -0.7f * r[i] + 0.001f * (float) (i % 17);
     for (size_t i = 0; i < bo.size(); ++i) bo[i] = -0.4f * bo[i] + 0.02f;
     for (size_t i = 0; i < inj.size(); ++i) inj[i] += 0.3f;
-    check(cudaMemcpyAsync(d_r, r.data(), r.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "multi replay R");
-    check(cudaMemcpyAsync(d_bo, bo.data(), bo.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "multi replay bo");
-    check(cudaMemcpyAsync(d_inj, inj.data(), inj.size() * sizeof(float), cudaMemcpyHostToDevice, stream), "multi replay inj");
-    check(cudaGraphLaunch(graph_exec, stream), "multi graph changed replay");
-    check(cudaStreamSynchronize(stream), "multi graph changed sync");
+    check(hipMemcpyAsync(d_r, r.data(), r.size() * sizeof(float), hipMemcpyHostToDevice, stream), "multi replay R");
+    check(hipMemcpyAsync(d_bo, bo.data(), bo.size() * sizeof(float), hipMemcpyHostToDevice, stream), "multi replay bo");
+    check(hipMemcpyAsync(d_inj, inj.data(), inj.size() * sizeof(float), hipMemcpyHostToDevice, stream), "multi replay inj");
+    check(hipGraphLaunch(graph_exec, stream), "multi graph changed replay");
+    check(hipStreamSynchronize(stream), "multi graph changed sync");
     const Snapshot replay = snapshot();
     if (std::memcmp(multi.mixed.data(), replay.mixed.data(), multi.mixed.size() * sizeof(float)) == 0) {
         std::printf("  fused GR graph replay ignored changed inputs\n");
         ++bad;
     }
     for (int t = 0; t < T; ++t) fused_gr_read(args[t], stream);
-    check(cudaStreamSynchronize(stream), "changed single reference sync");
+    check(hipStreamSynchronize(stream), "changed single reference sync");
     if (!same(replay, snapshot())) {
         std::printf("  fused GR changed graph replay differs from single-token calls\n");
         ++bad;
@@ -388,18 +388,18 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
 
     std::printf("  fused GR multi max-T=8 LDS launch and changing graph replay %s\n",
                 bad == 0 ? "pass" : "FAIL");
-    check(cudaGraphExecDestroy(graph_exec), "multi graph exec destroy");
-    check(cudaGraphDestroy(graph), "multi graph destroy");
-    check(cudaStreamDestroy(stream), "multi stream destroy");
-    check(cudaFree(d_xn), "free multi xn");
-    check(cudaFree(d_mixed), "free multi mixed");
-    check(cudaFree(d_inj_out), "free multi injection");
-    check(cudaFree(d_rs), "free multi rs");
-    check(cudaFree(d_lo), "free multi lo");
-    check(cudaFree(d_inj), "free multi inj");
-    check(cudaFree(d_bo), "free multi bo");
-    check(cudaFree(d_r_out), "free multi R_out");
-    check(cudaFree(d_r), "free multi R");
+    check(hipGraphExecDestroy(graph_exec), "multi graph exec destroy");
+    check(hipGraphDestroy(graph), "multi graph destroy");
+    check(hipStreamDestroy(stream), "multi stream destroy");
+    check(hipFree(d_xn), "free multi xn");
+    check(hipFree(d_mixed), "free multi mixed");
+    check(hipFree(d_inj_out), "free multi injection");
+    check(hipFree(d_rs), "free multi rs");
+    check(hipFree(d_lo), "free multi lo");
+    check(hipFree(d_inj), "free multi inj");
+    check(hipFree(d_bo), "free multi bo");
+    check(hipFree(d_r_out), "free multi R_out");
+    check(hipFree(d_r), "free multi R");
     return bad;
 }
 
@@ -454,29 +454,29 @@ int main(int argc, char** argv) {
     // ---- device side
     float *d_R = nullptr, *d_norm = nullptr, *d_mixed = nullptr, *d_inject = nullptr;
     uint16_t *d_down = nullptr, *d_up = nullptr, *d_inj = nullptr;
-    check(cudaMalloc(&d_R, R.size() * sizeof(float)), "m R");
-    check(cudaMalloc(&d_norm, w_norm.size() * sizeof(float)), "m norm");
-    check(cudaMalloc(&d_down, q_down.size() * sizeof(uint16_t)), "m down");
-    check(cudaMalloc(&d_up, q_up.size() * sizeof(uint16_t)), "m up");
-    check(cudaMalloc(&d_inj, q_inject.size() * sizeof(uint16_t)), "m inj");
-    check(cudaMalloc(&d_mixed, (size_t) n_embd * sizeof(float)), "m mixed");
-    check(cudaMalloc(&d_inject, (size_t) hc * sizeof(float)), "m inject");
-    check(cudaMemcpy(d_R, R.data(), R.size() * sizeof(float), cudaMemcpyHostToDevice), "c R");
-    check(cudaMemcpy(d_norm, w_norm.data(), w_norm.size() * sizeof(float), cudaMemcpyHostToDevice), "c norm");
-    check(cudaMemcpy(d_down, q_down.data(), q_down.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c down");
-    check(cudaMemcpy(d_up, q_up.data(), q_up.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c up");
-    check(cudaMemcpy(d_inj, q_inject.data(), q_inject.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c inj");
+    check(hipMalloc(&d_R, R.size() * sizeof(float)), "m R");
+    check(hipMalloc(&d_norm, w_norm.size() * sizeof(float)), "m norm");
+    check(hipMalloc(&d_down, q_down.size() * sizeof(uint16_t)), "m down");
+    check(hipMalloc(&d_up, q_up.size() * sizeof(uint16_t)), "m up");
+    check(hipMalloc(&d_inj, q_inject.size() * sizeof(uint16_t)), "m inj");
+    check(hipMalloc(&d_mixed, (size_t) n_embd * sizeof(float)), "m mixed");
+    check(hipMalloc(&d_inject, (size_t) hc * sizeof(float)), "m inject");
+    check(hipMemcpy(d_R, R.data(), R.size() * sizeof(float), hipMemcpyHostToDevice), "c R");
+    check(hipMemcpy(d_norm, w_norm.data(), w_norm.size() * sizeof(float), hipMemcpyHostToDevice), "c norm");
+    check(hipMemcpy(d_down, q_down.data(), q_down.size() * sizeof(uint16_t), hipMemcpyHostToDevice), "c down");
+    check(hipMemcpy(d_up, q_up.data(), q_up.size() * sizeof(uint16_t), hipMemcpyHostToDevice), "c up");
+    check(hipMemcpy(d_inj, q_inject.data(), q_inject.size() * sizeof(uint16_t), hipMemcpyHostToDevice), "c inj");
 
     const basalt::kernels::GrShapes sh{n_embd, hc, hc_lr};
     // DEVICE memory: the workspace is written by the kernel.
     void* d_ws_raw = nullptr;
-    check(cudaMalloc(&d_ws_raw, basalt::kernels::gr_workspace_bytes(sh)), "m ws");
+    check(hipMalloc(&d_ws_raw, basalt::kernels::gr_workspace_bytes(sh)), "m ws");
     basalt::kernels::GrWorkspace ws;
     basalt::kernels::gr_workspace_init(sh, d_ws_raw, ws);
     basalt::kernels::gr_read(d_R, d_norm, d_down, d_up, d_inj, eps, sh, ws, d_mixed, d_inject, nullptr);
     std::vector<float> got_mixed((size_t) n_embd), got_inject((size_t) hc);
-    check(cudaMemcpy(got_mixed.data(), d_mixed, got_mixed.size() * sizeof(float), cudaMemcpyDeviceToHost), "c mixed");
-    check(cudaMemcpy(got_inject.data(), d_inject, got_inject.size() * sizeof(float), cudaMemcpyDeviceToHost), "c inject");
+    check(hipMemcpy(got_mixed.data(), d_mixed, got_mixed.size() * sizeof(float), hipMemcpyDeviceToHost), "c mixed");
+    check(hipMemcpy(got_inject.data(), d_inject, got_inject.size() * sizeof(float), hipMemcpyDeviceToHost), "c inject");
 
     int bad = 0;
 
@@ -538,8 +538,8 @@ int main(int argc, char** argv) {
     // output.  Feed transposed copies through the same code path and require the answer to differ.
     {
         uint16_t *d_down_bad = nullptr, *d_up_bad = nullptr;
-        check(cudaMalloc(&d_down_bad, q_down.size() * sizeof(uint16_t)), "m down_bad");
-        check(cudaMalloc(&d_up_bad, q_up.size() * sizeof(uint16_t)), "m up_bad");
+        check(hipMalloc(&d_down_bad, q_down.size() * sizeof(uint16_t)), "m down_bad");
+        check(hipMalloc(&d_up_bad, q_up.size() * sizeof(uint16_t)), "m up_bad");
         std::vector<uint16_t> tr_down(q_down.size()), tr_up(q_up.size());
         for (long long k = 0; k < hc_lr; ++k)
             for (long long i = 0; i < hc_dim; ++i)
@@ -547,28 +547,28 @@ int main(int argc, char** argv) {
         for (long long i = 0; i < hc_dim; ++i)
             for (long long k = 0; k < hc_lr; ++k)
                 tr_up[(size_t) (k * hc_dim + i)] = q_up[(size_t) (i * hc_lr + k)];
-        check(cudaMemcpy(d_down_bad, tr_down.data(), tr_down.size() * 2, cudaMemcpyHostToDevice), "cb d");
-        check(cudaMemcpy(d_up_bad, tr_up.data(), tr_up.size() * 2, cudaMemcpyHostToDevice), "cb u");
+        check(hipMemcpy(d_down_bad, tr_down.data(), tr_down.size() * 2, hipMemcpyHostToDevice), "cb d");
+        check(hipMemcpy(d_up_bad, tr_up.data(), tr_up.size() * 2, hipMemcpyHostToDevice), "cb u");
         std::vector<float> bad_mixed((size_t) n_embd);
         float* d_bad = nullptr;
-        check(cudaMalloc(&d_bad, bad_mixed.size() * sizeof(float)), "m bad");
+        check(hipMalloc(&d_bad, bad_mixed.size() * sizeof(float)), "m bad");
         basalt::kernels::gr_read(d_R, d_norm, d_down_bad, d_up_bad, d_inj, eps, sh, ws, d_bad, d_inject,
                                  nullptr);
-        check(cudaMemcpy(bad_mixed.data(), d_bad, bad_mixed.size() * sizeof(float), cudaMemcpyDeviceToHost), "cb b");
+        check(hipMemcpy(bad_mixed.data(), d_bad, bad_mixed.size() * sizeof(float), hipMemcpyDeviceToHost), "cb b");
         const double rel = rel_diff(want_mixed, bad_mixed);
         const bool visible = rel > 0.05;
         std::printf("  %-40s %s (%.1f%% apart)\n", "weight orientation is observable",
                     visible ? "yes" : "*** NO ***", rel * 100);
         if (!visible) ++bad;
-        cudaFree(d_down_bad); cudaFree(d_up_bad); cudaFree(d_bad);
+        hipFree(d_down_bad); hipFree(d_up_bad); hipFree(d_bad);
     }
 
     // ---- the FINAL mixer passes w_inject = nullptr, and then nothing may be written
     float sentinel = -12345.0f;
-    check(cudaMemcpy(d_inject, &sentinel, sizeof(float), cudaMemcpyHostToDevice), "c sentinel");
+    check(hipMemcpy(d_inject, &sentinel, sizeof(float), hipMemcpyHostToDevice), "c sentinel");
     basalt::kernels::gr_read(d_R, d_norm, d_down, d_up, nullptr, eps, sh, ws, d_mixed, d_inject, nullptr);
     float after = 0.0f;
-    check(cudaMemcpy(&after, d_inject, sizeof(float), cudaMemcpyDeviceToHost), "c after");
+    check(hipMemcpy(&after, d_inject, sizeof(float), hipMemcpyDeviceToHost), "c after");
     const bool untouched = (after == sentinel);
     std::printf("  %-40s %s\n", "null w_inject writes nothing", untouched ? "yes" : "*** NO ***");
     if (!untouched) ++bad;
@@ -578,17 +578,17 @@ int main(int argc, char** argv) {
     for (auto& x : block_out) x = gauss(rng);
     std::vector<float> zero_inj((size_t) hc, 0.0f);
     float *d_Rw = nullptr, *d_bo = nullptr, *d_zi = nullptr, *d_outw = nullptr;
-    check(cudaMalloc(&d_Rw, R.size() * sizeof(float)), "m Rw");
-    check(cudaMalloc(&d_bo, block_out.size() * sizeof(float)), "m bo");
-    check(cudaMalloc(&d_zi, zero_inj.size() * sizeof(float)), "m zi");
-    check(cudaMalloc(&d_outw, R.size() * sizeof(float)), "m outw");
-    check(cudaMemcpy(d_Rw, R.data(), R.size() * sizeof(float), cudaMemcpyHostToDevice), "c Rw");
-    check(cudaMemcpy(d_bo, block_out.data(), block_out.size() * sizeof(float), cudaMemcpyHostToDevice), "c bo");
-    check(cudaMemcpy(d_zi, zero_inj.data(), zero_inj.size() * sizeof(float), cudaMemcpyHostToDevice), "c zi");
+    check(hipMalloc(&d_Rw, R.size() * sizeof(float)), "m Rw");
+    check(hipMalloc(&d_bo, block_out.size() * sizeof(float)), "m bo");
+    check(hipMalloc(&d_zi, zero_inj.size() * sizeof(float)), "m zi");
+    check(hipMalloc(&d_outw, R.size() * sizeof(float)), "m outw");
+    check(hipMemcpy(d_Rw, R.data(), R.size() * sizeof(float), hipMemcpyHostToDevice), "c Rw");
+    check(hipMemcpy(d_bo, block_out.data(), block_out.size() * sizeof(float), hipMemcpyHostToDevice), "c bo");
+    check(hipMemcpy(d_zi, zero_inj.data(), zero_inj.size() * sizeof(float), hipMemcpyHostToDevice), "c zi");
 
     basalt::kernels::gr_write(d_Rw, d_bo, d_zi, sh, d_outw, nullptr);
     std::vector<float> got_write((size_t) hc_dim);
-    check(cudaMemcpy(got_write.data(), d_outw, got_write.size() * sizeof(float), cudaMemcpyDeviceToHost), "c outw");
+    check(hipMemcpy(got_write.data(), d_outw, got_write.size() * sizeof(float), hipMemcpyDeviceToHost), "c outw");
 
     double worst_plain = 0;
     for (long long c = 0; c < hc; ++c)
@@ -629,9 +629,9 @@ int main(int argc, char** argv) {
     // a non-zero injection: every stream receives the SAME block output, differing only by weight
     std::vector<float> inj((size_t) hc);
     for (auto& x : inj) x = gauss(rng) * 3.0f;
-    check(cudaMemcpy(d_zi, inj.data(), inj.size() * sizeof(float), cudaMemcpyHostToDevice), "c inj2");
+    check(hipMemcpy(d_zi, inj.data(), inj.size() * sizeof(float), hipMemcpyHostToDevice), "c inj2");
     basalt::kernels::gr_write(d_Rw, d_bo, d_zi, sh, d_outw, nullptr);
-    check(cudaMemcpy(got_write.data(), d_outw, got_write.size() * sizeof(float), cudaMemcpyDeviceToHost), "c outw2");
+    check(hipMemcpy(got_write.data(), d_outw, got_write.size() * sizeof(float), hipMemcpyDeviceToHost), "c outw2");
     double worst_stream = 0;
     for (long long c = 0; c < hc; ++c) {
         const double w = 2.0 / (1.0 + std::exp(-(double) inj[(size_t) c] / (double) hc));
@@ -675,29 +675,29 @@ int main(int argc, char** argv) {
 
         float *dR = nullptr, *dN = nullptr, *dM = nullptr, *dI = nullptr;
         uint16_t *dD = nullptr, *dU = nullptr, *dJ = nullptr;
-        check(cudaMalloc(&dR, rR.size() * 4), "rR");
-        check(cudaMalloc(&dN, rnorm.size() * 4), "rN");
-        check(cudaMalloc(&dD, qd.size() * 2), "rD");
-        check(cudaMalloc(&dU, qu.size() * 2), "rU");
-        check(cudaMalloc(&dJ, qi.size() * 2), "rJ");
-        check(cudaMalloc(&dM, (size_t) rn * 4), "rM");
-        check(cudaMalloc(&dI, (size_t) rhc * 4), "rI");
-        check(cudaMemcpy(dR, rR.data(), rR.size() * 4, cudaMemcpyHostToDevice), "crR");
-        check(cudaMemcpy(dN, rnorm.data(), rnorm.size() * 4, cudaMemcpyHostToDevice), "crN");
-        check(cudaMemcpy(dD, qd.data(), qd.size() * 2, cudaMemcpyHostToDevice), "crD");
-        check(cudaMemcpy(dU, qu.data(), qu.size() * 2, cudaMemcpyHostToDevice), "crU");
-        check(cudaMemcpy(dJ, qi.data(), qi.size() * 2, cudaMemcpyHostToDevice), "crJ");
+        check(hipMalloc(&dR, rR.size() * 4), "rR");
+        check(hipMalloc(&dN, rnorm.size() * 4), "rN");
+        check(hipMalloc(&dD, qd.size() * 2), "rD");
+        check(hipMalloc(&dU, qu.size() * 2), "rU");
+        check(hipMalloc(&dJ, qi.size() * 2), "rJ");
+        check(hipMalloc(&dM, (size_t) rn * 4), "rM");
+        check(hipMalloc(&dI, (size_t) rhc * 4), "rI");
+        check(hipMemcpy(dR, rR.data(), rR.size() * 4, hipMemcpyHostToDevice), "crR");
+        check(hipMemcpy(dN, rnorm.data(), rnorm.size() * 4, hipMemcpyHostToDevice), "crN");
+        check(hipMemcpy(dD, qd.data(), qd.size() * 2, hipMemcpyHostToDevice), "crD");
+        check(hipMemcpy(dU, qu.data(), qu.size() * 2, hipMemcpyHostToDevice), "crU");
+        check(hipMemcpy(dJ, qi.data(), qi.size() * 2, hipMemcpyHostToDevice), "crJ");
 
         const basalt::kernels::GrShapes rsh{rn, rhc, rlr};
         void* rws_raw = nullptr;
-        check(cudaMalloc(&rws_raw, basalt::kernels::gr_workspace_bytes(rsh)), "m rws");
+        check(hipMalloc(&rws_raw, basalt::kernels::gr_workspace_bytes(rsh)), "m rws");
         basalt::kernels::GrWorkspace rws;
         basalt::kernels::gr_workspace_init(rsh, rws_raw, rws);
         {
             basalt::kernels::gr_read(dR, dN, dD, dU, dJ, eps, rsh, rws, dM, dI, nullptr);
             std::vector<float> gm((size_t) rn), gi((size_t) rhc);
-            check(cudaMemcpy(gm.data(), dM, gm.size() * 4, cudaMemcpyDeviceToHost), "cgm");
-            check(cudaMemcpy(gi.data(), dI, gi.size() * 4, cudaMemcpyDeviceToHost), "cgi");
+            check(hipMemcpy(gm.data(), dM, gm.size() * 4, hipMemcpyDeviceToHost), "cgm");
+            check(hipMemcpy(gi.data(), dI, gi.size() * 4, hipMemcpyDeviceToHost), "cgi");
 
             std::vector<float> wm, wi;
             reference(rR, rnorm, rdown, rup, rinj, eps, rn, rhc, rlr, Opts(), wm, wi);
@@ -707,8 +707,8 @@ int main(int argc, char** argv) {
             if (!ok) ++bad;
         }
         bad += fused_multi_lds_parity(dN, dD, dU, dJ, eps);
-        cudaFree(rws_raw);
-        cudaFree(dR); cudaFree(dN); cudaFree(dD); cudaFree(dU); cudaFree(dJ); cudaFree(dM); cudaFree(dI);
+        hipFree(rws_raw);
+        hipFree(dR); hipFree(dN); hipFree(dD); hipFree(dU); hipFree(dJ); hipFree(dM); hipFree(dI);
     }
 
     bad += scalar_activation_contract();

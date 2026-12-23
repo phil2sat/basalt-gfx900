@@ -29,6 +29,7 @@
 
 namespace basalt::core {
 using namespace verify_detail;
+namespace runtime = basalt::models::qwen4exp::runtime;
 
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace basalt::kernels;
@@ -399,8 +400,8 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         err = "verify: the peer's share of the head did not answer; the window is discarded; restart the engine";
         return false;
     }
-    if (stream_status != hipSuccess) {
-        err = std::string("verify: synchronizing the window: ") + hipGetErrorString(stream_status);
+    if (se != hipSuccess) {
+        err = std::string("verify: synchronizing the window: ") + hipGetErrorString(se);
         return false;
     }
     if (!ar_plan_intact(err)) return false;

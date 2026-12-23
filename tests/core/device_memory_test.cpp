@@ -2,7 +2,7 @@
 // card, and leaves no error behind. Needs a CUDA device; skips (77) without one.
 #include "basalt/core/device.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <string>
@@ -19,8 +19,8 @@ void check(bool ok, const char* what) {
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        cudaGetLastError();
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
+        hipGetLastError();
         std::puts("no CUDA device: skipped");
         return 77;
     }
@@ -31,7 +31,7 @@ int main() {
           "the failure names the call, the error code and the card");
     why.clear();
     check(!basalt::core::devices_allocate({99}, why) && why.find("device 99 of ") != std::string::npos, "an unserved card fails the allocation check");
-    check(cudaGetLastError() == cudaSuccess, "the checks leave no sticky error");
+    check(hipGetLastError() == hipSuccess, "the checks leave no sticky error");
     check(basalt::core::devices_allocate({}, why), "no cards, nothing to fail");
     std::string why2;
     check(basalt::core::devices_allocate({-1}, why) == basalt::core::device_memory(-1, f, t, why2),

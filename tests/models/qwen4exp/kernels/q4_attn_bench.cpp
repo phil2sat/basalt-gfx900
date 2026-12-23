@@ -10,7 +10,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -21,9 +21,9 @@ namespace k = basalt::kernels;
 
 namespace {
 
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", w, cudaGetErrorString(e));
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", w, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -31,8 +31,8 @@ void ck(cudaError_t e, const char* w) {
 template <typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T)), "memset");
+    ck(hipMalloc(&p, n * sizeof(T)), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T)), "memset");
     return p;
 }
 
@@ -54,21 +54,21 @@ int main(int argc, char** argv) {
     int32_t* d_ids = dalloc<int32_t>(cells);
     std::vector<int32_t> ids(cells);
     for (int i = 0; i < cells; ++i) ids[i] = i;
-    ck(cudaMemcpy(d_ids, ids.data(), cells * 4, cudaMemcpyHostToDevice), "ids");
+    ck(hipMemcpy(d_ids, ids.data(), cells * 4, hipMemcpyHostToDevice), "ids");
     int32_t step[k::kStepCount];
     k::qsa_step_fill(step, cells - 1, s);
     step[k::kStepWidth] = cells;
     int32_t* d_step = dalloc<int32_t>(k::kStepCount);
-    ck(cudaMemcpy(d_step, step, sizeof step, cudaMemcpyHostToDevice), "step");
+    ck(hipMemcpy(d_step, step, sizeof step, hipMemcpyHostToDevice), "step");
 
     const int64_t pages = (cells + s.page_size - 1) / s.page_size;
     int32_t* d_table = dalloc<int32_t>(pages);
     std::vector<int32_t> table(pages);
     for (int i = 0; i < (int) pages; ++i) table[i] = i;
-    ck(cudaMemcpy(d_table, table.data(), pages * 4, cudaMemcpyHostToDevice), "table");
+    ck(hipMemcpy(d_table, table.data(), pages * 4, hipMemcpyHostToDevice), "table");
 
     float* d_q = dalloc<float>(q.size());
-    ck(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "q");
+    ck(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "q");
     float* d_scr = dalloc<float>(k::qsa_decode_attn_scratch_floats(cells, s) + 16);
     float* d_attn = dalloc<float>((size_t) s.n_head * D);
 
@@ -87,20 +87,20 @@ int main(int argc, char** argv) {
     q4.k_q4 = d_q4; q4.v_q4 = d_q4 + rows * q4row;
     q4.page_table = d_table;
 
-    cudaEvent_t t0, t1;
-    ck(cudaEventCreate(&t0), "ev");
-    ck(cudaEventCreate(&t1), "ev");
+    hipEvent_t t0, t1;
+    ck(hipEventCreate(&t0), "ev");
+    ck(hipEventCreate(&t1), "ev");
     auto time = [&](const k::QsaAttnPools& p) {
         for (int i = 0; i < 10; ++i)   // warm
             k::qsa_dec_attn(d_q, p, d_ids, d_step, cells, s, d_scr, d_attn, 1, nullptr, nullptr, nullptr, nullptr, nullptr);
-        ck(cudaDeviceSynchronize(), "sync");
-        ck(cudaEventRecord(t0), "rec");
+        ck(hipDeviceSynchronize(), "sync");
+        ck(hipEventRecord(t0), "rec");
         for (int i = 0; i < iters; ++i)
             k::qsa_dec_attn(d_q, p, d_ids, d_step, cells, s, d_scr, d_attn, 1, nullptr, nullptr, nullptr, nullptr, nullptr);
-        ck(cudaEventRecord(t1), "rec");
-        ck(cudaEventSynchronize(t1), "sync");
+        ck(hipEventRecord(t1), "rec");
+        ck(hipEventSynchronize(t1), "sync");
         float ms = 0.0f;
-        ck(cudaEventElapsedTime(&ms, t0, t1), "elapsed");
+        ck(hipEventElapsedTime(&ms, t0, t1), "elapsed");
         return (double) ms / iters;
     };
 

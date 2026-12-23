@@ -9,7 +9,7 @@
 #include "basalt/prefill/fp4_dense.hpp"
 #include "basalt/prefill/fp8_gemm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -26,20 +26,20 @@ namespace {
 std::mt19937 rng(5);
 template <class T> T* dev(const std::vector<T>& v) {
     T* d = nullptr;
-    cudaMalloc(&d, v.size() * sizeof(T));
-    cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hipMalloc(&d, v.size() * sizeof(T));
+    hipMemcpy(d, v.data(), v.size() * sizeof(T), hipMemcpyHostToDevice);
     return d;
 }
 template <class T> T* dev_n(size_t n) {
     T* d = nullptr;
-    cudaMalloc(&d, n * sizeof(T));
-    cudaMemset(d, 0, n * sizeof(T));
+    hipMalloc(&d, n * sizeof(T));
+    hipMemset(d, 0, n * sizeof(T));
     return d;
 }
 std::vector<uint8_t> host(const void* d, size_t n) {
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     std::vector<uint8_t> h(n);
-    cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost);
+    hipMemcpy(h.data(), d, n, hipMemcpyDeviceToHost);
     return h;
 }
 uint16_t to_bf(float f) {   // round to nearest even
@@ -97,7 +97,7 @@ bool report(const char* what, bool same) {
 
 int main() {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
     bool ok = true;
     const int64_t T = 300, H = 5120;
     std::vector<uint16_t> xb;

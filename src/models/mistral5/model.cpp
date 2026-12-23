@@ -356,7 +356,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.expert_profile = req.expert_profile;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     if (hipHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
-                     hipHostAllocMapped | hipHostAllocPortable) != hipSuccess) {
+                     hipHostMallocMapped | hipHostMallocPortable) != hipSuccess) {
         (void) hipGetLastError();
         tier_rows_ = nullptr;
         err = "cannot pin the experts' host rows";

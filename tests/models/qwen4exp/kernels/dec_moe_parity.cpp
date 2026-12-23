@@ -29,7 +29,7 @@
 #include "basalt/models/qwen4exp/kernels/native_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -53,28 +53,28 @@ namespace {
 int g_fail = 0;
 constexpr int64_t H = 2560, FF = 640, NE = 512, KK = 10, MT = 8;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
 template<typename T> T* dmal(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc((void**) &p, n * sizeof(T) + 256), "cudaMalloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "cudaMemset");
-    ck(cudaDeviceSynchronize(), "alloc sync");   // the tests' streams are non-blocking
+    ck(hipMalloc((void**) &p, n * sizeof(T) + 256), "hipMalloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "hipMemset");
+    ck(hipDeviceSynchronize(), "alloc sync");   // the tests' streams are non-blocking
     return p;
 }
 template<typename T> T* hmap(size_t n) {
     T* p = nullptr;
-    ck(cudaHostAlloc((void**) &p, n * sizeof(T) + 256, cudaHostAllocMapped | cudaHostAllocPortable), "cudaHostAlloc");
+    ck(hipHostMalloc((void**) &p, n * sizeof(T) + 256, hipHostMallocMapped | hipHostMallocPortable), "hipHostMalloc");
     std::memset((void*) p, 0, n * sizeof(T) + 256);
     return p;
 }
 template<typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "download");
     return h;
 }
 void report(const char* what, int layer, size_t ndiff, size_t n) {
@@ -170,11 +170,11 @@ struct Groups {   // a grouped call's lists on one device
         d_n = dmal<int32_t>(4);
         d_dst = dmal<int32_t>(K::kDmCap);
         d_tok = dmal<int32_t>(K::kDmCap);
-        ck(cudaMemcpy(d_ptr, ptr.data(), ptr.size() * 8, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_start, start.data(), start.size() * 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_n, &ng, 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_dst, dst.data(), dst.size() * 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_tok, tok.data(), tok.size() * 4, cudaMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d_ptr, ptr.data(), ptr.size() * 8, hipMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d_start, start.data(), start.size() * 4, hipMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d_n, &ng, 4, hipMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d_dst, dst.data(), dst.size() * 4, hipMemcpyHostToDevice), "up");
+        ck(hipMemcpy(d_tok, tok.data(), tok.size() * 4, hipMemcpyHostToDevice), "up");
     }
 };
 
@@ -228,23 +228,23 @@ void check_iq_q5_reference(const K::NativeExpertLayout& layout, const std::vecto
     if (!ok) ++g_fail;
 }
 
-double time_us(cudaStream_t s, int iters, const std::function<void()>& f) {
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+double time_us(hipStream_t s, int iters, const std::function<void()>& f) {
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (int i = 0; i < 5; ++i) f();
     double best = 1e30;
     for (int rep = 0; rep < 3; ++rep) {
-        cudaEventRecord(e0, s);
+        hipEventRecord(e0, s);
         for (int i = 0; i < iters; ++i) f();
-        cudaEventRecord(e1, s);
-        cudaEventSynchronize(e1);
+        hipEventRecord(e1, s);
+        hipEventSynchronize(e1);
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        hipEventElapsedTime(&ms, e0, e1);
         best = std::min(best, 1e3 * ms / iters);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
     return best;
 }
 
@@ -287,20 +287,20 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
     for (int e = 0; e < NX0; ++e) res0[e] = e;
     for (int e = NX0; e < NX0 + NP; ++e) res1[e] = e - NX0;
     auto slot1 = [&](int ly, int e) { return (e - NX0 + (ly % 5) * 7) % NX1; };
-    cudaStream_t s0, s1;
-    ck(cudaSetDevice(1), "dev1");
-    ck(cudaStreamCreateWithFlags(&s1, cudaStreamNonBlocking), "stream");
+    hipStream_t s0, s1;
+    ck(hipSetDevice(1), "dev1");
+    ck(hipStreamCreateWithFlags(&s1, hipStreamNonBlocking), "stream");
     uint8_t* blob1 = dmal<uint8_t>(blobs.size());
-    ck(cudaMemcpy(blob1, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blob1");
+    ck(hipMemcpy(blob1, blobs.data(), blobs.size(), hipMemcpyHostToDevice), "blob1");
     std::vector<unsigned long long> ptab((size_t) RINGS * NE, 0ull);
     for (int ly = 0; ly < RINGS; ++ly)
         for (int e = NX0; e < NX0 + NP; ++e)
             ptab[(size_t) ly * NE + e] = (unsigned long long) (blob1 + (size_t) slot1(ly, e) * L.bytes);
     unsigned long long* d_ptab = dmal<unsigned long long>(ptab.size());
-    ck(cudaMemcpy(d_ptab, ptab.data(), ptab.size() * 8, cudaMemcpyHostToDevice), "ptab");
+    ck(hipMemcpy(d_ptab, ptab.data(), ptab.size() * 8, hipMemcpyHostToDevice), "ptab");
     std::vector<K::NativeExpertLayout> lays(RINGS, L);
     K::NativeExpertLayout* d_lay = dmal<K::NativeExpertLayout>(RINGS);
-    ck(cudaMemcpy(d_lay, lays.data(), RINGS * sizeof(K::NativeExpertLayout), cudaMemcpyHostToDevice), "lay");
+    ck(hipMemcpy(d_lay, lays.data(), RINGS * sizeof(K::NativeExpertLayout), hipMemcpyHostToDevice), "lay");
     void* pscr = dmal<uint8_t>(K::dec_moe_peer_scratch_bytes((int) H, (int) FF));
     unsigned int* parr = dmal<unsigned int>(16);
     // the warm-up's predictor rows (random: it predicts any expert, peer-held or not; the rows must not change)
@@ -310,11 +310,11 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
     for (auto& v : rsh) v = 1e-3f * (float) (1 + rng() % 100);
     int8_t* d_rq = dmal<int8_t>(rqh.size());
     float* d_rs = dmal<float>(rsh.size());
-    ck(cudaMemcpy(d_rq, rqh.data(), rqh.size(), cudaMemcpyHostToDevice), "rq");
-    ck(cudaMemcpy(d_rs, rsh.data(), rsh.size() * 4, cudaMemcpyHostToDevice), "rs");
+    ck(hipMemcpy(d_rq, rqh.data(), rqh.size(), hipMemcpyHostToDevice), "rq");
+    ck(hipMemcpy(d_rs, rsh.data(), rsh.size() * 4, hipMemcpyHostToDevice), "rs");
     bool warm = true;   // per window: the peer's warm-up on (and the rings' rows always published) or off
     float* x1 = dmal<float>(xh.size());
-    ck(cudaMemcpy(x1, xh.data(), xh.size() * 4, cudaMemcpyHostToDevice), "x1");
+    ck(hipMemcpy(x1, xh.data(), xh.size() * 4, hipMemcpyHostToDevice), "x1");
     void* xq1 = dmal<uint8_t>(xq_stride);
     K::quantize_q8_1_rows(x1, MT, H, xq1, nullptr);
     void* scr1 = dmal<uint8_t>(K::native_expert_scratch_bytes(K::kDmCap, FF));
@@ -322,16 +322,16 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
     Groups G;
     G.upload();
     const int pblocks = K::dec_moe_peer_blocks(L.gu_type == 42);
-    ck(cudaSetDevice(0), "dev0");
-    ck(cudaStreamCreateWithFlags(&s0, cudaStreamNonBlocking), "stream");
+    ck(hipSetDevice(0), "dev0");
+    ck(hipStreamCreateWithFlags(&s0, hipStreamNonBlocking), "stream");
     uint8_t* blob0 = dmal<uint8_t>((size_t) NX0 * L.bytes);
-    ck(cudaMemcpy(blob0, blobs.data(), (size_t) NX0 * L.bytes, cudaMemcpyHostToDevice), "blob0");
+    ck(hipMemcpy(blob0, blobs.data(), (size_t) NX0 * L.bytes, hipMemcpyHostToDevice), "blob0");
     int32_t* d_res0 = dmal<int32_t>(NE);
     int32_t* d_res1 = dmal<int32_t>(NE);
-    ck(cudaMemcpy(d_res0, res0.data(), NE * 4, cudaMemcpyHostToDevice), "res0");
-    ck(cudaMemcpy(d_res1, res1.data(), NE * 4, cudaMemcpyHostToDevice), "res1");
+    ck(hipMemcpy(d_res0, res0.data(), NE * 4, hipMemcpyHostToDevice), "res0");
+    ck(hipMemcpy(d_res1, res1.data(), NE * 4, hipMemcpyHostToDevice), "res1");
     float* d_x = dmal<float>(xh.size());
-    ck(cudaMemcpy(d_x, xh.data(), xh.size() * 4, cudaMemcpyHostToDevice), "x");
+    ck(hipMemcpy(d_x, xh.data(), xh.size() * 4, hipMemcpyHostToDevice), "x");
     K::DmPlan* d_plan = dmal<K::DmPlan>(1);
     void* d_xq = dmal<uint8_t>(xq_stride);
     int32_t* d_ids = dmal<int32_t>((size_t) RINGS * K::kDmCap);
@@ -349,8 +349,8 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
 
     auto peer_launch = [&](int steps) {
         std::memset(h_diag, 0, K::kDmDiagWords * 4);
-        ck(cudaSetDevice(1), "dev1");
-        ck(cudaMemsetAsync(parr, 0, 64, s1), "arrive");
+        ck(hipSetDevice(1), "dev1");
+        ck(hipMemsetAsync(parr, 0, 64, s1), "arrive");
         K::DmPeerArgs pa;
         pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
         pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
@@ -358,20 +358,20 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
         pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
         if (warm) { pa.rq = d_rq; pa.rs = d_rs; }
         if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(0), "dev0");
     };
-    auto stream_wait = [&](int dev, cudaStream_t s, double sec) {
-        ck(cudaSetDevice(dev), "dev");
+    auto stream_wait = [&](int dev, hipStream_t s, double sec) {
+        ck(hipSetDevice(dev), "dev");
         const auto t0 = std::chrono::steady_clock::now();
-        cudaError_t q;
-        while ((q = cudaStreamQuery(s)) == cudaErrorNotReady &&
+        hipError_t q;
+        while ((q = hipStreamQuery(s)) == hipErrorNotReady &&
                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < sec) {}
-        ck(cudaSetDevice(0), "dev0");
-        if (q != cudaErrorNotReady && q != cudaSuccess) {
-            std::printf("CUDA error on device %d: %s\n", dev, cudaGetErrorString(q));
+        ck(hipSetDevice(0), "dev0");
+        if (q != hipErrorNotReady && q != hipSuccess) {
+            std::printf("CUDA error on device %d: %s\n", dev, hipGetErrorString(q));
             std::exit(2);
         }
-        return q == cudaSuccess;
+        return q == hipSuccess;
     };
     auto diag_line = [&] {
         char b[512];
@@ -415,7 +415,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
                 for (int j = 0; j < KK; ++j) ids[(size_t) r * K::kDmCap + t * KK + j] = pick[j];
             }
         }
-        ck(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "ids");
+        ck(hipMemcpy(d_ids, ids.data(), ids.size() * 4, hipMemcpyHostToDevice), "ids");
     };
     // CUDA0's rings (route, the VRAM share, the wait), the peer launched first or after the first rings
     auto routed = [&](int T, int w, int abandon_at) {
@@ -495,22 +495,22 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
         }
         if (rows.empty()) return 0;
         G.start.push_back((int) G.dst.size());
-        ck(cudaSetDevice(1), "dev1");
+        ck(hipSetDevice(1), "dev1");
         const int ng = (int) G.ptr.size();
-        // on the stream that reads them: a pageable cudaMemcpy may return before its DMA lands
-        ck(cudaMemcpyAsync(G.d_ptr, G.ptr.data(), G.ptr.size() * 8, cudaMemcpyHostToDevice, s1), "up");
-        ck(cudaMemcpyAsync(G.d_start, G.start.data(), G.start.size() * 4, cudaMemcpyHostToDevice, s1), "up");
-        ck(cudaMemcpyAsync(G.d_n, &ng, 4, cudaMemcpyHostToDevice, s1), "up");
-        ck(cudaMemcpyAsync(G.d_dst, G.dst.data(), G.dst.size() * 4, cudaMemcpyHostToDevice, s1), "up");
-        ck(cudaMemcpyAsync(G.d_tok, G.tok.data(), G.tok.size() * 4, cudaMemcpyHostToDevice, s1), "up");
+        // on the stream that reads them: a pageable hipMemcpy may return before its DMA lands
+        ck(hipMemcpyAsync(G.d_ptr, G.ptr.data(), G.ptr.size() * 8, hipMemcpyHostToDevice, s1), "up");
+        ck(hipMemcpyAsync(G.d_start, G.start.data(), G.start.size() * 4, hipMemcpyHostToDevice, s1), "up");
+        ck(hipMemcpyAsync(G.d_n, &ng, 4, hipMemcpyHostToDevice, s1), "up");
+        ck(hipMemcpyAsync(G.d_dst, G.dst.data(), G.dst.size() * 4, hipMemcpyHostToDevice, s1), "up");
+        ck(hipMemcpyAsync(G.d_tok, G.tok.data(), G.tok.size() * 4, hipMemcpyHostToDevice, s1), "up");
         std::vector<float> b(h_peer, h_peer + (size_t) K::kDmCap * H);   // before anything else runs
         K::native_expert_grouped(L, G.d_ptr, G.d_start, G.d_n, G.d_dst, G.d_tok, K::kDmCap, K::kDmCap, xq1, scr1, ref1, s1);
-        ck(cudaStreamSynchronize(s1), "ref");
+        ck(hipStreamSynchronize(s1), "ref");
         const auto a = down(ref1, (size_t) K::kDmCap * H);
         K::native_expert_grouped(L, G.d_ptr, G.d_start, G.d_n, G.d_dst, G.d_tok, K::kDmCap, K::kDmCap, xq1, scr1, ref1, s1);
-        ck(cudaStreamSynchronize(s1), "ref");
+        ck(hipStreamSynchronize(s1), "ref");
         const auto a2 = down(ref1, (size_t) K::kDmCap * H);
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(0), "dev0");
         const size_t nd = ndiff_rows(a, b, rows), nr = ndiff_rows(a, a2, rows);
         if (nd || nr) {
             std::vector<int> bad;
@@ -587,7 +587,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<basalt::GgufFile> gguf_p;
     if (!synth) gguf_p = std::make_unique<basalt::GgufFile>(argv[1]);
     int ndev = 0;
-    ck(cudaGetDeviceCount(&ndev), "device count");
+    ck(hipGetDeviceCount(&ndev), "device count");
     const bool two = ndev >= 2;
     std::printf("dec_moe_parity: %d device(s)%s\n", ndev, two ? " (window test on device 1)" : "");
     // the layers' formats; by default the first layer of each pair
@@ -620,13 +620,13 @@ int main(int argc, char** argv) {
         return g_fail ? 1 : 0;
     }
 
-    cudaStream_t s0, s1 = nullptr;
-    ck(cudaSetDevice(0), "dev0");
-    ck(cudaStreamCreateWithFlags(&s0, cudaStreamNonBlocking), "stream");
+    hipStream_t s0, s1 = nullptr;
+    ck(hipSetDevice(0), "dev0");
+    ck(hipStreamCreateWithFlags(&s0, hipStreamNonBlocking), "stream");
     if (two) {
-        ck(cudaSetDevice(1), "dev1");
-        ck(cudaStreamCreateWithFlags(&s1, cudaStreamNonBlocking), "stream");
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(1), "dev1");
+        ck(hipStreamCreateWithFlags(&s1, hipStreamNonBlocking), "stream");
+        ck(hipSetDevice(0), "dev0");
     }
     std::mt19937 rng(1234);
     std::normal_distribution<float> nd(0.f, 1.f);
@@ -666,11 +666,11 @@ int main(int argc, char** argv) {
             float* out2 = nullptr;
         } dv[2];
         for (int d = 0; d < (two ? 2 : 1); ++d) {
-            ck(cudaSetDevice(d), "dev");
+            ck(hipSetDevice(d), "dev");
             dv[d].blob = dmal<uint8_t>(blobs.size());
-            ck(cudaMemcpy(dv[d].blob, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
+            ck(hipMemcpy(dv[d].blob, blobs.data(), blobs.size(), hipMemcpyHostToDevice), "blobs");
             dv[d].x = dmal<float>(x.size());
-            ck(cudaMemcpy(dv[d].x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+            ck(hipMemcpy(dv[d].x, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
             dv[d].xq = dmal<uint8_t>((size_t) MT * H / 32 * 36);
             K::quantize_q8_1_rows(dv[d].x, MT, H, dv[d].xq, nullptr);
             dv[d].scr = dmal<uint8_t>(K::native_expert_scratch_bytes(K::kDmCap, FF));
@@ -678,11 +678,11 @@ int main(int argc, char** argv) {
             dv[d].out = dmal<float>((size_t) K::kDmCap * H);
             dv[d].out2 = dmal<float>((size_t) K::kDmCap * H);
         }
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(0), "dev0");
 
         // ---- peer math: groups of 1..8 entries, scattered destinations
         for (int d = 0; d < (two ? 2 : 1); ++d) {
-            ck(cudaSetDevice(d), "dev");
+            ck(hipSetDevice(d), "dev");
             Groups G;
             const int sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 1, 2};
             int e = 0;
@@ -701,14 +701,14 @@ int main(int argc, char** argv) {
             }
             G.start.push_back(e);
             G.upload();
-            const cudaStream_t s = d ? s1 : s0;
-            ck(cudaMemsetAsync(dv[d].out, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
-            ck(cudaMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
+            const hipStream_t s = d ? s1 : s0;
+            ck(hipMemsetAsync(dv[d].out, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
+            ck(hipMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
             K::native_expert_grouped(L, G.d_ptr, G.d_start, G.d_n, G.d_dst, G.d_tok, K::kDmCap, K::kDmCap, dv[d].xq,
                                      dv[d].scr, dv[d].out, s);
             K::dec_moe_peer_math_test(L, G.d_ptr, G.d_start, (int) G.ptr.size(), G.d_tok, G.d_dst, dv[d].xq, dv[d].scr2,
                                       dv[d].out2, s);
-            ck(cudaStreamSynchronize(s), "peer math");
+            ck(hipStreamSynchronize(s), "peer math");
             const auto a = down(dv[d].out, (size_t) K::kDmCap * H), b = down(dv[d].out2, (size_t) K::kDmCap * H);
             report(d ? "peer math (device 1)" : "peer math (device 0)", l, ndiff_rows(a, b, rows), rows.size() * H);
             if (d == 0 && kq && dt == GGML_TYPE_Q5_1 &&
@@ -726,18 +726,18 @@ int main(int argc, char** argv) {
                     }
                 }
                 singleton_starts[e] = e;
-                ck(cudaMemcpy(G.d_ptr, singleton_ptrs.data(), singleton_ptrs.size() * sizeof(singleton_ptrs[0]),
-                              cudaMemcpyHostToDevice), "singleton pointers");
-                ck(cudaMemcpy(G.d_start, singleton_starts.data(), singleton_starts.size() * sizeof(singleton_starts[0]),
-                              cudaMemcpyHostToDevice), "singleton starts");
-                ck(cudaMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
+                ck(hipMemcpy(G.d_ptr, singleton_ptrs.data(), singleton_ptrs.size() * sizeof(singleton_ptrs[0]),
+                              hipMemcpyHostToDevice), "singleton pointers");
+                ck(hipMemcpy(G.d_start, singleton_starts.data(), singleton_starts.size() * sizeof(singleton_starts[0]),
+                              hipMemcpyHostToDevice), "singleton starts");
+                ck(hipMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
                 K::dec_moe_peer_math_test(L, G.d_ptr, G.d_start, e, G.d_tok, G.d_dst, dv[d].xq, dv[d].scr2, dv[d].out2, s);
-                ck(cudaStreamSynchronize(s), "singleton peer math");
+                ck(hipStreamSynchronize(s), "singleton peer math");
                 const auto singleton = down(dv[d].out2, (size_t) K::kDmCap * H);
                 report("peer math (alone vs group)", l, ndiff_rows(b, singleton, rows), rows.size() * H);
             }
         }
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(0), "dev0");
 
         // ---- route + tail on CUDA0, T = 1, 3, 8
         int32_t* d_res0 = dmal<int32_t>(NE);
@@ -748,8 +748,8 @@ int main(int argc, char** argv) {
             res0[e] = r < 6 ? e % NX : -1;            // the slot = the blob
             res1[e] = r == 6 ? e % NX : -1;
         }
-        ck(cudaMemcpy(d_res0, res0.data(), NE * 4, cudaMemcpyHostToDevice), "res");
-        ck(cudaMemcpy(d_res1, res1.data(), NE * 4, cudaMemcpyHostToDevice), "res");
+        ck(hipMemcpy(d_res0, res0.data(), NE * 4, hipMemcpyHostToDevice), "res");
+        ck(hipMemcpy(d_res1, res1.data(), NE * 4, hipMemcpyHostToDevice), "res");
         K::DmPlan* d_plan = dmal<K::DmPlan>(1);
         void* d_xq2 = dmal<uint8_t>((size_t) MT * H / 32 * 36);
         int32_t* d_ids = dmal<int32_t>(K::kDmCap);
@@ -787,9 +787,9 @@ int main(int argc, char** argv) {
             for (auto& v : sh) v = nd(rng);
             for (auto& v : cpu) v = nd(rng);
             for (auto& v : peer) v = nd(rng);
-            ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
-            ck(cudaMemcpy(d_w, w.data(), n * 4, cudaMemcpyHostToDevice), "w");
-            ck(cudaMemcpy(d_sh, sh.data(), sh.size() * 4, cudaMemcpyHostToDevice), "sh");
+            ck(hipMemcpy(d_ids, ids.data(), n * 4, hipMemcpyHostToDevice), "ids");
+            ck(hipMemcpy(d_w, w.data(), n * 4, hipMemcpyHostToDevice), "w");
+            ck(hipMemcpy(d_sh, sh.data(), sh.size() * 4, hipMemcpyHostToDevice), "sh");
             std::memcpy(h_cpu, cpu.data(), cpu.size() * 4);
             std::memcpy(h_peer, peer.data(), peer.size() * 4);
             std::memset(h_words, 0, 256);
@@ -800,7 +800,7 @@ int main(int argc, char** argv) {
             ra.x_m = h_x + (size_t) 5 * MT * H; ra.xq_m = h_xq + 5 * xq_stride; ra.host_seq_m = h_words;
             ra.peer_seq_m = h_words + 16; ra.ring = 6; ra.ctr = d_ctr;
             K::dec_moe_route(ra, s0);
-            ck(cudaStreamSynchronize(s0), "route");
+            ck(hipStreamSynchronize(s0), "route");
             // reference: kinds, groups, xq
             std::vector<int32_t> kind(n);
             int nc = 0, np = 0;
@@ -810,7 +810,7 @@ int main(int argc, char** argv) {
                 np += kind[i] == 2;
             }
             K::DmPlan P;
-            ck(cudaMemcpy(&P, d_plan, sizeof P, cudaMemcpyDeviceToHost), "plan");
+            ck(hipMemcpy(&P, d_plan, sizeof P, hipMemcpyDeviceToHost), "plan");
             size_t bad = 0;
             std::vector<int> seen(n, 0);
             for (int g = 0; g < P.counts[0]; ++g)
@@ -843,16 +843,16 @@ int main(int argc, char** argv) {
                 std::memset(h_x + (size_t) 5 * MT * H, 0, (size_t) T * H * 4);
                 std::memset(h_xq + 5 * xq_stride, 0, q1.size());
                 h_words[0] = h_words[16] = 0;
-                ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
-                ck(cudaMemsetAsync(d_xq2, 0xee, q1.size(), s0), "memset");
+                ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                ck(hipMemsetAsync(d_xq2, 0xee, q1.size(), s0), "memset");
                 void* d_pub = dmal<uint8_t>(xq_stride);
                 K::DmRouteArgs r1 = ra, r2 = ra;
                 r1.mode = 1; r2.mode = 2; r2.xq_pub = d_pub;
                 K::dec_moe_route(r1, s0);
                 K::dec_moe_route(r2, s0);
-                ck(cudaStreamSynchronize(s0), "split route");
+                ck(hipStreamSynchronize(s0), "split route");
                 K::DmPlan P2;
-                ck(cudaMemcpy(&P2, d_plan, sizeof P2, cudaMemcpyDeviceToHost), "plan");
+                ck(hipMemcpy(&P2, d_plan, sizeof P2, hipMemcpyDeviceToHost), "plan");
                 const auto q3 = down((const uint8_t*) d_xq2, q1.size());
                 size_t bad2 = std::memcmp(P.counts, P2.counts, sizeof P.counts) != 0;
                 for (int g = 0; g <= P.counts[0]; ++g) bad2 += P.start[g] != P2.start[g] || (g < P.counts[0] && P.ptr[g] != P2.ptr[g]);
@@ -863,13 +863,13 @@ int main(int argc, char** argv) {
                 if (nc > 0) bad2 += std::memcmp(xm0.data(), h_x + (size_t) 5 * MT * H, xm0.size()) != 0;
                 if (np > 0) bad2 += std::memcmp(xqm0.data(), h_xq + 5 * xq_stride, xqm0.size()) != 0;
                 bad2 += h_words[0] != w0 || h_words[16] != w16;
-                cudaFree(d_pub);
+                hipFree(d_pub);
                 std::snprintf(what, sizeof what, "split route T=%d", T);
                 report(what, l, bad2, (size_t) 6);
             }
 
             // tail: new = grouped into parts by the device plan, then dec_moe_combine reading the tiers' rows
-            ck(cudaMemsetAsync(d_parts, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
+            ck(hipMemsetAsync(d_parts, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
             K::native_expert_grouped(L, d_plan->ptr, d_plan->start, d_plan->counts, d_plan->dst, d_plan->tok, n, n,
                                      d_xq2, dv[0].scr, d_parts, s0);
             h_words[32] = 6;
@@ -882,19 +882,19 @@ int main(int argc, char** argv) {
                                                       : (kind[i] == 2 ? peer.data() : cpu.data()) + (size_t) i * H, H * 4);
             float* d_parts2 = d_hit + 0;   // reuse: hit rows go to d_hit, parts2 is a second buffer below
             float* d_p2 = dmal<float>((size_t) K::kDmCap * H);
-            ck(cudaMemsetAsync(d_hit, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+            ck(hipMemsetAsync(d_hit, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
             K::native_expert_grouped(L, d_plan->ptr, d_plan->start, d_plan->counts, d_plan->dst, d_plan->tok, n, n,
                                      d_xq2, dv[0].scr, d_parts2, s0);
             K::copy_rows_from_mapped(d_p2, h_ymiss, n, H, d_plan->dst, d_plan->counts + 1, s0);
             K::moe_hit_add(d_p2, d_parts2, d_plan->dst, d_plan->counts + 1, n, H, s0);
             K::native_moe_combine_multi(d_p2, d_w, d_sh, d_bo2, H, KK, T, s0);
-            ck(cudaStreamSynchronize(s0), "tail");
+            ck(hipStreamSynchronize(s0), "tail");
             const auto a = down(d_bo, (size_t) T * H), b = down(d_bo2, (size_t) T * H);
             size_t nd2 = 0;
             for (size_t i = 0; i < a.size(); ++i) nd2 += std::memcmp(&a[i], &b[i], 4) != 0;
             std::snprintf(what, sizeof what, "tail T=%d", T);
             report(what, l, nd2, a.size());
-            cudaFree(d_p2);
+            hipFree(d_p2);
             if (bench) {   // the combine alone, tiers landed 
                 const double uc = time_us(s0, 200, [&] {
                     K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo, H, KK, T, h_words + 32,
@@ -905,7 +905,7 @@ int main(int argc, char** argv) {
             {   // the combine without its own wait (verify's call; DEC_GLUE & 4 takes the four-column kernel)
                 float* d_bo3 = dmal<float>((size_t) MT * H);
                 K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo3, H, KK, T, nullptr, nullptr, 6, s0);
-                ck(cudaStreamSynchronize(s0), "combine");
+                ck(hipStreamSynchronize(s0), "combine");
                 const auto c3 = down(d_bo3, (size_t) T * H);
                 size_t nd3 = 0;
                 for (size_t i = 0; i < a.size(); ++i) nd3 += std::memcmp(&a[i], &c3[i], 4) != 0;
@@ -918,7 +918,7 @@ int main(int argc, char** argv) {
                     std::printf("  bench: combine, no wait T=%d (%d peer, %d cpu rows of %d): %.2f us per launch\n", T, np,
                                 nc, n, uc);
                 }
-                cudaFree(d_bo3);
+                hipFree(d_bo3);
             }
             // the combine waiting for the CPU pool's word itself (verify's call without --wait-stats, no wait launch):
             // the same sums with the words there from the start, and with the peer's rows and then the pool's word
@@ -927,7 +927,7 @@ int main(int argc, char** argv) {
                 float* d_bo4 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
                 const unsigned prev = 5;
-                ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                ck(hipMemcpy(d_seen, &prev, 4, hipMemcpyHostToDevice), "seen");
                 const uint32_t tagw = K::dec_moe_tag_word();
                 for (int i = 0; i < n; ++i)
                     if (kind[i] == 2)
@@ -947,12 +947,12 @@ int main(int argc, char** argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     *(volatile uint32_t*) (h_words + 48) = 6u;
                 }
-                ck(cudaStreamSynchronize(s0), "combine, own wait");
+                ck(hipStreamSynchronize(s0), "combine, own wait");
                 const auto c4 = down(d_bo4, (size_t) T * H);
                 size_t nd4 = 0;
                 for (size_t i = 0; i < a.size(); ++i) nd4 += std::memcmp(&a[i], &c4[i], 4) != 0;
                 unsigned seen = 0;
-                ck(cudaMemcpy(&seen, d_seen, 4, cudaMemcpyDeviceToHost), "seen");
+                ck(hipMemcpy(&seen, d_seen, 4, hipMemcpyDeviceToHost), "seen");
                 nd4 += seen != 6u;
                 for (int i = 0; i < n; ++i) {
                     if (kind[i] != 2) continue;
@@ -967,33 +967,33 @@ int main(int argc, char** argv) {
                 std::snprintf(what, sizeof what, "combine, own wait%s T=%d", late ? " (landing late)" : "", T);
                 report(what, l, nd4, a.size());
                 if (bench && !late) {   // one launch at a time: each puts back the tag words the next would wait on
-                    cudaEvent_t b0, b1;
-                    cudaEventCreate(&b0);
-                    cudaEventCreate(&b1);
+                    hipEvent_t b0, b1;
+                    hipEventCreate(&b0);
+                    hipEventCreate(&b1);
                     float best = 1e30f;
                     for (int rep = 0; rep < 25; ++rep) {
                         for (int i = 0; i < n; ++i)
                             if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
-                        ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                        ck(hipMemcpy(d_seen, &prev, 4, hipMemcpyHostToDevice), "seen");
                         std::atomic_thread_fence(std::memory_order_seq_cst);
-                        cudaEventRecord(b0, s0);
+                        hipEventRecord(b0, s0);
                         K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo4, H, KK, T, nullptr, nullptr, 6, s0,
                                            false, h_words + 32, h_words + 48, d_seen);
-                        cudaEventRecord(b1, s0);
-                        cudaEventSynchronize(b1);
+                        hipEventRecord(b1, s0);
+                        hipEventSynchronize(b1);
                         float ms = 0.f;
-                        cudaEventElapsedTime(&ms, b0, b1);
+                        hipEventElapsedTime(&ms, b0, b1);
                         if (rep > 4) best = std::min(best, ms);
                     }
                     std::printf("  bench: combine, own wait T=%d (%d peer, %d cpu rows of %d): %.2f us per launch\n", T, np,
                                 nc, n, 1e3 * best);
-                    cudaEventDestroy(b0);
-                    cudaEventDestroy(b1);
+                    hipEventDestroy(b0);
+                    hipEventDestroy(b1);
                     for (int i = 0; i < n; ++i)
                         if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
                 }
-                cudaFree(d_bo4);
-                cudaFree(d_seen);
+                hipFree(d_bo4);
+                hipFree(d_seen);
             }
             {   // the shared expert's gate applied in the combine (each variant) against the same combine of a shared
                 // row gated before it (one IEEE product per value, as the shared expert's own gate kernel makes it)
@@ -1009,12 +1009,12 @@ int main(int argc, char** argv) {
                 float* d_b0 = dmal<float>((size_t) MT * H);
                 float* d_b1 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
-                ck(cudaMemcpy(d_g, g.data(), (size_t) T * 4, cudaMemcpyHostToDevice), "g");
-                ck(cudaMemcpy(d_shg, shg.data(), shg.size() * 4, cudaMemcpyHostToDevice), "shg");
+                ck(hipMemcpy(d_g, g.data(), (size_t) T * 4, hipMemcpyHostToDevice), "g");
+                ck(hipMemcpy(d_shg, shg.data(), shg.size() * 4, hipMemcpyHostToDevice), "shg");
                 for (int var = 0; var < 3; ++var) {   // 0: no wait, 1: its own wait, 2: every block waits (peer_done)
                     for (int gated = 0; gated < 2; ++gated) {
                         const unsigned prev = 5;
-                        ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                        ck(hipMemcpy(d_seen, &prev, 4, hipMemcpyHostToDevice), "seen");
                         *(volatile uint32_t*) (h_words + 32) = 6u;
                         *(volatile uint32_t*) (h_words + 48) = 6u;
                         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -1030,7 +1030,7 @@ int main(int argc, char** argv) {
                         else
                             K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, shr, out, H, KK, T, h_words + 32,
                                                h_words + 48, 6, s0, false, nullptr, nullptr, nullptr, gp);
-                        ck(cudaStreamSynchronize(s0), "gated combine");
+                        ck(hipStreamSynchronize(s0), "gated combine");
                         for (int i = 0; i < n; ++i)   // the own-wait variant leaves the tag word in the peer rows it read
                             if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
                     }
@@ -1041,11 +1041,11 @@ int main(int argc, char** argv) {
                                   var == 0 ? "no wait" : var == 1 ? "own wait" : "block waits", T);
                     report(what, l, ndg, c0.size());
                 }
-                cudaFree(d_g);
-                cudaFree(d_shg);
-                cudaFree(d_b0);
-                cudaFree(d_b1);
-                cudaFree(d_seen);
+                hipFree(d_g);
+                hipFree(d_shg);
+                hipFree(d_b0);
+                hipFree(d_b1);
+                hipFree(d_seen);
             }
 
             // DEC_GLUE: the plan built in the gate/up launch (+ the ring launch's kinds) vs the route's plan,
@@ -1055,10 +1055,10 @@ int main(int argc, char** argv) {
                 for (int e = 0; e < NE; ++e)
                     pt[e] = res0[e] >= 0 ? (unsigned long long) (dv[0].blob + (size_t) res0[e] * L.bytes) : 0ull;
                 unsigned long long* d_pt = dmal<unsigned long long>(NE);
-                ck(cudaMemcpy(d_pt, pt.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+                ck(hipMemcpy(d_pt, pt.data(), NE * 8, hipMemcpyHostToDevice), "ptab");
                 float* d_p4 = dmal<float>((size_t) K::kDmCap * H);
                 void* d_pub = dmal<uint8_t>(xq_stride);
-                ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
                 K::DmRouteArgs r2 = ra;
                 r2.mode = 2; r2.xq_pub = d_pub; r2.kinds = true;
                 K::dec_moe_route(r2, s0);
@@ -1066,9 +1066,9 @@ int main(int argc, char** argv) {
                 ga.ids = d_ids; ga.ptab = d_pt; ga.n_tok = T; ga.k = (int) KK; ga.n_expert = (int) NE;
                 ga.plan = d_plan; ga.xq = d_xq2;
                 K::dec_moe_glue(L, ga, dv[0].scr, d_p4, n, s0);
-                ck(cudaStreamSynchronize(s0), "glue");
+                ck(hipStreamSynchronize(s0), "glue");
                 K::DmPlan P2;
-                ck(cudaMemcpy(&P2, d_plan, sizeof P2, cudaMemcpyDeviceToHost), "plan");
+                ck(hipMemcpy(&P2, d_plan, sizeof P2, hipMemcpyDeviceToHost), "plan");
                 size_t bad3 = std::memcmp(P.counts, P2.counts, sizeof P.counts) != 0;
                 for (int g = 0; g <= P.counts[0]; ++g) bad3 += P.start[g] != P2.start[g] || (g < P.counts[0] && P.ptr[g] != P2.ptr[g]);
                 for (int e = 0; e < P.counts[1]; ++e) bad3 += P.dst[e] != P2.dst[e] || P.tok[e] != P2.tok[e];
@@ -1090,14 +1090,14 @@ int main(int argc, char** argv) {
                     std::memset(h_x + (size_t) 5 * MT * H, 0, (size_t) T * H * 4);
                     std::memset(h_xq + 5 * xq_stride, 0, nq);
                     h_words[0] = h_words[16] = 0;
-                    ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
-                    ck(cudaMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                    ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                    ck(hipMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                     K::DmGlueArgs gr = ga;
                     gr.ring_on = true; gr.ring = r2;
                     K::dec_moe_glue(L, gr, dv[0].scr, d_p4, n, s0);
-                    ck(cudaStreamSynchronize(s0), "glue ring");
+                    ck(hipStreamSynchronize(s0), "glue ring");
                     K::DmPlan P3;
-                    ck(cudaMemcpy(&P3, d_plan, sizeof P3, cudaMemcpyDeviceToHost), "plan");
+                    ck(hipMemcpy(&P3, d_plan, sizeof P3, hipMemcpyDeviceToHost), "plan");
                     size_t bad4 = std::memcmp(P.counts, P3.counts, sizeof P.counts) != 0;
                     for (int g = 0; g <= P.counts[0]; ++g) bad4 += P.start[g] != P3.start[g] || (g < P.counts[0] && P.ptr[g] != P3.ptr[g]);
                     for (int e = 0; e < P.counts[1]; ++e) bad4 += P.dst[e] != P3.dst[e] || P.tok[e] != P3.tok[e];
@@ -1120,17 +1120,17 @@ int main(int argc, char** argv) {
                         h_words[0] = h_words[16] = 0;
                         unsigned int* d_pc = dmal<unsigned int>(3);
                         const unsigned int counts[3] = {81, 1, 1};
-                        ck(cudaMemcpy(d_pc, counts, 12, cudaMemcpyHostToDevice), "counts");
-                        ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
-                        ck(cudaMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                        ck(hipMemcpy(d_pc, counts, 12, hipMemcpyHostToDevice), "counts");
+                        ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                        ck(hipMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                         K::DmGlueArgs gp = ga;
                         gp.ring_on = true; gp.ring = r2; gp.ring.pub_ctr = d_pc; gp.ring.pub_target = counts[0];
                         K::dec_moe_glue(L, gp, dv[0].scr, d_p4, n, s0);
-                        ck(cudaStreamSynchronize(s0), "glue ring, counted");
+                        ck(hipStreamSynchronize(s0), "glue ring, counted");
                         K::DmPlan P5;
-                        ck(cudaMemcpy(&P5, d_plan, sizeof P5, cudaMemcpyDeviceToHost), "plan");
+                        ck(hipMemcpy(&P5, d_plan, sizeof P5, hipMemcpyDeviceToHost), "plan");
                         unsigned int left[3] = {1, 1, 1};
-                        ck(cudaMemcpy(left, d_pc, 12, cudaMemcpyDeviceToHost), "counts");
+                        ck(hipMemcpy(left, d_pc, 12, hipMemcpyDeviceToHost), "counts");
                         size_t bad5 = std::memcmp(P.counts, P5.counts, sizeof P.counts) != 0 || left[0] != 0 || left[1] != 0 ||
                                       left[2] != 0;
                         for (int g = 0; g <= P.counts[0]; ++g) bad5 += P.start[g] != P5.start[g] || (g < P.counts[0] && P.ptr[g] != P5.ptr[g]);
@@ -1157,42 +1157,42 @@ int main(int argc, char** argv) {
                             unsigned int* d_lw = dmal<unsigned int>(2);
                             uint32_t* h_lw = nullptr;
                             uint8_t* h_blobs = nullptr;
-                            ck(cudaHostAlloc((void**) &h_lw, 64, cudaHostAllocPortable), "pinned");
-                            ck(cudaHostAlloc((void**) &h_blobs, blobs.size(), cudaHostAllocPortable), "pinned");
+                            ck(hipHostMalloc((void**) &h_lw, 64, hipHostMallocPortable), "pinned");
+                            ck(hipHostMalloc((void**) &h_blobs, blobs.size(), hipHostMallocPortable), "pinned");
                             std::memcpy(h_blobs, blobs.data(), blobs.size());
                             h_lw[0] = 1u;
-                            cudaStream_t sc;
-                            ck(cudaStreamCreateWithFlags(&sc, cudaStreamNonBlocking), "stream");
-                            cudaEvent_t e_glue, e_word;
-                            ck(cudaEventCreate(&e_glue), "event");
-                            ck(cudaEventCreate(&e_word), "event");
+                            hipStream_t sc;
+                            ck(hipStreamCreateWithFlags(&sc, hipStreamNonBlocking), "stream");
+                            hipEvent_t e_glue, e_word;
+                            ck(hipEventCreate(&e_glue), "event");
+                            ck(hipEventCreate(&e_word), "event");
                             for (int counted = 0; counted < 2; ++counted) {
                                 for (int late = 0; late < 2; ++late) {
                                     K::DmGlueArgs gl = counted ? gp : gr;
                                     gl.landed = d_lw;
                                     gl.landed_need = d_lw + 1;
-                                    ck(cudaMemset(d_lw, 0, 8), "words");
+                                    ck(hipMemset(d_lw, 0, 8), "words");
                                     if (late) {
-                                        ck(cudaMemcpy(d_lw + 1, h_lw, 4, cudaMemcpyHostToDevice), "need");
-                                        ck(cudaMemset(dv[0].blob, 0x5a, blobs.size()), "garble");
+                                        ck(hipMemcpy(d_lw + 1, h_lw, 4, hipMemcpyHostToDevice), "need");
+                                        ck(hipMemset(dv[0].blob, 0x5a, blobs.size()), "garble");
                                     }
-                                    ck(cudaMemcpy(d_pc, counts, 12, cudaMemcpyHostToDevice), "counts");
-                                    ck(cudaMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
-                                    ck(cudaDeviceSynchronize(), "landed setup");
+                                    ck(hipMemcpy(d_pc, counts, 12, hipMemcpyHostToDevice), "counts");
+                                    ck(hipMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                                    ck(hipDeviceSynchronize(), "landed setup");
                                     K::dec_moe_glue(L, gl, dv[0].scr, d_p4, n, s0);
-                                    ck(cudaEventRecord(e_glue, s0), "event");
+                                    ck(hipEventRecord(e_glue, s0), "event");
                                     bool early = false;
                                     if (late) {
                                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                                        early = cudaEventQuery(e_glue) == cudaSuccess;
-                                        ck(cudaMemcpyAsync(dv[0].blob, h_blobs, blobs.size(), cudaMemcpyHostToDevice, sc), "blobs back");
-                                        ck(cudaMemcpyAsync(d_lw, h_lw, 4, cudaMemcpyHostToDevice, sc), "word");
-                                        ck(cudaEventRecord(e_word, sc), "event");
+                                        early = hipEventQuery(e_glue) == hipSuccess;
+                                        ck(hipMemcpyAsync(dv[0].blob, h_blobs, blobs.size(), hipMemcpyHostToDevice, sc), "blobs back");
+                                        ck(hipMemcpyAsync(d_lw, h_lw, 4, hipMemcpyHostToDevice, sc), "word");
+                                        ck(hipEventRecord(e_word, sc), "event");
                                     }
-                                    ck(cudaStreamSynchronize(s0), "landed glue");
-                                    ck(cudaStreamSynchronize(sc), "landed copies");
+                                    ck(hipStreamSynchronize(s0), "landed glue");
+                                    ck(hipStreamSynchronize(sc), "landed copies");
                                     float after = 1.0f;
-                                    if (late) ck(cudaEventElapsedTime(&after, e_word, e_glue), "elapsed");
+                                    if (late) ck(hipEventElapsedTime(&after, e_word, e_glue), "elapsed");
                                     const auto c6 = down(d_p4, (size_t) n * H);
                                     std::snprintf(what, sizeof what, "glue rows, landed%s%s T=%d", counted ? ", counted" : "",
                                                   late ? " late" : "", T);
@@ -1200,14 +1200,14 @@ int main(int argc, char** argv) {
                                            rows.size() * H);
                                 }
                             }
-                            cudaEventDestroy(e_glue);
-                            cudaEventDestroy(e_word);
-                            cudaStreamDestroy(sc);
-                            cudaFreeHost(h_blobs);
-                            cudaFreeHost(h_lw);
-                            cudaFree(d_lw);
+                            hipEventDestroy(e_glue);
+                            hipEventDestroy(e_word);
+                            hipStreamDestroy(sc);
+                            hipHostFree(h_blobs);
+                            hipHostFree(h_lw);
+                            hipFree(d_lw);
                         }
-                        cudaFree(d_pc);
+                        hipFree(d_pc);
                     }
                     std::memcpy(h_x + (size_t) 5 * MT * H, xm0.data(), xm0.size());
                 }
@@ -1225,13 +1225,13 @@ int main(int argc, char** argv) {
                     gw.landed = d_lw0;
                     gw.landed_need = d_lw0 + 1;
                     const double ul = time_us(s0, 200, [&] { K::dec_moe_glue(L, gw, dv[0].scr, d_p4, n, s0); });
-                    cudaFree(d_lw0);
+                    hipFree(d_lw0);
                     const double mb = (double) P.counts[0] * (double) L.bytes / 1e6;   // the VRAM groups' expert bytes
                     std::printf("  bench: T=%d route + grouped %.2f us, glue %.2f us, glue with landed words %.2f us (%d groups, "
                                 "%.1f MB: %.0f vs %.0f GB/s)\n",
                                 T, ur, ug, ul, P.counts[0], mb, mb * 1e3 / ur, mb * 1e3 / ug);
                 }
-                cudaFree(d_pt); cudaFree(d_p4); cudaFree(d_pub);
+                hipFree(d_pt); hipFree(d_p4); hipFree(d_pub);
             } else {
                 std::printf("  glue: skipped (DEC_GU2=2 not set or formats)\n");
             }
@@ -1249,17 +1249,17 @@ int main(int argc, char** argv) {
                     std::memcpy(h_sb + (size_t) x2 * hstride + (size_t) (x2 % 8) * 16, blobs.data() + (size_t) x2 * L.bytes,
                                 L.bytes);
                 uint8_t* d_alias = nullptr;
-                ck(cudaHostGetDevicePointer((void**) &d_alias, h_sb, 0), "host alias");
+                ck(hipHostGetDevicePointer((void**) &d_alias, h_sb, 0), "host alias");
                 std::vector<unsigned long long> src(NE, 0ull);
                 for (int e = 0; e < NE; ++e)   // a few experts have no host address: never staged
                     if (e % 11 != 7)
                         src[e] = (unsigned long long) (d_alias + (size_t) (e % NX) * hstride + (size_t) ((e % NX) % 8) * 16);
                 unsigned long long* d_src = dmal<unsigned long long>(NE);
-                ck(cudaMemcpy(d_src, src.data(), NE * 8, cudaMemcpyHostToDevice), "stage src");
+                ck(hipMemcpy(d_src, src.data(), NE * 8, hipMemcpyHostToDevice), "stage src");
                 std::vector<int32_t> kt(K::kDmCap + 1, 0);
                 for (int m = 1; m <= K::kDmCap; ++m) kt[m] = std::min(K::kDmStageMax, (2 * m + 2) / 5);
                 int32_t* d_kt = dmal<int32_t>(K::kDmCap + 1);
-                ck(cudaMemcpy(d_kt, kt.data(), kt.size() * 4, cudaMemcpyHostToDevice), "stage k");
+                ck(hipMemcpy(d_kt, kt.data(), kt.size() * 4, hipMemcpyHostToDevice), "stage k");
                 uint8_t* d_stg = dmal<uint8_t>((size_t) K::kDmStageMax * stride);
                 // the reference: CUDA0's kinds, then the last stage_k[m] distinct misses with a host address, every
                 // entry of theirs
@@ -1288,13 +1288,13 @@ int main(int argc, char** argv) {
                 rs.res1 = nullptr;
                 rs.host_seq_m = sw; rs.peer_seq_m = sw + 16;
                 rs.stage_src = d_src; rs.stage_k = d_kt;
-                ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
                 std::memset((void*) (h_rings + 5), 0, sizeof(K::DmRing));
                 K::dec_moe_route(rs, s0);
                 K::dec_moe_stage(rs, d_stg, stride, (int64_t) L.bytes, 8, s0);
-                ck(cudaStreamSynchronize(s0), "staged route");
+                ck(hipStreamSynchronize(s0), "staged route");
                 K::DmPlan S;
-                ck(cudaMemcpy(&S, d_plan, sizeof S, cudaMemcpyDeviceToHost), "plan");
+                ck(hipMemcpy(&S, d_plan, sizeof S, hipMemcpyDeviceToHost), "plan");
                 size_t bst = 0;
                 for (int i = 0; i < n; ++i) bst += S.kind[i] != rk[i] || h_rings[5].kind[i] != rk[i];
                 bst += h_rings[5].n_cpu != rnc || S.counts[3] != rnc || S.scounts[0] != (int) staged.size();
@@ -1326,7 +1326,7 @@ int main(int argc, char** argv) {
                 std::vector<int32_t> res2 = res0;
                 for (int e : staged) res2[(size_t) e] = e % NX;
                 int32_t* d_res2 = dmal<int32_t>(NE);
-                ck(cudaMemcpy(d_res2, res2.data(), NE * 4, cudaMemcpyHostToDevice), "res2");
+                ck(hipMemcpy(d_res2, res2.data(), NE * 4, hipMemcpyHostToDevice), "res2");
                 K::DmPlan* d_plan2 = dmal<K::DmPlan>(1);
                 float* d_pa = dmal<float>((size_t) K::kDmCap * H);
                 float* d_pb = dmal<float>((size_t) K::kDmCap * H);
@@ -1337,8 +1337,8 @@ int main(int argc, char** argv) {
                 rr.ring_m = h_rings + 7; rr.x_m = h_x + (size_t) 7 * MT * H; rr.xq_m = h_xq + 7 * xq_stride;
                 rr.host_seq_m = sw + 32; rr.peer_seq_m = sw + 48;
                 K::dec_moe_route(rr, s0);
-                ck(cudaMemsetAsync(d_pa, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
-                ck(cudaMemsetAsync(d_pb, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
+                ck(hipMemsetAsync(d_pa, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
+                ck(hipMemsetAsync(d_pb, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
                 K::native_expert_grouped(L, d_plan->ptr, d_plan->start, d_plan->counts, d_plan->dst, d_plan->tok, n, n,
                                          d_xq2, dv[0].scr, d_pa, s0);
                 K::native_expert_grouped(L, d_plan->sptr, d_plan->sstart, d_plan->scounts, d_plan->sdst, d_plan->stok, n,
@@ -1350,7 +1350,7 @@ int main(int argc, char** argv) {
                 K::dec_moe_combine(d_pa, h_peer, h_cpu, d_plan, d_w, d_sh, d_ba, H, KK, T, h_words + 32, h_words + 48, 6, s0);
                 K::dec_moe_combine(d_pb, h_peer, h_cpu, d_plan2, d_w, d_sh, d_bb, H, KK, T, h_words + 32, h_words + 48, 6,
                                    s0);
-                ck(cudaStreamSynchronize(s0), "staged tail");
+                ck(hipStreamSynchronize(s0), "staged tail");
                 std::vector<int> srows;
                 for (int i = 0; i < n; ++i) if (rk[i] == 1) srows.push_back(i);
                 const auto pa = down(d_pa, (size_t) n * H), pb = down(d_pb, (size_t) n * H);
@@ -1367,26 +1367,26 @@ int main(int argc, char** argv) {
                         pt[(size_t) e] = res0[(size_t) e] >= 0 ? (unsigned long long) (dv[0].blob + (size_t) res0[(size_t) e] * L.bytes)
                                                               : 0ull;
                     unsigned long long* d_pt = dmal<unsigned long long>(NE);
-                    ck(cudaMemcpy(d_pt, pt.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+                    ck(hipMemcpy(d_pt, pt.data(), NE * 8, hipMemcpyHostToDevice), "ptab");
                     void* d_pub = dmal<uint8_t>(xq_stride);
                     float* d_p4 = dmal<float>((size_t) K::kDmCap * H);
                     std::memset((void*) (h_rings + 5), 0, sizeof(K::DmRing));
-                    ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                    ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
                     K::DmRouteArgs r2 = rs;
                     r2.mode = 2; r2.xq_pub = d_pub; r2.kinds = true;
                     K::DmGlueArgs gs;
                     gs.ids = d_ids; gs.ptab = d_pt; gs.n_tok = T; gs.k = (int) KK; gs.n_expert = (int) NE;
                     gs.plan = d_plan; gs.xq = d_xq2; gs.ring_on = true; gs.ring = r2;
                     K::dec_moe_glue(L, gs, dv[0].scr, d_p4, n, s0);
-                    ck(cudaStreamSynchronize(s0), "staged glue");
+                    ck(hipStreamSynchronize(s0), "staged glue");
                     K::DmPlan G2;
-                    ck(cudaMemcpy(&G2, d_plan, sizeof G2, cudaMemcpyDeviceToHost), "plan");
+                    ck(hipMemcpy(&G2, d_plan, sizeof G2, hipMemcpyDeviceToHost), "plan");
                     size_t badg = 0;
                     for (int i = 0; i < n; ++i) badg += G2.kind[i] != rk[i] || h_rings[5].kind[i] != rk[i];
                     badg += h_rings[5].n_cpu != rnc;
                     std::snprintf(what, sizeof what, "staged glue kinds T=%d", T);
                     report(what, l, badg, (size_t) n);
-                    cudaFree(d_pt); cudaFree(d_pub); cudaFree(d_p4);
+                    hipFree(d_pt); hipFree(d_pub); hipFree(d_p4);
                 }
                 if (bench && !staged.empty())   // the copy over the link alone, by the blocks it launches
                     for (int blocks : {8, 16, 32, 64}) {
@@ -1408,10 +1408,10 @@ int main(int argc, char** argv) {
                     }
                 for (void* q : {(void*) d_src, (void*) d_kt, (void*) d_stg, (void*) d_res2, (void*) d_plan2, (void*) d_pa,
                                 (void*) d_pb, (void*) d_ba, (void*) d_bb})
-                    cudaFree(q);
-                cudaFreeHost(h_sb);
-                cudaFreeHost(sw);
-                ck(cudaMemcpy(d_plan, &P, sizeof P, cudaMemcpyHostToDevice), "plan back");
+                    hipFree(q);
+                hipHostFree(h_sb);
+                hipHostFree(sw);
+                ck(hipMemcpy(d_plan, &P, sizeof P, hipMemcpyHostToDevice), "plan back");
             }
 
             // further peers: CPU-held experts split between two more tiers (some held by several: the first tier
@@ -1429,9 +1429,9 @@ int main(int argc, char** argv) {
                 int32_t* d_rr0 = dmal<int32_t>(NE);
                 int32_t* d_rx0 = dmal<int32_t>(NE);
                 int32_t* d_rx1 = dmal<int32_t>(NE);
-                ck(cudaMemcpy(d_rr0, rr0.data(), NE * 4, cudaMemcpyHostToDevice), "rr0");
-                ck(cudaMemcpy(d_rx0, rx0.data(), NE * 4, cudaMemcpyHostToDevice), "rx0");
-                ck(cudaMemcpy(d_rx1, rx1.data(), NE * 4, cudaMemcpyHostToDevice), "rx1");
+                ck(hipMemcpy(d_rr0, rr0.data(), NE * 4, hipMemcpyHostToDevice), "rr0");
+                ck(hipMemcpy(d_rx0, rx0.data(), NE * 4, hipMemcpyHostToDevice), "rx0");
+                ck(hipMemcpy(d_rx1, rx1.data(), NE * 4, hipMemcpyHostToDevice), "rx1");
                 K::DmRing* xr = hmap<K::DmRing>(2);
                 uint32_t* xw = hmap<uint32_t>(32);   // [0] the first further peer's doorbell, [16] the second's
                 K::DmRouteArgs rx = ra;
@@ -1476,9 +1476,9 @@ int main(int argc, char** argv) {
                 };
                 clear_rings();
                 K::dec_moe_route(rx, s0);
-                ck(cudaStreamSynchronize(s0), "route, further peers");
+                ck(hipStreamSynchronize(s0), "route, further peers");
                 K::DmPlan PX;
-                ck(cudaMemcpy(&PX, d_plan, sizeof PX, cudaMemcpyDeviceToHost), "plan");
+                ck(hipMemcpy(&PX, d_plan, sizeof PX, hipMemcpyDeviceToHost), "plan");
                 size_t bx = rings_ok(PX, true);
                 if (xall > 0) bx += std::memcmp(down((const uint8_t*) d_xq2, (size_t) T * H / 32 * 36).data(),
                                                 h_xq + 6 * xq_stride, (size_t) T * H / 32 * 36) != 0;
@@ -1493,11 +1493,11 @@ int main(int argc, char** argv) {
                     r1.mode = 1; r2.mode = 2; r2.xq_pub = d_pub;
                     K::dec_moe_route(r1, s0);
                     K::dec_moe_route(r2, s0);
-                    ck(cudaStreamSynchronize(s0), "split route, further peers");
+                    ck(hipStreamSynchronize(s0), "split route, further peers");
                     size_t b2 = rings_ok(PX, false);
                     b2 += std::memcmp(rbytes.data(), h_rings + 6, rbytes.size()) != 0;
                     b2 += std::memcmp(xbytes.data(), xr, xbytes.size()) != 0;
-                    cudaFree(d_pub);
+                    hipFree(d_pub);
                     std::snprintf(what, sizeof what, "split route, peers T=%d", T);
                     report(what, l, b2, (size_t) n);
                 }
@@ -1506,27 +1506,27 @@ int main(int argc, char** argv) {
                     for (int e = 0; e < NE; ++e)
                         pt[e] = rr0[e] >= 0 ? (unsigned long long) (dv[0].blob + (size_t) rr0[e] * L.bytes) : 0ull;
                     unsigned long long* d_pt = dmal<unsigned long long>(NE);
-                    ck(cudaMemcpy(d_pt, pt.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+                    ck(hipMemcpy(d_pt, pt.data(), NE * 8, hipMemcpyHostToDevice), "ptab");
                     float* d_p4 = dmal<float>((size_t) K::kDmCap * H);
                     clear_rings();
-                    ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
+                    ck(hipMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
                     K::DmGlueArgs gx;
                     gx.ids = d_ids; gx.ptab = d_pt; gx.n_tok = T; gx.k = (int) KK; gx.n_expert = (int) NE;
                     gx.plan = d_plan; gx.xq = d_xq2;
                     gx.ring_on = true; gx.ring = rx; gx.ring.mode = 2; gx.ring.kinds = true;
                     K::dec_moe_glue(L, gx, dv[0].scr, d_p4, n, s0);
-                    ck(cudaStreamSynchronize(s0), "glue ring, further peers");
+                    ck(hipStreamSynchronize(s0), "glue ring, further peers");
                     K::DmPlan PG;
-                    ck(cudaMemcpy(&PG, d_plan, sizeof PG, cudaMemcpyDeviceToHost), "plan");
+                    ck(hipMemcpy(&PG, d_plan, sizeof PG, hipMemcpyDeviceToHost), "plan");
                     size_t b3 = rings_ok(PG, true);
                     b3 += std::memcmp(xbytes.data(), xr, xbytes.size()) != 0;
                     std::snprintf(what, sizeof what, "glue ring, peers T=%d", T);
                     report(what, l, b3, (size_t) n);
-                    cudaFree(d_pt); cudaFree(d_p4);
-                    ck(cudaMemcpy(d_plan, &PX, sizeof PX, cudaMemcpyHostToDevice), "plan back");
+                    hipFree(d_pt); hipFree(d_p4);
+                    ck(hipMemcpy(d_plan, &PX, sizeof PX, hipMemcpyHostToDevice), "plan back");
                 }
                 // the combine: further peers' rows read from the peers' rows as the first peer's (kinds 3, 4 as 2)
-                ck(cudaMemsetAsync(d_parts, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
+                ck(hipMemsetAsync(d_parts, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
                 K::native_expert_grouped(L, d_plan->ptr, d_plan->start, d_plan->counts, d_plan->dst, d_plan->tok, n, n,
                                          d_xq2, dv[0].scr, d_parts, s0);
                 float* d_ba = dmal<float>((size_t) MT * H);
@@ -1534,7 +1534,7 @@ int main(int argc, char** argv) {
                 K::DmPlan PO = PX;
                 for (int i = 0; i < n; ++i) if (PO.kind[i] >= 3) PO.kind[i] = 2;
                 K::DmPlan* d_po = dmal<K::DmPlan>(1);
-                ck(cudaMemcpy(d_po, &PO, sizeof PO, cudaMemcpyHostToDevice), "plan, one peer");
+                ck(hipMemcpy(d_po, &PO, sizeof PO, hipMemcpyHostToDevice), "plan, one peer");
                 size_t b4 = 0;
                 for (int tagged = 0; tagged < 2; ++tagged) {
                     const volatile uint32_t* td = tagged ? h_words + 32 : nullptr;
@@ -1542,51 +1542,51 @@ int main(int argc, char** argv) {
                     std::memcpy(h_peer, peer.data(), peer.size() * 4);
                     K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_ba, H, KK, T, nullptr, nullptr, 7, s0,
                                        tagged != 0, td);
-                    ck(cudaStreamSynchronize(s0), "combine, further peers");
+                    ck(hipStreamSynchronize(s0), "combine, further peers");
                     std::memcpy(h_peer, peer.data(), peer.size() * 4);
                     K::dec_moe_combine(d_parts, h_peer, h_cpu, d_po, d_w, d_sh, d_bb, H, KK, T, nullptr, nullptr, 7, s0,
                                        tagged != 0, td);
-                    ck(cudaStreamSynchronize(s0), "combine, one peer");
+                    ck(hipStreamSynchronize(s0), "combine, one peer");
                     const auto ca = down(d_ba, (size_t) T * H), cb = down(d_bb, (size_t) T * H);
                     for (size_t i = 0; i < ca.size(); ++i) b4 += std::memcmp(&ca[i], &cb[i], 4) != 0;
                 }
                 std::memcpy(h_peer, peer.data(), peer.size() * 4);
                 std::snprintf(what, sizeof what, "combine, peers T=%d", T);
                 report(what, l, b4, (size_t) 2 * T * H);
-                cudaFree(d_ba); cudaFree(d_bb); cudaFree(d_po); cudaFree(d_rr0); cudaFree(d_rx0); cudaFree(d_rx1);
-                cudaFreeHost(xr); cudaFreeHost(xw);
-                ck(cudaMemcpy(d_plan, &P, sizeof P, cudaMemcpyHostToDevice), "plan back");   // the checks below read it
+                hipFree(d_ba); hipFree(d_bb); hipFree(d_po); hipFree(d_rr0); hipFree(d_rx0); hipFree(d_rx1);
+                hipHostFree(xr); hipHostFree(xw);
+                ck(hipMemcpy(d_plan, &P, sizeof P, hipMemcpyHostToDevice), "plan back");   // the checks below read it
             }
 
             // the fused VRAM call vs native_expert_grouped (d_parts2 holds the grouped rows)
             {
                 float* d_p3 = dmal<float>((size_t) K::kDmCap * H);
-                ck(cudaMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                 K::dec_moe_vram(L, d_plan, d_xq2, d_vscr, d_p3, d_vsync, s0);
-                ck(cudaStreamSynchronize(s0), "vram");
+                ck(hipStreamSynchronize(s0), "vram");
                 const auto a3 = down(d_parts2, (size_t) n * H), b3 = down(d_p3, (size_t) n * H);
                 std::vector<int> rows;
                 for (int i = 0; i < n; ++i) if (kind[i] == 0) rows.push_back(i);
                 std::snprintf(what, sizeof what, "fused VRAM T=%d (%d groups)", T, P.counts[0]);
                 report(what, l, ndiff_rows(a3, b3, rows), rows.size() * H);
-                ck(cudaMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                 for (int kind : {1, 2, 3}) {
                     // the TMA kernel stages 8 gate/up or 32 down rows in 11776 bytes: wider rows have no such kernel
                     if (kind == 1 && (L.gu_row * 8 > 11776 || L.d_row * 32 > 11776)) continue;
-                    ck(cudaMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
+                    ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                     K::dec_moe_vram(L, d_plan, d_xq2, d_vscr, d_p3, d_vsync, s0, kind, n);
-                    ck(cudaStreamSynchronize(s0), "vram kind");
+                    ck(hipStreamSynchronize(s0), "vram kind");
                     const auto t3 = down(d_p3, (size_t) n * H);
                     std::snprintf(what, sizeof what, "VRAM kind %d T=%d (%d groups)", kind, T, P.counts[0]);
                     report(what, l, ndiff_rows(a3, t3, rows), rows.size() * H);
                 }
-                cudaFree(d_p3);
+                hipFree(d_p3);
             }
             if (bench && T == 3) {
                 // eight copies of the blobs (past the L2), the route kernel pointing each call at the next one
                 uint8_t* big = dmal<uint8_t>(8 * blobs.size());
                 for (int c = 0; c < 8; ++c)
-                    ck(cudaMemcpy(big + c * blobs.size(), blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "big");
+                    ck(hipMemcpy(big + c * blobs.size(), blobs.data(), blobs.size(), hipMemcpyHostToDevice), "big");
                 int rot = 0;
                 auto route = [&] {
                     K::DmRouteArgs rb = ra;
@@ -1625,25 +1625,25 @@ int main(int argc, char** argv) {
                             "grouped %.1f us %.0f GB/s | fused %.1f us %.0f GB/s | TMA %.1f us %.0f GB/s | PF1 %.1f us %.0f GB/s | "
                             "PF2 %.1f us %.0f GB/s\n",
                             T, P.counts[0], P.counts[1], gb / 1e3, r0, ug, gb / ug, uf, gb / uf, ut, gb / ut, u2, gb / u2, u4, gb / u4);
-                cudaFree(big);
+                hipFree(big);
             }
         }
 
         // ---- the window on two cards
         if (two) {
-            ck(cudaSetDevice(1), "dev1");
+            ck(hipSetDevice(1), "dev1");
             std::vector<unsigned long long> ptab((size_t) 64 * NE, 0ull);
             for (int e = 0; e < NE; ++e)
                 if (res1[e] >= 0) ptab[(size_t) l * NE + e] = (unsigned long long) (dv[1].blob + (size_t) res1[e] * L.bytes);
             unsigned long long* d_ptab = dmal<unsigned long long>(ptab.size());
-            ck(cudaMemcpy(d_ptab, ptab.data(), ptab.size() * 8, cudaMemcpyHostToDevice), "ptab");
+            ck(hipMemcpy(d_ptab, ptab.data(), ptab.size() * 8, hipMemcpyHostToDevice), "ptab");
             std::vector<K::NativeExpertLayout> lays(64, L);
             K::NativeExpertLayout* d_lay = dmal<K::NativeExpertLayout>(64);
-            ck(cudaMemcpy(d_lay, lays.data(), 64 * sizeof(K::NativeExpertLayout), cudaMemcpyHostToDevice), "lay");
+            ck(hipMemcpy(d_lay, lays.data(), 64 * sizeof(K::NativeExpertLayout), hipMemcpyHostToDevice), "lay");
             void* pscr = dmal<uint8_t>(K::dec_moe_peer_scratch_bytes((int) H, (int) FF));
             unsigned int* parr = dmal<unsigned int>(4);
             const int pblocks = K::dec_moe_peer_blocks(L.gu_type == 42);
-            ck(cudaSetDevice(0), "dev0");
+            ck(hipSetDevice(0), "dev0");
             const int T = 3, n = T * (int) KK;
             // one routing for every ring; peer entries guaranteed
             std::vector<int32_t> ids(n);
@@ -1651,20 +1651,20 @@ int main(int argc, char** argv) {
             for (int t = 0; t < T; ++t)
                 for (int j = 0; j < KK; ++j) ids[t * KK + j] = (t * 7 + j * 13) % 64;
             for (int i = 0; i < n; ++i) np += res0[ids[i]] < 0 && res1[ids[i]] >= 0;
-            ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
+            ck(hipMemcpy(d_ids, ids.data(), n * 4, hipMemcpyHostToDevice), "ids");
             auto run_window = [&](bool peer_on, bool vram, int rings) {
                 std::memset(h_words, 0, 256);
                 h_words[48] = 0xfffffff0u;   // no CPU wait
                 if (peer_on) {
-                    ck(cudaSetDevice(1), "dev1");
-                    ck(cudaMemsetAsync(parr, 0, 16, s1), "arrive");
+                    ck(hipSetDevice(1), "dev1");
+                    ck(hipMemsetAsync(parr, 0, 16, s1), "arrive");
                     K::DmPeerArgs pa;
                     pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                     pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
                     pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = rings;
                     pa.scratch = pscr; pa.arrive = parr;
                     if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(0), "dev0");
                 }
                 for (int r = 0; r < rings; ++r) {
                     K::DmRouteArgs ra;
@@ -1682,9 +1682,9 @@ int main(int argc, char** argv) {
                 }
             };
             run_window(true, false, RINGS);
-            ck(cudaStreamSynchronize(s0), "window");
-            ck(cudaSetDevice(1), "dev1");
-            ck(cudaStreamSynchronize(s1), "window peer");
+            ck(hipStreamSynchronize(s0), "window");
+            ck(hipSetDevice(1), "dev1");
+            ck(hipStreamSynchronize(s1), "window peer");
             // reference for the last ring's peer rows: native_expert_grouped on device 1
             {
                 Groups G;
@@ -1702,10 +1702,10 @@ int main(int argc, char** argv) {
                 }
                 G.start.push_back(e);
                 G.upload();
-                ck(cudaMemsetAsync(dv[1].out, 0, (size_t) K::kDmCap * H * 4, s1), "memset");
+                ck(hipMemsetAsync(dv[1].out, 0, (size_t) K::kDmCap * H * 4, s1), "memset");
                 K::native_expert_grouped(L, G.d_ptr, G.d_start, G.d_n, G.d_dst, G.d_tok, n, n, dv[1].xq, dv[1].scr,
                                          dv[1].out, s1);
-                ck(cudaStreamSynchronize(s1), "peer ref");
+                ck(hipStreamSynchronize(s1), "peer ref");
                 const auto a = down(dv[1].out, (size_t) K::kDmCap * H);
                 std::vector<float> b(h_peer, h_peer + (size_t) K::kDmCap * H);
                 char what[64];
@@ -1715,20 +1715,20 @@ int main(int argc, char** argv) {
                 bool done_ok = rows.empty() || h_words[32] == (uint32_t) RINGS;
                 if (!done_ok) { std::printf("  peer done word %u, want %d\n", h_words[32], RINGS); ++g_fail; }
             }
-            ck(cudaSetDevice(0), "dev0");
+            ck(hipSetDevice(0), "dev0");
             if (bench) {
                 auto wall = [&](bool peer_on, bool vram) {
                     double best = 1e30;
                     for (int rep = 0; rep < 5; ++rep) {
-                        ck(cudaDeviceSynchronize(), "sync");
+                        ck(hipDeviceSynchronize(), "sync");
                         const auto t0 = std::chrono::steady_clock::now();
                         run_window(peer_on, vram, RINGS);
-                        ck(cudaStreamSynchronize(s0), "w");
+                        ck(hipStreamSynchronize(s0), "w");
                         const auto t1 = std::chrono::steady_clock::now();
                         best = std::min(best, std::chrono::duration<double, std::micro>(t1 - t0).count() / RINGS);
-                        ck(cudaSetDevice(1), "dev1");
-                        ck(cudaStreamSynchronize(s1), "w1");
-                        ck(cudaSetDevice(0), "dev0");
+                        ck(hipSetDevice(1), "dev1");
+                        ck(hipStreamSynchronize(s1), "w1");
+                        ck(hipSetDevice(0), "dev0");
                     }
                     return best;
                 };
@@ -1736,15 +1736,15 @@ int main(int argc, char** argv) {
                 {
                     unsigned long long* h_st = hmap<unsigned long long>((size_t) RINGS * 8);
                     std::memset(h_words, 0, 256);
-                    ck(cudaSetDevice(1), "dev1");
-                    ck(cudaMemsetAsync(parr, 0, 16, s1), "arrive");
+                    ck(hipSetDevice(1), "dev1");
+                    ck(hipMemsetAsync(parr, 0, 16, s1), "arrive");
                     K::DmPeerArgs pa;
                     pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                     pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
                     pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = RINGS;
                     pa.scratch = pscr; pa.arrive = parr; pa.stamps_m = h_st;
                     if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(0), "dev0");
                     std::vector<double> rt;
                     for (int r = 0; r < RINGS; ++r) {
                         const auto t0 = std::chrono::steady_clock::now();
@@ -1752,9 +1752,9 @@ int main(int argc, char** argv) {
                         while (*(volatile uint32_t*) (h_words + 32) < (uint32_t) r + 1) {}
                         rt.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
                     }
-                    ck(cudaSetDevice(1), "dev1");
-                    ck(cudaStreamSynchronize(s1), "lat");
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(1), "dev1");
+                    ck(hipStreamSynchronize(s1), "lat");
+                    ck(hipSetDevice(0), "dev0");
                     std::sort(rt.begin() + 1, rt.end());
                     double ph[4] = {};
                     for (int r = 1; r < RINGS; ++r)
@@ -1766,18 +1766,18 @@ int main(int argc, char** argv) {
                 // the same rings while an expert-sized copy from pinned host memory runs into this device on another
                 // stream: a ring's round trip is counted as "during" when the copy has not finished at its start
                 {
-                    ck(cudaSetDevice(1), "dev1");
+                    ck(hipSetDevice(1), "dev1");
                     const size_t cb = L.bytes;
                     constexpr int kBurst = 10;
                     uint8_t* h_src = nullptr;
-                    ck(cudaMallocHost((void**) &h_src, cb * kBurst), "copy src");
+                    ck(hipHostMalloc((void**) &h_src, cb * kBurst), "copy src");
                     std::memset(h_src, 0x5a, cb * kBurst);
                     uint8_t* d_dst = dmal<uint8_t>(cb * kBurst);
-                    cudaStream_t s2;
-                    ck(cudaStreamCreateWithFlags(&s2, cudaStreamNonBlocking), "copy stream");
-                    cudaEvent_t e0, e1;
-                    ck(cudaEventCreate(&e0), "e0");
-                    ck(cudaEventCreate(&e1), "e1");
+                    hipStream_t s2;
+                    ck(hipStreamCreateWithFlags(&s2, hipStreamNonBlocking), "copy stream");
+                    hipEvent_t e0, e1;
+                    ck(hipEventCreate(&e0), "e0");
+                    ck(hipEventCreate(&e1), "e1");
                     struct Shape { const char* name; int pieces; bool gap; int copies; };
                     const Shape shapes[] = {{"no copy", 0, false, 0},
                                             {"1 copy, whole", 1, false, 1},
@@ -1792,8 +1792,8 @@ int main(int argc, char** argv) {
                         std::vector<double> during, idle, gbs;
                         for (int launch = 0; launch < 40; ++launch) {
                             std::memset(h_words, 0, 256);
-                            ck(cudaSetDevice(1), "dev1");
-                            ck(cudaMemsetAsync(parr, 0, 16, s1), "arrive");
+                            ck(hipSetDevice(1), "dev1");
+                            ck(hipMemsetAsync(parr, 0, 16, s1), "arrive");
                             K::DmPeerArgs pa;
                             pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                             pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
@@ -1804,26 +1804,26 @@ int main(int argc, char** argv) {
                             int quiet = 0;
                             for (int r = 0; r < RINGS; ++r) {
                                 if (sh.copies > 0 && !active && quiet >= 4 && r < RINGS - 6) {
-                                    ck(cudaSetDevice(1), "dev1");
-                                    ck(cudaEventRecord(e0, s2), "e0");
+                                    ck(hipSetDevice(1), "dev1");
+                                    ck(hipEventRecord(e0, s2), "e0");
                                     for (int c = 0; c < sh.copies; ++c) {
                                         const size_t piece = (cb + sh.pieces - 1) / sh.pieces;
                                         for (int p = 0; p < sh.pieces; ++p) {
                                             const size_t off = (size_t) c * cb + p * piece;
                                             const size_t len = std::min(piece, cb - p * piece);
-                                            ck(cudaMemcpyAsync(d_dst + off, h_src + off, len, cudaMemcpyHostToDevice, s2), "copy");
+                                            ck(hipMemcpyAsync(d_dst + off, h_src + off, len, hipMemcpyHostToDevice, s2), "copy");
                                             if (sh.gap && p + 1 < sh.pieces)
-                                                ck(cudaLaunchHostFunc(s2, [](void*) {}, nullptr), "gap");
+                                                ck(hipLaunchHostFunc(s2, [](void*) {}, nullptr), "gap");
                                         }
                                     }
-                                    ck(cudaEventRecord(e1, s2), "e1");
-                                    ck(cudaSetDevice(0), "dev0");
+                                    ck(hipEventRecord(e1, s2), "e1");
+                                    ck(hipSetDevice(0), "dev0");
                                     active = true;
                                 }
-                                const bool busy = active && cudaEventQuery(e1) == cudaErrorNotReady;
+                                const bool busy = active && hipEventQuery(e1) == hipErrorNotReady;
                                 if (active && !busy) {
                                     float ms = 0.0f;
-                                    ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                                    ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
                                     gbs.push_back((double) cb * sh.copies / 1e9 / (ms / 1e3));
                                     active = false;
                                     quiet = 0;
@@ -1835,10 +1835,10 @@ int main(int argc, char** argv) {
                                 if (r >= 2) (busy ? during : idle).push_back(us);
                                 if (!busy && !active) ++quiet;
                             }
-                            ck(cudaSetDevice(1), "dev1");
-                            ck(cudaStreamSynchronize(s1), "rings");
-                            ck(cudaStreamSynchronize(s2), "copy");
-                            ck(cudaSetDevice(0), "dev0");
+                            ck(hipSetDevice(1), "dev1");
+                            ck(hipStreamSynchronize(s1), "rings");
+                            ck(hipStreamSynchronize(s2), "copy");
+                            ck(hipSetDevice(0), "dev0");
                         }
                         auto q = [](std::vector<double>& v, double f) {
                             if (v.empty()) return 0.0;
@@ -1849,13 +1849,13 @@ int main(int argc, char** argv) {
                                     "copy %.1f GB/s\n", sh.name, q(idle, 0.5), during.size(), q(during, 0.5), q(during, 0.9),
                                     q(gbs, 0.5));
                     }
-                    ck(cudaSetDevice(1), "dev1");
-                    ck(cudaStreamDestroy(s2), "s2");
-                    ck(cudaEventDestroy(e0), "e0");
-                    ck(cudaEventDestroy(e1), "e1");
-                    cudaFree(d_dst);
-                    cudaFreeHost(h_src);
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(1), "dev1");
+                    ck(hipStreamDestroy(s2), "s2");
+                    ck(hipEventDestroy(e0), "e0");
+                    ck(hipEventDestroy(e1), "e1");
+                    hipFree(d_dst);
+                    hipHostFree(h_src);
+                    ck(hipSetDevice(0), "dev0");
                 }
                 // the peer's L2 warm-up: host-rung rings with an idle gap between them, the ring's layer cycling over
                 // LW layers whose peer experts are distinct blobs (each ring cold), the predictor's rows built so its top
@@ -1863,11 +1863,11 @@ int main(int argc, char** argv) {
                 {
                     constexpr int LW = 8, NPOOL = 96;
                     constexpr double kGapUs = 120.0;
-                    ck(cudaSetDevice(1), "dev1");
+                    ck(hipSetDevice(1), "dev1");
                     uint8_t* pool = dmal<uint8_t>((size_t) NPOOL * L.bytes);
                     for (int c = 0; c < NPOOL; ++c)
-                        ck(cudaMemcpy(pool + (size_t) c * L.bytes, blobs.data() + (size_t) (c % NX) * L.bytes, L.bytes,
-                                      cudaMemcpyHostToDevice), "pool");
+                        ck(hipMemcpy(pool + (size_t) c * L.bytes, blobs.data() + (size_t) (c % NX) * L.bytes, L.bytes,
+                                      hipMemcpyHostToDevice), "pool");
                     std::vector<int> peer_ids;
                     for (int i = 0; i < n; ++i)
                         if (res0[ids[i]] < 0 && res1[ids[i]] >= 0 &&
@@ -1880,7 +1880,7 @@ int main(int argc, char** argv) {
                             wtab[(size_t) j * NE + peer_ids[q]] =
                                 (unsigned long long) (pool + (size_t) (((j % LW) * npi + q) % NPOOL) * L.bytes);
                     unsigned long long* d_wtab = dmal<unsigned long long>(wtab.size());
-                    ck(cudaMemcpy(d_wtab, wtab.data(), wtab.size() * 8, cudaMemcpyHostToDevice), "wtab");
+                    ck(hipMemcpy(d_wtab, wtab.data(), wtab.size() * 8, hipMemcpyHostToDevice), "wtab");
                     // a routed peer expert's row: the sum of the rings' token inputs (both alternating inputs), in int8
                     std::vector<float> sum((size_t) H, 0.0f);
                     for (int t = 0; t < T; ++t)
@@ -1900,15 +1900,15 @@ int main(int argc, char** argv) {
                             }
                     int8_t* d_rq = dmal<int8_t>(rqh.size());
                     float* d_rs = dmal<float>(rsh.size());
-                    ck(cudaMemcpy(d_rq, rqh.data(), rqh.size(), cudaMemcpyHostToDevice), "rq");
-                    ck(cudaMemcpy(d_rs, rsh.data(), rsh.size() * 4, cudaMemcpyHostToDevice), "rs");
+                    ck(hipMemcpy(d_rq, rqh.data(), rqh.size(), hipMemcpyHostToDevice), "rq");
+                    ck(hipMemcpy(d_rs, rsh.data(), rsh.size() * 4, hipMemcpyHostToDevice), "rs");
                     unsigned int* warr = dmal<unsigned int>(16);
                     for (int r = 0; r < RINGS; ++r) h_rings[r].layer = r % LW;
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(0), "dev0");
                     auto gapped = [&](bool warm) {
                         std::memset(h_words, 0, 256);
-                        ck(cudaSetDevice(1), "dev1");
-                        ck(cudaMemsetAsync(warr, 0, 64, s1), "arrive");
+                        ck(hipSetDevice(1), "dev1");
+                        ck(hipMemsetAsync(warr, 0, 64, s1), "arrive");
                         K::DmPeerArgs pa;
                         pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                         pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_wtab; pa.lay = d_lay;
@@ -1916,7 +1916,7 @@ int main(int argc, char** argv) {
                         pa.steps = RINGS; pa.scratch = pscr; pa.arrive = warr;
                         if (warm) { pa.rq = d_rq; pa.rs = d_rs; }
                         if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
-                        ck(cudaSetDevice(0), "dev0");
+                        ck(hipSetDevice(0), "dev0");
                         std::vector<double> rt;
                         for (int r = 0; r < RINGS; ++r) {
                             const auto t0 = std::chrono::steady_clock::now();
@@ -1927,9 +1927,9 @@ int main(int argc, char** argv) {
                             while (std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t1).count() <
                                    kGapUs) {}
                         }
-                        ck(cudaSetDevice(1), "dev1");
-                        ck(cudaStreamSynchronize(s1), "gapped");
-                        ck(cudaSetDevice(0), "dev0");
+                        ck(hipSetDevice(1), "dev1");
+                        ck(hipStreamSynchronize(s1), "gapped");
+                        ck(hipSetDevice(0), "dev0");
                         std::sort(rt.begin() + 1, rt.end());
                         return rt[RINGS / 2];
                     };
@@ -1941,9 +1941,9 @@ int main(int argc, char** argv) {
                     std::printf("  bench: peer warm-up, host-rung rings %.0f us apart, %d distinct peer experts a ring, "
                                 "cold each ring: round trip median %.1f us off, %.1f us on\n", kGapUs, npi, off, on);
                     for (int r = 0; r < RINGS; ++r) h_rings[r].layer = l;
-                    ck(cudaSetDevice(1), "dev1");
-                    for (void* p : {(void*) pool, (void*) d_wtab, (void*) d_rq, (void*) d_rs, (void*) warr}) cudaFree(p);
-                    ck(cudaSetDevice(0), "dev0");
+                    ck(hipSetDevice(1), "dev1");
+                    for (void* p : {(void*) pool, (void*) d_wtab, (void*) d_rq, (void*) d_rs, (void*) warr}) hipFree(p);
+                    ck(hipSetDevice(0), "dev0");
                 }
                 const double a0 = wall(false, false), a1 = wall(true, false), b0 = wall(false, true), b1 = wall(true, true);
                 std::printf("  bench: per ring on CUDA0 (T=%d, %d peer entries, %d peer blocks): route+wait %.1f us, "
@@ -1952,11 +1952,11 @@ int main(int argc, char** argv) {
             }
         }
         for (int d = 0; d < (two ? 2 : 1); ++d) {
-            ck(cudaSetDevice(d), "dev");
-            ck(cudaDeviceSynchronize(), "sync");
-            cudaFree(dv[d].blob);
+            ck(hipSetDevice(d), "dev");
+            ck(hipDeviceSynchronize(), "sync");
+            hipFree(dv[d].blob);
         }
-        ck(cudaSetDevice(0), "dev0");
+        ck(hipSetDevice(0), "dev0");
     }
     std::printf("dec_moe_parity: %s\n", g_fail ? "FAILED" : "all bitwise equal");
     return g_fail ? 1 : 0;

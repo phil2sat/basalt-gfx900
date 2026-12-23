@@ -155,8 +155,8 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         rms_rows(Kc, w_kn, nb * g.n_head_kv, g.head_dim, g.head_dim, EPS, m.cs);
         rope(Kc, nb, g.n_head_kv, g.head_dim, KV, c0, basalt::kernels::rope_scaling(), m.cs);
         if (st.kv_rot) {   // rotated as the drafter's own decode stores them (src/models/qwen4exp/decode/mtp/forward.cpp)
-            basalt::kernels::fwht256_inplace_cuda(Kc, nb * g.n_head_kv, m.cs);
-            basalt::kernels::fwht256_inplace_cuda(Vc, nb * g.n_head_kv, m.cs);
+            basalt::kernels::fwht256_inplace_hip(Kc, nb * g.n_head_kv, m.cs);
+            basalt::kernels::fwht256_inplace_hip(Vc, nb * g.n_head_kv, m.cs);
         }
         if (st.kv_q4) {
             basalt::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, c0, nb, Kc, Vc, s, m.cs, &st.host);

@@ -95,20 +95,20 @@ int decode(Context& context) {
         if (o.adapt_every > 0 && o.adapt_swaps > 0) drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
         int64_t swaps_total = 0;
         double ms_adapt = 0;
-        cudaStream_t adapt_stream = nullptr;
-        if (!drive.d.usage.empty() && cudaStreamCreateWithFlags(&adapt_stream, cudaStreamNonBlocking) != cudaSuccess) {
+        hipStream_t adapt_stream = nullptr;
+        if (!drive.d.usage.empty() && hipStreamCreateWithFlags(&adapt_stream, hipStreamNonBlocking) != hipSuccess) {
             basalt::log::error("basalt generate", "cannot create the refill stream");
             return 1;
         }
         // swaps in flight - (residency index, slot) admitted when adapt_ev has completed
         std::vector<std::pair<int32_t, int32_t>> pending;
-        cudaEvent_t adapt_ev = nullptr;
-        cudaEventCreateWithFlags(&adapt_ev, cudaEventDisableTiming);
+        hipEvent_t adapt_ev = nullptr;
+        hipEventCreateWithFlags(&adapt_ev, hipEventDisableTiming);
         int64_t adapt_rounds = 0;   // counted here: `rounds` is declared below the adapt lambda
         auto apply_pending = [&](bool wait) {
             if (pending.empty()) return;
-            if (wait) cudaEventSynchronize(adapt_ev);
-            else if (cudaEventQuery(adapt_ev) != cudaSuccess) {
+            if (wait) hipEventSynchronize(adapt_ev);
+            else if (hipEventQuery(adapt_ev) != hipSuccess) {
                 return;
             }
             src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
@@ -154,12 +154,12 @@ int decode(Context& context) {
             std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
             if ((int) swaps.size() > o.adapt_swaps) swaps.resize((size_t) o.adapt_swaps);
             const auto copy_back = [&](int32_t layer, int32_t slot, uint8_t* dst) -> bool {
-                return cudaMemcpyAsync(dst, xcache.device_slot(slot),
+                return hipMemcpyAsync(dst, xcache.device_slot(slot),
                                        (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(layer),
-                                       cudaMemcpyDeviceToHost, adapt_stream) == cudaSuccess;
+                                       hipMemcpyDeviceToHost, adapt_stream) == hipSuccess;
             };
             if (!resident_stage_swaps(src, host_res, g.n_expert, swaps, copy_back,
-                                      [&]() { return cudaStreamSynchronize(adapt_stream) == cudaSuccess; })) {
+                                      [&]() { return hipStreamSynchronize(adapt_stream) == hipSuccess; })) {
                 basalt::log::error("basalt generate", "an adaptive refill failed (copying evicted experts back)");
                 return false;
             }
@@ -169,8 +169,8 @@ int decode(Context& context) {
                 const uint8_t* b = srcp->blob(s.layer, s.in);
                 // asynchronous: the copies run while the MTP drafts; the next window waits for them
                 if (slot < 0 || b == nullptr ||
-                    cudaMemcpyAsync(xcache.device_slot(slot), b, (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(s.layer),
-                                    cudaMemcpyHostToDevice, adapt_stream) != cudaSuccess) {
+                    hipMemcpyAsync(xcache.device_slot(slot), b, (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(s.layer),
+                                    hipMemcpyHostToDevice, adapt_stream) != hipSuccess) {
                     basalt::log::error("basalt generate", "an adaptive refill failed");
                     return false;
                 }
@@ -178,7 +178,7 @@ int decode(Context& context) {
                 srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
                 pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
             }
-            if (!swaps.empty()) cudaEventRecord(adapt_ev, adapt_stream);
+            if (!swaps.empty()) hipEventRecord(adapt_ev, adapt_stream);
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             swaps_total += (int64_t) swaps.size();
             ms_adapt += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
@@ -347,12 +347,12 @@ int decode(Context& context) {
 
     basalt::core::session_graphs_free(gr);
     basalt::core::doorbell_free(db);
-    cudaFree(d_next);
-    cudaFree(d_logits);
-    cudaFree(d_emb);
-    cudaFree(d_parts);
-    cudaFree(sbuf);
-    cudaFree(arena);
+    hipFree(d_next);
+    hipFree(d_logits);
+    hipFree(d_emb);
+    hipFree(d_parts);
+    hipFree(sbuf);
+    hipFree(arena);
     return 0;
 }
 

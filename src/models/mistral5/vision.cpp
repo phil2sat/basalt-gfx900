@@ -240,7 +240,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
     ls.ffn_norm = slice((uint64_t) W * 4);
     ls.bytes = o;
     m->host_bytes = m->g_bytes + (uint64_t) m->layers * ls.bytes;
-    if (!hip_ok(hipHostAlloc((void**) &m->host, m->host_bytes, hipHostAllocPortable), "pinning the encoder's weights", err))
+    if (!hip_ok(hipHostAlloc((void**) &m->host, m->host_bytes, hipHostMallocPortable), "pinning the encoder's weights", err))
         return false;
     auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst) {
         const TensorRef* t = pack.find(name);

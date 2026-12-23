@@ -15,7 +15,7 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/core/device_copy.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -32,15 +32,15 @@ constexpr int kLayers = 48, kExperts = 512;            // the model's table: lay
 constexpr size_t kLE = (size_t) kLayers * kExperts;
 constexpr size_t kBlob = 2764816;                        // one expert's bytes in the pack the peer holds
 
-bool ck(cudaError_t e, const char* what) {
-    if (e == cudaSuccess) return true;
-    std::fprintf(stderr, "dm_table_put_parity: %s: %s\n", what, cudaGetErrorString(e));
+bool ck(hipError_t e, const char* what) {
+    if (e == hipSuccess) return true;
+    std::fprintf(stderr, "dm_table_put_parity: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 
 // The dm_sync path: changed entries in ascending order, applied in launches of at most kDmTablePutMax.
 bool put_list(unsigned long long* d_tab, const std::vector<uint32_t>& idx, const std::vector<unsigned long long>& host,
-              cudaStream_t s) {
+              hipStream_t s) {
     basalt::kernels::DmTablePut tp;
     tp.tab = d_tab;
     for (size_t k = 0; k < idx.size(); k += (size_t) basalt::kernels::kDmTablePutMax) {
@@ -56,17 +56,17 @@ bool put_list(unsigned long long* d_tab, const std::vector<uint32_t>& idx, const
 
 // The copy it replaces: the span from the first to the last changed entry.
 bool put_span(unsigned long long* d_tab, const std::vector<uint32_t>& idx, const unsigned long long* pinned,
-              cudaStream_t s) {
+              hipStream_t s) {
     if (idx.empty()) return true;
     const size_t a = idx.front(), b = (size_t) idx.back() + 1;
-    return ck(cudaMemcpyAsync(d_tab + a, pinned + a, (b - a) * 8, cudaMemcpyHostToDevice, s), "span copy");
+    return ck(hipMemcpyAsync(d_tab + a, pinned + a, (b - a) * 8, hipMemcpyHostToDevice, s), "span copy");
 }
 
 // Entries of the device table that differ from `ref` (reported unless `quiet`).
 size_t differ(const unsigned long long* d_tab, const std::vector<unsigned long long>& ref, const char* what, size_t n,
               bool quiet = false) {
     std::vector<unsigned long long> got(kLE);
-    if (!ck(cudaMemcpy(got.data(), d_tab, kLE * 8, cudaMemcpyDeviceToHost), "read back")) return kLE;
+    if (!ck(hipMemcpy(got.data(), d_tab, kLE * 8, hipMemcpyDeviceToHost), "read back")) return kLE;
     size_t bad = 0, first = kLE;
     for (size_t i = 0; i < kLE; ++i)
         if (got[i] != ref[i]) { if (first == kLE) first = i; ++bad; }
@@ -85,31 +85,31 @@ double us_since(std::chrono::steady_clock::time_point t) {
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
-        cudaGetLastError();
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
+        hipGetLastError();
         std::printf("dm_table_put_parity: no CUDA device, skipped\n");
         return 77;
     }
     std::mt19937_64 rng(20261024);
-    cudaStream_t s = nullptr, r = nullptr;
+    hipStream_t s = nullptr, r = nullptr;
     unsigned long long *d_put = nullptr, *d_copy = nullptr, *pinned = nullptr;
     unsigned int* d_zero = nullptr;
-    if (!ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream") ||
-        !ck(cudaStreamCreateWithFlags(&r, cudaStreamNonBlocking), "stream") ||
-        !ck(cudaMalloc((void**) &d_put, kLE * 8), "table") || !ck(cudaMalloc((void**) &d_copy, kLE * 8), "table") ||
-        !ck(cudaMalloc((void**) &d_zero, 256 * 4), "words") ||
-        !ck(cudaHostAlloc((void**) &pinned, kLE * 8, cudaHostAllocPortable), "pinned"))
+    if (!ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream") ||
+        !ck(hipStreamCreateWithFlags(&r, hipStreamNonBlocking), "stream") ||
+        !ck(hipMalloc((void**) &d_put, kLE * 8), "table") || !ck(hipMalloc((void**) &d_copy, kLE * 8), "table") ||
+        !ck(hipMalloc((void**) &d_zero, 256 * 4), "words") ||
+        !ck(hipHostMalloc((void**) &pinned, kLE * 8, hipHostMallocPortable), "pinned"))
         return 1;
     // the engine loads both kernels up front (dm_init); here that launch must leave everything as it was
-    if (!basalt::kernels::dec_moe_table_load(s) || !ck(cudaStreamSynchronize(s), "load")) return 1;
+    if (!basalt::kernels::dec_moe_table_load(s) || !ck(hipStreamSynchronize(s), "load")) return 1;
     // a table as the peer holds it: slot addresses or 0 for an expert it does not hold
     std::vector<unsigned long long> ref(kLE);
     for (auto& v : ref) v = (rng() & 1) ? (rng() & ~0xffull) : 0ull;
     std::memcpy(pinned, ref.data(), kLE * 8);
-    // device_copy: on an integrated GPU a copy from pageable memory lands after cudaMemcpy returns, and the first span
+    // device_copy: on an integrated GPU a copy from pageable memory lands after hipMemcpy returns, and the first span
     // copy below was overwritten by it
-    if (!ck(basalt::core::device_copy(d_put, ref.data(), kLE * 8, cudaMemcpyHostToDevice), "init") ||
-        !ck(basalt::core::device_copy(d_copy, ref.data(), kLE * 8, cudaMemcpyHostToDevice), "init"))
+    if (!ck(basalt::core::device_copy(d_put, ref.data(), kLE * 8, hipMemcpyHostToDevice), "init") ||
+        !ck(basalt::core::device_copy(d_copy, ref.data(), kLE * 8, hipMemcpyHostToDevice), "init"))
         return 1;
     int fails = 0;
     const int sizes[] = {1, 2, 7, 96, 191, 320, 321, 640, 960, 1283};
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
             for (uint32_t i : idx) ref[i] = (rng() & 3) ? (rng() & ~0xffull) : 0ull;
             std::memcpy(pinned, ref.data(), kLE * 8);
             if (!put_list(d_put, idx, ref, s) || !put_span(d_copy, idx, pinned, s) ||
-                !ck(cudaStreamSynchronize(s), "sync"))
+                !ck(hipStreamSynchronize(s), "sync"))
                 return 1;
             fails += differ(d_put, ref, "table put", (size_t) n) != 0;
             fails += differ(d_copy, ref, "span copy", (size_t) n) != 0;
@@ -143,9 +143,9 @@ int main(int argc, char** argv) {
     // zero words: exactly the first n of them
     for (int n : {0, 1, 5, 16, 256}) {
         std::vector<unsigned int> w(256);
-        if (!ck(cudaMemset(d_zero, 0xff, 256 * 4), "memset") ||
-            !basalt::kernels::dec_moe_zero_words(d_zero, n, s) || !ck(cudaStreamSynchronize(s), "sync") ||
-            !ck(cudaMemcpy(w.data(), d_zero, 256 * 4, cudaMemcpyDeviceToHost), "read back"))
+        if (!ck(hipMemset(d_zero, 0xff, 256 * 4), "memset") ||
+            !basalt::kernels::dec_moe_zero_words(d_zero, n, s) || !ck(hipStreamSynchronize(s), "sync") ||
+            !ck(hipMemcpy(w.data(), d_zero, 256 * 4, hipMemcpyDeviceToHost), "read back"))
             return 1;
         for (int i = 0; i < 256; ++i)
             if (w[(size_t) i] != (i < n ? 0u : 0xffffffffu)) {
@@ -166,13 +166,13 @@ int main(int argc, char** argv) {
         // a refill burst on stream r, then each update on stream s; the time from queueing the update to its end
         const int kCopies = 40;
         uint8_t *h_src = nullptr, *d_dst = nullptr;
-        if (!ck(cudaHostAlloc((void**) &h_src, kBlob * kCopies, cudaHostAllocPortable), "burst source") ||
-            !ck(cudaMalloc((void**) &d_dst, kBlob * kCopies), "burst slots"))
+        if (!ck(hipHostMalloc((void**) &h_src, kBlob * kCopies, hipHostMallocPortable), "burst source") ||
+            !ck(hipMalloc((void**) &d_dst, kBlob * kCopies), "burst slots"))
             return 1;
         std::memset(h_src, 1, kBlob * kCopies);
-        cudaEvent_t ev_r, ev_s;
-        if (!ck(cudaEventCreateWithFlags(&ev_r, cudaEventDisableTiming), "event") ||
-            !ck(cudaEventCreateWithFlags(&ev_s, cudaEventDisableTiming), "event"))
+        hipEvent_t ev_r, ev_s;
+        if (!ck(hipEventCreateWithFlags(&ev_r, hipEventDisableTiming), "event") ||
+            !ck(hipEventCreateWithFlags(&ev_s, hipEventDisableTiming), "event"))
             return 1;
         std::vector<uint32_t> idx(96);
         for (size_t k = 0; k < idx.size(); ++k) idx[k] = (uint32_t) (k * (kLE / idx.size()) + 7);   // a round's span
@@ -182,25 +182,25 @@ int main(int argc, char** argv) {
             for (int m = 0; m < 4; ++m) {
                 double best = 1e30, burst_us = 0;
                 for (int it = 0; it < 5; ++it) {
-                    if (!ck(cudaDeviceSynchronize(), "sync")) return 1;
+                    if (!ck(hipDeviceSynchronize(), "sync")) return 1;
                     if (burst)
                         for (int c = 0; c < kCopies; ++c)
-                            if (!ck(cudaMemcpyAsync(d_dst + (size_t) c * kBlob, h_src + (size_t) c * kBlob, kBlob,
-                                                    cudaMemcpyHostToDevice, r), "burst copy"))
+                            if (!ck(hipMemcpyAsync(d_dst + (size_t) c * kBlob, h_src + (size_t) c * kBlob, kBlob,
+                                                    hipMemcpyHostToDevice, r), "burst copy"))
                                 return 1;
-                    cudaEventRecord(ev_r, r);
+                    hipEventRecord(ev_r, r);
                     const auto t0 = std::chrono::steady_clock::now();
                     bool ok = true;
                     if (m == 0) ok = put_span(d_copy, idx, pinned, s);
                     else if (m == 1) ok = put_list(d_put, idx, ref, s);
-                    else if (m == 2) ok = ck(cudaMemsetAsync(d_zero, 0, 64, s), "memset");
+                    else if (m == 2) ok = ck(hipMemsetAsync(d_zero, 0, 64, s), "memset");
                     else ok = basalt::kernels::dec_moe_zero_words(d_zero, 16, s);
-                    cudaEventRecord(ev_s, s);
+                    hipEventRecord(ev_s, s);
                     if (!ok) return 1;
-                    while (cudaEventQuery(ev_s) == cudaErrorNotReady) {
+                    while (hipEventQuery(ev_s) == hipErrorNotReady) {
                     }
                     const double t_s = us_since(t0);
-                    while (cudaEventQuery(ev_r) == cudaErrorNotReady) {
+                    while (hipEventQuery(ev_r) == hipErrorNotReady) {
                     }
                     best = std::min(best, t_s);
                     burst_us = us_since(t0);
@@ -210,12 +210,12 @@ int main(int argc, char** argv) {
                             burst ? (" | the burst (" + std::to_string(kCopies) + " expert copies) ends after " +
                                      std::to_string((int) burst_us) + " us").c_str() : "");
             }
-        cudaFree(d_dst);
-        cudaFreeHost(h_src);
+        hipFree(d_dst);
+        hipHostFree(h_src);
     }
-    cudaFree(d_put);
-    cudaFree(d_copy);
-    cudaFree(d_zero);
-    cudaFreeHost(pinned);
+    hipFree(d_put);
+    hipFree(d_copy);
+    hipFree(d_zero);
+    hipHostFree(pinned);
     return fails == 0 ? 0 : 1;
 }

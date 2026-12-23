@@ -159,8 +159,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, hipStream_t cs, std::strin
             for (int t = 0; t < T; ++t) {
                 norm_rope(kcur_ + t * NKV * HD, f32("self_attn.k_norm.weight"), (int) NKV, (int) HD, pos + t * NH);
                 if (st_.kv_rot) {   // rotated K and V (kv_q4.hpp): Q4_0, and INT8
-                    fwht256_inplace_cuda(kcur_ + t * NKV * HD, NKV, cs);
-                    fwht256_inplace_cuda(vcur_ + t * NKV * HD, NKV, cs);
+                    fwht256_inplace_hip(kcur_ + t * NKV * HD, NKV, cs);
+                    fwht256_inplace_hip(vcur_ + t * NKV * HD, NKV, cs);
                 }
                 // stored in the state's own format (rotated INT8 K/V are not appended as Q4_0)
                 if (st_.kv_q4)
@@ -197,7 +197,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, hipStream_t cs, std::strin
                 return false;
             }
             norm_rope(qc, f32("self_attn.q_norm.weight"), (int) NH, (int) HD, pos + t * NH);
-            if (st_.kv_rot) fwht256_inplace_cuda(qc, NH, cs);
+            if (st_.kv_rot) fwht256_inplace_hip(qc, NH, cs);
         }
         const QsaAttnPools pools = qsa_attn_pools(st_);
         if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
@@ -210,7 +210,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, hipStream_t cs, std::strin
             qsa_dec_attn(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs, qfull_, attn32_, (void*) xq_);
         } else {
             qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
-            if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
+            if (st_.kv_rot) fwht256_inplace_hip(attn_, (int64_t) T * NH, cs);
             for (int t = 0; t < T; ++t)
                 native_qsa_gate_apply(attn_ + t * NH * HD, qfull_ + t * NH * 2 * HD, attn32_ + t * NH * HD, (int) NH,
                                       (int) HD, cs);

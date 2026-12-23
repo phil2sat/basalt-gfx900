@@ -86,13 +86,13 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/draft_cum.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
-#include "basalt/vision/encoder_cuda.hpp"
+#include "basalt/vision/encoder_hip.hpp"
 #include "basalt/vision/mmproj.hpp"
 #include "basalt/vision/preprocess.hpp"
 #include <cerrno>
 #include <cstddef>   // std::ptrdiff_t
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <chrono>

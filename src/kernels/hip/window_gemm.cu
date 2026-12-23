@@ -4,7 +4,7 @@
 #include "window_gemm_kernels.hpp"
 
 #include <cuda_bf16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -22,9 +22,9 @@ using detail::Args;
 using detail::Kernel;
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -156,12 +156,12 @@ int sm_count() {
     static std::mutex mu;
     static std::map<int, int> known;
     int dev = plan_dev.load(std::memory_order_relaxed);
-    if (dev < 0) cudaGetDevice(&dev);
+    if (dev < 0) hipGetDevice(&dev);
     std::lock_guard<std::mutex> lock(mu);
     const auto it = known.find(dev);
     if (it != known.end()) return it->second;
     int v = 0;
-    cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+    hipDeviceGetAttribute(&v, hipDeviceAttributeMultiprocessorCount, dev);
     return known[dev] = v > 0 ? v : 1;
 }
 
@@ -171,7 +171,7 @@ int resident(const Kernel& k) {
     static std::mutex mu;
     static std::map<std::pair<int, const void*>, int> known;   // per device and kernel: blocks per SM
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     int per_sm = 0;
     {
         std::lock_guard<std::mutex> lock(mu);
@@ -179,8 +179,8 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-            cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem);
+            hipFuncSetAttribute(reinterpret_cast<const void*>(k.fn), hipFuncAttributeMaxDynamicSharedMemorySize, k.smem);
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(k.fn), k.threads, k.smem);
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);
         }
@@ -301,7 +301,7 @@ __global__ void q8_planes_kernel(const uint8_t* __restrict__ src, int64_t rows, 
 void q8_planes(const void* blocks, int64_t rows, int64_t K, void* planes, void* stream) {
     if (K % 32 != 0) refuse("Q8 planes of K not a multiple of 32", Call{});
     const int64_t n = rows * (K / 32);
-    q8_planes_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rows, K, (uint8_t*) planes);
+    q8_planes_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (hipStream_t) stream>>>((const uint8_t*) blocks, rows, K, (uint8_t*) planes);
     check("window gemm: q8 planes");
 }
 
@@ -310,19 +310,19 @@ std::size_t act_bytes(int64_t K) { return (size_t) kRows * K * sizeof(uint16_t);
 void pack(const float* x, int64_t ld_x, int64_t K, int T, void* act, void* stream) {
     if (T <= 0) return;
     const int64_t n = (int64_t) T * K;
-    launch_pdl(pack_kernel<false>, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (cudaStream_t) stream, x, ld_x, K, n, (uint16_t*) act);
+    launch_pdl(pack_kernel<false>, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (hipStream_t) stream, x, ld_x, K, n, (uint16_t*) act);
     check("window gemm: pack");
 }
 
 void norm_pack(const float* x, const float* w, float eps, int64_t K, int T, void* act, float* xn, void* stream) {
     if (T <= 0) return;
-    launch_pdl(norm_pack_kernel<float, false>, dim3(T), dim3(kPackThreads), 0, (cudaStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
+    launch_pdl(norm_pack_kernel<float, false>, dim3(T), dim3(kPackThreads), 0, (hipStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
     check("window gemm: norm_pack");
 }
 
 void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, void* act, float* xn, void* stream) {
     if (T <= 0) return;
-    launch_pdl(norm_pack_kernel<uint16_t, false>, dim3(T), dim3(kPackThreads), 0, (cudaStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
+    launch_pdl(norm_pack_kernel<uint16_t, false>, dim3(T), dim3(kPackThreads), 0, (hipStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
     check("window gemm: norm_pack");
 }
 
@@ -330,13 +330,13 @@ void norm_pack(const uint16_t* x, const float* w, float eps, int64_t K, int T, v
 void pack_f16(const float* x, int64_t ld_x, int64_t K, int T, void* act, void* stream) {
     if (T <= 0) return;
     const int64_t n = (int64_t) T * K;
-    launch_pdl(pack_kernel<true>, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (cudaStream_t) stream, x, ld_x, K, n, (uint16_t*) act);
+    launch_pdl(pack_kernel<true>, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (hipStream_t) stream, x, ld_x, K, n, (uint16_t*) act);
     check("window gemm: pack_f16");
 }
 
 void norm_pack_f16(const float* x, const float* w, float eps, int64_t K, int T, void* act, float* xn, void* stream) {
     if (T <= 0) return;
-    launch_pdl(norm_pack_kernel<float, true>, dim3(T), dim3(kPackThreads), 0, (cudaStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
+    launch_pdl(norm_pack_kernel<float, true>, dim3(T), dim3(kPackThreads), 0, (hipStream_t) stream, x, w, eps, K, (uint16_t*) act, xn);
     check("window gemm: norm_pack_f16");
 }
 #endif
@@ -454,7 +454,7 @@ void gemm_impl(const Call& c, const void* act, int T, const Workspace& ws, void*
     (void) norm_done;
 #endif
     launch_pdl(k.fn, dim3((unsigned) p.grid), dim3((unsigned) k.threads), (size_t) k.smem,
-               (cudaStream_t) stream, a);
+               (hipStream_t) stream, a);
     check("window gemm");
 }
 }  // namespace

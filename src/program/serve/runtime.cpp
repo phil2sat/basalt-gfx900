@@ -121,12 +121,12 @@ bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvChec
     std::memcpy(c.state_a.data(), rs.head.data(), rs.head.size());
     // each card's part on its own device
     const std::vector<basalt::core::SaveSegment> seg{{c.state_a.data() + rs.head.size(), rs.regions}};
-    if (!ckd.save(seg, (cudaStream_t) rs.stream, c.state_a.data(), err)) return false;
+    if (!ckd.save(seg, (hipStream_t) rs.stream, c.state_a.data(), err)) return false;
     if (!rs.peer_regions.empty()) {
         const basalt::core::OnDevice on(rs.peer_device);
         ckd_peer_dev = rs.peer_device;
         const std::vector<basalt::core::SaveSegment> ps{{c.state_a.data() + rs.head.size() + rs.regions_bytes(), rs.peer_regions}};
-        if (!ckd_peer.save(ps, (cudaStream_t) rs.peer_stream, c.state_a.data(), err)) return false;
+        if (!ckd_peer.save(ps, (hipStream_t) rs.peer_stream, c.state_a.data(), err)) return false;
     }
     return true;
 }

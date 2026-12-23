@@ -19,7 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/kernels/sampler.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdint>
@@ -35,9 +35,9 @@ namespace k = basalt::kernels;
 
 namespace {
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -48,10 +48,10 @@ void greedy_one_block(const float* logits, int T, int nv, int* out, void* stream
     static int32_t* hist = nullptr;
     static int cap = 0;
     if (cap < T) {
-        if (hist != nullptr) cudaFree(hist);
+        if (hist != nullptr) hipFree(hist);
         std::vector<int32_t> h((size_t) T, -1);
-        ck(cudaMalloc(&hist, (size_t) T * 4), "cudaMalloc");
-        ck(cudaMemcpy(hist, h.data(), (size_t) T * 4, cudaMemcpyHostToDevice), "up");
+        ck(hipMalloc(&hist, (size_t) T * 4), "hipMalloc");
+        ck(hipMemcpy(hist, h.data(), (size_t) T * 4, hipMemcpyHostToDevice), "up");
         cap = T;
     }
     k::SamplerParams sp;
@@ -64,17 +64,17 @@ void greedy_one_block(const float* logits, int T, int nv, int* out, void* stream
 template <typename T> struct Dev {
     T* p = nullptr;
     size_t n = 0;
-    explicit Dev(size_t count) : n(count) { ck(cudaMalloc(&p, count * sizeof(T) + 64), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t count) : n(count) { ck(hipMalloc(&p, count * sizeof(T) + 64), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     void put(const std::vector<T>& h) {
-        ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
-        // a pageable cudaMemcpy can return before its DMA lands, and the graph replays and the timing
-        // cases run on a cudaStreamNonBlocking stream that does not wait for the legacy stream - so wait here
-        ck(cudaDeviceSynchronize(), "up landed");
+        ck(hipMemcpy(p, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up");
+        // a pageable hipMemcpy can return before its DMA lands, and the graph replays and the timing
+        // cases run on a hipStreamNonBlocking stream that does not wait for the legacy stream - so wait here
+        ck(hipDeviceSynchronize(), "up landed");
     }
     std::vector<T> get() const {
         std::vector<T> h(n);
-        ck(cudaMemcpy(h.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+        ck(hipMemcpy(h.data(), p, n * sizeof(T), hipMemcpyDeviceToHost), "down");
         return h;
     }
 };
@@ -145,9 +145,9 @@ int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
     Dev<int32_t> d_st(steps.size()), d_new(n_ids), d_old(n_ids), d_ref(n_ids);
     d_sc.put(sc);
     d_st.put(steps);
-    ck(cudaMemset(d_new.p, 0xA5, d_new.n * 4), "memset");
-    ck(cudaMemset(d_old.p, 0xA5, d_old.n * 4), "memset");
-    ck(cudaMemset(d_ref.p, 0xA5, d_ref.n * 4), "memset");
+    ck(hipMemset(d_new.p, 0xA5, d_new.n * 4), "memset");
+    ck(hipMemset(d_old.p, 0xA5, d_old.n * 4), "memset");
+    ck(hipMemset(d_ref.p, 0xA5, d_ref.n * 4), "memset");
     if (!k::qsa_block_topk_cluster(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_new.p, nullptr)) {
         std::printf("FAIL topk ctx %lld cap %lld nq %d: the cluster kernel did not run\n", (long long) c.ctx,
                     (long long) c.capacity, c.nq);
@@ -155,7 +155,7 @@ int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
     }
     k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_old.p, nullptr);
     k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_ref.p, nullptr);
-    ck(cudaDeviceSynchronize(), "topk sync");
+    ck(hipDeviceSynchronize(), "topk sync");
     const std::vector<int32_t> a = d_new.get(), b = d_old.get(), r = d_ref.get();
     int64_t diff_old = 0, diff_ref = 0, first = -1;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -217,14 +217,14 @@ int run_argmax_case(int nv, int T, int pattern, std::mt19937& rng, bool verbose)
     Dev<float> d_l(l.size());
     Dev<int> d_new((size_t) T), d_old((size_t) T);
     d_l.put(l);
-    ck(cudaMemset(d_new.p, 0xA5, (size_t) T * 4), "memset");
-    ck(cudaMemset(d_old.p, 0x5A, (size_t) T * 4), "memset");
+    ck(hipMemset(d_new.p, 0xA5, (size_t) T * 4), "memset");
+    ck(hipMemset(d_old.p, 0x5A, (size_t) T * 4), "memset");
     if (!k::sample_greedy_cluster(d_l.p, T, nv, d_new.p, nullptr)) {
         std::printf("FAIL argmax nv %d T %d: the cluster kernel did not run\n", nv, T);
         return 1;
     }
     greedy_one_block(d_l.p, T, nv, d_old.p, nullptr);
-    ck(cudaDeviceSynchronize(), "argmax sync");
+    ck(hipDeviceSynchronize(), "argmax sync");
     const std::vector<int> a = d_new.get(), b = d_old.get();
     // and an independent host answer: the lowest index of the largest non-NaN value above -inf, else 0
     int bad = 0;
@@ -251,23 +251,23 @@ int run_graph_case(std::mt19937& rng) {
     Dev<float> d_sc((size_t) (nq * max_blocks)), d_l((size_t) nv * nq);
     Dev<int32_t> d_st((size_t) nq * k::kStepCount), d_new((size_t) (nq * cap)), d_old((size_t) (nq * cap));
     Dev<int> a_new((size_t) nq), a_old((size_t) nq);
-    ck(cudaMemset(d_new.p, 0, d_new.n * 4), "memset");   // the entries past a row's width: written by neither
-    ck(cudaMemset(d_old.p, 0, d_old.n * 4), "memset");
-    cudaStream_t cs;
-    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
-    cudaGraph_t g = nullptr;
-    cudaGraphExec_t ge = nullptr;
-    ck(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "begin capture");
+    ck(hipMemset(d_new.p, 0, d_new.n * 4), "memset");   // the entries past a row's width: written by neither
+    ck(hipMemset(d_old.p, 0, d_old.n * 4), "memset");
+    hipStream_t cs;
+    ck(hipStreamCreateWithFlags(&cs, hipStreamNonBlocking), "stream");
+    hipGraph_t g = nullptr;
+    hipGraphExec_t ge = nullptr;
+    ck(hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal), "begin capture");
     const bool l1 = k::qsa_block_topk_cluster(d_sc.p, d_st.p, nq, max_blocks, cap, s, d_new.p, cs);
     const bool l2 = k::sample_greedy_cluster(d_l.p, nq, nv, a_new.p, cs);
-    ck(cudaStreamEndCapture(cs, &g), "end capture");
+    ck(hipStreamEndCapture(cs, &g), "end capture");
     if (!l1 && !l2) {   // no cluster code here (a card or a build without cluster support): nothing to compare
-        if (g) cudaGraphDestroy(g);
-        cudaStreamDestroy(cs);
+        if (g) hipGraphDestroy(g);
+        hipStreamDestroy(cs);
         return -1;
     }
     if (!l1 || !l2) { std::printf("FAIL graph: one cluster kernel did not run\n"); return 1; }
-    ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
+    ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
     int fails = 0;
     for (int rep = 0; rep < 6; ++rep) {
         const int64_t ctx = 100000 + rep * 4001 + rep % 4;
@@ -286,10 +286,10 @@ int run_graph_case(std::mt19937& rng) {
         d_sc.put(sc);
         d_st.put(steps);
         d_l.put(l);
-        ck(cudaGraphLaunch(ge, cs), "graph launch");
+        ck(hipGraphLaunch(ge, cs), "graph launch");
         k::qsa_block_topk_ref(d_sc.p, d_st.p, nq, max_blocks, cap, s, d_old.p, cs);
         greedy_one_block(d_l.p, nq, nv, a_old.p, cs);
-        ck(cudaStreamSynchronize(cs), "graph sync");
+        ck(hipStreamSynchronize(cs), "graph sync");
         const auto x = d_new.get(), y = d_old.get();
         const auto u = a_new.get(), v = a_old.get();
         int64_t d1 = 0, d2 = 0;
@@ -299,26 +299,26 @@ int run_graph_case(std::mt19937& rng) {
         std::printf("%s graph replay %d (ctx %lld): %lld ids, %lld tokens differ\n", d1 || d2 ? "FAIL" : "ok  ", rep,
                     (long long) ctx, (long long) d1, (long long) d2);
     }
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    cudaStreamDestroy(cs);
+    hipGraphExecDestroy(ge);
+    hipGraphDestroy(g);
+    hipStreamDestroy(cs);
     return fails;
 }
 
 // back-to-back launches on `cs` (the engine's are too: one stream, inside a graph)
-template <typename F> float time_us(cudaStream_t cs, F&& f, int reps = 300) {
-    cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+template <typename F> float time_us(hipStream_t cs, F&& f, int reps = 300) {
+    hipEvent_t a, b;
+    hipEventCreate(&a);
+    hipEventCreate(&b);
     for (int i = 0; i < 5; ++i) f();
-    cudaEventRecord(a, cs);
+    hipEventRecord(a, cs);
     for (int i = 0; i < reps; ++i) f();
-    cudaEventRecord(b, cs);
-    ck(cudaEventSynchronize(b), "time");
+    hipEventRecord(b, cs);
+    ck(hipEventSynchronize(b), "time");
     float ms = 0.f;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    hipEventElapsedTime(&ms, a, b);
+    hipEventDestroy(a);
+    hipEventDestroy(b);
     return ms * 1000.f / (float) reps;
 }
 
@@ -326,8 +326,8 @@ int bench() {
     std::mt19937 rng(11);
     const k::QsaShapes s = k::qsa_real_shapes();
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
-    cudaStream_t cs;
-    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
+    hipStream_t cs;
+    ck(hipStreamCreateWithFlags(&cs, hipStreamNonBlocking), "stream");
     std::printf("QSA top-k, per call (us); capacity = context + 272 as the speed runs set --max-context\n");
     for (const int64_t ctx : {32768LL, 131072LL, 262144LL - 272}) {
         for (const int nq : {1, 5}) {
@@ -371,7 +371,7 @@ int bench() {
                         t_old / t_new);
         }
     }
-    cudaStreamDestroy(cs);
+    hipStreamDestroy(cs);
     return 0;
 }
 
@@ -381,8 +381,8 @@ int main(int argc, char** argv) {
     const bool do_bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     const bool verbose = argc > 2 && std::strcmp(argv[2], "-v") == 0;
     int dev = 0, major = 0;
-    ck(cudaGetDevice(&dev), "device");
-    ck(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev), "cc");
+    ck(hipGetDevice(&dev), "device");
+    ck(hipDeviceGetAttribute(&major, hipDeviceAttributeComputeCapabilityMajor, dev), "cc");
     std::mt19937 rng(20261002);
     // first, so that both kernels' first calls (their per-device checks and opt-ins) happen inside a stream capture,
     // as in the engine's decode graphs

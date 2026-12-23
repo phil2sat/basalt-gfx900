@@ -29,7 +29,7 @@ struct GrShapes {
 };
 
 /// Scratch for `gr_read`.  EXPLICIT and caller-owned, because the token path must make ZERO allocations:
-/// a hidden `cudaMalloc` on first use would satisfy every functional test and break graph capture.
+/// a hidden `hipMalloc` on first use would satisfy every functional test and break graph capture.
 ///
 /// **IT MUST BE DEVICE MEMORY.**  `gr_workspace_init` takes a raw pointer and does no checking, so handing it
 /// a host buffer produces device kernels writing to a truncated host address - an illegal access whose
@@ -40,7 +40,7 @@ struct GrShapes {
 ///   gated hc*n_embd floats   xn * sigmoid(gate), before the mean over streams
 ///   lo    hc_lr     floats   SiLU bottleneck
 ///
-/// `cudaMalloc(gr_workspace_bytes(s))`, then `gr_workspace_init(s, ptr, ws)` to carve it.
+/// `hipMalloc(gr_workspace_bytes(s))`, then `gr_workspace_init(s, ptr, ws)` to carve it.
 struct GrWorkspace {
     float* xn = nullptr;
     float* gated = nullptr;

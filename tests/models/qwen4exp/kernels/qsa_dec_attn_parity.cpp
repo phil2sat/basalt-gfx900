@@ -9,7 +9,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,19 +23,19 @@ namespace k = basalt::kernels;
 
 namespace {
 int g_fail = 0;
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
-template <typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
+template <typename T> void up(T* d, const std::vector<T>& h) { ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up"); }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
 uint16_t f16(float x) { __half h = __float2half(x); uint16_t b; std::memcpy(&b, &h, 2); return b; }
@@ -115,8 +115,8 @@ int main(int argc, char** argv) {
     const size_t q8b = k::native_q8_1_bytes(NH * D, MAXQ);
     uint8_t* xq_ref = dalloc<uint8_t>(q8b);
     uint8_t* xq_fm = dalloc<uint8_t>(q8b);
-    cudaStream_t st;
-    ck(cudaStreamCreate(&st), "stream");
+    hipStream_t st;
+    ck(hipStreamCreate(&st), "stream");
 
     auto pools_of = [&](int mode) {
         k::QsaAttnPools a;
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
         k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_new, n_q, st, qfull, gated_new);
         k::native_quantize_q8_1(gated_ref, xq_ref, NH * D, (int) n_q, st);
         k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_fm, n_q, st, qfull, gated_fm, xq_fm);
-        ck(cudaStreamSynchronize(st), "sync");
+        ck(hipStreamSynchronize(st), "sync");
         {   // the merge writing the q8_1 rows too
             const size_t nn = (size_t) n_q * NH * D, nb = k::native_q8_1_bytes(NH * D, (int) n_q);
             const auto r0 = down(out_ref, nn), x0 = down(out_fm, nn), g0 = down(gated_ref, nn), g1 = down(gated_fm, nn);
@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
                 const size_t query = (size_t) i * NH * D;
                 k::qsa_dec_attn(q + query, a, ids + (size_t) i * cap, steps + (size_t) i * k::kStepCount, w[i],
                                 s, scr_new, out_fm, 1, st);
-                ck(cudaStreamSynchronize(st), "single query");
+                ck(hipStreamSynchronize(st), "single query");
                 const auto single = down(out_fm, (size_t) NH * D);
                 for (size_t j = 0; j < single.size(); ++j)
                     batch_diff += std::memcmp(&single[j], &x[query + j], sizeof(float)) != 0;
@@ -233,45 +233,45 @@ int main(int argc, char** argv) {
                         max_error, std::sqrt(rel_l2 / std::max(ref_l2, 1e-30)), batch_diff, ok ? "ok" : "FAIL");
         }
         if (bench) {
-            cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            hipEvent_t e0, e1;
+            hipEventCreate(&e0);
+            hipEventCreate(&e1);
             double bytes = 0;
             for (int i = 0; i < n_q; ++i)
                 bytes += (double) w[i] * H * (mode == 1 ? (2.0 * D + 2.0 * (D / 64) * 2) :
                          mode == 5 ? 2.0 * k::kv_q4_bytes_per_head(D) : 4.0 * D) + 4.0 * w[i];
             float ms_ref = 0, ms_new = 0;
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, st);
+                hipEventRecord(e0, st);
                 for (int it = 0; it < iters; ++it) {
                     k::qsa_decode_attn_batch(q, a, ids, steps, cap, s, scr_ref, out_ref, n_q, st);
                     k::native_qsa_gate_apply(out_ref, qfull, gated_ref, NH * n_q, D, st);
                 }
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms_ref, e0, e1);
-                cudaEventRecord(e0, st);
+                hipEventRecord(e1, st);
+                hipEventSynchronize(e1);
+                hipEventElapsedTime(&ms_ref, e0, e1);
+                hipEventRecord(e0, st);
                 for (int it = 0; it < iters; ++it)
                     k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_new, n_q, st, qfull, gated_new);
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms_new, e0, e1);
+                hipEventRecord(e1, st);
+                hipEventSynchronize(e1);
+                hipEventElapsedTime(&ms_new, e0, e1);
             }
             float ms_fm = 0;
-            cudaEventRecord(e0, st);
+            hipEventRecord(e0, st);
             for (int it = 0; it < iters; ++it)
                 k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_fm, n_q, st, qfull, gated_fm, xq_fm);
-            cudaEventRecord(e1, st);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms_fm, e0, e1);
+            hipEventRecord(e1, st);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&ms_fm, e0, e1);
             std::printf("   bench: with the q8_1 rows %7.2f us\n", 1e3 * ms_fm / iters);
             const double ur = 1e3 * ms_ref / iters, un = 1e3 * ms_new / iters;
             std::printf("   bench: ref (attn+merge+gate) %7.2f us %6.1f GB/s | new %7.2f us %6.1f GB/s | %.2fx\n", ur,
                         bytes / ur / 1e3, un, bytes / un / 1e3, ur / un);
         }
-        cudaFree(ids);
-        cudaFree(scr_ref);
-        cudaFree(scr_new);
+        hipFree(ids);
+        hipFree(scr_ref);
+        hipFree(scr_new);
     };
     const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, s);
     for (int mode = 1; mode >= 0; --mode) {
@@ -302,12 +302,12 @@ int main(int argc, char** argv) {
         int32_t* ids = dalloc<int32_t>(cap);
         std::vector<int32_t> hid(cap);
         const k::QsaAttnPools a = pools_of(1);
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         char* flush = nullptr;
         const size_t fn = 256u << 20;
-        cudaMalloc(&flush, fn);
+        hipMalloc(&flush, fn);
         for (int masked = 0; masked < 2; ++masked)
             for (const int w : {32768, 20000, 1250, 257, 64, 63, 1}) {
                 std::vector<int32_t> tb = table;
@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
                 std::vector<float> out[2];
                 k::qsa_decode_attn_batch(q, a, ids, steps, cap, s, scr, out_ref, 1, st);
                 k::qsa_dec_attn(q, a, ids, steps, cap, s, scr, out_new, 1, st);
-                ck(cudaStreamSynchronize(st), "sync");
+                ck(hipStreamSynchronize(st), "sync");
                 out[0] = down(out_ref, (size_t) NH * D);
                 out[1] = down(out_new, (size_t) NH * D);
                 // CPU double reference
@@ -366,7 +366,7 @@ int main(int argc, char** argv) {
                 size_t unstable = 0;
                 for (int rep = 0; rep < 200; ++rep) {
                     k::qsa_dec_attn(q, a, ids, steps, cap, s, scr, out_ref, 1, st);
-                    ck(cudaStreamSynchronize(st), "sync");
+                    ck(hipStreamSynchronize(st), "sync");
                     const auto again = down(out_ref, (size_t) NH * D);
                     if (std::memcmp(again.data(), out[1].data(), again.size() * 4) != 0) ++unstable;
                 }
@@ -400,26 +400,26 @@ int main(int argc, char** argv) {
                                 k::native_qsa_gate_apply(out_ref, qfull, gated_ref, NH, D, st);
                             }
                         };
-                        if (!cold) cudaEventRecord(e0, st);
+                        if (!cold) hipEventRecord(e0, st);
                         for (int it = 0; it < it_n; ++it) {
                             if (cold) {
-                                cudaMemsetAsync(flush, it, fn, st);
-                                cudaEventRecord(e0, st);
+                                hipMemsetAsync(flush, it, fn, st);
+                                hipEventRecord(e0, st);
                             }
                             call();
                             if (cold) {
-                                cudaEventRecord(e1, st);
-                                cudaEventSynchronize(e1);
+                                hipEventRecord(e1, st);
+                                hipEventSynchronize(e1);
                                 float ms = 0;
-                                cudaEventElapsedTime(&ms, e0, e1);
+                                hipEventElapsedTime(&ms, e0, e1);
                                 tot += ms;
                             }
                         }
                         if (!cold) {
-                            cudaEventRecord(e1, st);
-                            cudaEventSynchronize(e1);
+                            hipEventRecord(e1, st);
+                            hipEventSynchronize(e1);
                             float ms = 0;
-                            cudaEventElapsedTime(&ms, e0, e1);
+                            hipEventElapsedTime(&ms, e0, e1);
                             tot = ms;
                         }
                         std::printf("   bench draft window %5d, %-18s %s: %7.2f us/call\n", w, on ? "tensor cores" : "reference kernel",
@@ -428,7 +428,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        cudaFree(flush);
+        hipFree(flush);
     }
     {   // microbench: the verify window at long context - 3 rows each selecting cap cells as random 4-cell blocks out of
         // the pools (a block's rows are contiguous), the pools' lines evicted before every call
@@ -451,21 +451,21 @@ int main(int argc, char** argv) {
         float* scr = dalloc<float>(k::qsa_decode_attn_scratch_floats(cap, s) * n_q);
         const size_t fn = 256u << 20;
         char* flush = dalloc<char>(fn);
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         for (int mode = 1; mode >= 0; --mode) {
             const k::QsaAttnPools a = pools_of(mode);
             for (int cold = 0; cold < 2; ++cold) {
                 double tot = 0;
                 for (int it = 0; it < iters; ++it) {
-                    if (cold) cudaMemsetAsync(flush, it, fn, st);
-                    cudaEventRecord(e0, st);
+                    if (cold) hipMemsetAsync(flush, it, fn, st);
+                    hipEventRecord(e0, st);
                     k::qsa_dec_attn(q, a, ids, steps, cap, s, scr, out_new, n_q, st, qfull, gated_new, xq_fm);
-                    cudaEventRecord(e1, st);
-                    cudaEventSynchronize(e1);
+                    hipEventRecord(e1, st);
+                    hipEventSynchronize(e1);
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     tot += ms;
                 }
                 std::printf("   bench verify window 3 x %d cells in blocks, mode %d, pools %-6s: %7.2f us/call (chunk + merge)\n", cap,

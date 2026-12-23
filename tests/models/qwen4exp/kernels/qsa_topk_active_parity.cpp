@@ -2,7 +2,7 @@
 // Compare selected IDs only: unused output padding is not part of the API contract.
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -11,9 +11,9 @@
 
 namespace k = basalt::kernels;
 namespace {
-void ck(cudaError_t e) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e));
+void ck(hipError_t e) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA: %s\n", hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -43,19 +43,19 @@ bool check(Case c) {
     if (c.mode == 4) active = stride + 1;
     float* ds = nullptr;
     int32_t *dt = nullptr, *da = nullptr, *db = nullptr;
-    ck(cudaMalloc(&ds, scores.size() * sizeof(float)));
-    ck(cudaMalloc(&dt, steps.size() * sizeof(int32_t)));
-    ck(cudaMalloc(&da, (size_t)(c.queries * cap) * sizeof(int32_t)));
-    ck(cudaMalloc(&db, (size_t)(c.queries * cap) * sizeof(int32_t)));
-    ck(cudaMemcpy(ds, scores.data(), scores.size() * sizeof(float), cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(dt, steps.data(), steps.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+    ck(hipMalloc(&ds, scores.size() * sizeof(float)));
+    ck(hipMalloc(&dt, steps.size() * sizeof(int32_t)));
+    ck(hipMalloc(&da, (size_t)(c.queries * cap) * sizeof(int32_t)));
+    ck(hipMalloc(&db, (size_t)(c.queries * cap) * sizeof(int32_t)));
+    ck(hipMemcpy(ds, scores.data(), scores.size() * sizeof(float), hipMemcpyHostToDevice));
+    ck(hipMemcpy(dt, steps.data(), steps.size() * sizeof(int32_t), hipMemcpyHostToDevice));
     // No bound: the exact capacity-based dispatch used by captured decode.
     k::qsa_block_topk(ds, dt, c.queries, stride, cap, s, da, nullptr);
     k::qsa_block_topk(ds, dt, c.queries, stride, cap, s, db, nullptr, active);
-    ck(cudaDeviceSynchronize());
+    ck(hipDeviceSynchronize());
     std::vector<int32_t> a((size_t)(c.queries * cap)), b(a.size());
-    ck(cudaMemcpy(a.data(), da, a.size() * sizeof(int32_t), cudaMemcpyDeviceToHost));
-    ck(cudaMemcpy(b.data(), db, b.size() * sizeof(int32_t), cudaMemcpyDeviceToHost));
+    ck(hipMemcpy(a.data(), da, a.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+    ck(hipMemcpy(b.data(), db, b.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
     bool ok = true;
     for (int64_t i = 0; i < c.queries; ++i) {
         const int64_t w = steps[(size_t)(i * k::kStepCount + k::kStepWidth)];
@@ -66,14 +66,14 @@ bool check(Case c) {
             break;
         }
     }
-    ck(cudaFree(ds)); ck(cudaFree(dt)); ck(cudaFree(da)); ck(cudaFree(db));
+    ck(hipFree(ds)); ck(hipFree(dt)); ck(hipFree(da)); ck(hipFree(db));
     return ok;
 }
 }
 
 int main() {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
         std::puts("SKIP: no CUDA device");
         return 77;
     }

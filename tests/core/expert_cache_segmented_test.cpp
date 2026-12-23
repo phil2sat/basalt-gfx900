@@ -3,7 +3,7 @@
 // Uniform and sized slots.  Needs a CUDA device with virtual memory management (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <string>
@@ -17,7 +17,7 @@ int fail(const char* what, const std::string& err = "") {
 
 size_t free_vram() {
     size_t f = 0, t = 0;
-    cudaMemGetInfo(&f, &t);
+    hipMemGetInfo(&f, &t);
     return f;
 }
 
@@ -26,7 +26,7 @@ bool fill(basalt::core::ExpertCache& c, int64_t from, int64_t to, int64_t blob) 
     std::vector<uint8_t> b((size_t) blob);
     for (int64_t i = from; i < to; ++i) {
         std::fill(b.begin(), b.end(), (uint8_t) (i * 7 + 1));
-        if (cudaMemcpy(c.device_slot((int32_t) i), b.data(), (size_t) blob, cudaMemcpyHostToDevice) != cudaSuccess)
+        if (hipMemcpy(c.device_slot((int32_t) i), b.data(), (size_t) blob, hipMemcpyHostToDevice) != hipSuccess)
             return false;
     }
     return true;
@@ -35,7 +35,7 @@ bool fill(basalt::core::ExpertCache& c, int64_t from, int64_t to, int64_t blob) 
 bool check(const basalt::core::ExpertCache& c, int64_t to, int64_t blob) {
     std::vector<uint8_t> b((size_t) blob);
     for (int64_t i = 0; i < to; ++i) {
-        if (cudaMemcpy(b.data(), c.device_slot((int32_t) i), (size_t) blob, cudaMemcpyDeviceToHost) != cudaSuccess)
+        if (hipMemcpy(b.data(), c.device_slot((int32_t) i), (size_t) blob, hipMemcpyDeviceToHost) != hipSuccess)
             return false;
         for (const uint8_t x : b)
             if (x != (uint8_t) (i * 7 + 1)) return false;
@@ -46,7 +46,7 @@ bool check(const basalt::core::ExpertCache& c, int64_t to, int64_t blob) {
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
         std::puts("no CUDA device: skipped");
         return 77;
     }

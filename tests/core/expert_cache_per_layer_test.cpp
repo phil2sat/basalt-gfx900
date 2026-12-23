@@ -2,7 +2,7 @@
 // range, as on the uniform cache, so no two layers write the same slot.  Needs a CUDA device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <string>
@@ -10,7 +10,7 @@
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
         std::puts("no CUDA device: skipped");
         return 77;
     }

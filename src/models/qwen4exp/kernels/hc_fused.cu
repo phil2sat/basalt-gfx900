@@ -13,7 +13,7 @@
 #include <cuda.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstring>
@@ -1176,7 +1176,7 @@ std::mutex g_dev_mu;
 
 const DevInfo& dev_info() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 16) {
         static DevInfo none;
         return none;
@@ -1186,24 +1186,24 @@ const DevInfo& dev_info() {
         std::lock_guard<std::mutex> lk(g_dev_mu);
         if (!d.checked.load(std::memory_order_relaxed)) {
             int major = 0, sms = 0, optin = 0;
-            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+            hipDeviceGetAttribute(&major, hipDeviceAttributeComputeCapabilityMajor, dev);
+            hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, dev);
             d.sms = sms;
             d.ok = major == 12 && optin >= SMEM + 1024 &&
-                   cudaMalloc((void**) &d.t10, ((size_t) NE + (size_t) sms * 2 * KT) * 4) == cudaSuccess &&
-                   cudaMalloc((void**) &d.cn, (size_t) NSLOT * CN_SLOT * 4) == cudaSuccess &&
-                   cudaMalloc((void**) &d.lg, (size_t) NSLOT * MAXT * NE * 8) == cudaSuccess &&
-                   cudaMemset(d.lg, 0, (size_t) NSLOT * MAXT * NE * 8) == cudaSuccess;
+                   hipMalloc((void**) &d.t10, ((size_t) NE + (size_t) sms * 2 * KT) * 4) == hipSuccess &&
+                   hipMalloc((void**) &d.cn, (size_t) NSLOT * CN_SLOT * 4) == hipSuccess &&
+                   hipMalloc((void**) &d.lg, (size_t) NSLOT * MAXT * NE * 8) == hipSuccess &&
+                   hipMemset(d.lg, 0, (size_t) NSLOT * MAXT * NE * 8) == hipSuccess;
             if (d.ok) {   // distinct logits with a few ties, so the dry run takes the usual path
                 std::vector<float> f(NE);
                 for (int e = 0; e < NE; ++e) f[e] = (float) (((e * 389) % NE) / 64.0 - 4.0 + (e % 97 == 0 ? 0.0 : 0.001));
-                d.ok = basalt::core::device_copy(d.t10, f.data(), NE * 4, cudaMemcpyHostToDevice) == cudaSuccess;
+                d.ok = basalt::core::device_copy(d.t10, f.data(), NE * 4, hipMemcpyHostToDevice) == hipSuccess;
             }
             for (int t = 0; t < MAXT && d.ok; ++t)
-                d.ok = cudaFuncSetAttribute(kKernels[0][t], cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess &&
-                       cudaFuncSetAttribute(kKernels[1][t], cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess;
-            cudaGetLastError();
+                d.ok = hipFuncSetAttribute(reinterpret_cast<const void*>(kKernels[0][t]), hipFuncAttributeMaxDynamicSharedMemorySize, SMEM) == hipSuccess &&
+                       hipFuncSetAttribute(reinterpret_cast<const void*>(kKernels[1][t]), hipFuncAttributeMaxDynamicSharedMemorySize, SMEM) == hipSuccess;
+            hipGetLastError();
             d.checked.store(true, std::memory_order_release);
         }
     }
@@ -1251,31 +1251,31 @@ std::mutex g_hc8_mu;
 std::unordered_map<const void*, Hc8Copy> g_hc8;
 size_t g_hc8_bytes = 0;
 
-// The copies are carved out of large allocations: one cudaMalloc per matrix rounds each up to the allocator's
+// The copies are carved out of large allocations: one hipMalloc per matrix rounds each up to the allocator's
 // granularity, which costs a fraction of a MiB per matrix.  Offsets stay 256-byte aligned, as separate allocations are.
 // Copies are never returned, so a chunk is never freed.
-cudaError_t hc8_alloc(void** out, size_t bytes) {
+hipError_t hc8_alloc(void** out, size_t bytes) {
     constexpr size_t kChunk = (size_t) 32 << 20, kAlign = 256;
     static char* bases[16] = {};
     static size_t lefts[16] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
-    if (dev < 0 || dev >= 16) return cudaMalloc(out, bytes);
+    hipGetDevice(&dev);
+    if (dev < 0 || dev >= 16) return hipMalloc(out, bytes);
     char*& base = bases[dev];
     size_t& left = lefts[dev];
     bytes = (bytes + kAlign - 1) / kAlign * kAlign;
     if (bytes > left) {
-        if (bytes > kChunk / 2) return cudaMalloc(out, bytes);
+        if (bytes > kChunk / 2) return hipMalloc(out, bytes);
         void* p = nullptr;
-        const cudaError_t e = cudaMalloc(&p, kChunk);
-        if (e != cudaSuccess) return e;
+        const hipError_t e = hipMalloc(&p, kChunk);
+        if (e != hipSuccess) return e;
         base = (char*) p;
         left = kChunk;
     }
     *out = base;
     base += bytes;
     left -= bytes;
-    return cudaSuccess;
+    return hipSuccess;
 }
 
 // the copy of the bf16 matrix w (device memory of the current card); false when there is no VRAM for it
@@ -1286,15 +1286,15 @@ bool hc8_make(const uint16_t* w, int rows, int cols, Hc8Copy& c) {
     c.rows = rows;
     c.cols = cols;
     c.srow = srow;
-    if (hc8_alloc((void**) &c.q, c.bytes) != cudaSuccess) {
-        cudaGetLastError();
+    if (hc8_alloc((void**) &c.q, c.bytes) != hipSuccess) {
+        hipGetLastError();
         basalt::log::error("basalt hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
         return false;
     }
     c.s = reinterpret_cast<uint16_t*>(c.q + n);
-    cudaMemset(c.s, 0, (size_t) rows * srow * 2);
+    hipMemset(c.s, 0, (size_t) rows * srow * 2);
     hc8_quant_kernel<<<(unsigned) ((groups + 255) / 256), 256>>>(w, groups, gpr, srow, c.q, c.s, nullptr);
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     return true;
 }
 
@@ -1326,10 +1326,10 @@ void hc8_prepare(const uint16_t* w, int rows, int cols) {
     std::lock_guard<std::mutex> lk(g_hc8_mu);
     if (g_hc8.count(w)) return;
     int dev = 0;
-    cudaPointerAttributes pa{};
-    cudaGetDevice(&dev);
-    if (cudaPointerGetAttributes(&pa, w) != cudaSuccess || pa.type != cudaMemoryTypeDevice || pa.device != dev) {
-        cudaGetLastError();
+    hipPointerAttribute_t pa{};
+    hipGetDevice(&dev);
+    if (hipPointerGetAttributes(&pa, w) != hipSuccess || pa.type != hipMemoryTypeDevice || pa.device != dev) {
+        hipGetLastError();
         return;   // another card's matrix: its reads stay bf16
     }
     Hc8Copy c;
@@ -1361,8 +1361,8 @@ const void* hc8_register(const uint16_t* w, int rows, int cols, int8_t** q, uint
     c.cols = cols;
     c.srow = ((cols / G8) + 7) & ~7;
     c.bytes = (size_t) n + (size_t) rows * c.srow * 2;
-    if (hc8_alloc((void**) &c.q, c.bytes) != cudaSuccess) {
-        cudaGetLastError();
+    if (hc8_alloc((void**) &c.q, c.bytes) != hipSuccess) {
+        hipGetLastError();
         basalt::log::error("basalt hc8", "no VRAM for an 8-bit copy (%zu bytes)", c.bytes);
         return nullptr;
     }
@@ -1398,7 +1398,7 @@ bool hc8_view(const void* w, Hc8View& v) {
 void hc8_dequant_bf16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, void* stream) {
     if (n <= 0) return;
     const int64_t units = n * v.cols / 8;
-    hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
+    hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (hipStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
                                                                                               row0, n, out);
 }
 
@@ -1420,9 +1420,9 @@ EncodeFn encode_fn() {
     static const EncodeFn f = [] {
         void* p = nullptr;
         cudaDriverEntryPointQueryResult q{};
-        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &p, 12000, cudaEnableDefault, &q) != cudaSuccess ||
+        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &p, 12000, cudaEnableDefault, &q) != hipSuccess ||
             q != cudaDriverEntryPointSuccess) {
-            cudaGetLastError();
+            hipGetLastError();
             return (EncodeFn) nullptr;
         }
         return reinterpret_cast<EncodeFn>(p);
@@ -1529,10 +1529,10 @@ void hc_fused_read(const HcFusedArgs& a, void* stream) {
     std::memcpy(L.tm, maps, sizeof L.tm);
     L.nu = a.xq != nullptr && a.w_router == nullptr ? CN_MIN_NU : 0;   // whole q8_1 blocks
     launch_pdl(kKernels[g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) SMEM,
-               (cudaStream_t) stream, L);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "hc_fused_read: %s", cudaGetErrorString(e));
+               (hipStream_t) stream, L);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "hc_fused_read: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -1550,8 +1550,8 @@ __global__ void hold_sms_kernel(volatile int* go, int* started) {
 }  // namespace
 void hc_test_hold_sms(int k, int* go, int* started, void* stream) {
     constexpr int bytes = 64 * 1024;
-    cudaFuncSetAttribute(hold_sms_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
-    hold_sms_kernel<<<k, 32, bytes, (cudaStream_t) stream>>>(go, started);
+    hipFuncSetAttribute(reinterpret_cast<const void*>(hold_sms_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+    hold_sms_kernel<<<k, 32, bytes, (hipStream_t) stream>>>(go, started);
 }
 
 #endif

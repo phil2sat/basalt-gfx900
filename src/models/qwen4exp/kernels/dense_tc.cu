@@ -16,7 +16,7 @@
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
@@ -991,8 +991,8 @@ size_t smem_bytes() {
 int sm_count() {
     static const int n = [] {
         int dev = 0, v = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+        hipGetDevice(&dev);
+        hipDeviceGetAttribute(&v, hipDeviceAttributeMultiprocessorCount, dev);
         return v;
     }();
     return n;
@@ -1003,16 +1003,16 @@ int sm_count() {
 // several threads, one per card). A failed opt-in is fatal: the launch would otherwise fail later as invalid.
 static int opt_in_device(const char* who) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "%s: device %d out of range", who, dev);
         std::abort();
     }
     return dev;
 }
-static void opt_in_check(cudaError_t e, const char* who) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: shared-memory opt-in failed: %s", who, cudaGetErrorString(e));
+static void opt_in_check(hipError_t e, const char* who) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "%s: shared-memory opt-in failed: %s", who, hipGetErrorString(e));
         std::abort();
     }
 }
@@ -1021,16 +1021,16 @@ static void opt_in_check(cudaError_t e, const char* who) {
 constexpr int g_pair = 22;
 
 template<int TYPE, int S, int MT, int KS>
-void launch_s(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+void launch_s(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, hipStream_t s) {
     const size_t smem = smem_bytes<TYPE, S, MT, KS>();
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_kernel<TYPE, S, MT, KS>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem), "dense_tc");
+        opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(dense_tc_kernel<TYPE, S, MT, KS>), hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem), "dense_tc");
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_kernel<TYPE, S, MT, KS>, MT * KS * 128, smem);
+    hipOccupancyMaxActiveBlocksPerMultiprocessor(&occ, reinterpret_cast<const void*>(dense_tc_kernel<TYPE, S, MT, KS>), MT * KS * 128, smem);
     if (occ < 1) occ = 1;
     const int ntiles = (n_out + 16 * MT - 1) / (16 * MT);
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1039,18 +1039,18 @@ void launch_s(const void* w, const void* x, float* y, int n_in, int n_out, int n
 }
 
 template<int TYPE>
-void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, hipStream_t s) {
     const int row_bytes = (n_in / 256) * Fmt<TYPE>::SB;
     const int rs = row_bytes;
     const int smem = 128 + 8 * 16 * kMaxCols * 4 + 2 * 16 * rs;
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_tile");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_tile_kernel<TYPE>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_tile");
+        opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(dense_tc_tile_kernel<TYPE>), hipFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_tile");
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_tile_kernel<TYPE>, 256, smem);
+    hipOccupancyMaxActiveBlocksPerMultiprocessor(&occ, reinterpret_cast<const void*>(dense_tc_tile_kernel<TYPE>), 256, smem);
     if (occ < 1) occ = 1;
     const int ntiles = (n_out + 15) / 16;
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1067,11 +1067,11 @@ bool one_ok(const void* w, int n_in, int n_out) {
 }
 
 template<int TYPE, int NW>
-void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, hipStream_t s) {
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_one");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_one_kernel<TYPE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_one");
+        opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(dense_tc_one_kernel<TYPE, NW>), hipFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_one");
         attr[dev].store(true, std::memory_order_release);
     }
     launch_pdl(dense_tc_one_kernel<TYPE, NW>, dim3((unsigned) ((n_out + 15) / 16)), dim3(NW * 32),
@@ -1084,7 +1084,7 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
 // fit in shared memory and the weights are 16-byte aligned; else 16-row tiles in 512-value chunks, and where those
 // leave SMs idle, two warp groups per tile taking alternate 512-value halves of 1024.
 template<int TYPE>
-void launch(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+void launch(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, hipStream_t s) {
     const bool aligned = ((uintptr_t) w & 15) == 0;
     if (one_ok<TYPE>(w, n_in, n_out)) {
         launch_one<TYPE, 24>(w, x, y, n_in, n_out, ncols, s);
@@ -1128,7 +1128,7 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         basalt::log::error("basalt", "dense_tc: type %d n_in %d n_out %d ncols %d not supported", type, n_in, n_out, ncols);
         std::exit(1);
     }
-    const auto s = (cudaStream_t) stream;
+    const auto s = (hipStream_t) stream;
     switch (type) {
         case 12: launch<12>(w, x, y, n_in, n_out, ncols, s); break;
         case 13: launch<13>(w, x, y, n_in, n_out, ncols, s); break;
@@ -1139,9 +1139,9 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         case 8: launch<8>(w, x, y, n_in, n_out, ncols, s); break;
         default: launch<23>(w, x, y, n_in, n_out, ncols, s); break;
     }
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dense_tc: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "dense_tc: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -1171,7 +1171,7 @@ void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const 
             dense_tc_pair_kernel<true, true, false>, dense_tc_pair_kernel<false, false, true>,
             dense_tc_pair_kernel<true, false, true>, dense_tc_pair_kernel<true, true, true>};
         for (auto k : pair_kernels)
-            opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
+            opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(k), hipFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
                          "dense_tc_pair");
         attr[dev].store(true, std::memory_order_release);
     }
@@ -1182,7 +1182,7 @@ void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const 
     auto kern = lq ? (xr ? dense_tc_pair_kernel<true, false, true> : dense_tc_pair_kernel<false, false, true>)
                    : (xr ? dense_tc_pair_kernel<true, false, false> : dense_tc_pair_kernel<false, false, false>);
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kern, 256, smem);
+    hipOccupancyMaxActiveBlocksPerMultiprocessor(&occ, reinterpret_cast<const void*>(kern), 256, smem);
     if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= 99 * 1024) {
         kern = lq ? dense_tc_pair_kernel<true, true, true> : dense_tc_pair_kernel<true, true, false>;
         smem += 4096;
@@ -1191,18 +1191,18 @@ void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const 
     const int ntiles = (n_out0 + 15) / 16 + (n_out1 + 15) / 16;
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
     const PairMat m0{(const uint8_t*) w0, y0, t0, n_out0}, m1{(const uint8_t*) w1, y1, t1, n_out1};
-    launch_pdl(kern, dim3((unsigned) grid), dim3(256), (size_t) smem, (cudaStream_t) stream, m0, m1,
+    launch_pdl(kern, dim3((unsigned) grid), dim3(256), (size_t) smem, (hipStream_t) stream, m0, m1,
                (const uint8_t*) x_q8_1, n_in, ncols);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "dense_tc_pair: %s", cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "dense_tc_pair: %s", hipGetErrorString(e));
         std::exit(1);
     }
 }
 
 void dense_tc_l2_prefetch(const void* w, size_t bytes, void* stream) {
     if (((uintptr_t) w & 15) != 0 || bytes < 16) return;
-    launch_pdl(dense_tc_l2_kernel, dim3(16), dim3(32), 0, (cudaStream_t) stream, (const uint8_t*) w, bytes);
+    launch_pdl(dense_tc_l2_kernel, dim3(16), dim3(32), 0, (hipStream_t) stream, (const uint8_t*) w, bytes);
 }
 
 int dense_tc_pair_mask() { return g_pair; }

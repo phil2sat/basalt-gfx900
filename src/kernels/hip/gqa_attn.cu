@@ -9,7 +9,7 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -30,8 +30,8 @@ constexpr float kScaleLog2 = 0.0625f * 1.4426950408889634f;   // 1/sqrt(256) * l
 constexpr float kNeg = -1e30f;
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e)); std::exit(1); }
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) { basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e)); std::exit(1); }
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -1120,7 +1120,7 @@ __global__ void __launch_bounds__(128) decode_wmma_fast_hd128_segs_hip_kernel(
 // `wide` (a drafter's call, whose rows need not match a lone segment's bits): many segments fill the card by themselves,
 // so a split then takes four chunks at least and a block both tiles of a segment's rows, reading their keys once.
 template <int HD>
-void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scratch, int n_chunks, float* out, cudaStream_t s,
+void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scratch, int n_chunks, float* out, hipStream_t s,
                  const float* gate_q = nullptr, uint16_t* gated16 = nullptr, bool wide = false,
                  int splits_override = 0, int32_t* tickets = nullptr, uint16_t* out_bf16 = nullptr) {
     (void) tickets;
@@ -1265,7 +1265,7 @@ void launch_segs(const float* q, int n_head, int n_kv, DecSegs& segs, float* scr
 
 template <int HD>
 void launch_window(const float* q, const uint16_t* kc, const uint16_t* vc, int n_head, int n_kv, const Range& r, int T,
-                   float* scratch, int n_chunks, float* out, cudaStream_t s, KvInt8 q8 = {}, const float* gate_q = nullptr,
+                   float* scratch, int n_chunks, float* out, hipStream_t s, KvInt8 q8 = {}, const float* gate_q = nullptr,
                    uint16_t* gated16 = nullptr, KvFar far_kv = {}, int splits_override = 0, int32_t* tickets = nullptr,
                    const uint16_t* ks = nullptr, const uint16_t* vs = nullptr, uint16_t* out_bf16 = nullptr) {
     DecSegs segs;
@@ -1855,7 +1855,7 @@ __global__ void __launch_bounds__(HD) prompt_i8_merge_kernel(const float* __rest
 // the current device, for a per-device shared-memory opt-in
 int opt_in_device() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "gqa_prompt_attn: device %d out of range", dev);
         std::exit(1);
@@ -1865,12 +1865,12 @@ int opt_in_device() {
 
 template <int W, bool Split, class IO = float>
 void launch_prompt_i8(const IO* q, int n_head, int n_kv, int pos0, int T, IO* out, KvInt8 q8, int splits,
-                      float* scratch, cudaStream_t st, KvFar far_kv) {
+                      float* scratch, hipStream_t st, KvFar far_kv) {
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     const int dev = opt_in_device();
     if (!raised[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(prompt_i8_kernel<W, Split, IO>, cudaFuncAttributeMaxDynamicSharedMemorySize, i8_smem<W>()) !=
-            cudaSuccess) {
+        if (hipFuncSetAttribute(reinterpret_cast<const void*>(prompt_i8_kernel<W, Split, IO>), hipFuncAttributeMaxDynamicSharedMemorySize, i8_smem<W>()) !=
+            hipSuccess) {
             basalt::log::error("basalt", "gqa_prompt_attn: shared-memory opt-in failed");
             std::exit(1);
         }
@@ -1897,8 +1897,8 @@ std::atomic<int> plan_device{-1};   // gqa_prompt_plan_device
 I8Plan plan_prompt_i8(int n_head, int64_t T, int64_t cells, size_t split_floats) {
     constexpr int kMaxSplits = 8;
     int dev = plan_device.load(std::memory_order_relaxed), sms = 0;
-    if (dev < 0) cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    if (dev < 0) hipGetDevice(&dev);
+    hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
     sms = std::max(sms, 1);
     const auto waves = [&](int64_t blocks) { return (double) ((blocks + sms - 1) / sms); };
     const double keys = (double) cells;
@@ -1975,7 +1975,7 @@ __global__ void __launch_bounds__(256) kv4_to_int8_kernel(KvInt8 f4, KvInt8 o, i
 void kv4_to_int8(const KvInt8& f4, const KvInt8& out, int64_t cells, int n_kv, void* stream) {
     const int64_t groups = cells * n_kv * (HD / 16);
     if (groups <= 0) return;
-    kv4_to_int8_kernel<<<(unsigned) ((groups + 255) / 256), 256, 0, (cudaStream_t) stream>>>(f4, out, groups);
+    kv4_to_int8_kernel<<<(unsigned) ((groups + 255) / 256), 256, 0, (hipStream_t) stream>>>(f4, out, groups);
     check("kv4_to_int8");
 }
 
@@ -1996,7 +1996,7 @@ void gqa_decode_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
     r.cap = max_cells;
     r.pos_dev = pos_dev;
     const int n_chunks = (int) ((max_cells + CHUNK - 1) / CHUNK);
-    launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, q8, gate_q, gated16,
+    launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (hipStream_t) stream, q8, gate_q, gated16,
                        far_kv);
 }
 
@@ -2024,7 +2024,7 @@ void gqa_decode_attn_segs(const float* q, int n_head, int n_kv, const GqaSeg* se
         d.r[k].pos_dev = g.pos_dev;
     }
     const int n_chunks = (int) ((max_cells + CHUNK - 1) / CHUNK);
-    launch_segs<256>(q, n_head, n_kv, d, scratch, n_chunks, out, (cudaStream_t) stream, gate_q, gated16);
+    launch_segs<256>(q, n_head, n_kv, d, scratch, n_chunks, out, (hipStream_t) stream, gate_q, gated16);
 }
 
 void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, int n_head, int n_kv, int head_dim,
@@ -2051,10 +2051,10 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
         std::exit(1);
     }
     if (head_dim == 128)
-        launch_window<128>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, q8,
+        launch_window<128>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (hipStream_t) stream, q8,
                            nullptr, nullptr, {}, 0, nullptr, nullptr, nullptr, out_bf16);
     else
-        launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, q8,
+        launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (hipStream_t) stream, q8,
                            nullptr, nullptr, {}, 0, nullptr, nullptr, nullptr, out_bf16);
 }
 
@@ -2079,10 +2079,10 @@ void gqa_window_attn_dev(const float* q, const uint16_t* k_cache, const uint16_t
     r.pos_dev = pos_dev;
     const int n_chunks = (int) ((scratch_cells + CHUNK - 1) / CHUNK) + 1;
     if (head_dim == 128)
-        launch_window<128>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, {}, nullptr,
+        launch_window<128>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (hipStream_t) stream, {}, nullptr,
                            nullptr, {}, splits_override, tickets, k_scale, v_scale, out_bf16);
     else
-        launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (cudaStream_t) stream, {}, nullptr,
+        launch_window<256>(q, k_cache, v_cache, n_head, n_kv, r, T, scratch, n_chunks, out, (hipStream_t) stream, {}, nullptr,
                            nullptr, {}, splits_override, tickets, k_scale, v_scale, out_bf16);
 }
 
@@ -2131,7 +2131,7 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
             }
         }
     }
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     if (head_dim == 128)
         launch_segs<128>(q, n_head, n_kv, d, scratch, n_chunks, out, s, nullptr, nullptr, wide, splits_override, nullptr,
                          out_bf16);
@@ -2153,7 +2153,7 @@ void gqa_prompt_attn_bf16(const uint16_t* q, int n_head, int n_kv, int64_t pos0,
         basalt::log::error("basalt", "gqa_prompt_attn_bf16: an int8 cache and a supported head layout");
         std::exit(1);
     }
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = (hipStream_t) stream;
     const __nv_bfloat16* qb = reinterpret_cast<const __nv_bfloat16*>(q);
     __nv_bfloat16* ob = reinterpret_cast<__nv_bfloat16*>(out);
     const I8Plan p = plan_prompt_i8(n_head, T, pos0 + T, split_scratch ? split_floats : 0);
@@ -2176,7 +2176,7 @@ void gqa_prompt_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
         basalt::log::error("basalt", "gqa_prompt_attn: unsupported head layout or cell count (an NVFP4 cache: kv4_to_int8 first)");
         std::exit(1);
     }
-    const cudaStream_t st = (cudaStream_t) stream;
+    const hipStream_t st = (hipStream_t) stream;
     if (q8.k) {
         const I8Plan p = plan_prompt_i8(n_head, T, pos0 + T, split_scratch ? split_floats : 0);
 #if defined(__HIP_PLATFORM_AMD__)
@@ -2191,8 +2191,8 @@ void gqa_prompt_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
         static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
         const int dev = opt_in_device();
         if (!raised[dev].load(std::memory_order_acquire)) {
-            if (cudaFuncSetAttribute(prompt_f16_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(PromptSmem16)) !=
-                cudaSuccess) {
+            if (hipFuncSetAttribute(reinterpret_cast<const void*>(prompt_f16_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(PromptSmem16)) !=
+                hipSuccess) {
                 basalt::log::error("basalt", "gqa_prompt_attn: shared-memory opt-in failed");
                 std::exit(1);
             }

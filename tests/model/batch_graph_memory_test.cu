@@ -19,7 +19,7 @@ __global__ void touch(int* p, int i) { p[i % 64] += 1; }
 
 class Fake final : public basalt::model::BatchSession {
 public:
-    Fake(basalt::model::BatchShared* sh, cudaStream_t st, int* buf) : sh_(sh), st_(st), buf_(buf) {}
+    Fake(basalt::model::BatchShared* sh, hipStream_t st, int* buf) : sh_(sh), st_(st), buf_(buf) {}
     basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     int forwards = 0;
@@ -28,21 +28,21 @@ protected:
     const char* batch_name() const override { return "fake"; }
     int64_t batch_context() const override { return 4096; }
     basalt::model::BatchShared& batch_shared() override { return *sh_; }
-    cudaStream_t batch_stream() const override { return st_; }
+    hipStream_t batch_stream() const override { return st_; }
     int batch_rows() const override { return 16; }
     bool batch_reserve(const basalt::model::DecodeRequest&, std::string&) override { return true; }
     bool batch_stage(const basalt::model::BatchView&, basalt::model::GraphLru<basalt::core::CapturedGraph>::Key&, std::string&) override { return true; }
     bool batch_forward(const basalt::model::BatchView&, std::string&) override {
         ++forwards;
         for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, st_>>>(buf_, i);
-        return cudaGetLastError() == cudaSuccess;
+        return hipGetLastError() == hipSuccess;
     }
     void batch_take(const basalt::model::BatchView&, int) override {}
     const int32_t* batch_draw(const basalt::model::BatchView&, int, std::string&) override { return pick_; }
 
 private:
     basalt::model::BatchShared* sh_;
-    cudaStream_t st_;
+    hipStream_t st_;
     int* buf_;
     int32_t pick_[4] = {7, 7, 7, 7};
 };
@@ -51,15 +51,15 @@ private:
 
 int main() {
     using namespace basalt::model;
-    if (cudaFree(nullptr) != cudaSuccess) {
+    if (hipFree(nullptr) != hipSuccess) {
         std::printf("skip: no CUDA device\n");
         return 77;
     }
-    cudaStream_t st;
-    cudaStreamCreate(&st);
+    hipStream_t st;
+    hipStreamCreate(&st);
     int* buf = nullptr;
-    cudaMalloc(&buf, 64 * sizeof(int));
-    cudaMemset(buf, 0, 64 * sizeof(int));
+    hipMalloc(&buf, 64 * sizeof(int));
+    hipMemset(buf, 0, 64 * sizeof(int));
     BatchShared sh;
     Fake a(&sh, st, buf), b(&sh, st, buf);
     ModelSession* peers[2] = {&a, &b};
@@ -76,8 +76,8 @@ int main() {
     std::vector<void*> hog;
     for (size_t chunk = size_t(1) << 30; chunk >= (size_t(1) << 16); chunk >>= 1) {
         void* p = nullptr;
-        while (cudaMalloc(&p, chunk) == cudaSuccess) hog.push_back(p);
-        (void) cudaGetLastError();
+        while (hipMalloc(&p, chunk) == hipSuccess) hog.push_back(p);
+        (void) hipGetLastError();
     }
     bool ok = true;
     for (int i = 0; i < 4; ++i) ok = window(10 + i).ok() && ok;
@@ -86,8 +86,8 @@ int main() {
     check(a.forwards == 1 + 2 + 1 + 1, "its windows ran direct (the second also built the failed capture)");
     check(out0 == 7 && out1 == 7, "the picks came back");
 
-    for (void* p : hog) cudaFree(p);
-    (void) cudaGetLastError();
+    for (void* p : hog) hipFree(p);
+    (void) hipGetLastError();
     // the same composition stays graphless; another one, captured with room, gets its graph
     ok = true;
     int before = a.forwards;
@@ -104,7 +104,7 @@ int main() {
     }
     check(ok && sh.graphs.size() == 1, "a composition captured with room again keeps its graph");
     check(a.forwards == before + 1 + 2, "its windows: direct, direct plus capture, then the graph");
-    cudaStreamDestroy(st);
+    hipStreamDestroy(st);
     std::printf(failures == 0 ? "all ok\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
 }

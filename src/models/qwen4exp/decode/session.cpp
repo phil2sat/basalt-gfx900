@@ -977,9 +977,9 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
                                                     hits->blob, hits->x_q8, hits->scratch, hits->hit_out, (void*) cs,
                                                     hits->x_scale);
         }
-        basalt::kernels::doorbell_wait(s.db->d_flag, s.db->d_seq, (void*) cs);
+        basalt::kernels::doorbell_wait(s.db->d_flag, s.db->d_seq, cs);
         // A kernel, not a memcpy node: a copy-engine node splits the driver's submission into extra flushes.
-        basalt::kernels::copy_from_mapped(parts_dev, y_dev, (int64_t) (parts_bytes / sizeof(float)), (void*) cs);
+        basalt::kernels::copy_from_mapped(parts_dev, y_dev, (int64_t) (parts_bytes / sizeof(float)), cs);
         if (hits != nullptr)
             basalt::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (void*) cs);
         ok = block_layer_post(tables, g, l, s.k, s.moe, s.block, parts_dev, (void*) cs, err);

@@ -2,7 +2,7 @@
 #include "basalt/kernels/doorbell.cuh"
 #include "basalt/kernels/elementwise.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -51,14 +51,14 @@ __global__ void read_payload(Bell* bell) {
     bell->observed = ld_sys_u32(&bell->payload);
 }
 
-cudaError_t poll_stream(cudaStream_t stream, Clock::duration timeout) {
+hipError_t poll_stream(hipStream_t stream, Clock::duration timeout) {
     const auto deadline = Clock::now() + timeout;
     do {
-        const cudaError_t status = cudaStreamQuery(stream);
-        if (status != cudaErrorNotReady) return status;
+        const hipError_t status = hipStreamQuery(stream);
+        if (status != hipErrorNotReady) return status;
         std::this_thread::sleep_for(100us);
     } while (Clock::now() < deadline);
-    return cudaErrorNotReady;
+    return hipErrorNotReady;
 }
 
 void release_waiters(Bell& bell) {
@@ -112,27 +112,27 @@ private:
     std::thread thread_;
 };
 
-[[noreturn]] void fail(const char* what, const char* reason, Bell* bell = nullptr, cudaStream_t stream = nullptr) {
+[[noreturn]] void fail(const char* what, const char* reason, Bell* bell = nullptr, hipStream_t stream = nullptr) {
     if (bell) release_waiters(*bell);
-    const cudaError_t cleanup = stream ? poll_stream(stream, 5s) : cudaSuccess;
+    const hipError_t cleanup = stream ? poll_stream(stream, 5s) : hipSuccess;
     std::printf("doorbell_abort_test: %s: %s\n", what, reason);
-    if (cleanup != cudaSuccess)
-        std::printf("doorbell_abort_test: failure drain: %s\n", cudaGetErrorString(cleanup));
+    if (cleanup != hipSuccess)
+        std::printf("doorbell_abort_test: failure drain: %s\n", hipGetErrorString(cleanup));
     std::fflush(stdout);
     std::_Exit(1);
 }
 
-void check(cudaError_t status, const char* what, Bell* bell = nullptr, cudaStream_t stream = nullptr) {
-    if (status != cudaSuccess) fail(what, cudaGetErrorString(status), bell, stream);
+void check(hipError_t status, const char* what, Bell* bell = nullptr, hipStream_t stream = nullptr) {
+    if (status != hipSuccess) fail(what, hipGetErrorString(status), bell, stream);
 }
 
-void drain(Bell& bell, cudaStream_t stream, const char* what) {
-    const cudaError_t status = poll_stream(stream, 60s);
-    if (status == cudaErrorNotReady) fail(what, "stream did not drain within 60 seconds", &bell, stream);
+void drain(Bell& bell, hipStream_t stream, const char* what) {
+    const hipError_t status = poll_stream(stream, 60s);
+    if (status == hipErrorNotReady) fail(what, "stream did not drain within 60 seconds", &bell, stream);
     check(status, what, &bell, stream);
 }
 
-void wait_for_consumer(Bell& bell, cudaStream_t stream) {
+void wait_for_consumer(Bell& bell, hipStream_t stream) {
     const auto deadline = Clock::now() + 60s;
     do {
         if (host_load_acquire(bell.started)) return;
@@ -157,24 +157,24 @@ void publish(Bell& bell, uint32_t payload) {
 int main() {
     Watchdog watchdog;
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    if (hipGetDeviceCount(&devices) != hipSuccess || !devices) return 77;
 
     Bell *host = nullptr, *device = nullptr;
     uint32_t* seq = nullptr;
-    cudaStream_t stream = nullptr;
-    check(cudaHostAlloc((void**) &host, sizeof(*host), cudaHostAllocMapped), "allocate mapped bell");
+    hipStream_t stream = nullptr;
+    check(hipHostMalloc((void**) &host, sizeof(*host), hipHostMallocMapped), "allocate mapped bell");
     *host = Bell{};
     watchdog.set_bell(host);
-    check(cudaHostGetDevicePointer((void**) &device, host, 0), "get device bell");
-    check(cudaMalloc(&seq, sizeof(*seq)), "allocate sequence");
-    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
-    check(cudaMemcpyAsync(seq, &kWant, sizeof(kWant), cudaMemcpyHostToDevice, stream), "initialize sequence");
+    check(hipHostGetDevicePointer((void**) &device, host, 0), "get device bell");
+    check(hipMalloc(&seq, sizeof(*seq)), "allocate sequence");
+    check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "create stream");
+    check(hipMemcpyAsync(seq, &kWant, sizeof(kWant), hipMemcpyHostToDevice, stream), "initialize sequence");
 
     watchdog.set_case("abort a waiting stream");
     auto start = Clock::now();
     watchdog.reset_bell();
     bk::doorbell_wait(&device->flag, seq, &device->abort, stream);
-    const bool waiting = cudaStreamQuery(stream) == cudaErrorNotReady;
+    const bool waiting = hipStreamQuery(stream) == hipErrorNotReady;
     host_store_release(host->abort, 1);
     drain(*host, stream, "abort a waiting stream");
     if (host_load_relaxed(host->flag) != 0 ||
@@ -190,7 +190,7 @@ int main() {
     for (uint32_t i = 0; i < rounds; ++i) {
         watchdog.reset_bell();
         consume<<<1, 1, 0, stream>>>(device, seq);
-        check(cudaGetLastError(), "launch payload consumer", host, stream);
+        check(hipGetLastError(), "launch payload consumer", host, stream);
         wait_for_consumer(*host, stream);
         std::this_thread::sleep_for(20us);
         const uint32_t pattern = 0x67420000u + i;
@@ -208,7 +208,7 @@ int main() {
     host_store_relaxed(host->flag, kWant - 1);
     host_store_release(host->abort, 1);
     consume<<<1, 1, 0, stream>>>(device, seq);
-    check(cudaGetLastError(), "launch pre-aborted consumer", host, stream);
+    check(hipGetLastError(), "launch pre-aborted consumer", host, stream);
     drain(*host, stream, "pre-aborted stale flag");
     if (host->matched != 0 || host->observed != kPoison)
         fail("pre-aborted stale flag", "accepted a stale completion", host, stream);
@@ -225,8 +225,8 @@ int main() {
     });
     bk::doorbell_wait(&device->flag, seq, stream);
     read_payload<<<1, 1, 0, stream>>>(device);
-    check(cudaGetLastError(), "launch legacy payload read", host, stream);
-    const bool legacy_waiting = cudaStreamQuery(stream) == cudaErrorNotReady;
+    check(hipGetLastError(), "launch legacy payload read", host, stream);
+    const bool legacy_waiting = hipStreamQuery(stream) == hipErrorNotReady;
     drain(*host, stream, "legacy three-argument wait");
     publisher.join();
     if (host->observed != legacy_payload)
@@ -235,10 +235,10 @@ int main() {
     passed("legacy three-argument wait", start);
 
     watchdog.set_case("teardown");
-    check(cudaStreamDestroy(stream), "destroy stream");
-    check(cudaFree(seq), "free sequence");
+    check(hipStreamDestroy(stream), "destroy stream");
+    check(hipFree(seq), "free sequence");
     watchdog.set_bell(nullptr);
-    check(cudaFreeHost(host), "free bell");
+    check(hipHostFree(host), "free bell");
     std::printf("doorbell_abort_test: ok\n");
     return 0;
 }

@@ -5,7 +5,7 @@
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -54,20 +54,20 @@ struct OnCard {
     wg::Workspace ws;
     template <class T> T* up(const std::vector<T>& h) {
         void* d = nullptr;
-        cudaMalloc(&d, h.size() * sizeof(T));
-        cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+        hipMalloc(&d, h.size() * sizeof(T));
+        hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice);
         owned.push_back(d);
         return (T*) d;
     }
     void* alloc(size_t bytes) {
         void* d = nullptr;
-        cudaMalloc(&d, bytes);
+        hipMalloc(&d, bytes);
         owned.push_back(d);
         return d;
     }
     ~OnCard() {
-        cudaSetDevice(dev);
-        for (void* p : owned) cudaFree(p);
+        hipSetDevice(dev);
+        for (void* p : owned) hipFree(p);
     }
 };
 
@@ -77,27 +77,27 @@ uint64_t run(OnCard& oc, const Case& cs, const std::vector<float>& x, const std:
     std::memcpy(xt.data(), x.data(), (size_t) T * cs.K * sizeof(float));
     float* d_x = oc.up(xt);
     wg::pack(d_x, cs.K, cs.K, T, oc.act, nullptr);
-    if (oc.y16) cudaMemcpy(oc.y16, resid.data(), resid.size() * 2, cudaMemcpyHostToDevice);
+    if (oc.y16) hipMemcpy(oc.y16, resid.data(), resid.size() * 2, hipMemcpyHostToDevice);
     for (float* y : oc.y)
-        if (y) cudaMemset(y, 0, (size_t) R * 17408 * 4);
+        if (y) hipMemset(y, 0, (size_t) R * 17408 * 4);
     wg::gemm(oc.c, oc.act, T, oc.ws, nullptr);
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     uint64_t h = 1469598103934665603ull;
     std::vector<uint8_t> buf;
     for (int i = 0; i < oc.c.n; ++i) {
         if (!oc.y[(size_t) i]) continue;
         buf.resize((size_t) T * cs.rows[i] * 4);
-        cudaMemcpy(buf.data(), oc.y[(size_t) i], buf.size(), cudaMemcpyDeviceToHost);
+        hipMemcpy(buf.data(), oc.y[(size_t) i], buf.size(), hipMemcpyDeviceToHost);
         h = fnv(buf.data(), buf.size(), h);
     }
     if (oc.y16) {
         buf.resize((size_t) T * cs.rows[0] * 2);
-        cudaMemcpy(buf.data(), oc.y16, buf.size(), cudaMemcpyDeviceToHost);
+        hipMemcpy(buf.data(), oc.y16, buf.size(), hipMemcpyDeviceToHost);
         h = fnv(buf.data(), buf.size(), h);
     }
     if (oc.act_out) {
         buf.resize((size_t) T * cs.rows[0] * 2);
-        cudaMemcpy(buf.data(), oc.act_out, buf.size(), cudaMemcpyDeviceToHost);
+        hipMemcpy(buf.data(), oc.act_out, buf.size(), hipMemcpyDeviceToHost);
         h = fnv(buf.data(), buf.size(), h);
     }
     return h;
@@ -105,7 +105,7 @@ uint64_t run(OnCard& oc, const Case& cs, const std::vector<float>& x, const std:
 
 void setup(OnCard& oc, int dev, const Case& cs, const std::vector<std::vector<uint8_t>>& mats) {
     oc.dev = dev;
-    cudaSetDevice(dev);
+    hipSetDevice(dev);
     oc.c.fmt = wg::Format::Nvfp4;
     oc.c.K = cs.K;
     oc.c.n = cs.n;
@@ -130,19 +130,19 @@ void setup(OnCard& oc, int dev, const Case& cs, const std::vector<std::vector<ui
     oc.ws.tickets_n = t;
     oc.ws.partial = (float*) oc.alloc(std::max<size_t>(p, 1) * 4);
     oc.ws.tickets = (int32_t*) oc.alloc(std::max<size_t>(t, 1) * 4);
-    cudaMemset(oc.ws.tickets, 0, std::max<size_t>(t, 1) * 4);
+    hipMemset(oc.ws.tickets, 0, std::max<size_t>(t, 1) * 4);
 }
 
 }  // namespace
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n < 2) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n < 2) {
         std::printf("two GPUs needed; skipped\n");
         return 77;
     }
     int sms[2] = {};
-    for (int d = 0; d < 2; ++d) cudaDeviceGetAttribute(&sms[d], cudaDevAttrMultiProcessorCount, d);
+    for (int d = 0; d < 2; ++d) hipDeviceGetAttribute(&sms[d], hipDeviceAttributeMultiprocessorCount, d);
     std::printf("CUDA0 %d SMs, CUDA1 %d SMs\n", sms[0], sms[1]);
     std::mt19937 rng(11);
     std::normal_distribution<float> nd;

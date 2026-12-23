@@ -21,17 +21,17 @@ void check(bool value, const char* description) {
     ++checks;
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", description); std::exit(1); }
 }
-void cuda_check(cudaError_t e) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "FAIL: cuda: %s\n", cudaGetErrorString(e)); std::exit(1); }
+void cuda_check(hipError_t e) {
+    if (e != hipSuccess) { std::fprintf(stderr, "FAIL: cuda: %s\n", hipGetErrorString(e)); std::exit(1); }
 }
 
 struct Device {
     std::vector<void*> bufs;
     std::vector<size_t> sizes;
-    ~Device() { for (void* b : bufs) cudaFree(b); }
+    ~Device() { for (void* b : bufs) hipFree(b); }
     void add(size_t n) {
         void* p = nullptr;
-        cuda_check(cudaMalloc(&p, n));
+        cuda_check(hipMalloc(&p, n));
         bufs.push_back(p);
         sizes.push_back(n);
     }
@@ -41,12 +41,12 @@ struct Device {
         return r;
     }
     size_t bytes() const { size_t n = 0; for (size_t s : sizes) n += s; return n; }
-    void fill(uint32_t seed, cudaStream_t stream = nullptr) {
+    void fill(uint32_t seed, hipStream_t stream = nullptr) {
         std::mt19937 rng(seed);
         for (size_t i = 0; i < bufs.size(); ++i) {
             std::vector<uint8_t> h(sizes[i]);
             for (uint8_t& b : h) b = (uint8_t) rng();
-            cuda_check(cudaMemcpy(bufs[i], h.data(), h.size(), cudaMemcpyHostToDevice));
+            cuda_check(hipMemcpy(bufs[i], h.data(), h.size(), hipMemcpyHostToDevice));
         }
         (void) stream;
     }
@@ -54,7 +54,7 @@ struct Device {
         std::vector<uint8_t> out;
         for (size_t i = 0; i < bufs.size(); ++i) {
             std::vector<uint8_t> h(sizes[i]);
-            cuda_check(cudaMemcpy(h.data(), bufs[i], h.size(), cudaMemcpyDeviceToHost));
+            cuda_check(hipMemcpy(h.data(), bufs[i], h.size(), hipMemcpyDeviceToHost));
             out.insert(out.end(), h.begin(), h.end());
         }
         return out;
@@ -64,7 +64,7 @@ struct Device {
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) { std::puts("no CUDA device: skipped"); return 77; }
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) { std::puts("no CUDA device: skipped"); return 77; }
     std::string err;
 
     // 130 small regions of odd sizes and a few of 600 KiB: about 12 MiB, like a deep model's rings and compressors
@@ -89,23 +89,23 @@ int main() {
         check(std::equal(a.begin(), a.end(), original.begin()), "copy out is bitwise the device state");
         d.fill(99);
         check(checkpoint_copy_in({{a.data(), d.regions()}}, nullptr, err), "copy in");
-        cuda_check(cudaDeviceSynchronize());
+        cuda_check(hipDeviceSynchronize());
         check(d.read() == original, "copy in restores the device state bitwise");
     }
     {   // a missing buffer is refused
         check(!checkpoint_copy_out({{a.data(), {{nullptr, 8}}}}, nullptr, err) && !err.empty(), "a region without a buffer is refused");
     }
 
-    cudaStream_t work = nullptr;
-    cuda_check(cudaStreamCreate(&work));
+    hipStream_t work = nullptr;
+    cuda_check(hipStreamCreate(&work));
     CheckpointDeferral deferral;
     check(deferral.reserve(total, err), "reserve the spare");
     {   // a deferred save is a snapshot: the stream's later work changes the live state, the bytes are the earlier ones
         d.fill(1);
         check(deferral.save({{b.data(), d.regions()}}, work, b.data(), err), "deferred save");
         check(deferral.pending() == b.data(), "the save is in flight");
-        for (void* p : d.bufs) cuda_check(cudaMemsetAsync(p, 0x5a, 1, work));   // later work on the same stream
-        cuda_check(cudaStreamSynchronize(work));
+        for (void* p : d.bufs) cuda_check(hipMemsetAsync(p, 0x5a, 1, work));   // later work on the same stream
+        cuda_check(hipStreamSynchronize(work));
         check(deferral.finish(err) && deferral.pending() == nullptr, "finish the save");
         check(std::equal(b.begin(), b.end(), original.begin()), "the deferred bytes are the state at the call");
         check(deferral.finish(err), "finishing again is a no-op");
@@ -160,7 +160,7 @@ int main() {
         check(none.save({{out.data(), big.regions()}}, work, out.data(), err) && none.pending() == nullptr && out == want,
               "without a spare a save lands at once");
     }
-    cudaStreamDestroy(work);
+    hipStreamDestroy(work);
     std::printf("checkpoint_transfer_test: %d checks passed\n", checks);
     return 0;
 }

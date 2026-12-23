@@ -47,7 +47,7 @@ int cache_fill(Context& context) {
     // what one peer card can hold of experts: its free memory less its tier's buffers and reserve
     auto card_room = [&](int dev, int cur) -> uint64_t {
         size_t pfree = 0, ptotal = 0;
-        if (cudaSetDevice(dev) != cudaSuccess || basalt::core::gpu_mem_info(&pfree, &ptotal) != cudaSuccess) return 0;
+        if (hipSetDevice(dev) != hipSuccess || basalt::core::gpu_mem_info(&pfree, &ptotal) != hipSuccess) return 0;
         const uint64_t reserve = ((uint64_t) std::max(o.peer_reserve_mib, 128) << 20) +
                                  (dev == o.peer_device ? peer_prompt_bytes() : 0) +
                                  basalt::core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) +
@@ -58,14 +58,14 @@ int cache_fill(Context& context) {
         uint64_t room = 0;
         if (o.peer_device < 1) return 0;
         int cur = 0, count = 0;
-        if (cudaGetDevice(&cur) != cudaSuccess || cudaGetDeviceCount(&count) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (hipGetDevice(&cur) != hipSuccess || hipGetDeviceCount(&count) != hipSuccess) {
+            (void) hipGetLastError();
             return 0;
         }
         for (int dev : o.peer_devices)   // (each card once: gpu names a card once)
             if (dev < count) room += card_room(dev, cur);
-        (void) cudaSetDevice(cur);
-        (void) cudaGetLastError();
+        (void) hipSetDevice(cur);
+        (void) hipGetLastError();
         return room;
     };
     if (model_bytes > 0 && o.mmap_experts) {

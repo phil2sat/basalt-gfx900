@@ -25,7 +25,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -49,9 +49,9 @@ constexpr size_t Q81 = 36;   // bytes per 32 q8_1 values
 
 #define CK(x)                                                                                    \
     do {                                                                                         \
-        const cudaError_t e_ = (x);                                                              \
-        if (e_ != cudaSuccess) {                                                                 \
-            std::printf("CUDA %s:%d %s: %s\n", __FILE__, __LINE__, #x, cudaGetErrorString(e_)); \
+        const hipError_t e_ = (x);                                                              \
+        if (e_ != hipSuccess) {                                                                 \
+            std::printf("CUDA %s:%d %s: %s\n", __FILE__, __LINE__, #x, hipGetErrorString(e_)); \
             std::exit(1);                                                                        \
         }                                                                                        \
     } while (0)
@@ -163,15 +163,15 @@ HostLayer slice_layer(const HostLayer& L, const GdnHeadSlice& g) {
 template<typename V>
 V* upload(const std::vector<V>& h) {
     V* d = nullptr;
-    CK(cudaMalloc(&d, h.size() * sizeof(V) + 64));
-    // device_copy: on an integrated GPU a copy from pageable memory lands after cudaMemcpy returns
-    CK(basalt::core::device_copy(d, h.data(), h.size() * sizeof(V), cudaMemcpyHostToDevice));
+    CK(hipMalloc(&d, h.size() * sizeof(V) + 64));
+    // device_copy: on an integrated GPU a copy from pageable memory lands after hipMemcpy returns
+    CK(basalt::core::device_copy(d, h.data(), h.size() * sizeof(V), hipMemcpyHostToDevice));
     return d;
 }
 template<typename V>
 std::vector<V> down(const V* d, size_t n) {
     std::vector<V> h(n);
-    CK(cudaMemcpy(h.data(), d, n * sizeof(V), cudaMemcpyDeviceToHost));
+    CK(hipMemcpy(h.data(), d, n * sizeof(V), hipMemcpyDeviceToHost));
     return h;
 }
 
@@ -185,7 +185,7 @@ struct Card {
     size_t state_n = 0;
 };
 Card make_card(int dev, const HostLayer& L, int hk, const std::vector<float>& x) {
-    CK(cudaSetDevice(dev));
+    CK(hipSetDevice(dev));
     Card k;
     k.dev = dev; k.hk = hk; k.hv = hk * HV / HK; k.c = (2 * hk + k.hv) * S; k.zv = k.hv * S;
     k.tq = L.tq; k.tz = L.tz; k.to = L.to;
@@ -194,28 +194,28 @@ Card make_card(int dev, const HostLayer& L, int hk, const std::vector<float>& x)
     k.state = upload(L.state); k.state_n = L.state.size();
     k.wa = upload(L.wa); k.wb = upload(L.wb);
     k.x = upload(x);
-    CK(cudaMalloc(&k.qkv, sizeof(float) * kVerifyMaxT * k.c));
-    CK(cudaMalloc(&k.z, sizeof(float) * kVerifyMaxT * k.zv));
-    CK(cudaMalloc(&k.h, sizeof(float) * kVerifyMaxT * k.c));
-    CK(cudaMalloc(&k.gate, sizeof(float) * kVerifyMaxT * k.hv));
-    CK(cudaMalloc(&k.beta, sizeof(float) * kVerifyMaxT * k.hv));
-    CK(cudaMalloc(&k.out, sizeof(float) * kVerifyMaxT * N));
-    CK(cudaMalloc(&k.xq, native_q8_1_bytes(N, kVerifyMaxT)));
-    CK(cudaMalloc(&k.yq, native_q8_1_bytes(k.zv, kVerifyMaxT)));
-    CK(cudaDeviceSynchronize());
+    CK(hipMalloc(&k.qkv, sizeof(float) * kVerifyMaxT * k.c));
+    CK(hipMalloc(&k.z, sizeof(float) * kVerifyMaxT * k.zv));
+    CK(hipMalloc(&k.h, sizeof(float) * kVerifyMaxT * k.c));
+    CK(hipMalloc(&k.gate, sizeof(float) * kVerifyMaxT * k.hv));
+    CK(hipMalloc(&k.beta, sizeof(float) * kVerifyMaxT * k.hv));
+    CK(hipMalloc(&k.out, sizeof(float) * kVerifyMaxT * N));
+    CK(hipMalloc(&k.xq, native_q8_1_bytes(N, kVerifyMaxT)));
+    CK(hipMalloc(&k.yq, native_q8_1_bytes(k.zv, kVerifyMaxT)));
+    CK(hipDeviceSynchronize());
     return k;
 }
 void free_card(Card& k) {
-    CK(cudaSetDevice(k.dev));
+    CK(hipSetDevice(k.dev));
     for (void* p : {k.wqkv, k.wz, k.wo, k.xq, k.yq, (void*) k.conv_w, (void*) k.dt, (void*) k.ssm_a, (void*) k.gamma,
                     (void*) k.state, (void*) k.x, (void*) k.qkv, (void*) k.z, (void*) k.h, (void*) k.gate, (void*) k.beta,
                     (void*) k.out, (void*) k.wa, (void*) k.wb})
-        CK(cudaFree(p));
+        CK(hipFree(p));
 }
 
 // the verify window's GDN layer on this card's heads: q8_1, qkv and z rows, dec_gdn_rec, the out projection (a
 // partial sum when the card holds a slice)
-void run_card(const Card& k, int T, cudaStream_t s) {
+void run_card(const Card& k, int T, hipStream_t s) {
     native_quantize_q8_1(k.x, k.xq, N, T, s);
     native_mmvq(k.tq, k.wqkv, k.xq, k.qkv, N, k.c, T, s);
     native_mmvq(k.tz, k.wz, k.xq, k.z, N, k.zv, T, s);
@@ -226,14 +226,14 @@ void run_card(const Card& k, int T, cudaStream_t s) {
     dec_gdn_rec(a, T, s);
     native_mmvq(k.to, k.wo, k.yq, k.out, k.zv, N, T, s);
 }
-void clear_card(const Card& k, cudaStream_t s) {
-    CK(cudaMemsetAsync(k.qkv, 0xff, sizeof(float) * kVerifyMaxT * k.c, s));
-    CK(cudaMemsetAsync(k.z, 0xff, sizeof(float) * kVerifyMaxT * k.zv, s));
-    CK(cudaMemsetAsync(k.h, 0xff, sizeof(float) * kVerifyMaxT * k.c, s));
-    CK(cudaMemsetAsync(k.gate, 0xff, sizeof(float) * kVerifyMaxT * k.hv, s));
-    CK(cudaMemsetAsync(k.beta, 0xff, sizeof(float) * kVerifyMaxT * k.hv, s));
-    CK(cudaMemsetAsync(k.out, 0xff, sizeof(float) * kVerifyMaxT * N, s));
-    CK(cudaMemsetAsync(k.yq, 0xff, native_q8_1_bytes(k.zv, kVerifyMaxT), s));
+void clear_card(const Card& k, hipStream_t s) {
+    CK(hipMemsetAsync(k.qkv, 0xff, sizeof(float) * kVerifyMaxT * k.c, s));
+    CK(hipMemsetAsync(k.z, 0xff, sizeof(float) * kVerifyMaxT * k.zv, s));
+    CK(hipMemsetAsync(k.h, 0xff, sizeof(float) * kVerifyMaxT * k.c, s));
+    CK(hipMemsetAsync(k.gate, 0xff, sizeof(float) * kVerifyMaxT * k.hv, s));
+    CK(hipMemsetAsync(k.beta, 0xff, sizeof(float) * kVerifyMaxT * k.hv, s));
+    CK(hipMemsetAsync(k.out, 0xff, sizeof(float) * kVerifyMaxT * N, s));
+    CK(hipMemsetAsync(k.yq, 0xff, native_q8_1_bytes(k.zv, kVerifyMaxT), s));
 }
 
 // bytes that differ between this slice's rows of a whole-layer output and the slice's own output, T tokens
@@ -252,11 +252,11 @@ long long diff_slice(const void* whole, size_t whole_row, const void* sl, size_t
 // one card's slice outputs against the whole layer's, bitwise; the state untouched
 long long check_slice(const Card& whole, const Card& k, const GdnHeadSlice& g, int T, const std::vector<float>& st0) {
     using namespace basalt::core;
-    CK(cudaSetDevice(whole.dev));
+    CK(hipSetDevice(whole.dev));
     const auto wq = down(whole.qkv, (size_t) T * C), wz = down(whole.z, (size_t) T * ZV), wh = down(whole.h, (size_t) T * C),
                wg = down(whole.gate, (size_t) T * HV), wb = down(whole.beta, (size_t) T * HV);
     const auto wy = down((const uint8_t*) whole.yq, (size_t) T * (ZV / 32) * Q81);
-    CK(cudaSetDevice(k.dev));
+    CK(hipSetDevice(k.dev));
     const auto q = down(k.qkv, (size_t) T * k.c), z = down(k.z, (size_t) T * k.zv), h = down(k.h, (size_t) T * k.c),
                ga = down(k.gate, (size_t) T * k.hv), be = down(k.beta, (size_t) T * k.hv);
     const auto y = down((const uint8_t*) k.yq, (size_t) T * (k.zv / 32) * Q81);
@@ -290,10 +290,10 @@ std::vector<V> pack_rows(const std::vector<V>& full, size_t row, const std::vect
 // the slice run in place on the whole layer's card through dec_gdn_rec's head map (rank 0's engine path): the slice's
 // packed qkv/z rows in; the layer's state, conv and gate weights; h, the gates and the raw qkv written at the full
 // layout, y packed.  The one-launch and the split recurrence; bytes that differ from the whole layer's outputs.
-long long check_mapped(const Card& whole, const GdnHeadSlice& g, int T, const std::vector<float>& st0, cudaStream_t s) {
+long long check_mapped(const Card& whole, const GdnHeadSlice& g, int T, const std::vector<float>& st0, hipStream_t s) {
     using namespace basalt::core;
-    CK(cudaSetDevice(whole.dev));
-    CK(cudaStreamSynchronize(s));
+    CK(hipSetDevice(whole.dev));
+    CK(hipStreamSynchronize(s));
     const std::vector<GdnRun> qr = gdn_qkv_runs(g), v1 = gdn_vhead_runs(g, 1), vs = gdn_vhead_runs(g, S),
                               vb = gdn_vhead_runs(g, S / 32);
     const auto wq = down(whole.qkv, (size_t) T * C), wz = down(whole.z, (size_t) T * ZV), wh = down(whole.h, (size_t) T * C),
@@ -304,15 +304,15 @@ long long check_mapped(const Card& whole, const GdnHeadSlice& g, int T, const st
     float *h, *ga, *be, *qo, *o;
     void *y1, *y2;
     const size_t zv = (size_t) g.zv(), yb = (size_t) T * (zv / 32) * Q81;
-    CK(cudaMalloc(&h, sizeof(float) * T * C)); CK(cudaMalloc(&qo, sizeof(float) * T * C));
-    CK(cudaMalloc(&ga, sizeof(float) * T * HV)); CK(cudaMalloc(&be, sizeof(float) * T * HV));
-    CK(cudaMalloc(&o, sizeof(float) * T * zv)); CK(cudaMalloc(&y1, yb)); CK(cudaMalloc(&y2, yb));
+    CK(hipMalloc(&h, sizeof(float) * T * C)); CK(hipMalloc(&qo, sizeof(float) * T * C));
+    CK(hipMalloc(&ga, sizeof(float) * T * HV)); CK(hipMalloc(&be, sizeof(float) * T * HV));
+    CK(hipMalloc(&o, sizeof(float) * T * zv)); CK(hipMalloc(&y1, yb)); CK(hipMalloc(&y2, yb));
     long long d = 0;
     for (int split = 0; split < 2; ++split) {
-        CK(cudaMemsetAsync(h, 0xff, sizeof(float) * T * C, s)); CK(cudaMemsetAsync(qo, 0xff, sizeof(float) * T * C, s));
-        CK(cudaMemsetAsync(ga, 0xff, sizeof(float) * T * HV, s)); CK(cudaMemsetAsync(be, 0xff, sizeof(float) * T * HV, s));
+        CK(hipMemsetAsync(h, 0xff, sizeof(float) * T * C, s)); CK(hipMemsetAsync(qo, 0xff, sizeof(float) * T * C, s));
+        CK(hipMemsetAsync(ga, 0xff, sizeof(float) * T * HV, s)); CK(hipMemsetAsync(be, 0xff, sizeof(float) * T * HV, s));
         void* y = split ? y2 : y1;
-        CK(cudaMemsetAsync(y, 0xff, yb, s));
+        CK(hipMemsetAsync(y, 0xff, yb, s));
         DecRecArgs a;
         a.state = whole.state; a.qkv = pq; a.conv_w = whole.conv_w; a.x = whole.x; a.w_alpha = whole.wa;
         a.w_beta = whole.wb; a.dt = whole.dt; a.ssm_a = whole.ssm_a; a.z = pz; a.gamma = whole.gamma; a.h = h;
@@ -325,7 +325,7 @@ long long check_mapped(const Card& whole, const GdnHeadSlice& g, int T, const st
         } else {
             dec_gdn_rec(a, T, s);
         }
-        CK(cudaStreamSynchronize(s));
+        CK(hipStreamSynchronize(s));
         const auto mh = pack_rows(down(h, (size_t) T * C), C, qr, T), mq = pack_rows(down(qo, (size_t) T * C), C, qr, T);
         const auto mg = pack_rows(down(ga, (size_t) T * HV), HV, v1, T), mb = pack_rows(down(be, (size_t) T * HV), HV, v1, T);
         const auto my = down((const uint8_t*) y, yb);
@@ -341,22 +341,22 @@ long long check_mapped(const Card& whole, const GdnHeadSlice& g, int T, const st
         ++d;
     }
     for (void* p : {(void*) pq, (void*) pz, (void*) h, (void*) ga, (void*) be, (void*) qo, (void*) o, y1, y2})
-        CK(cudaFree(p));
+        CK(hipFree(p));
     return d;
 }
 
 template<typename V>
 V* hmap(size_t n) {
     V* p = nullptr;
-    CK(cudaHostAlloc((void**) &p, n * sizeof(V) + 256, cudaHostAllocMapped | cudaHostAllocPortable));
+    CK(hipHostMalloc((void**) &p, n * sizeof(V) + 256, hipHostMallocMapped | hipHostMallocPortable));
     std::memset((void*) p, 0, n * sizeof(V) + 256);
     return p;
 }
 
 // The peer's mixer item: dm_peer_kernel over one ring with a mixer doorbell and no expert entries, on a slice card's
 // layer (its q8_1 and fp32 rows as CUDA0 publishes them); returns the item's out-projection partial, T rows of N
-std::vector<float> run_peer_item(const Card& k, int T, cudaStream_t s, bool& ok, std::vector<uint8_t>& yq_out) {
-    CK(cudaSetDevice(k.dev));
+std::vector<float> run_peer_item(const Card& k, int T, hipStream_t s, bool& ok, std::vector<uint8_t>& yq_out) {
+    CK(hipSetDevice(k.dev));
     const size_t xq_stride = (size_t) kVerifyMaxT * (N / 32) * Q81;
     uint8_t* h_xq = hmap<uint8_t>(xq_stride);
     float* h_x = hmap<float>((size_t) kVerifyMaxT * N);
@@ -366,19 +366,19 @@ std::vector<float> run_peer_item(const Card& k, int T, cudaStream_t s, bool& ok,
     DmRing* h_ring = hmap<DmRing>(1);
     float* h_rows = hmap<float>((size_t) kDmCap * N);
     unsigned long long* h_st = hmap<unsigned long long>(16);   // the ring's stamps, then the mixer's
-    CK(cudaMemcpy(h_xq, k.xq, native_q8_1_bytes(N, T), cudaMemcpyDeviceToHost));
-    CK(cudaMemcpy(h_x, k.x, (size_t) T * N * 4, cudaMemcpyDefault));
+    CK(hipMemcpy(h_xq, k.xq, native_q8_1_bytes(N, T), hipMemcpyDeviceToHost));
+    CK(hipMemcpy(h_x, k.x, (size_t) T * N * 4, hipMemcpyDefault));
     float *qkv, *z, *h, *ga, *be, *o, *x;
     void *yq, *mxq, *scr;
     unsigned int* arr;
-    CK(cudaMalloc(&qkv, sizeof(float) * kVerifyMaxT * k.c)); CK(cudaMalloc(&h, sizeof(float) * kVerifyMaxT * k.c));
-    CK(cudaMalloc(&z, sizeof(float) * kVerifyMaxT * k.zv)); CK(cudaMalloc(&o, sizeof(float) * kVerifyMaxT * k.zv));
-    CK(cudaMalloc(&ga, sizeof(float) * kVerifyMaxT * k.hv)); CK(cudaMalloc(&be, sizeof(float) * kVerifyMaxT * k.hv));
-    CK(cudaMalloc(&x, sizeof(float) * kVerifyMaxT * N));
-    CK(cudaMalloc(&yq, native_q8_1_bytes(k.zv, kVerifyMaxT))); CK(cudaMalloc(&mxq, xq_stride));
+    CK(hipMalloc(&qkv, sizeof(float) * kVerifyMaxT * k.c)); CK(hipMalloc(&h, sizeof(float) * kVerifyMaxT * k.c));
+    CK(hipMalloc(&z, sizeof(float) * kVerifyMaxT * k.zv)); CK(hipMalloc(&o, sizeof(float) * kVerifyMaxT * k.zv));
+    CK(hipMalloc(&ga, sizeof(float) * kVerifyMaxT * k.hv)); CK(hipMalloc(&be, sizeof(float) * kVerifyMaxT * k.hv));
+    CK(hipMalloc(&x, sizeof(float) * kVerifyMaxT * N));
+    CK(hipMalloc(&yq, native_q8_1_bytes(k.zv, kVerifyMaxT))); CK(hipMalloc(&mxq, xq_stride));
     constexpr int kFf = 1024;
-    CK(cudaMalloc(&scr, dec_moe_peer_scratch_bytes(N, kFf)));
-    CK(cudaMalloc(&arr, 64));
+    CK(hipMalloc(&scr, dec_moe_peer_scratch_bytes(N, kFf)));
+    CK(hipMalloc(&arr, 64));
     DmMixLayer m;
     m.wqkv = k.wqkv; m.wz = k.wz; m.wo = k.wo; m.tq = k.tq; m.tz = k.tz; m.to = k.to;
     DecRecArgs& r = m.rec;
@@ -387,7 +387,7 @@ std::vector<float> run_peer_item(const Card& k, int T, cudaStream_t s, bool& ok,
     r.C = k.c; r.n_embd = N; r.h_k = k.hk; r.h_v = k.hv; r.eps = EPS; r.early_trigger = false;
     DmMixLayer* d_m = upload(std::vector<DmMixLayer>{m});
     uint8_t* d_mix = upload(std::vector<uint8_t>{1});
-    CK(cudaMemsetAsync(arr, 0, 64, s));
+    CK(hipMemsetAsync(arr, 0, 64, s));
     h_w[0] = 1u;                                         // the expert ring: no entries for the peer
     h_w[48] = 1u | (uint32_t) T << 16 | 1u << 30;        // the mixer doorbell with work
     DmPeerArgs pa;
@@ -400,7 +400,7 @@ std::vector<float> run_peer_item(const Card& k, int T, cudaStream_t s, bool& ok,
         std::printf("    peer item: no launch\n");
         ok = false;
     }
-    CK(cudaStreamSynchronize(s));
+    CK(hipStreamSynchronize(s));
     const std::string dg = dec_moe_peer_diag(h_diag);
     if (!dg.empty() || h_w[52] != 1u) {
         std::printf("    peer item: done %u %s\n", h_w[52], dg.c_str());
@@ -412,9 +412,9 @@ std::vector<float> run_peer_item(const Card& k, int T, cudaStream_t s, bool& ok,
     yq_out = down((const uint8_t*) yq, (size_t) T * (k.zv / 32) * Q81);
     for (void* q : {(void*) qkv, (void*) z, (void*) h, (void*) ga, (void*) be, (void*) o, (void*) x, yq, mxq, scr,
                     (void*) arr, (void*) d_m, (void*) d_mix})
-        CK(cudaFree(q));
+        CK(hipFree(q));
     for (void* q : {(void*) h_xq, (void*) h_x, (void*) h_part, (void*) h_w, (void*) h_diag, (void*) h_ring, (void*) h_rows, (void*) h_st})
-        CK(cudaFreeHost(q));
+        CK(hipHostFree(q));
     return part;
 }
 
@@ -461,8 +461,8 @@ bool parity() {
         const HostLayer L = make_layer(cb[0], cb[1], cb[2], rng);
         const std::vector<float> x = randn((size_t) kVerifyMaxT * N, 1.f, rng);
         Card whole = make_card(0, L, HK, x);
-        cudaStream_t s0;
-        CK(cudaStreamCreateWithFlags(&s0, cudaStreamNonBlocking));
+        hipStream_t s0;
+        CK(hipStreamCreateWithFlags(&s0, hipStreamNonBlocking));
         for (int peer8 : {2, 4, 6, 7}) {
             const int nk1 = 2 * peer8, nk0 = HK - nk1;
             const GdnHeadSlice g0{HK, HV, S, 0, nk0}, g1{HK, HV, S, nk0, nk1};
@@ -474,27 +474,27 @@ bool parity() {
             const bool rt = check_state_roundtrip(L, g0, g1);
             const HostLayer L0 = slice_layer(L, g0), L1 = slice_layer(L, g1);
             Card k0 = make_card(0, L0, nk0, x), k1 = make_card(g_dev1, L1, nk1, x);
-            cudaStream_t s1;
-            CK(cudaSetDevice(g_dev1));
-            CK(cudaStreamCreateWithFlags(&s1, cudaStreamNonBlocking));
+            hipStream_t s1;
+            CK(hipSetDevice(g_dev1));
+            CK(hipStreamCreateWithFlags(&s1, hipStreamNonBlocking));
             for (int T : {1, 2, 3, 5, 8}) {
-                CK(cudaSetDevice(0));
+                CK(hipSetDevice(0));
                 clear_card(whole, s0); clear_card(k0, s0);
                 run_card(whole, T, s0);
                 run_card(k0, T, s0);
-                CK(cudaSetDevice(g_dev1));
+                CK(hipSetDevice(g_dev1));
                 clear_card(k1, s1);
                 run_card(k1, T, s1);
-                CK(cudaStreamSynchronize(s1));
-                CK(cudaSetDevice(0));
-                CK(cudaStreamSynchronize(s0));
+                CK(hipStreamSynchronize(s1));
+                CK(hipSetDevice(0));
+                CK(hipStreamSynchronize(s0));
                 const long long d = check_slice(whole, k0, g0, T, L0.state) + check_slice(whole, k1, g1, T, L1.state);
                 // both ranks' heads in place on card 0 through the head map
                 const long long dm = check_mapped(whole, g0, T, L.state, s0) + check_mapped(whole, g1, T, L.state, s0);
-                CK(cudaSetDevice(0));
+                CK(hipSetDevice(0));
                 const auto wo = down(whole.out, (size_t) T * N), p0 = down(k0.out, (size_t) T * N);
                 const auto wyq = down((const uint8_t*) whole.yq, (size_t) T * (ZV / 32) * Q81);
-                CK(cudaSetDevice(g_dev1));
+                CK(hipSetDevice(g_dev1));
                 const auto p1 = down(k1.out, (size_t) T * N);
                 const std::vector<double> ref = cpu_out(L, wyq, T);
                 bool item_ok = true;
@@ -502,7 +502,7 @@ bool parity() {
                 const std::vector<float> pi = run_peer_item(k1, T, s1, item_ok, pyq);
                 // the item's q8_1 activations against the slice kernels': its projections sum in another order, so a
                 // value at a rounding tie may land one step away
-                CK(cudaSetDevice(g_dev1));
+                CK(hipSetDevice(g_dev1));
                 const auto kyq = down((const uint8_t*) k1.yq, pyq.size());
                 long long flips = 0, vals = 0;
                 int max_step = 0;
@@ -567,11 +567,11 @@ bool parity() {
                             pass ? "" : "  FAIL");
                 ok = ok && pass;
             }
-            CK(cudaStreamDestroy(s1));
+            CK(hipStreamDestroy(s1));
             free_card(k0); free_card(k1);
         }
-        CK(cudaSetDevice(0));
-        CK(cudaStreamDestroy(s0));
+        CK(hipSetDevice(0));
+        CK(hipStreamDestroy(s0));
         free_card(whole);
     }
     return ok;
@@ -579,27 +579,27 @@ bool parity() {
 
 // us per layer of a graph over eight layers' distinct weights on one card
 double time_layers(const std::vector<Card>& ks, int T) {
-    CK(cudaSetDevice(ks[0].dev));
-    cudaStream_t s;
-    CK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
-    cudaGraph_t g;
-    cudaGraphExec_t ge;
-    CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
+    CK(hipSetDevice(ks[0].dev));
+    hipStream_t s;
+    CK(hipStreamCreateWithFlags(&s, hipStreamNonBlocking));
+    hipGraph_t g;
+    hipGraphExec_t ge;
+    CK(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal));
     for (const Card& k : ks) run_card(k, T, s);
-    CK(cudaStreamEndCapture(s, &g));
-    CK(cudaGraphInstantiate(&ge, g, 0));
-    for (int w = 0; w < 3; ++w) CK(cudaGraphLaunch(ge, s));
-    cudaEvent_t e0, e1;
-    CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1));
+    CK(hipStreamEndCapture(s, &g));
+    CK(hipGraphInstantiate(&ge, g, 0));
+    for (int w = 0; w < 3; ++w) CK(hipGraphLaunch(ge, s));
+    hipEvent_t e0, e1;
+    CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));
     constexpr int R = 30;
-    CK(cudaEventRecord(e0, s));
-    for (int i = 0; i < R; ++i) CK(cudaGraphLaunch(ge, s));
-    CK(cudaEventRecord(e1, s));
-    CK(cudaEventSynchronize(e1));
+    CK(hipEventRecord(e0, s));
+    for (int i = 0; i < R; ++i) CK(hipGraphLaunch(ge, s));
+    CK(hipEventRecord(e1, s));
+    CK(hipEventSynchronize(e1));
     float ms = 0;
-    CK(cudaEventElapsedTime(&ms, e0, e1));
-    CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g)); CK(cudaStreamDestroy(s));
-    CK(cudaEventDestroy(e0)); CK(cudaEventDestroy(e1));
+    CK(hipEventElapsedTime(&ms, e0, e1));
+    CK(hipGraphExecDestroy(ge)); CK(hipGraphDestroy(g)); CK(hipStreamDestroy(s));
+    CK(hipEventDestroy(e0)); CK(hipEventDestroy(e1));
     return ms * 1000.0 / R / ks.size();
 }
 
@@ -610,8 +610,8 @@ void bench(int ndev) {
     for (int i = 0; i < NL; ++i) Ls.push_back(make_layer(14, 14, 14, rng));
     const std::vector<float> x = randn((size_t) kVerifyMaxT * N, 1.f, rng);
     for (int dev = 0; dev < ndev; ++dev) {
-        cudaDeviceProp p{};
-        CK(cudaGetDeviceProperties(&p, dev));
+        hipDeviceProp_t p{};
+        CK(hipGetDeviceProperties(&p, dev));
         std::vector<Card> whole;
         for (const HostLayer& L : Ls) whole.push_back(make_card(dev, L, HK, x));
         for (int T : {1, 3, 8}) {
@@ -633,9 +633,9 @@ void bench(int ndev) {
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    CK(cudaGetDeviceCount(&ndev));
-    cudaDeviceProp p{};
-    CK(cudaGetDeviceProperties(&p, 0));
+    CK(hipGetDeviceCount(&ndev));
+    hipDeviceProp_t p{};
+    CK(hipGetDeviceProperties(&p, 0));
     if (p.major < 9) {
         std::printf("gdn_head_split_parity: needs thread-block clusters (compute capability %d.%d)\n", p.major, p.minor);
         return 77;

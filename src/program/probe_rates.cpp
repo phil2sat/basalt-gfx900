@@ -10,7 +10,7 @@
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,7 +32,7 @@ double median(std::vector<double> v) {
 }
 
 struct Event {
-    cudaEvent_t e = nullptr;
+    hipEvent_t e = nullptr;
     int dev = 0;
     Event() = default;
     Event(const Event&) = delete;
@@ -40,12 +40,12 @@ struct Event {
     bool make(int d) {
         dev = d;
         core::OnDevice od(d);
-        return cudaEventCreate(&e) == cudaSuccess;
+        return hipEventCreate(&e) == hipSuccess;
     }
     ~Event() {
         if (e == nullptr) return;
         core::OnDevice od(dev);
-        cudaEventDestroy(e);
+        hipEventDestroy(e);
     }
 };
 
@@ -79,7 +79,7 @@ public:
         Info r;
         char bus[64] = {};
         void* h = nullptr;
-        if (!ok_ || cudaDeviceGetPCIBusId(bus, sizeof bus, dev) != cudaSuccess || by_bus_(bus, &h) != 0) return r;
+        if (!ok_ || hipDeviceGetPCIBusId(bus, sizeof bus, dev) != hipSuccess || by_bus_(bus, &h) != 0) return r;
         unsigned v = 0;
         if (gen_ && gen_(h, &v) == 0) r.gen = (int) v;
         if (wid_ && wid_(h, &v) == 0) r.width = (int) v;
@@ -128,16 +128,16 @@ struct Probe {
 void step_facts(Probe& P) {
     Nvml nvml;
     for (int d : P.devs) {
-        cudaDeviceProp pr;
-        if (cudaGetDeviceProperties(&pr, d) != cudaSuccess) { (void) cudaGetLastError(); continue; }
+        hipDeviceProp_t pr;
+        if (hipGetDeviceProperties(&pr, d) != hipSuccess) { (void) hipGetLastError(); continue; }
         size_t fr = 0, tot = 0;
         {
             core::OnDevice od(d);
             (void) basalt::core::gpu_mem_info(&fr, &tot);
         }
         int mclk = 0, bus = 0;
-        cudaDeviceGetAttribute(&mclk, cudaDevAttrMemoryClockRate, d);
-        cudaDeviceGetAttribute(&bus, cudaDevAttrGlobalMemoryBusWidth, d);
+        hipDeviceGetAttribute(&mclk, hipDeviceAttributeMemoryClockRate, d);
+        hipDeviceGetAttribute(&bus, hipDeviceAttributeMemoryBusWidth, d);
         const Nvml::Info n = nvml.info(d);
         P.line("gpu", "dev=%d name=\"%s\" sm=%d cc=%d.%d vram_total_mib=%zu vram_free_mib=%zu mem_peak_gbps=%.0f "
                       "link_gen=%d link_width=%d link_max_gen=%d link_max_width=%d power_limit_w=%.0f sm_mhz=%d",
@@ -169,27 +169,27 @@ void step_links(Probe& P) {
         DevBuf dv;
         Stream st;
         Event ev[kBursts + 1];
-        bool ok = h.alloc(kBytes, cudaHostAllocPortable) && dv.alloc(d, kBytes) && st.make(d);
+        bool ok = h.alloc(kBytes, hipHostMallocPortable) && dv.alloc(d, kBytes) && st.make(d);
         for (auto& e : ev) ok = ok && e.make(d);
         if (!ok) { P.line("link", "dev=%d h2d_gbps=n/a d2h_gbps=n/a", d); continue; }
         double best[2] = {-1.0, -1.0};
         for (int dir = 0; dir < 2; ++dir) {
-            const cudaMemcpyKind kind = dir == 0 ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
+            const hipMemcpyKind kind = dir == 0 ? hipMemcpyHostToDevice : hipMemcpyDeviceToHost;
             auto copy = [&] {
-                if (dir == 0) cudaMemcpyAsync(dv.p, h.p, kBytes, kind, st.s);
-                else cudaMemcpyAsync(h.p, dv.p, kBytes, kind, st.s);
+                if (dir == 0) hipMemcpyAsync(dv.p, h.p, kBytes, kind, st.s);
+                else hipMemcpyAsync(h.p, dv.p, kBytes, kind, st.s);
             };
             copy();   // the context and the copy engine up
-            cudaStreamSynchronize(st.s);
-            cudaEventRecord(ev[0].e, st.s);
+            hipStreamSynchronize(st.s);
+            hipEventRecord(ev[0].e, st.s);
             for (int b = 0; b < kBursts; ++b) {
                 copy();
-                cudaEventRecord(ev[b + 1].e, st.s);
+                hipEventRecord(ev[b + 1].e, st.s);
             }
-            if (cudaEventSynchronize(ev[kBursts].e) != cudaSuccess) { (void) cudaGetLastError(); continue; }
+            if (hipEventSynchronize(ev[kBursts].e) != hipSuccess) { (void) hipGetLastError(); continue; }
             for (int b = 0; b < kBursts; ++b) {
                 float ms = 0.f;
-                if (cudaEventElapsedTime(&ms, ev[b].e, ev[b + 1].e) == cudaSuccess && ms > 0.01f)
+                if (hipEventElapsedTime(&ms, ev[b].e, ev[b + 1].e) == hipSuccess && ms > 0.01f)
                     best[dir] = std::max(best[dir], (double) kBytes / (ms * 1e-3) / 1e9);
             }
         }
@@ -209,17 +209,17 @@ void step_gpu_mem(Probe& P) {
             P.line("gpu_mem", "dev=%d copy_gbps=n/a", d);
             continue;
         }
-        cudaMemsetAsync(a.p, 1, kBytes, st.s);
-        cudaMemcpyAsync(b.p, a.p, kBytes, cudaMemcpyDeviceToDevice, st.s);   // clocks up
-        cudaStreamSynchronize(st.s);
+        hipMemsetAsync(a.p, 1, kBytes, st.s);
+        hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);   // clocks up
+        hipStreamSynchronize(st.s);
         double best = -1.0;
         for (int rep = 0; rep < 10; ++rep) {
-            cudaEventRecord(e0.e, st.s);
-            cudaMemcpyAsync(b.p, a.p, kBytes, cudaMemcpyDeviceToDevice, st.s);
-            cudaEventRecord(e1.e, st.s);
-            cudaEventSynchronize(e1.e);
+            hipEventRecord(e0.e, st.s);
+            hipMemcpyAsync(b.p, a.p, kBytes, hipMemcpyDeviceToDevice, st.s);
+            hipEventRecord(e1.e, st.s);
+            hipEventSynchronize(e1.e);
             float ms = 0.f;
-            if (cudaEventElapsedTime(&ms, e0.e, e1.e) == cudaSuccess && ms > 0.01f)
+            if (hipEventElapsedTime(&ms, e0.e, e1.e) == hipSuccess && ms > 0.01f)
                 best = std::max(best, 2.0 * (double) kBytes / (ms * 1e-3) / 1e9);
         }
         P.line("gpu_mem", "dev=%d copy_gbps=%.0f buffer_mib=%zu counts=read+write", d, best, kBytes >> 20);
@@ -365,7 +365,7 @@ void step_peer_and_copies(Probe& P) {
     if (!P.have_layout) { P.line("copy", "us=n/a reason=not_native"); return; }
     const size_t bytes = P.fmt.bytes;
     HostBuf src;
-    if (!src.alloc(bytes, cudaHostAllocPortable)) { P.line("copy", "us=n/a reason=alloc_failed"); return; }
+    if (!src.alloc(bytes, hipHostMallocPortable)) { P.line("copy", "us=n/a reason=alloc_failed"); return; }
     if (!P.blobs.empty()) std::memcpy(src.p, P.blobs[0], bytes);
     for (int d : P.devs) {
         core::OnDevice od(d);
@@ -378,12 +378,12 @@ void step_peer_and_copies(Probe& P) {
         }
         std::vector<double> us;
         for (int i = 0; i < 22; ++i) {
-            cudaEventRecord(e0.e, st.s);
-            cudaMemcpyAsync(dst.p, src.p, bytes, cudaMemcpyHostToDevice, st.s);
-            cudaEventRecord(e1.e, st.s);
-            cudaEventSynchronize(e1.e);
+            hipEventRecord(e0.e, st.s);
+            hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, st.s);
+            hipEventRecord(e1.e, st.s);
+            hipEventSynchronize(e1.e);
             float ms = 0.f;
-            if (i >= 2 && cudaEventElapsedTime(&ms, e0.e, e1.e) == cudaSuccess) us.push_back(ms * 1e3);
+            if (i >= 2 && hipEventElapsedTime(&ms, e0.e, e1.e) == hipSuccess) us.push_back(ms * 1e3);
         }
         const double m = median(us);
         P.line("copy", "dev=%d blob_bytes=%zu median_us=%.1f gbps=%.1f", d, bytes, m, (double) bytes / (m * 1e3));
@@ -402,17 +402,17 @@ void step_peer_and_copies(Probe& P) {
         bool active = false;
         std::vector<char> busy_at((size_t) pr->rings(), 0);
         peer_ok = pr->window(P.fmt, [&](int r) {
-            if (active && cudaEventQuery(ce.e) != cudaErrorNotReady) active = false;
+            if (active && hipEventQuery(ce.e) != hipErrorNotReady) active = false;
             busy_at[(size_t) r] = active ? 1 : 0;
             if (r == 4) {
                 core::OnDevice od(d);
-                cudaMemcpyAsync(dst.p, src.p, bytes, cudaMemcpyHostToDevice, cs.s);
-                cudaEventRecord(ce.e, cs.s);
+                hipMemcpyAsync(dst.p, src.p, bytes, hipMemcpyHostToDevice, cs.s);
+                hipEventRecord(ce.e, cs.s);
                 active = true;
             }
         }, rt, err);
         for (size_t r = 2; r < rt.size() && peer_ok; ++r) (busy_at[r] ? during : idle).push_back(rt[r]);
-        { core::OnDevice od(d); cudaStreamSynchronize(cs.s); }
+        { core::OnDevice od(d); hipStreamSynchronize(cs.s); }
     }
     if (peer_ok && !during.empty())
         P.line("copy", "peer_rings_beside_copy entries=3 idle_median_us=%.1f during_median_us=%.1f during_rings=%zu",
@@ -424,10 +424,10 @@ void step_peer_and_copies(Probe& P) {
 bool probe_rates(const ProbeEnv& env, std::FILE* out, std::string& err) {
     if (env.pool == nullptr || !env.ram_blob) { err = "PROBE: no CPU pool or expert source"; return false; }
     const auto t_all = ProbeClock::now();
-    cudaDeviceSynchronize();   // between requests: nothing of the engine's is in flight
+    hipDeviceSynchronize();   // between requests: nothing of the engine's is in flight
     Probe P{env, out, {}, false, {}, {}, {}};
     int cur = 0;
-    cudaGetDevice(&cur);
+    hipGetDevice(&cur);
     P.devs.push_back(cur);
     if (env.peer_device >= 0) P.devs.push_back(env.peer_device);
 
@@ -466,8 +466,8 @@ bool probe_rates(const ProbeEnv& env, std::FILE* out, std::string& err) {
     env.pool->set_active_workers(original);
     timed("peer_copies", [&] { step_peer_and_copies(P); });
     env.pool->set_active_workers(original);
-    cudaSetDevice(cur);
-    (void) cudaGetLastError();
+    hipSetDevice(cur);
+    (void) hipGetLastError();
     std::fprintf(out, "PROBE end ms=%.0f workers_restored=%d\n", us_since(t_all) / 1e3, env.pool->active_workers());
     std::fflush(out);
     return true;

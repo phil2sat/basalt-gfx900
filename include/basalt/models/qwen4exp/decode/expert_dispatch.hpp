@@ -82,7 +82,7 @@ struct ExpertDispatch {
     // `hit_done` is recorded on the stream straight after the hit kernel.  `Combine` - which runs after the pool -
     // queries it: SUCCESS means the GPU finished while the CPU was working, NOT-READY means it had not.  Same shape as
     // the doorbell's `rings_mid_graph`, and for the same reason.
-    void* hit_done = nullptr;      ///< cudaEvent_t, created at session setup
+    void* hit_done = nullptr;      ///< hipEvent_t, created at session setup
     int64_t hit_ready = 0;         ///< layers where the hit work was DONE by the time the pool returned
     int64_t hit_late = 0;          ///< layers where it was not
     int64_t n_hits = 0;                    ///< this layer's hits

@@ -13,7 +13,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <cstring>
@@ -47,7 +47,7 @@ bool load_layout(const std::string& mode, int64_t layers, std::string& err) {
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }

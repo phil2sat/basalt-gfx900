@@ -7,7 +7,7 @@
 
 #include <cuda.h>
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -27,9 +27,9 @@ constexpr int smem_bytes() {
 }
 
 void ck(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill q8: %s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill q8: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -467,7 +467,7 @@ EncodeFn encode_fn() {
         void* fp = nullptr;
         cudaDriverEntryPointQueryResult st{};
         if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &fp, 12000, cudaEnableDefault, &st) !=
-                cudaSuccess ||
+                hipSuccess ||
             !fp)
             return nullptr;
         return reinterpret_cast<EncodeFn>(fp);
@@ -517,7 +517,7 @@ void transpose_scales(const uint16_t* row_major, int64_t rows, int64_t cols, uin
     const int64_t dst_ld = scale_plane_ld(rows);
     const dim3 blk(32, 8);
     const dim3 grd((unsigned) ((dst_ld + 31) / 32), (unsigned) ((nb + 7) / 8));
-    transpose_scales_kernel<<<grd, blk, 0, (cudaStream_t) stream>>>(row_major, rows, nb, dst_ld, col_major);
+    transpose_scales_kernel<<<grd, blk, 0, (hipStream_t) stream>>>(row_major, rows, nb, dst_ld, col_major);
     ck("transpose_scales");
 }
 
@@ -530,11 +530,11 @@ void quantize(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act,
     const int64_t nblocks = rows * (cols >> 5);
     if (((uintptr_t) x & 15) == 0 && (ld & 3) == 0 && (((uintptr_t) act) & 3) == 0) {
         const unsigned grid = (unsigned) (((nblocks + 3) / 4 + 7) / 8);
-        quantize_q8_planes_vec4_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(
+        quantize_q8_planes_vec4_kernel<<<grid, 256, 0, (hipStream_t) stream>>>(
             x, rows, cols, ld, act_scale_ld(rows), static_cast<int8_t*>(act), act_scales(act, rows, cols));
     } else {
         const unsigned grid = (unsigned) ((nblocks + 7) / 8);
-        quantize_q8_planes_scalar_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(
+        quantize_q8_planes_scalar_kernel<<<grid, 256, 0, (hipStream_t) stream>>>(
             x, rows, cols, ld, act_scale_ld(rows), static_cast<int8_t*>(act), act_scales(act, rows, cols));
     }
     ck("quantize");
@@ -549,10 +549,10 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     }
     static std::atomic<bool> configured[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev >= 0 && dev < 64 && !configured[dev].load(std::memory_order_acquire)) {
-        cudaFuncSetAttribute(gemm_64x64_ws_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_bytes<64, 64>());
-        cudaFuncSetAttribute(gemm_128x128_u16_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_bytes<128, 128>());
+        hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_64x64_ws_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, smem_bytes<64, 64>());
+        hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_128x128_u16_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, smem_bytes<128, 128>());
         configured[dev].store(true, std::memory_order_release);
     }
     int tiles_128 = 0;
@@ -593,9 +593,9 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     p.epi = (int) epi;
     const unsigned grid = (unsigned) (p.tok_tiles * p.total_tiles);
     if (use_128) {
-        gemm_128x128_u16_kernel<<<grid, 512, smem_bytes<128, 128>(), (cudaStream_t) stream>>>(p);
+        gemm_128x128_u16_kernel<<<grid, 512, smem_bytes<128, 128>(), (hipStream_t) stream>>>(p);
     } else {
-        gemm_64x64_ws_kernel<<<grid, 160, smem_bytes<64, 64>(), (cudaStream_t) stream>>>(p);
+        gemm_64x64_ws_kernel<<<grid, 160, smem_bytes<64, 64>(), (hipStream_t) stream>>>(p);
     }
     ck("gemm");
 }

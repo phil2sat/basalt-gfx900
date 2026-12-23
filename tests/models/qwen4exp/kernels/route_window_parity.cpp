@@ -7,7 +7,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -16,8 +16,8 @@
 #include <vector>
 
 namespace {
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e)); std::exit(2); }
 }
 uint16_t bf16(float f) { uint32_t i; std::memcpy(&i, &f, 4); return (uint16_t) ((i + ((i >> 16) & 1u) + 0x7FFFu) >> 16); }
 }  // namespace
@@ -34,40 +34,40 @@ int main() {
             for (auto& v : w) v = bf16(nd(rng) * 0.05f);
             for (auto& v : x) v = nd(rng);
             uint16_t* dw; float *dx, *dy1, *dyn;
-            ck(cudaMalloc(&dw, w.size() * 2), "w"); ck(cudaMalloc(&dx, x.size() * 4), "x");
-            ck(cudaMalloc(&dy1, (size_t) T * n_out * 4), "y1"); ck(cudaMalloc(&dyn, (size_t) T * n_out * 4), "yn");
-            ck(cudaMemcpy(dw, w.data(), w.size() * 2, cudaMemcpyHostToDevice), "up w");
-            ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "up x");
+            ck(hipMalloc(&dw, w.size() * 2), "w"); ck(hipMalloc(&dx, x.size() * 4), "x");
+            ck(hipMalloc(&dy1, (size_t) T * n_out * 4), "y1"); ck(hipMalloc(&dyn, (size_t) T * n_out * 4), "yn");
+            ck(hipMemcpy(dw, w.data(), w.size() * 2, hipMemcpyHostToDevice), "up w");
+            ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "up x");
             for (int t = 0; t < T; ++t)
                 basalt::kernels::bf16_gemv_fp32_mmvf(dx + (size_t) t * N, dw, dy1 + (size_t) t * n_out, N, n_out, nullptr);
             basalt::kernels::bf16_gemv_fp32_mmvf_cols(dx, dw, dyn, N, n_out, T, nullptr);
-            ck(cudaDeviceSynchronize(), "sync");
+            ck(hipDeviceSynchronize(), "sync");
             std::vector<float> y1((size_t) T * n_out), yn((size_t) T * n_out);
-            ck(cudaMemcpy(y1.data(), dy1, y1.size() * 4, cudaMemcpyDeviceToHost), "down 1");
-            ck(cudaMemcpy(yn.data(), dyn, yn.size() * 4, cudaMemcpyDeviceToHost), "down n");
+            ck(hipMemcpy(y1.data(), dy1, y1.size() * 4, hipMemcpyDeviceToHost), "down 1");
+            ck(hipMemcpy(yn.data(), dyn, yn.size() * 4, hipMemcpyDeviceToHost), "down n");
             const bool same = std::memcmp(y1.data(), yn.data(), y1.size() * 4) == 0;
             std::printf("  mmvf cols  n_out %3d  T %d  %s\n", n_out, T, same ? "bit-identical" : "*** DIFFERS ***");
             if (!same) ++bad;
             if (n_out == E) {
                 int *i1, *in_; float *w1, *wn;
-                ck(cudaMalloc(&i1, (size_t) T * K * 4), "i1"); ck(cudaMalloc(&in_, (size_t) T * K * 4), "in");
-                ck(cudaMalloc(&w1, (size_t) T * K * 4), "w1"); ck(cudaMalloc(&wn, (size_t) T * K * 4), "wn");
+                ck(hipMalloc(&i1, (size_t) T * K * 4), "i1"); ck(hipMalloc(&in_, (size_t) T * K * 4), "in");
+                ck(hipMalloc(&w1, (size_t) T * K * 4), "w1"); ck(hipMalloc(&wn, (size_t) T * K * 4), "wn");
                 for (int t = 0; t < T; ++t)
                     basalt::kernels::router_top10(dy1 + (size_t) t * E, 1, E, K, i1 + t * K, w1 + t * K, nullptr);
                 basalt::kernels::router_top10(dy1, T, E, K, in_, wn, nullptr);
-                ck(cudaDeviceSynchronize(), "sync top");
+                ck(hipDeviceSynchronize(), "sync top");
                 std::vector<int> a((size_t) T * K), b((size_t) T * K);
                 std::vector<float> fa((size_t) T * K), fb((size_t) T * K);
-                ck(cudaMemcpy(a.data(), i1, a.size() * 4, cudaMemcpyDeviceToHost), "ids1");
-                ck(cudaMemcpy(b.data(), in_, b.size() * 4, cudaMemcpyDeviceToHost), "idsn");
-                ck(cudaMemcpy(fa.data(), w1, fa.size() * 4, cudaMemcpyDeviceToHost), "w1");
-                ck(cudaMemcpy(fb.data(), wn, fb.size() * 4, cudaMemcpyDeviceToHost), "wn");
+                ck(hipMemcpy(a.data(), i1, a.size() * 4, hipMemcpyDeviceToHost), "ids1");
+                ck(hipMemcpy(b.data(), in_, b.size() * 4, hipMemcpyDeviceToHost), "idsn");
+                ck(hipMemcpy(fa.data(), w1, fa.size() * 4, hipMemcpyDeviceToHost), "w1");
+                ck(hipMemcpy(fb.data(), wn, fb.size() * 4, hipMemcpyDeviceToHost), "wn");
                 const bool s2 = a == b && std::memcmp(fa.data(), fb.data(), fa.size() * 4) == 0;
                 std::printf("  top10 n    T %d            %s\n", T, s2 ? "bit-identical" : "*** DIFFERS ***");
                 if (!s2) ++bad;
-                cudaFree(i1); cudaFree(in_); cudaFree(w1); cudaFree(wn);
+                hipFree(i1); hipFree(in_); hipFree(w1); hipFree(wn);
             }
-            cudaFree(dw); cudaFree(dx); cudaFree(dy1); cudaFree(dyn);
+            hipFree(dw); hipFree(dx); hipFree(dy1); hipFree(dyn);
         }
     }
     std::printf(bad ? "route_window_parity: %d FAILURES\n" : "route_window_parity OK\n", bad);

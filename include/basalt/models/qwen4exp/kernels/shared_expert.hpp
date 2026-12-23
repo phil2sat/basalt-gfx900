@@ -35,7 +35,7 @@ struct NativeSharedWeights {
 };
 
 /// Bytes of caller-owned scratch `shared_expert` needs.  **THE KERNEL ALLOCATES NOTHING**:
-/// `cudaMalloc` is ILLEGAL INSIDE A CAPTURE, and the token path must make no allocations.
+/// `hipMalloc` is ILLEGAL INSIDE A CAPTURE, and the token path must make no allocations.
 uint64_t shared_expert_scratch_bytes(int64_t n_ff);
 
 /// `x_q8_0` and `x_q8k` are the TWO QUANTIZED IMAGES of the same activation, and which one a projection uses is

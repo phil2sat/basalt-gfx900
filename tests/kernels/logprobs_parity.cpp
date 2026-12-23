@@ -7,7 +7,7 @@
 // over the bytes the rows hold (one pass: the chunks are read once into shared memory).
 #include "basalt/kernels/logprobs.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -29,8 +29,8 @@ int g_fail = 0;
     } while (0)
 #define CU(x)                                                                                       \
     do {                                                                                            \
-        cudaError_t e_ = (x);                                                                       \
-        if (e_ != cudaSuccess) { std::printf("CUDA %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); return 1; } \
+        hipError_t e_ = (x);                                                                       \
+        if (e_ != hipSuccess) { std::printf("CUDA %s at %s:%d\n", hipGetErrorString(e_), __FILE__, __LINE__); return 1; } \
     } while (0)
 
 uint64_t g_rng = 11;
@@ -78,15 +78,15 @@ int run_width(int n_vocab) {
     float* d_out = nullptr;
     float* d_scratch = nullptr;
     int32_t* d_picks = nullptr;
-    CU(cudaMalloc((void**) &d_logits, h.size() * sizeof(float)));
-    CU(cudaMalloc((void**) &d_out, (size_t) R * kLogprobStride * sizeof(float)));
-    CU(cudaMalloc((void**) &d_picks, R * sizeof(int32_t)));
-    CU(cudaMalloc((void**) &d_scratch, row_logprobs_scratch_floats(R, n_vocab) * sizeof(float)));
-    CU(cudaMemcpy(d_logits, h.data(), h.size() * sizeof(float), cudaMemcpyHostToDevice));
-    CU(cudaMemcpy(d_picks, picks.data(), R * sizeof(int32_t), cudaMemcpyHostToDevice));
+    CU(hipMalloc((void**) &d_logits, h.size() * sizeof(float)));
+    CU(hipMalloc((void**) &d_out, (size_t) R * kLogprobStride * sizeof(float)));
+    CU(hipMalloc((void**) &d_picks, R * sizeof(int32_t)));
+    CU(hipMalloc((void**) &d_scratch, row_logprobs_scratch_floats(R, n_vocab) * sizeof(float)));
+    CU(hipMemcpy(d_logits, h.data(), h.size() * sizeof(float), hipMemcpyHostToDevice));
+    CU(hipMemcpy(d_picks, picks.data(), R * sizeof(int32_t), hipMemcpyHostToDevice));
     row_logprobs(d_logits, R, n_vocab, d_picks, top, d_out, d_scratch, nullptr);
     std::vector<float> out((size_t) R * kLogprobStride), alone((size_t) kLogprobStride);
-    CU(cudaMemcpy(out.data(), d_out, out.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    CU(hipMemcpy(out.data(), d_out, out.size() * sizeof(float), hipMemcpyDeviceToHost));
     double max_abs = 0, max_rel = 0;
     for (int r = 0; r < R; ++r) {
         const float* o = out.data() + (size_t) r * kLogprobStride;
@@ -106,7 +106,7 @@ int run_width(int n_vocab) {
         }
         // the same row alone, at another place: the same bits
         row_logprobs(d_logits + (size_t) r * n_vocab, 1, n_vocab, d_picks + r, top, d_out, d_scratch, nullptr);
-        CU(cudaMemcpy(alone.data(), d_out, alone.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        CU(hipMemcpy(alone.data(), d_out, alone.size() * sizeof(float), hipMemcpyDeviceToHost));
         CHECK(std::memcmp(alone.data(), o, (size_t) (2 + 2 * top) * sizeof(float)) == 0);
     }
     CHECK(max_abs < 2e-6);
@@ -116,28 +116,28 @@ int run_width(int n_vocab) {
     // microbench: one decode window's rows
     for (int rows : {1, 3, 8})
         for (int t : {0, 5, 20}) {
-            cudaEvent_t e0, e1;
-            CU(cudaEventCreate(&e0));
-            CU(cudaEventCreate(&e1));
+            hipEvent_t e0, e1;
+            CU(hipEventCreate(&e0));
+            CU(hipEventCreate(&e1));
             for (int i = 0; i < 5; ++i) row_logprobs(d_logits, rows, n_vocab, d_picks, t, d_out, d_scratch, nullptr);
             constexpr int N = 200;
-            CU(cudaEventRecord(e0));
+            CU(hipEventRecord(e0));
             for (int i = 0; i < N; ++i) row_logprobs(d_logits, rows, n_vocab, d_picks, t, d_out, d_scratch, nullptr);
-            CU(cudaEventRecord(e1));
-            CU(cudaEventSynchronize(e1));
+            CU(hipEventRecord(e1));
+            CU(hipEventSynchronize(e1));
             float ms = 0;
-            CU(cudaEventElapsedTime(&ms, e0, e1));
+            CU(hipEventElapsedTime(&ms, e0, e1));
             const double us = ms * 1000.0 / N;
             const double bytes = (double) rows * n_vocab * sizeof(float);
             std::printf("  rows %d top %2d: %7.1f us/call, %6.1f GB/s over %.1f MB read\n", rows, t, us, bytes / us / 1e3,
                         bytes / 1e6);
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
+            hipEventDestroy(e0);
+            hipEventDestroy(e1);
         }
-    cudaFree(d_logits);
-    cudaFree(d_out);
-    cudaFree(d_picks);
-    cudaFree(d_scratch);
+    hipFree(d_logits);
+    hipFree(d_out);
+    hipFree(d_picks);
+    hipFree(d_scratch);
     return 0;
 }
 
@@ -145,7 +145,7 @@ int run_width(int n_vocab) {
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) { std::printf("logprobs_parity: no GPU, skipped\n"); return 0; }
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) { std::printf("logprobs_parity: no GPU, skipped\n"); return 0; }
     if (run_width(151936) || run_width(129280)) return 1;
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("logprobs_parity: ok\n");

@@ -54,7 +54,7 @@ __device__ __forceinline__ float decode_tbl(int code, int bias, int codebook, co
 // straight in.
 //
 // The block's `d` sits at a 4-byte-aligned offset from the buffer base as long as the base is aligned, which
-// `cudaMalloc` guarantees.
+// `hipMalloc` guarantees.
 constexpr int Q8K_BLOCK_BYTES = 292;
 constexpr int Q8K_BLOCK_ELEMS = 256;
 

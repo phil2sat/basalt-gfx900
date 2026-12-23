@@ -14,7 +14,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -27,21 +27,21 @@ namespace {
 
 constexpr int NH = 24, NKV = 4, HD = 256, ROW = NKV * HD;   // ROW: values of one cell
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
 
 void* dev_bytes(size_t n) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, n), "cudaMalloc");
+    ck(hipMalloc(&p, n), "hipMalloc");
     return p;
 }
 void* host_bytes(size_t n) {   // page-locked, device-mapped: the same address on the card
     void* p = nullptr;
-    ck(cudaHostAlloc(&p, n, cudaHostAllocMapped | cudaHostAllocPortable), "cudaHostAlloc");
+    ck(hipHostMalloc(&p, n, hipHostMallocMapped | hipHostMallocPortable), "hipHostMalloc");
     return p;
 }
 
@@ -63,9 +63,9 @@ struct Cache {
     ~Cache() {
         for (void* p : {(void*) k, (void*) v, (void*) nk, (void*) nv, (void*) q8.k, (void*) q8.v, (void*) q8.ks, (void*) q8.vs,
                         (void*) n8.k, (void*) n8.v, (void*) n8.ks, (void*) n8.vs})
-            if (p) cudaFree(p);
+            if (p) hipFree(p);
         for (void* p : {(void*) far_kv.k, (void*) far_kv.v, (void*) far_kv.q8.k, (void*) far_kv.q8.v, (void*) far_kv.q8.ks, (void*) far_kv.q8.vs})
-            if (p) (void) (on_host ? cudaFreeHost(p) : cudaFree(p));
+            if (p) (void) (on_host ? hipHostFree(p) : hipFree(p));
     }
     Cache(bool i8, int64_t n, int64_t split, bool far_on_host, std::mt19937& rng) : int8(i8), cells(n), at(split), on_host(far_on_host) {
         far_kv.at = split;
@@ -95,9 +95,9 @@ struct Cache {
             const size_t n = bytes(cells, scales) / elem, a = bytes(at, scales) / elem;
             std::vector<uint8_t> h(n * elem);
             for (size_t i = 0; i < n; ++i) gen(h.data() + i * elem);
-            ck(cudaMemcpy(one, h.data(), n * elem, cudaMemcpyDefault), "copy");
-            ck(cudaMemcpy(near_p, h.data(), a * elem, cudaMemcpyDefault), "copy");
-            ck(cudaMemcpy(farp, h.data() + a * elem, (n - a) * elem, cudaMemcpyDefault), "copy");
+            ck(hipMemcpy(one, h.data(), n * elem, hipMemcpyDefault), "copy");
+            ck(hipMemcpy(near_p, h.data(), a * elem, hipMemcpyDefault), "copy");
+            ck(hipMemcpy(farp, h.data() + a * elem, (n - a) * elem, hipMemcpyDefault), "copy");
         };
         const auto f16 = [&](uint8_t* p) { const uint16_t x = basalt::kernels::f16_from_f32(nd(rng)); std::memcpy(p, &x, 2); };
         const auto i8 = [&](uint8_t* p) { *(int8_t*) p = (int8_t) code(rng); };
@@ -120,9 +120,9 @@ struct Cache {
         const auto eq = [&](const void* one, const void* near_p, const void* farp, bool scales) {
             const size_t n = bytes(cells, scales), a = bytes(at, scales);
             std::vector<uint8_t> x(n), y(n);
-            ck(cudaMemcpy(x.data(), one, n, cudaMemcpyDefault), "copy");
-            ck(cudaMemcpy(y.data(), near_p, a, cudaMemcpyDefault), "copy");
-            ck(cudaMemcpy(y.data() + a, farp, n - a, cudaMemcpyDefault), "copy");
+            ck(hipMemcpy(x.data(), one, n, hipMemcpyDefault), "copy");
+            ck(hipMemcpy(y.data(), near_p, a, hipMemcpyDefault), "copy");
+            ck(hipMemcpy(y.data() + a, farp, n - a, hipMemcpyDefault), "copy");
             return x == y;
         };
         if (!int8) return eq(k, nk, far_kv.k, false) && eq(v, nv, far_kv.v, false);
@@ -133,7 +133,7 @@ struct Cache {
 
 template <class T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "copy");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "copy");
     return h;
 }
 
@@ -147,7 +147,7 @@ void report(const char* what, bool ok) {
 
 int main(int argc, char** argv) {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
         std::printf("no GPU\n");
         return 77;
     }
@@ -165,14 +165,14 @@ int main(int argc, char** argv) {
     float* d_q = (float*) dev_bytes(q.size() * 4);
     uint16_t* d_qb = (uint16_t*) dev_bytes(qb.size() * 2);
     float *d_qf = (float*) dev_bytes(qf.size() * 4), *d_kr = (float*) dev_bytes(kr.size() * 4), *d_vr = (float*) dev_bytes(vr.size() * 4);
-    ck(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_qb, qb.data(), qb.size() * 2, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_qf, qf.data(), qf.size() * 4, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_kr, kr.data(), kr.size() * 4, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_vr, vr.data(), vr.size() * 4, cudaMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_qb, qb.data(), qb.size() * 2, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_qf, qf.data(), qf.size() * 4, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_kr, kr.data(), kr.size() * 4, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_vr, vr.data(), vr.size() * 4, hipMemcpyHostToDevice), "copy");
     std::vector<float> norm(HD, 1.0f);
     float* d_norm = (float*) dev_bytes(HD * 4);
-    ck(cudaMemcpy(d_norm, norm.data(), HD * 4, cudaMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_norm, norm.data(), HD * 4, hipMemcpyHostToDevice), "copy");
     const size_t out_floats = (size_t) TB * NH * HD;
     float *d_o1 = (float*) dev_bytes(out_floats * 4), *d_o2 = (float*) dev_bytes(out_floats * 4);
     float* d_qo = (float*) dev_bytes((size_t) 16 * NH * HD * 4);
@@ -195,12 +195,12 @@ int main(int argc, char** argv) {
             const int64_t cell0 = at - 2;
             std::vector<int32_t> pos((size_t) T * 3);
             for (int t = 0; t < T; ++t) pos[(size_t) t * 3] = pos[(size_t) t * 3 + 1] = pos[(size_t) t * 3 + 2] = (int32_t) (cell0 + t);
-            ck(cudaMemcpy(d_pos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice), "copy");
+            ck(hipMemcpy(d_pos, pos.data(), pos.size() * 4, hipMemcpyHostToDevice), "copy");
             basalt::kernels::attn_qk_prepare(d_qf, d_kr, d_vr, d_norm, d_norm, 1e-6f, rope, d_pos, T, NH, NKV, d_qo, c.k, c.v, cell0,
                                              nullptr, 256, true, 0, nullptr, c.q8);
             basalt::kernels::attn_qk_prepare(d_qf, d_kr, d_vr, d_norm, d_norm, 1e-6f, rope, d_pos, T, NH, NKV, d_qo, c.nk, c.nv,
                                              cell0, nullptr, 256, true, 0, nullptr, c.n8, c.far_kv);
-            ck(cudaDeviceSynchronize(), "prepare");
+            ck(hipDeviceSynchronize(), "prepare");
             std::snprintf(what, sizeof what, "%s attn_qk_prepare across the split: the two buffers hold the one buffer's bytes", kv);
             report(what, c.same());
         }
@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
         report(what, ok);
         {   // a device first cell (a captured window), and a window that ends before the split
             const int32_t a2[2] = {(int32_t) (L - 8), 0};
-            ck(cudaMemcpy(d_at, a2, sizeof a2, cudaMemcpyHostToDevice), "copy");
+            ck(hipMemcpy(d_at, a2, sizeof a2, hipMemcpyHostToDevice), "copy");
             basalt::kernels::gqa_decode_attn(d_q, c.k, c.v, NH, NKV, L - 8, 8, d_scr, L, d_o1, nullptr, d_at, c.q8);
             basalt::kernels::gqa_decode_attn(d_q, c.nk, c.nv, NH, NKV, L - 8, 8, d_scr, L, d_o2, nullptr, d_at, c.n8, nullptr, nullptr,
                                              c.far_kv);
@@ -278,21 +278,21 @@ int main(int argc, char** argv) {
             for (const int64_t split : {N - 1, N / 2, (int64_t) 1}) {   // (about) none, half and all of the cells far
                 Cache b(int8, N, split, true, rng);
                 for (const int T : {1, 8}) {
-                    cudaEvent_t e0, e1;
-                    cudaEventCreate(&e0);
-                    cudaEventCreate(&e1);
+                    hipEvent_t e0, e1;
+                    hipEventCreate(&e0);
+                    hipEventCreate(&e1);
                     for (int i = 0; i < 3; ++i)
                         basalt::kernels::gqa_decode_attn(d_q, b.nk, b.nv, NH, NKV, N - T, T, d_s, N, d_o2, nullptr, nullptr, b.n8,
                                                          nullptr, nullptr, b.far_kv);
-                    cudaEventRecord(e0);
+                    hipEventRecord(e0);
                     const int reps = 20;
                     for (int i = 0; i < reps; ++i)
                         basalt::kernels::gqa_decode_attn(d_q, b.nk, b.nv, NH, NKV, N - T, T, d_s, N, d_o2, nullptr, nullptr, b.n8,
                                                          nullptr, nullptr, b.far_kv);
-                    cudaEventRecord(e1);
-                    cudaEventSynchronize(e1);
+                    hipEventRecord(e1);
+                    hipEventSynchronize(e1);
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     const double us = 1000.0 * ms / reps, far_b = (double) b.bytes(N - b.at, false) * 2 * (int8 ? 1 + 1.0 / 32 : 1);
                     std::printf("bench: %s decode %d row(s) x %lld cells, %lld in host memory: %.1f us (%.1f GB/s of far K/V)\n",
                                 int8 ? "int8" : "fp16", T, (long long) N, (long long) (N - b.at), us, far_b / us / 1e3);

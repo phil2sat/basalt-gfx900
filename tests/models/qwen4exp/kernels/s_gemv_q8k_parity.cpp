@@ -13,7 +13,7 @@
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -27,9 +27,9 @@ namespace {
 using basalt::kernels::SForm;
 using basalt::kernels::Codebook;
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -102,21 +102,21 @@ int ragged_rows(const Case& cs, long long n_out) {
     uint8_t *d_xk = nullptr, *d_x0 = nullptr, *d_codes = nullptr;
     float *d_scales = nullptr, *d_offs = nullptr, *d_y = nullptr;
     std::vector<uint8_t> xk((size_t) (n_in / 256) * 292), x0((size_t) (n_in / 32) * 34);
-    check(cudaMalloc(&d_xf, (size_t) n_in * 4), "rxf");
-    check(cudaMalloc(&d_xk, xk.size()), "rxk");
-    check(cudaMalloc(&d_x0, x0.size()), "rx0");
-    check(cudaMalloc(&d_codes, codes.size()), "rcodes");
-    check(cudaMalloc(&d_scales, scales.size() * 4), "rscales");
-    check(cudaMalloc(&d_offs, offs.size() * 4), "roffs");
-    check(cudaMalloc(&d_y, (size_t) (n_out + guard) * 4), "ry");
-    check(cudaMemcpy(d_xf, xf.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "rcxf");
-    check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "rcc");
-    check(cudaMemcpy(d_scales, scales.data(), scales.size() * 4, cudaMemcpyHostToDevice), "rcs");
-    check(cudaMemcpy(d_offs, offs.data(), offs.size() * 4, cudaMemcpyHostToDevice), "rco");
+    check(hipMalloc(&d_xf, (size_t) n_in * 4), "rxf");
+    check(hipMalloc(&d_xk, xk.size()), "rxk");
+    check(hipMalloc(&d_x0, x0.size()), "rx0");
+    check(hipMalloc(&d_codes, codes.size()), "rcodes");
+    check(hipMalloc(&d_scales, scales.size() * 4), "rscales");
+    check(hipMalloc(&d_offs, offs.size() * 4), "roffs");
+    check(hipMalloc(&d_y, (size_t) (n_out + guard) * 4), "ry");
+    check(hipMemcpy(d_xf, xf.data(), (size_t) n_in * 4, hipMemcpyHostToDevice), "rcxf");
+    check(hipMemcpy(d_codes, codes.data(), codes.size(), hipMemcpyHostToDevice), "rcc");
+    check(hipMemcpy(d_scales, scales.data(), scales.size() * 4, hipMemcpyHostToDevice), "rcs");
+    check(hipMemcpy(d_offs, offs.data(), offs.size() * 4, hipMemcpyHostToDevice), "rco");
     basalt::kernels::quantize_q8_K(d_xf, d_xk, n_in, nullptr);
     basalt::kernels::quantize_q8_0(d_xf, d_x0, n_in, nullptr);
-    check(cudaMemcpy(xk.data(), d_xk, xk.size(), cudaMemcpyDeviceToHost), "rcxk");
-    check(cudaMemcpy(x0.data(), d_x0, x0.size(), cudaMemcpyDeviceToHost), "rcx0");
+    check(hipMemcpy(xk.data(), d_xk, xk.size(), hipMemcpyDeviceToHost), "rcxk");
+    check(hipMemcpy(x0.data(), d_x0, x0.size(), hipMemcpyDeviceToHost), "rcx0");
 
     int bad = 0;
     for (int kind = 0; kind < 2; ++kind) {           // 0: Q8_K activation, 1: Q8_0 activation
@@ -143,16 +143,16 @@ int ragged_rows(const Case& cs, long long n_out) {
         }
         // the guard band holds a NaN pattern; any write there shows up as a changed bit
         std::vector<uint32_t> sentinel((size_t) (n_out + guard), 0x7FC0DEADu);
-        check(cudaMemcpy(d_y, sentinel.data(), sentinel.size() * 4, cudaMemcpyHostToDevice), "rsent");
+        check(hipMemcpy(d_y, sentinel.data(), sentinel.size() * 4, hipMemcpyHostToDevice), "rsent");
         if (kind == 0)
             basalt::kernels::s_gemv_q8k_split(d_xk, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in,
                                               n_out, f, nullptr);
         else
             basalt::kernels::s_gemv_q8_0_split(d_x0, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in,
                                                n_out, f, nullptr);
-        check(cudaDeviceSynchronize(), "ragged split");
+        check(hipDeviceSynchronize(), "ragged split");
         std::vector<uint32_t> got_bits(sentinel.size());
-        check(cudaMemcpy(got_bits.data(), d_y, got_bits.size() * 4, cudaMemcpyDeviceToHost), "rcy");
+        check(hipMemcpy(got_bits.data(), d_y, got_bits.size() * 4, hipMemcpyDeviceToHost), "rcy");
         double m = 0, d = 0;
         for (long long o = 0; o < n_out; ++o) {
             float v;
@@ -168,8 +168,8 @@ int ragged_rows(const Case& cs, long long n_out) {
                     kind == 0 ? "Q8_K" : "Q8_0", n_out, rel, touched, ok ? "ok" : "*** WRONG ***");
         if (!ok) ++bad;
     }
-    cudaFree(d_xf); cudaFree(d_xk); cudaFree(d_x0); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs);
-    cudaFree(d_y);
+    hipFree(d_xf); hipFree(d_xk); hipFree(d_x0); hipFree(d_codes); hipFree(d_scales); hipFree(d_offs);
+    hipFree(d_y);
     return bad;
 }
 
@@ -219,11 +219,11 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> xq8k((size_t) (n_in / 256) * 292);
         float* d_xf = nullptr;
         uint8_t* d_xq = nullptr;
-        check(cudaMalloc(&d_xf, (size_t) n_in * 4), "xf");
-        check(cudaMalloc(&d_xq, xq8k.size()), "xq");
-        check(cudaMemcpy(d_xf, xf.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "cxf");
+        check(hipMalloc(&d_xf, (size_t) n_in * 4), "xf");
+        check(hipMalloc(&d_xq, xq8k.size()), "xq");
+        check(hipMemcpy(d_xf, xf.data(), (size_t) n_in * 4, hipMemcpyHostToDevice), "cxf");
         basalt::kernels::quantize_q8_K(d_xf, d_xq, n_in, nullptr);
-        check(cudaMemcpy(xq8k.data(), d_xq, xq8k.size(), cudaMemcpyDeviceToHost), "cxq");
+        check(hipMemcpy(xq8k.data(), d_xq, xq8k.size(), hipMemcpyDeviceToHost), "cxq");
 
         // ---- host reference in double, over the same bytes
         std::vector<float> want((size_t) n_out, 0.0f);
@@ -237,21 +237,21 @@ int main(int argc, char** argv) {
         // ---- device
         uint8_t* d_codes = nullptr;
         float *d_scales = nullptr, *d_offs = nullptr, *d_y = nullptr;
-        check(cudaMalloc(&d_codes, codes.size()), "codes");
-        check(cudaMalloc(&d_scales, scales.size() * 4), "scales");
-        check(cudaMalloc(&d_offs, offs.size() * 4), "offs");
-        check(cudaMalloc(&d_y, (size_t) n_out * 4), "y");
-        check(cudaMemcpy(d_codes, codes.data(), codes.size(), cudaMemcpyHostToDevice), "cc");
-        check(cudaMemcpy(d_scales, scales.data(), scales.size() * 4, cudaMemcpyHostToDevice), "cs");
-        check(cudaMemcpy(d_offs, offs.data(), offs.size() * 4, cudaMemcpyHostToDevice), "co");
+        check(hipMalloc(&d_codes, codes.size()), "codes");
+        check(hipMalloc(&d_scales, scales.size() * 4), "scales");
+        check(hipMalloc(&d_offs, offs.size() * 4), "offs");
+        check(hipMalloc(&d_y, (size_t) n_out * 4), "y");
+        check(hipMemcpy(d_codes, codes.data(), codes.size(), hipMemcpyHostToDevice), "cc");
+        check(hipMemcpy(d_scales, scales.data(), scales.size() * 4, hipMemcpyHostToDevice), "cs");
+        check(hipMemcpy(d_offs, offs.data(), offs.size() * 4, hipMemcpyHostToDevice), "co");
 
         std::vector<float> naive((size_t) n_out), warp((size_t) n_out);
         basalt::kernels::s_gemv_q8k(d_xq, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in, n_out,
                                     f, nullptr);
-        check(cudaMemcpy(naive.data(), d_y, (size_t) n_out * 4, cudaMemcpyDeviceToHost), "cy1");
+        check(hipMemcpy(naive.data(), d_y, (size_t) n_out * 4, hipMemcpyDeviceToHost), "cy1");
         basalt::kernels::s_gemv_q8k_split(d_xq, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in,
                                           n_out, f, nullptr);
-        check(cudaMemcpy(warp.data(), d_y, (size_t) n_out * 4, cudaMemcpyDeviceToHost), "cy2");
+        check(hipMemcpy(warp.data(), d_y, (size_t) n_out * 4, hipMemcpyDeviceToHost), "cy2");
 
         double mag = 0, d1 = 0, d2 = 0;
         for (long long o = 0; o < n_out; ++o) {
@@ -271,9 +271,9 @@ int main(int argc, char** argv) {
         {
             std::vector<uint8_t> xq0((size_t) (n_in / 32) * 34);
             uint8_t* d_x0 = nullptr;
-            check(cudaMalloc(&d_x0, xq0.size()), "x0");
+            check(hipMalloc(&d_x0, xq0.size()), "x0");
             basalt::kernels::quantize_q8_0(d_xf, d_x0, n_in, nullptr);
-            check(cudaMemcpy(xq0.data(), d_x0, xq0.size(), cudaMemcpyDeviceToHost), "cx0");
+            check(hipMemcpy(xq0.data(), d_x0, xq0.size(), hipMemcpyDeviceToHost), "cx0");
 
             // the host reference over the SAME Q8_0 bytes, with the same weight decode
             std::vector<float> want0((size_t) n_out, 0.0f);
@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
             basalt::kernels::s_gemv_q8_0_split(d_x0, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y,
                                                n_in, n_out, f, nullptr);
             std::vector<float> got0((size_t) n_out);
-            check(cudaMemcpy(got0.data(), d_y, (size_t) n_out * 4, cudaMemcpyDeviceToHost), "cy0");
+            check(hipMemcpy(got0.data(), d_y, (size_t) n_out * 4, hipMemcpyDeviceToHost), "cy0");
             double m0 = 0, dd0 = 0;
             for (long long o = 0; o < n_out; ++o) {
                 m0 += std::fabs((double) want0[(size_t) o]);
@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
                 std::printf("    *** the Q8_0 activation loader is WRONG ***\n");
                 ++bad;
             }
-            check(cudaFree(d_x0), "fx0");
+            check(hipFree(d_x0), "fx0");
         }
 
         // ---- 3. THE Q8_K vs FP16 GAP, on a K-quant weight - the case the contract decision needs
@@ -311,12 +311,12 @@ int main(int argc, char** argv) {
             std::vector<uint16_t> x16((size_t) n_in);
             for (long long i = 0; i < n_in; ++i) x16[(size_t) i] = basalt::kernels::f16_from_f32(xf[(size_t) i]);
             uint16_t* d_x16 = nullptr;
-            check(cudaMalloc(&d_x16, (size_t) n_in * 2), "x16");
-            check(cudaMemcpy(d_x16, x16.data(), (size_t) n_in * 2, cudaMemcpyHostToDevice), "cx16");
+            check(hipMalloc(&d_x16, (size_t) n_in * 2), "x16");
+            check(hipMemcpy(d_x16, x16.data(), (size_t) n_in * 2, hipMemcpyHostToDevice), "cx16");
             std::vector<float> fp16out((size_t) n_out);
             basalt::kernels::s_gemv(d_x16, d_codes, d_scales, cs.has_offset ? d_offs : nullptr, d_y, n_in, n_out,
                                     f);
-            check(cudaMemcpy(fp16out.data(), d_y, (size_t) n_out * 4, cudaMemcpyDeviceToHost), "cy3");
+            check(hipMemcpy(fp16out.data(), d_y, (size_t) n_out * 4, hipMemcpyDeviceToHost), "cy3");
             double dd = 0;
             for (long long o = 0; o < n_out; ++o)
                 dd += std::fabs((double) naive[(size_t) o] - (double) fp16out[(size_t) o]);
@@ -325,9 +325,9 @@ int main(int argc, char** argv) {
             std::printf("      %-24s %s (%.4f%% apart, tolerance 0.1%%)\n", "Q8_K vs fp16 activation",
                         visible ? "yes" : "*** NO ***", rel * 100);
             if (!visible) ++bad;
-            cudaFree(d_x16);
+            hipFree(d_x16);
         }
-        cudaFree(d_xf); cudaFree(d_xq); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs); cudaFree(d_y);
+        hipFree(d_xf); hipFree(d_xq); hipFree(d_codes); hipFree(d_scales); hipFree(d_offs); hipFree(d_y);
     }
 
     // ---- 4. output widths that are NOT a multiple of the eight rows per block

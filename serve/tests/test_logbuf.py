@@ -37,7 +37,7 @@ class Levels(unittest.TestCase):
 
     def test_words_decide_nothing(self):
         for text in ("basalt serve: no error, 0 failures", "basalt generate: failed over to the CPU path",
-                     "basalt load: cuda0 10 100", "basalt serve: prompt 5 tokens = 0 reused, error=0",
+                     "basalt load: hip0 10 100", "basalt serve: prompt 5 tokens = 0 reused, error=0",
                      "request failed with a timeout", "WARNING: low on RAM", "CUDA error: out of memory",
                      "a fatal exception was aborted", "[server] stuck? no, retrying is not a marker"):
             self.assertEqual(self.read(text), ["info"], text)
@@ -66,12 +66,12 @@ class Levels(unittest.TestCase):
         b = LogBuffer()
         b.add("eng", "basalt generate: error: no GPU\nbasalt generate: no error here\nFATAL: not a marker")
         b.add("srv", "Traceback (most recent call last):")
-        b.add("eng", "basalt load: cuda0 1 2")            # another source: not part of the server's traceback
+        b.add("eng", "basalt load: hip0 1 2")            # another source: not part of the server's traceback
         b.add("srv", '  File "a.py", line 1\nOSError: x\n[server] warning: low RAM')
         self.assertEqual([(x["lvl"], x["msg"]) for x in b.since(0)[0]],
                          [("err", "basalt generate: error: no GPU"), ("info", "basalt generate: no error here"),
                           ("info", "FATAL: not a marker"), ("err", "Traceback (most recent call last):"),
-                          ("info", "basalt load: cuda0 1 2"), ("err", '  File "a.py", line 1'), ("err", "OSError: x"),
+                          ("info", "basalt load: hip0 1 2"), ("err", '  File "a.py", line 1'), ("err", "OSError: x"),
                           ("warn", "warning: low RAM")])
 
     def test_a_startup_block_warning_reads_as_a_warning(self):
@@ -243,10 +243,10 @@ class Tail(unittest.TestCase):
             log.write_text("", encoding="utf-8")
             b = LogBuffer()
             threading.Thread(target=tail_file, args=(b, str(log), "eng", 0.02),
-                             kwargs={"skip": lambda line: line.startswith("basalt load: cuda0 ")}, daemon=True).start()
+                             kwargs={"skip": lambda line: line.startswith("basalt load: hip0 ")}, daemon=True).start()
             time.sleep(0.1)
             with open(log, "a", encoding="utf-8") as f:
-                f.write("basalt load: cuda0 100 200\nbasalt: system: Linux\n")
+                f.write("basalt load: hip0 100 200\nbasalt: system: Linux\n")
             self.wait_for(b, 1)
             self.assertEqual([x["msg"] for x in b.since(0)[0]], ["basalt: system: Linux"])
 

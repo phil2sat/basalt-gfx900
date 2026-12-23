@@ -11,25 +11,23 @@ namespace {
 // Creates the stage device's context before the host arena registers pinned memory; spin scheduling and mapped host
 // memory must be set before the context exists.
 bool stage_preflight(int device, std::string& err) {
-    const auto fail = [&](const char* what, cudaError_t e) {
-        err = "CUDA" + std::to_string(device) + ": " + what + ": " + cudaGetErrorString(e);
+    const auto fail = [&](const char* what, hipError_t e) {
+        err = "CUDA" + std::to_string(device) + ": " + what + ": " + hipGetErrorString(e);
         return false;
     };
     int count = 0;
-    if (const cudaError_t e = cudaGetDeviceCount(&count); e != cudaSuccess) return fail("cudaGetDeviceCount", e);
+    if (const hipError_t e = hipGetDeviceCount(&count); e != hipSuccess) return fail("hipGetDeviceCount", e);
     if (device < 1 || device >= count) {
         err = "CUDA" + std::to_string(device) + ": CUDA device is not visible";
         return false;
     }
-    cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
-    cudaGetLastError();
     int previous = -1;
-    if (const cudaError_t e = cudaGetDevice(&previous); e != cudaSuccess) return fail("cudaGetDevice", e);
-    if (const cudaError_t e = cudaSetDevice(device); e != cudaSuccess) return fail("cudaSetDevice", e);
+    if (const hipError_t e = hipGetDevice(&previous); e != hipSuccess) return fail("hipGetDevice", e);
+    if (const hipError_t e = hipSetDevice(device); e != hipSuccess) return fail("hipSetDevice", e);
     size_t free_bytes = 0, total_bytes = 0;
-    const cudaError_t e = basalt::core::gpu_mem_info(&free_bytes, &total_bytes);
-    cudaSetDevice(previous);
-    return e == cudaSuccess ? true : fail("preflight free memory", e);
+    const hipError_t e = basalt::core::gpu_mem_info(&free_bytes, &total_bytes);
+    hipSetDevice(previous);
+    return e == hipSuccess ? true : fail("preflight free memory", e);
 }
 } // namespace
 
@@ -83,9 +81,9 @@ int sessions(Context& context) {
             skip_s = skip;
         }
         void* arena_s = nullptr;
-        if (cudaMalloc(&arena_s, pool_s) != cudaSuccess ||
+        if (hipMalloc(&arena_s, pool_s) != hipSuccess ||
             !st.wt.load(pack_files, arena_s, pool_s, err, skip_s.empty() ? nullptr : &skip_s, true, context.reads)) {
-            cudaGetLastError();
+            hipGetLastError();
             size_t free_b = 0, total_b = 0;   // what that card had free
             basalt::core::gpu_mem_info(&free_b, &total_b);
             basalt::log::error("basalt generate", "layer split, CUDA%d weights: %s (%llu MiB needed, %llu MiB of %llu "
@@ -108,9 +106,9 @@ int sessions(Context& context) {
         // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its LAYER
         // RANGE (the carve), so the sessions are allocated after the search below has set `st.lb`/`st.le`; the last
         // stage's head follows.
-        if (cudaStreamCreateWithFlags(&st.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaStreamCreateWithFlags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
+        if (hipStreamCreateWithFlags(&st.stream, hipStreamNonBlocking) != hipSuccess ||
+            hipStreamCreateWithFlags(&st.adapt_stream, hipStreamNonBlocking) != hipSuccess ||
+            hipEventCreateWithFlags(&st.adapt_ev, hipEventDisableTiming) != hipSuccess) {
             basalt::log::error("basalt generate", "layer split, CUDA%d: its streams failed", st.dev);
             return 1;
         }
@@ -122,9 +120,9 @@ int sessions(Context& context) {
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
         // kernel its stage runs - set before any of its graphs is captured
         if (o.vision) {
-            if (cudaMalloc(&st.mrope, mrope_host.size() * sizeof(int32_t)) != cudaSuccess ||
-                basalt::core::device_copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
-                    cudaSuccess) {
+            if (hipMalloc(&st.mrope, mrope_host.size() * sizeof(int32_t)) != hipSuccess ||
+                basalt::core::device_copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), hipMemcpyHostToDevice) !=
+                    hipSuccess) {
                 basalt::log::error("basalt generate", "layer split, CUDA%d: the image position table failed", st.dev);
                 return 1;
             }
@@ -185,7 +183,7 @@ int sessions(Context& context) {
     {
         const basalt::core::OnDevice on0(0);
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
-        if (cudaMalloc(&sbuf, basalt::core::session_bytes(g, o.max_context, K, 0, hi0)) != cudaSuccess) {
+        if (hipMalloc(&sbuf, basalt::core::session_bytes(g, o.max_context, K, 0, hi0)) != hipSuccess) {
             basalt::log::error("basalt generate", "session state allocation failed");
             return 1;
         }
@@ -204,7 +202,7 @@ int sessions(Context& context) {
         // generate mode starts from an empty sequence, and nothing else zeroes this state before the prompt path or
         // the verifier reads it (--serve zeroes it per request when nothing is reused)
         basalt::core::session_zero(ss, g, nullptr, main_cs);
-        if (cudaDeviceSynchronize() != cudaSuccess) {
+        if (hipDeviceSynchronize() != hipSuccess) {
             basalt::log::error("basalt generate", "zeroing the session state failed");
             return 1;
         }
@@ -219,12 +217,12 @@ int sessions(Context& context) {
         GpuStage& st = *stages[i];
         const basalt::core::OnDevice on(st.dev);
         void* sbuf_s = nullptr;
-        if (cudaMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != cudaSuccess ||
+        if (hipMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != hipSuccess ||
             basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
             basalt::log::error("basalt generate", "layer split, CUDA%d: the session state failed", st.dev);
             return 1;
         }
-        basalt::core::LoadProgress::kv(basalt::core::LoadProgress::cuda(st.dev),
+        basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(st.dev),
                                        basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le), o.max_context);
         const bool last = i + 1 == stages.size();
         const basalt::core::WeightRef* wo_s = st.wt.find("output.weight");
@@ -293,9 +291,9 @@ int sessions(Context& context) {
                 }
                 SlotSession u(new basalt::core::SessionState());
                 void* buf = nullptr;
-                if (cudaMalloc(&buf, bytes) != cudaSuccess || basalt::core::session_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi) == 0) {
-                    cudaGetLastError();
-                    if (buf != nullptr) cudaFree(buf);
+                if (hipMalloc(&buf, bytes) != hipSuccess || basalt::core::session_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi) == 0) {
+                    hipGetLastError();
+                    if (buf != nullptr) hipFree(buf);
                     size_t fb = 0, tb = 0;
                     basalt::core::gpu_mem_info(&fb, &tb);
                     basalt::log::warn("basalt generate", "--batch %d: slot %d's session does not fit on CUDA%d "
@@ -310,7 +308,7 @@ int sessions(Context& context) {
                 basalt::log::info("basalt generate", "--batch: slot %d on CUDA%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "--batch: %d slot sessions on CUDA%d (%.2f GiB in all); %.2f GiB free",
@@ -333,7 +331,7 @@ int sessions(Context& context) {
                                                                     k == 0 ? (multi_gpu ? split_at[0] : -1) : stages[k - 1]->le);
                     const basalt::core::SessionState& u = *bslot_ss[k][(size_t) b];
                     basalt::core::LoadProgress::kv(
-                        basalt::core::LoadProgress::cuda(k == 0 ? 0 : stages[k - 1]->dev),
+                        basalt::core::LoadProgress::hip(k == 0 ? 0 : stages[k - 1]->dev),
                         sb + basalt::core::session_kv_mapped_bytes(u), slot_cap[(size_t) b], "slot",
                         sb + basalt::core::session_kv_bytes_for(u, u.max_cells));
                 }
@@ -356,7 +354,7 @@ int sessions(Context& context) {
     // the drafter's K/V is elastic like the sessions' (MtpDrafter::load keeps it whole with a K/V per batch slot)
     basalt::core::qsa_set_kv_elastic(kv_floor);
     if (!slot0_is_solo)
-        basalt::core::LoadProgress::kv(basalt::core::LoadProgress::cuda(0),
+        basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(0),
                                        solo_kv_bytes + basalt::core::session_kv_mapped_bytes(ss), o.max_context, "",
                                        solo_kv_bytes + basalt::core::session_kv_bytes_for(ss, ss.max_cells));
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts: the driver can
@@ -431,8 +429,8 @@ int sessions(Context& context) {
     }
     std::vector<float> logits((size_t) n_vocab);
     float* d_logits = nullptr;
-    if (cudaMalloc(&d_logits, (size_t) n_vocab * 4) != cudaSuccess) {
-        (void) cudaGetLastError();
+    if (hipMalloc(&d_logits, (size_t) n_vocab * 4) != hipSuccess) {
+        (void) hipGetLastError();
         basalt::log::error("basalt generate", "the logits buffer failed%s", vram_free_note().c_str());
         return 1;
     }

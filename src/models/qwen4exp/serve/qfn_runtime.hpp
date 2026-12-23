@@ -18,7 +18,7 @@ class MtpDrafter;
 }  // namespace basalt::core
 namespace basalt::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::vision { class CudaEncoder; }
+namespace basalt::vision { class HipEncoder; }
 
 namespace basalt::models::qwen4exp {
 struct Options;
@@ -52,7 +52,7 @@ struct Context {
     hipStream_t& main_stream;
     void* const& main_cs;
     basalt::kernels::PleTable& ple_table;
-    basalt::vision::CudaEncoder& vis_enc;
+    basalt::vision::HipEncoder& vis_enc;
     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
     engine_local::GpuStage* const& last_st;
     std::function<int(int64_t)> stage_of;

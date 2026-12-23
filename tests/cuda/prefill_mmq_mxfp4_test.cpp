@@ -19,7 +19,7 @@
 
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -51,14 +51,14 @@ struct Gate {
     const char* name() const { return ggml_type_name((ggml_type) type); }
 };
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(hipMalloc(&p, n), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -180,11 +180,11 @@ struct Bufs {
 
 // expert_mmq.cpp's sequence for one layer; `grouped`: one gather launch per group, else one per expert
 void run_mmq(mmq::Context& ctx, Bufs& b, const Gate& gate, const Layer& L, const float* x_dev,
-             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, bool grouped, cudaStream_t s) {
+             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, bool grouped, hipStream_t s) {
     const size_t gub = mmq::matrix_bytes(gate.type, 2 * FF, N), db = mmq::matrix_bytes(GGML_TYPE_MXFP4, N, FF);
     const int64_t rows = (int64_t) L.T * K;
     const size_t n = L.order.size();
-    ck(cudaMemcpyAsync(b.bounds.p, L.bh.data(), L.bh.size() * 4, cudaMemcpyHostToDevice, s), "bounds");
+    ck(hipMemcpyAsync(b.bounds.p, L.bh.data(), L.bh.size() * 4, hipMemcpyHostToDevice, s), "bounds");
     mmq::iota(b.ident.as<int32_t>(), rows, s);
     mmq::quantize(x_dev, src_dev, b.xq.p, gate.type, N, N, rows, s);
     mmq::GatherGroup gg;
@@ -227,11 +227,11 @@ void run_mmq(mmq::Context& ctx, Bufs& b, const Gate& gate, const Layer& L, const
 
 std::vector<float> download(const Dev& d, size_t n) {
     std::vector<float> h(n);
-    ck(cudaMemcpy(h.data(), d.p, n * 4, cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d.p, n * 4, hipMemcpyDeviceToHost), "download");
     return h;
 }
 
-int parity(cudaStream_t s, const Gate& gate) {
+int parity(hipStream_t s, const Gate& gate) {
     constexpr int T = 96, E = 32, ZERO = 33;
     std::mt19937 rng(4041);
     std::vector<std::vector<uint8_t>> host((size_t) E);
@@ -240,7 +240,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::vector<const uint8_t*> blob((size_t) E);
     for (int e = 0; e < E; ++e) {
         dev.push_back(std::make_unique<Dev>(gate.bytes));
-        ck(cudaMemcpy(dev.back()->p, host[(size_t) e].data(), gate.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(dev.back()->p, host[(size_t) e].data(), gate.bytes, hipMemcpyHostToDevice), "blob");
         blob[(size_t) e] = dev.back()->as<uint8_t>();
     }
     std::vector<float> x((size_t) T * N);
@@ -253,18 +253,18 @@ int parity(cudaStream_t s, const Gate& gate) {
                 gate.name(), T, E, L.order.size(), *std::max_element(L.cnt.begin(), L.cnt.end()));
 
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, L.src.data(), L.src.size() * 4, cudaMemcpyHostToDevice), "src");
-    ck(cudaDeviceSynchronize(), "uploads");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, L.src.data(), L.src.size() * 4, hipMemcpyHostToDevice), "src");
+    ck(hipDeviceSynchronize(), "uploads");
     mmq::Context ctx;
     Bufs b(rows, L.bh.size(), gate);
     run_mmq(ctx, b, gate, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, false, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const std::vector<float> y1 = download(b.dm, (size_t) rows * N);
-    ck(cudaMemset(b.dm.p, 0xff, (size_t) rows * N * 4), "sentinel");
-    ck(cudaDeviceSynchronize(), "sentinel");
+    ck(hipMemset(b.dm.p, 0xff, (size_t) rows * N * 4), "sentinel");
+    ck(hipDeviceSynchronize(), "sentinel");
     run_mmq(ctx, b, gate, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, true, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const std::vector<float> y = download(b.dm, (size_t) rows * N), ygu = download(b.gu, (size_t) rows * 2 * FF);
     const bool same_gather = std::memcmp(y.data(), y1.data(), y.size() * 4) == 0;
 
@@ -277,12 +277,12 @@ int parity(cudaStream_t s, const Gate& gate) {
     const Layer L2 = route_ids(T2, E, ids2);
     const int64_t rows2 = (int64_t) T2 * K;
     Dev x2_dev((size_t) T2 * N * 4), src2_dev((size_t) rows2 * 4);
-    ck(cudaMemcpy(x2_dev.p, x.data() + (size_t) (T - T2) * N, (size_t) T2 * N * 4, cudaMemcpyHostToDevice), "x2");
-    ck(cudaMemcpy(src2_dev.p, L2.src.data(), L2.src.size() * 4, cudaMemcpyHostToDevice), "src2");
-    ck(cudaDeviceSynchronize(), "uploads2");
+    ck(hipMemcpy(x2_dev.p, x.data() + (size_t) (T - T2) * N, (size_t) T2 * N * 4, hipMemcpyHostToDevice), "x2");
+    ck(hipMemcpy(src2_dev.p, L2.src.data(), L2.src.size() * 4, hipMemcpyHostToDevice), "src2");
+    ck(hipDeviceSynchronize(), "uploads2");
     Bufs b2(rows2, L2.bh.size(), gate);
     run_mmq(ctx, b2, gate, L2, x2_dev.as<float>(), src2_dev.as<int32_t>(), blob, true, s);
-    ck(cudaStreamSynchronize(s), "sync2");
+    ck(hipStreamSynchronize(s), "sync2");
     const std::vector<float> y2 = download(b2.dm, (size_t) rows2 * N);
     const std::vector<int32_t> pos = assign_rows(L), pos2 = assign_rows(L2);
     bool width_ok = true;
@@ -377,7 +377,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     return ok ? 0 : 1;
 }
 
-void bench(cudaStream_t s, const Gate& gate) {
+void bench(hipStream_t s, const Gate& gate) {
     constexpr int T = 512, E = 128;
     std::mt19937 rng(78);
     // one synthetic blob copied to every slot (timing only)
@@ -385,7 +385,7 @@ void bench(cudaStream_t s, const Gate& gate) {
     const size_t stride = (gate.bytes + 255) / 256 * 256;
     Dev all(stride * E);
     for (int e = 0; e < E; ++e)
-        ck(cudaMemcpy(all.as<uint8_t>() + stride * e, h.data(), gate.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(all.as<uint8_t>() + stride * e, h.data(), gate.bytes, hipMemcpyHostToDevice), "blob");
     std::vector<const uint8_t*> blob((size_t) E);
     for (int e = 0; e < E; ++e) blob[(size_t) e] = all.as<uint8_t>() + stride * e;
     std::vector<float> x((size_t) T * N);
@@ -394,22 +394,22 @@ void bench(cudaStream_t s, const Gate& gate) {
     const Layer L = route(T, E, rng, 0);
     const int64_t rows = (int64_t) T * K;
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, L.src.data(), L.src.size() * 4, cudaMemcpyHostToDevice), "src");
-    ck(cudaDeviceSynchronize(), "uploads");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, L.src.data(), L.src.size() * 4, hipMemcpyHostToDevice), "src");
+    ck(hipDeviceSynchronize(), "uploads");
     mmq::Context ctx;
     Bufs b(rows, L.bh.size(), gate);
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (int w = 0; w < 2; ++w) run_mmq(ctx, b, gate, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, true, s);
     constexpr int R = 10;
-    cudaEventRecord(e0, s);
+    hipEventRecord(e0, s);
     for (int r = 0; r < R; ++r) run_mmq(ctx, b, gate, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, true, s);
-    cudaEventRecord(e1, s);
-    ck(cudaEventSynchronize(e1), "bench");
+    hipEventRecord(e1, s);
+    ck(hipEventSynchronize(e1), "bench");
     float ms = 0;
-    cudaEventElapsedTime(&ms, e0, e1);
+    hipEventElapsedTime(&ms, e0, e1);
     const double us = 1e3 * ms / R, flop = 2.0 * (double) rows * (2.0 * FF * N + (double) N * FF);
     std::printf("bench: %s/MXFP4 MMQ layer, %d tokens x top %d over %d experts (%zu with rows): %.1f us, "
                 "%.1f TFLOP/s (gathers + q8_1 + gate/up + SwiGLU + down)\n", gate.name(), T, K, E, L.order.size(), us,
@@ -420,7 +420,7 @@ void bench(cudaStream_t s, const Gate& gate) {
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
@@ -431,8 +431,8 @@ int main(int argc, char** argv) {
             std::printf("MMQ has no IQ2_XXS / MXFP4 tile on this device\n");
             return 1;
         }
-        cudaStream_t s;
-        ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+        hipStream_t s;
+        ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
         int rc = 0;
         // the three IQ2 gate/up formats the UD file's MXFP4 layers pair with MXFP4 down
         for (const ggml_type gt : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S}) {
@@ -444,7 +444,7 @@ int main(int argc, char** argv) {
             rc |= parity(s, gate);
         }
         if (do_bench) bench(s, Gate(GGML_TYPE_IQ2_XXS));
-        cudaStreamDestroy(s);
+        hipStreamDestroy(s);
         return rc;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "prefill_mmq_mxfp4_test: %s\n", ex.what());

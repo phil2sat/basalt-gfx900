@@ -22,7 +22,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -40,9 +40,9 @@ namespace {
 
 int g_fail = 0;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -50,8 +50,8 @@ void ck(cudaError_t e, const char* what) {
 template<typename T>
 T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 
@@ -151,7 +151,7 @@ struct Setup {
 
     // `up`: the up rows' format (-1: gu's)
     Setup(int gu, int dt, int64_t H, int64_t FF, int tokens, int k_per_token, int blobs_n, std::mt19937& rng,
-          cudaStream_t s, int up = -1) {
+          hipStream_t s, int up = -1) {
         L = k::native_expert_layout(gu, dt, H, FF, 0.0f, up);
         T = tokens; K = k_per_token; cap = T * K; n_blobs = blobs_n;
         slot = (L.bytes + 255) & ~(size_t) 255;
@@ -167,17 +167,17 @@ struct Setup {
             blob.insert(blob.end(), down.begin(), down.end());
             if (gu == 40) append_nvfp4_tail(blob, rng);
             if (blob.size() != L.bytes) { std::fprintf(stderr, "blob %zu != %zu bytes\n", blob.size(), L.bytes); std::exit(2); }
-            ck(cudaMemcpy(blobs + slot * (size_t) b, blob.data(), blob.size(), cudaMemcpyHostToDevice), "blob");
+            ck(hipMemcpy(blobs + slot * (size_t) b, blob.data(), blob.size(), hipMemcpyHostToDevice), "blob");
         }
         std::normal_distribution<float> nd(0.f, 1.f);
         std::vector<float> x((size_t) T * H);
         for (auto& v : x) v = nd(rng);
         float* dx = dalloc<float>(x.size());
-        ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+        ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
         xq = dalloc<uint8_t>((size_t) T * (H / 32) * 36);
         k::quantize_q8_1_rows(dx, T, H, xq, s);
-        ck(cudaStreamSynchronize(s), "quantize");
-        cudaFree(dx);
+        ck(hipStreamSynchronize(s), "quantize");
+        hipFree(dx);
         scr_bytes = k::native_expert_scratch_bytes(cap, FF);
         scr = dalloc<uint8_t>(scr_bytes);
         out_floats = (size_t) cap * H;
@@ -189,8 +189,8 @@ struct Setup {
         tok = dalloc<int32_t>(cap);
     }
     ~Setup() {
-        cudaFree(blobs); cudaFree(xq); cudaFree(scr); cudaFree(out);
-        cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
+        hipFree(blobs); hipFree(xq); hipFree(scr); hipFree(out);
+        hipFree(ptr); hipFree(start); hipFree(n); hipFree(dst); hipFree(tok);
     }
     // a plan: `groups` groups of 1..T entries from entry `base` on (as many as fit in cap)
     int plan(int groups, int base, std::mt19937& rng) {
@@ -223,11 +223,11 @@ struct Setup {
         std::iota(ds.begin(), ds.end(), 0);
         std::shuffle(ds.begin(), ds.end(), rng);                  // scattered rows of `out`
         for (int e = 0; e < cap; ++e) tk_v.push_back(tk(rng));
-        if (ng) ck(cudaMemcpy(ptr, p.data(), p.size() * 8, cudaMemcpyHostToDevice), "ptr");
-        ck(cudaMemcpy(start, st.data(), st.size() * 4, cudaMemcpyHostToDevice), "start");
-        ck(cudaMemcpy(n, &ng, 4, cudaMemcpyHostToDevice), "n");
-        ck(cudaMemcpy(dst, ds.data(), ds.size() * 4, cudaMemcpyHostToDevice), "dst");
-        ck(cudaMemcpy(tok, tk_v.data(), tk_v.size() * 4, cudaMemcpyHostToDevice), "tok");
+        if (ng) ck(hipMemcpy(ptr, p.data(), p.size() * 8, hipMemcpyHostToDevice), "ptr");
+        ck(hipMemcpy(start, st.data(), st.size() * 4, hipMemcpyHostToDevice), "start");
+        ck(hipMemcpy(n, &ng, 4, hipMemcpyHostToDevice), "n");
+        ck(hipMemcpy(dst, ds.data(), ds.size() * 4, hipMemcpyHostToDevice), "dst");
+        ck(hipMemcpy(tok, tk_v.data(), tk_v.size() * 4, hipMemcpyHostToDevice), "tok");
         return ng;
     }
     // groups on these blobs with these sizes from entry `base` on, the entries' tokens and destinations as given
@@ -242,25 +242,25 @@ struct Setup {
         }
         for (size_t e = 0; e < tk_v.size(); ++e) { tk_all[(size_t) base + e] = tk_v[e]; ds_all[(size_t) base + e] = ds[e]; }
         const int ng = (int) p.size();
-        if (ng) ck(cudaMemcpy(ptr, p.data(), p.size() * 8, cudaMemcpyHostToDevice), "ptr");
-        ck(cudaMemcpy(start, st.data(), st.size() * 4, cudaMemcpyHostToDevice), "start");
-        ck(cudaMemcpy(n, &ng, 4, cudaMemcpyHostToDevice), "n");
-        ck(cudaMemcpy(dst, ds_all.data(), ds_all.size() * 4, cudaMemcpyHostToDevice), "dst");
-        ck(cudaMemcpy(tok, tk_all.data(), tk_all.size() * 4, cudaMemcpyHostToDevice), "tok");
+        if (ng) ck(hipMemcpy(ptr, p.data(), p.size() * 8, hipMemcpyHostToDevice), "ptr");
+        ck(hipMemcpy(start, st.data(), st.size() * 4, hipMemcpyHostToDevice), "start");
+        ck(hipMemcpy(n, &ng, 4, hipMemcpyHostToDevice), "n");
+        ck(hipMemcpy(dst, ds_all.data(), ds_all.size() * 4, hipMemcpyHostToDevice), "dst");
+        ck(hipMemcpy(tok, tk_all.data(), tk_all.size() * 4, hipMemcpyHostToDevice), "tok");
     }
-    void call(int64_t grid_groups, cudaStream_t s) {   // the groups at most as the engines bound them: the entries, or the experts
+    void call(int64_t grid_groups, hipStream_t s) {   // the groups at most as the engines bound them: the entries, or the experts
         k::native_expert_grouped(L, ptr, start, n, dst, tok, std::min(cap, n_blobs), cap, xq, scr, out, s, grid_groups);
     }
     // `out` after one call from the NaN pattern, the scratch holding `junk` (what earlier calls left there)
-    std::vector<uint32_t> result(bool v1, int64_t grid_groups, int junk, cudaStream_t s) {
-        ck(cudaMemset(out, 0xFF, out_floats * 4), "memset");
-        ck(cudaMemset(scr, junk, scr_bytes), "memset");
+    std::vector<uint32_t> result(bool v1, int64_t grid_groups, int junk, hipStream_t s) {
+        ck(hipMemset(out, 0xFF, out_floats * 4), "memset");
+        ck(hipMemset(scr, junk, scr_bytes), "memset");
         k::native_grouped_set_v1(v1);
         call(grid_groups, s);
         k::native_grouped_set_v1(false);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         std::vector<uint32_t> o(out_floats);
-        ck(cudaMemcpy(o.data(), out, o.size() * 4, cudaMemcpyDeviceToHost), "out");
+        ck(hipMemcpy(o.data(), out, o.size() * 4, hipMemcpyDeviceToHost), "out");
         return o;
     }
 };
@@ -278,7 +278,7 @@ double max_rel(const std::vector<uint32_t>& ref, const std::vector<uint32_t>& go
     return m;
 }
 
-void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& rng, int tokens = 6) {
+void check(int gu, int dt, int64_t H, int64_t FF, hipStream_t s, std::mt19937& rng, int tokens = 6) {
     Setup S(gu, dt, H, FF, tokens, 4, 9, rng, s);   // T tokens x 4 experts: cap 4T entries, groups of 1..T
     int calls = 0, bad = 0;
     size_t written = 0;
@@ -327,7 +327,7 @@ double diff_over_rms(const std::vector<uint32_t>& ref, const std::vector<uint32_
 // entries. Every entry's output row must be BITWISE the same as when it runs alone (one group of one entry) and when the
 // pairs are grouped another way (each group reversed, from a later entry on, the groups in reverse order); against v1 it must
 // agree within float rounding (the RMS of the difference over the RMS of v1's output).
-void check_invariant(int type, int64_t H, int64_t FF, int tokens, cudaStream_t s, std::mt19937& rng) {
+void check_invariant(int type, int64_t H, int64_t FF, int tokens, hipStream_t s, std::mt19937& rng) {
     constexpr int kTop = 8, kBlobs = 24;
     Setup S(type, type, H, FF, tokens, kTop + 1, kBlobs, rng, s);   // room for the regrouped call's leading entries
     const int pairs = tokens * kTop;
@@ -347,13 +347,13 @@ void check_invariant(int type, int64_t H, int64_t FF, int tokens, cudaStream_t s
         if (m) { blob.push_back(e); sizes.push_back(m); }
     }
     const auto run = [&](bool v1) {
-        ck(cudaMemset(S.out, 0xFF, S.out_floats * 4), "memset");
+        ck(hipMemset(S.out, 0xFF, S.out_floats * 4), "memset");
         k::native_grouped_set_v1(v1);
         S.call(0, s);
         k::native_grouped_set_v1(false);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         std::vector<uint32_t> o(S.out_floats);
-        ck(cudaMemcpy(o.data(), S.out, o.size() * 4, cudaMemcpyDeviceToHost), "out");
+        ck(hipMemcpy(o.data(), S.out, o.size() * 4, hipMemcpyDeviceToHost), "out");
         return o;
     };
     S.plan_exact(blob, sizes, tk, ds, 0);
@@ -412,47 +412,47 @@ struct Layers {
             std::vector<unsigned long long> p;
             for (int j = 0; j < per; ++j) {
                 uint8_t* d = arena + S.slot * (size_t) (l * per + j);
-                ck(cudaMemcpy(d, S.blobs + S.slot * (size_t) ((l * per + j) % S.n_blobs), S.L.bytes,
-                              cudaMemcpyDeviceToDevice), "blob copy");
+                ck(hipMemcpy(d, S.blobs + S.slot * (size_t) ((l * per + j) % S.n_blobs), S.L.bytes,
+                              hipMemcpyDeviceToDevice), "blob copy");
                 p.push_back((unsigned long long) d);
             }
             unsigned long long* dp = dalloc<unsigned long long>(p.size());
-            ck(cudaMemcpy(dp, p.data(), p.size() * 8, cudaMemcpyHostToDevice), "ptr");
+            ck(hipMemcpy(dp, p.data(), p.size() * 8, hipMemcpyHostToDevice), "ptr");
             ptr.push_back(dp);
         }
     }
     Layers(const Layers&) = delete;
     Layers& operator=(const Layers&) = delete;
     ~Layers() {
-        for (auto* p : ptr) cudaFree(p);
-        cudaFree(arena);
+        for (auto* p : ptr) hipFree(p);
+        hipFree(arena);
     }
 };
 
 // the 48 calls of one variant captured in one graph
-cudaGraphExec_t make_graph(cudaStream_t s, Setup& S, const Layers& Ls, bool v1, int64_t gy, int gu2 = -1) {
+hipGraphExec_t make_graph(hipStream_t s, Setup& S, const Layers& Ls, bool v1, int64_t gy, int gu2 = -1) {
     k::native_grouped_set_v1(v1);
     if (gu2 >= 0) k::native_grouped_set_gu2(gu2);
-    cudaGraph_t g;
-    cudaGraphExec_t ge;
-    ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), "capture");
+    hipGraph_t g;
+    hipGraphExec_t ge;
+    ck(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal), "capture");
     for (int l = 0; l < 48; ++l)
         k::native_expert_grouped(S.L, Ls.ptr[l], S.start, S.n, S.dst, S.tok, S.cap, S.cap, S.xq, S.scr, S.out, s, gy);
-    ck(cudaStreamEndCapture(s, &g), "capture");
-    ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-    ck(cudaGraphDestroy(g), "graph");
+    ck(hipStreamEndCapture(s, &g), "capture");
+    ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+    ck(hipGraphDestroy(g), "graph");
     k::native_grouped_set_v1(false);
     return ge;
 }
 
 // one launch of the graph: microseconds per call
-float launch_us(cudaStream_t s, cudaGraphExec_t ge, cudaEvent_t e0, cudaEvent_t e1) {
-    ck(cudaEventRecord(e0, s), "record");
-    ck(cudaGraphLaunch(ge, s), "launch");
-    ck(cudaEventRecord(e1, s), "record");
-    ck(cudaEventSynchronize(e1), "bench");
+float launch_us(hipStream_t s, hipGraphExec_t ge, hipEvent_t e0, hipEvent_t e1) {
+    ck(hipEventRecord(e0, s), "record");
+    ck(hipGraphLaunch(ge, s), "launch");
+    ck(hipEventRecord(e1, s), "record");
+    ck(hipEventSynchronize(e1), "bench");
     float ms = 0;
-    ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+    ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
     return 1e3f * ms / 48.0f;
 }
 
@@ -473,7 +473,7 @@ struct BenchOptions {
     std::string ab;       // "gu2": A / B of the new launches without / with the gate/up pair kernel
 };
 
-void bench(cudaStream_t s, std::mt19937& rng, const BenchOptions& bo) {
+void bench(hipStream_t s, std::mt19937& rng, const BenchOptions& bo) {
     std::printf("\n--bench: microseconds per call, a window's 48 calls in a graph, each layer with its own experts (the\n"
                 "weights stream from DRAM as in the engine); v1 / new (grid_groups): medians of %d launches each,\n"
                 "alternating, after %d warm-up pairs - idle GPU assumed\n", kPairs, kWarmPairs);
@@ -494,15 +494,15 @@ void bench(cudaStream_t s, std::mt19937& rng, const BenchOptions& bo) {
     const bool ab_gu2 = bo.ab == "gu2";
     k::native_expert_set_mode(-1, bo.phase);   // 1: gate/up + SwiGLU only, 2: down only
     if (ab_gu2) std::printf("  A / B: the new launches without / with the gate/up pair kernel\n");
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
     for (const auto& r : rows) {
         const int ng = S.plan_sizes(r.sizes, 0, rng);
         const Layers Ls(S, ng);                                       // 48 layers of experts, as the engine has
         // --bench-ab gu2: the new launches without / with native_gu2_kernel instead of v1 / new
-        cudaGraphExec_t ga = ab_gu2 ? make_graph(s, S, Ls, false, r.gy, 0) : make_graph(s, S, Ls, true, 0);
-        cudaGraphExec_t gb = make_graph(s, S, Ls, false, r.gy, ab_gu2 ? 1 : -1);
+        hipGraphExec_t ga = ab_gu2 ? make_graph(s, S, Ls, false, r.gy, 0) : make_graph(s, S, Ls, true, 0);
+        hipGraphExec_t gb = make_graph(s, S, Ls, false, r.gy, ab_gu2 ? 1 : -1);
         std::vector<float> ta, tb;
         for (int i = 0; i < kWarmPairs + kPairs; ++i) {
             const bool a_first = i % 2 == 0;
@@ -511,12 +511,12 @@ void bench(cudaStream_t s, std::mt19937& rng, const BenchOptions& bo) {
             ta.push_back(a_first ? x : y);
             tb.push_back(a_first ? y : x);
         }
-        ck(cudaGraphExecDestroy(ga), "graph");
-        ck(cudaGraphExecDestroy(gb), "graph");
+        ck(hipGraphExecDestroy(ga), "graph");
+        ck(hipGraphExecDestroy(gb), "graph");
         std::printf("  %-42s %8.2f / %8.2f us (grid_groups %lld)\n", r.what, median(ta), median(tb), (long long) r.gy);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
 }
 
 // ------------------------------------------------------------------------------------------------ --wide
@@ -524,7 +524,7 @@ void bench(cudaStream_t s, std::mt19937& rng, const BenchOptions& bo) {
 // experts each, so about 128 * (1 - (120/128)^R) groups a call. 12 layers' own copies of the experts (the calls cycle
 // through them, so the weights stream from DRAM), the call's output checked bitwise against v1, then the 48 calls
 // timed against v1 in a graph, alternating as in --bench. Prints the weight bytes a call reads and the rate.
-void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
+void bench_wide(hipStream_t s, std::mt19937& rng, int R, int type, int phase) {
     constexpr int kExperts = 128, kTop = 8, kLayers = 12;
     Setup S(type, type, 2304, 1152, R, kTop, kExperts, rng, s);
     std::vector<int> ids((size_t) R * kTop), ord(kExperts);
@@ -549,17 +549,17 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
         std::vector<unsigned long long> p;
         for (int g = 0; g < ng; ++g) {
             uint8_t* d = arena + S.slot * (size_t) (l * kExperts + grp[(size_t) g]);
-            ck(cudaMemcpy(d, S.blobs + S.slot * (size_t) grp[(size_t) g], S.L.bytes, cudaMemcpyDeviceToDevice), "blob copy");
+            ck(hipMemcpy(d, S.blobs + S.slot * (size_t) grp[(size_t) g], S.L.bytes, hipMemcpyDeviceToDevice), "blob copy");
             p.push_back((unsigned long long) d);
         }
         lptr.push_back(dalloc<unsigned long long>(p.size()));
-        ck(cudaMemcpy(lptr.back(), p.data(), p.size() * 8, cudaMemcpyHostToDevice), "ptr");
+        ck(hipMemcpy(lptr.back(), p.data(), p.size() * 8, hipMemcpyHostToDevice), "ptr");
     }
-    ck(cudaMemcpy(S.start, st.data(), st.size() * 4, cudaMemcpyHostToDevice), "start");
-    ck(cudaMemcpy(S.n, &ng, 4, cudaMemcpyHostToDevice), "n");
-    ck(cudaMemcpy(S.dst, ds.data(), ds.size() * 4, cudaMemcpyHostToDevice), "dst");
-    ck(cudaMemcpy(S.tok, tk.data(), tk.size() * 4, cudaMemcpyHostToDevice), "tok");
-    ck(cudaMemcpy(S.ptr, lptr[0], (size_t) ng * 8, cudaMemcpyDeviceToDevice), "ptr");
+    ck(hipMemcpy(S.start, st.data(), st.size() * 4, hipMemcpyHostToDevice), "start");
+    ck(hipMemcpy(S.n, &ng, 4, hipMemcpyHostToDevice), "n");
+    ck(hipMemcpy(S.dst, ds.data(), ds.size() * 4, hipMemcpyHostToDevice), "dst");
+    ck(hipMemcpy(S.tok, tk.data(), tk.size() * 4, hipMemcpyHostToDevice), "tok");
+    ck(hipMemcpy(S.ptr, lptr[0], (size_t) ng * 8, hipMemcpyDeviceToDevice), "ptr");
     const auto ref = S.result(true, 0, 0x00, s), got = S.result(false, 0, 0x7F, s);
     {   // its own order: within rounding of v1 (check_invariant holds its bits)
         const double rel = diff_over_rms(ref, got, (size_t) R * kTop * 2304);
@@ -569,24 +569,24 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
     }
     auto graph = [&](bool v1) {
         k::native_grouped_set_v1(v1);
-        cudaGraph_t g;
-        cudaGraphExec_t ge;
-        ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), "capture");
+        hipGraph_t g;
+        hipGraphExec_t ge;
+        ck(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal), "capture");
         for (int c = 0; c < 48; ++c)
             k::native_expert_grouped(S.L, lptr[(size_t) (c % kLayers)], S.start, S.n, S.dst, S.tok, std::min(S.cap, S.n_blobs), S.cap, S.xq, S.scr,
                                      S.out, s);
-        ck(cudaStreamEndCapture(s, &g), "capture");
-        ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-        ck(cudaGraphDestroy(g), "graph");
+        ck(hipStreamEndCapture(s, &g), "capture");
+        ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+        ck(hipGraphDestroy(g), "graph");
         k::native_grouped_set_v1(false);
         return ge;
     };
     k::native_expert_set_mode(-1, phase);   // 1: gate/up + SwiGLU only, 2: down only
-    cudaGraphExec_t ga = graph(true), gb = graph(false);
+    hipGraphExec_t ga = graph(true), gb = graph(false);
     k::native_expert_set_mode(-1, 0);
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
     std::vector<float> ta, tb;
     for (int i = 0; i < kWarmPairs + kPairs; ++i) {
         const bool a_first = i % 2 == 0;
@@ -598,12 +598,12 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
     const double mb = (double) ng * (double) (S.L.bytes) / 1e6;
     std::printf("  us per call v1 / new: %.1f / %.1f; %.1f MB of weights a call: %.0f / %.0f GB/s\n", median(ta), median(tb), mb,
                 mb / median(ta) * 1e3, mb / median(tb) * 1e3);
-    ck(cudaGraphExecDestroy(ga), "graph");
-    ck(cudaGraphExecDestroy(gb), "graph");
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    for (auto* p : lptr) cudaFree(p);
-    cudaFree(arena);
+    ck(hipGraphExecDestroy(ga), "graph");
+    ck(hipGraphExecDestroy(gb), "graph");
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
+    for (auto* p : lptr) hipFree(p);
+    hipFree(arena);
 }
 
 // ------------------------------------------------------------------------------------------------ --glue
@@ -612,7 +612,7 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
 // own copies of the pool's blobs.  Checks every layer's rows bitwise against native_expert_grouped on the plan the glue
 // wrote, then times the 48 calls in a graph.  The launches cover n_ff 640 and the down formats IQ4_NL / Q2_0
 // (dec_moe_formats_ok); any other shape is refused.
-void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, int pool, int rounds,
+void glue_bench(hipStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, int pool, int rounds,
                 bool mess = false, int up = -1, int64_t h = 2560) {
     const int64_t H = h;
     if (!k::dec_moe_formats_ok(gu, dt, H, ff, up)) {
@@ -642,18 +642,18 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
         }
     }
     int32_t* d_ids = dalloc<int32_t>(ids.size());
-    ck(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "ids");
+    ck(hipMemcpy(d_ids, ids.data(), ids.size() * 4, hipMemcpyHostToDevice), "ids");
     uint8_t* arena = dalloc<uint8_t>(S.slot * (size_t) NL * pool);
     std::vector<unsigned long long*> ptab(NL);
     for (int l = 0; l < NL; ++l) {
         std::vector<unsigned long long> p(NEXP, 0ull);
         for (int b = 0; b < pool; ++b) {
             uint8_t* d = arena + S.slot * (size_t) (l * pool + b);
-            ck(cudaMemcpy(d, S.blobs + S.slot * (size_t) b, S.L.bytes, cudaMemcpyDeviceToDevice), "blob copy");
+            ck(hipMemcpy(d, S.blobs + S.slot * (size_t) b, S.L.bytes, hipMemcpyDeviceToDevice), "blob copy");
             if (b % 5 != 4) p[b * 3 + 1] = (unsigned long long) d;   // every fifth expert is not resident (its entries are skipped)
         }
         ptab[l] = dalloc<unsigned long long>(NEXP);
-        ck(cudaMemcpy(ptab[l], p.data(), NEXP * 8, cudaMemcpyHostToDevice), "ptab");
+        ck(hipMemcpy(ptab[l], p.data(), NEXP * 8, hipMemcpyHostToDevice), "ptab");
     }
     k::DmPlan* plan = dalloc<k::DmPlan>(1);
     const int n = T * KK;
@@ -668,18 +668,18 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
     size_t bad = 0;
     int ngroups = 0;
     for (int l = 0; l < NL; l += 7) {
-        ck(cudaMemset(out, 0xFF, (size_t) n * H * 4), "memset");
-        ck(cudaMemset(ref, 0xFF, (size_t) n * H * 4), "memset");
+        ck(hipMemset(out, 0xFF, (size_t) n * H * 4), "memset");
+        ck(hipMemset(ref, 0xFF, (size_t) n * H * 4), "memset");
         glue(l);
-        ck(cudaStreamSynchronize(s), "glue");
+        ck(hipStreamSynchronize(s), "glue");
         k::DmPlan P;
-        ck(cudaMemcpy(&P, plan, sizeof P, cudaMemcpyDeviceToHost), "plan");
+        ck(hipMemcpy(&P, plan, sizeof P, hipMemcpyDeviceToHost), "plan");
         ngroups = P.counts[0];
         {   // the plan against the plain grouping: groups in order of first appearance, entries in routing order
             std::vector<int> gid;
             std::vector<std::vector<int>> mem;
             std::vector<unsigned long long> ptr_h(NEXP);
-            ck(cudaMemcpy(ptr_h.data(), ptab[l], NEXP * 8, cudaMemcpyDeviceToHost), "ptab");
+            ck(hipMemcpy(ptr_h.data(), ptab[l], NEXP * 8, hipMemcpyDeviceToHost), "ptab");
             int nvalid = 0;
             for (int i = 0; i < n; ++i) {
                 if (ids[i] < 0 || ids[i] >= NEXP || ptr_h[ids[i]] == 0) continue;
@@ -702,9 +702,9 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
         }
         k::native_expert_grouped(S.L, plan->ptr, plan->start, (const int32_t*) plan, plan->dst, plan->tok, n, n, S.xq,
                                  S.scr, ref, s);
-        ck(cudaStreamSynchronize(s), "ref");
-        ck(cudaMemcpy(h_out.data(), out, h_out.size() * 4, cudaMemcpyDeviceToHost), "out");
-        ck(cudaMemcpy(h_ref.data(), ref, h_ref.size() * 4, cudaMemcpyDeviceToHost), "ref");
+        ck(hipStreamSynchronize(s), "ref");
+        ck(hipMemcpy(h_out.data(), out, h_out.size() * 4, hipMemcpyDeviceToHost), "out");
+        ck(hipMemcpy(h_ref.data(), ref, h_ref.size() * 4, hipMemcpyDeviceToHost), "ref");
         for (int e = 0; e < P.counts[1]; ++e)
             for (int64_t c = 0; c < H; ++c) bad += h_out[(size_t) P.dst[e] * H + c] != h_ref[(size_t) P.dst[e] * H + c];
     }
@@ -712,15 +712,15 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
                 up >= 0 ? "+" : "", up >= 0 ? name_of(up) : "", name_of(dt), T, pool, ngroups, bad ? "FAIL" : "bitwise equal",
                 bad);
     g_fail += bad != 0;
-    cudaGraph_t g;
-    cudaGraphExec_t ge;
-    ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), "capture");
+    hipGraph_t g;
+    hipGraphExec_t ge;
+    ck(hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal), "capture");
     for (int l = 0; l < NL; ++l) glue(l);
-    ck(cudaStreamEndCapture(s, &g), "capture");
-    ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    ck(hipStreamEndCapture(s, &g), "capture");
+    ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
     std::vector<float> t;
     for (int i = 0; i < 20 + rounds; ++i) {
         const float us = launch_us(s, ge, e0, e1);
@@ -730,10 +730,10 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
     const float md = median(t);
     std::printf("  glue bench: %.2f us per call (median of %d graphs of 48; %d groups, %.1f MB of experts, %.0f GB/s)\n", md,
                 rounds, ngroups, bytes / 1e6, bytes / md / 1e3);
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    for (auto* p : ptab) cudaFree(p);
-    cudaFree(arena); cudaFree(d_ids); cudaFree(plan); cudaFree(out); cudaFree(ref);
+    hipGraphExecDestroy(ge);
+    hipGraphDestroy(g);
+    for (auto* p : ptab) hipFree(p);
+    hipFree(arena); hipFree(d_ids); hipFree(plan); hipFree(out); hipFree(ref);
 }
 
 }  // namespace
@@ -775,8 +775,8 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    cudaStream_t s;
-    ck(cudaStreamCreate(&s), "stream");
+    hipStream_t s;
+    ck(hipStreamCreate(&s), "stream");
     std::mt19937 rng(316);
     if (wide > 0) {   // only the wide batch call: its bits against v1 and its timing
         bench_wide(s, rng, wide, wide_type, wide_phase);
@@ -820,6 +820,6 @@ int main(int argc, char** argv) {
     }
     if (do_bench) bench(s, rng, bo);
     std::printf("native_grouped_parity: %d failures\n", g_fail);
-    cudaStreamDestroy(s);
+    hipStreamDestroy(s);
     return g_fail ? 1 : 0;
 }

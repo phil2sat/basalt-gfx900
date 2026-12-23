@@ -6,7 +6,7 @@
 
 #include "basalt/log.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <cmath>
@@ -41,9 +41,9 @@ struct SmemWithLut {
     [[no_unique_address]] std::conditional_t<UseLut, ActiveLut, EmptyLut> lut_box;
 };
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fp4 hip: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill fp4 hip: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -551,9 +551,9 @@ __global__ void __launch_bounds__(128) init_global_fp4_lut_kernel(uint2* __restr
     init_fp4_lut_lds(g_lut, (int) threadIdx.x);
 }
 
-const uint2* get_fp4_fp8_lut(cudaStream_t s) {
+const uint2* get_fp4_fp8_lut(hipStream_t s) {
     int dev = 0;
-    ck(cudaGetDevice(&dev), "get_fp4_fp8_lut cudaGetDevice");
+    ck(hipGetDevice(&dev), "get_fp4_fp8_lut hipGetDevice");
     static std::mutex mu;
     static std::array<uint2*, 16> per_dev{};
     if (dev >= 0 && dev < (int) per_dev.size()) {
@@ -562,10 +562,10 @@ const uint2* get_fp4_fp8_lut(cudaStream_t s) {
         std::lock_guard<std::mutex> lk(mu);
         if (!per_dev[(size_t) dev]) {
             uint2* d = nullptr;
-            ck(cudaMalloc(&d, 128 * sizeof(uint2)), "get_fp4_fp8_lut cudaMalloc");
+            ck(hipMalloc(&d, 128 * sizeof(uint2)), "get_fp4_fp8_lut hipMalloc");
             init_global_fp4_lut_kernel<<<1, 128, 0, s>>>(d);
-            ck(cudaGetLastError(), "init_global_fp4_lut");
-            ck(cudaStreamSynchronize(s), "init_global_fp4_lut sync");
+            ck(hipGetLastError(), "init_global_fp4_lut");
+            ck(hipStreamSynchronize(s), "init_global_fp4_lut sync");
             __atomic_store_n(&per_dev[(size_t) dev], d, __ATOMIC_RELEASE);
         }
         return per_dev[(size_t) dev];
@@ -1191,26 +1191,26 @@ __global__ void __launch_bounds__(256, DoubleBuf ? 8 : 12) nvfp4_moe_down_fp8_ke
 }
 
 template <bool DoubleBuf, bool Soa>
-void run_nvfp4_moe_fp8_impl(const HipNvfp4Moe& m, cudaStream_t s, const uint8_t* x_fp8, const float* x_scale,
+void run_nvfp4_moe_fp8_impl(const HipNvfp4Moe& m, hipStream_t s, const uint8_t* x_fp8, const float* x_scale,
                             uint8_t* h_fp8, unsigned max_blocks128) {
     const uint2* g_lut = DoubleBuf ? get_fp4_fp8_lut(s) : nullptr;
     const dim3 g_gu(static_cast<unsigned>((m.F + 63) / 64), max_blocks128);
     nvfp4_moe_gu_swiglu_fp8_kernel<DoubleBuf, Soa><<<g_gu, 256, 0, s>>>(
         m.base, m.stride, m.up_off, m.tail_off, (int) m.n, (int) m.E, (int) m.F,
         m.bounds, m.blk_off, m.tok, x_fp8, x_scale, g_lut, h_fp8, m.gate_softcap, m.up_softcap);
-    ck(cudaGetLastError(), "nvfp4_moe_gu_swiglu_fp8");
+    ck(hipGetLastError(), "nvfp4_moe_gu_swiglu_fp8");
 
     const dim3 g_dn(static_cast<unsigned>((m.E + 127) / 128), max_blocks128);
     if (m.out_fp16 != nullptr) {
         nvfp4_moe_down_fp8_kernel<true, DoubleBuf, Soa><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, m.tail_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, h_fp8, g_lut, m.out, m.out_fp16);
-        ck(cudaGetLastError(), "nvfp4_moe_down_fp8_fp16");
+        ck(hipGetLastError(), "nvfp4_moe_down_fp8_fp16");
     } else {
         nvfp4_moe_down_fp8_kernel<false, DoubleBuf, Soa><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, m.tail_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, h_fp8, g_lut, m.out, nullptr);
-        ck(cudaGetLastError(), "nvfp4_moe_down_fp8");
+        ck(hipGetLastError(), "nvfp4_moe_down_fp8");
     }
 }
 
@@ -1223,16 +1223,16 @@ void hip_run_nvfp4_moe(const HipNvfp4Moe& m, void* stream) {
                            (long long) m.n, (long long) m.E, (long long) m.F);
         std::exit(1);
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     hip_plan_blocks128_kernel<<<1, 1024, 0, s>>>(m.bounds, (int) m.n, m.blk_off);
-    ck(cudaGetLastError(), "hip_plan_blocks128");
+    ck(hipGetLastError(), "hip_plan_blocks128");
 
     const unsigned max_blocks128 = static_cast<unsigned>((m.pairs + 127) / 128 + m.n);
     if (!m.x_fp16_ready) {
         const int64_t n_floats = m.rows * m.E;
         const unsigned qblocks = static_cast<unsigned>(((n_floats + 3) / 4 + 255) / 256);
         f32_to_fp16_kernel<<<qblocks, 256, 0, s>>>(m.x, m.x_fp16, n_floats);
-        ck(cudaGetLastError(), "f32_to_fp16");
+        ck(hipGetLastError(), "f32_to_fp16");
     }
 
     const dim3 g_gu(static_cast<unsigned>((m.F + 63) / 64), max_blocks128);
@@ -1241,20 +1241,20 @@ void hip_run_nvfp4_moe(const HipNvfp4Moe& m, void* stream) {
         nvfp4_moe_gu_swiglu_fp16_kernel<true><<<g_gu, 256, 0, s>>>(
             m.base, m.stride, m.up_off, m.tail_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.tok, m.x_fp16, m.h_fp16, m.gate_softcap, m.up_softcap);
-        ck(cudaGetLastError(), "nvfp4_moe_gu_swiglu_fp16_soa");
+        ck(hipGetLastError(), "nvfp4_moe_gu_swiglu_fp16_soa");
         nvfp4_moe_down_fp16_kernel<true><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, m.h_fp16, m.out);
-        ck(cudaGetLastError(), "nvfp4_moe_down_fp16_soa");
+        ck(hipGetLastError(), "nvfp4_moe_down_fp16_soa");
     } else {
         nvfp4_moe_gu_swiglu_fp16_kernel<false><<<g_gu, 256, 0, s>>>(
             m.base, m.stride, m.up_off, m.tail_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.tok, m.x_fp16, m.h_fp16, m.gate_softcap, m.up_softcap);
-        ck(cudaGetLastError(), "nvfp4_moe_gu_swiglu_fp16");
+        ck(hipGetLastError(), "nvfp4_moe_gu_swiglu_fp16");
         nvfp4_moe_down_fp16_kernel<false><<<g_dn, 256, 0, s>>>(
             m.base, m.stride, m.down_off, (int) m.n, (int) m.E, (int) m.F,
             m.bounds, m.blk_off, m.dst, m.h_fp16, m.out);
-        ck(cudaGetLastError(), "nvfp4_moe_down_fp16");
+        ck(hipGetLastError(), "nvfp4_moe_down_fp16");
     }
 }
 
@@ -1269,9 +1269,9 @@ void hip_run_nvfp4_moe_fp8(const HipNvfp4Moe& m, void* stream) {
         hip_run_nvfp4_moe(m, stream);
         return;
     }
-    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    const hipStream_t s = static_cast<hipStream_t>(stream);
     hip_plan_blocks128_kernel<<<1, 1024, 0, s>>>(m.bounds, (int) m.n, m.blk_off);
-    ck(cudaGetLastError(), "hip_plan_blocks128_fp8");
+    ck(hipGetLastError(), "hip_plan_blocks128_fp8");
 
     uint8_t* x_fp8 = reinterpret_cast<uint8_t*>(m.x_fp16);
     const size_t x_scale_off = (((size_t) m.rows * m.E) + 255u) & ~static_cast<size_t>(255u);
@@ -1281,7 +1281,7 @@ void hip_run_nvfp4_moe_fp8(const HipNvfp4Moe& m, void* stream) {
     if (!m.x_fp8_ready) {
         quantize_f32_to_fp8_row_kernel<<<static_cast<unsigned>(m.rows), 256, 0, s>>>(
             m.x, x_fp8, x_scale, (int) m.E);
-        ck(cudaGetLastError(), "quantize_f32_to_fp8_row");
+        ck(hipGetLastError(), "quantize_f32_to_fp8_row");
     }
 
     const int64_t p_ub = (m.active_pairs_ub > 0 && m.active_pairs_ub < m.pairs) ? m.active_pairs_ub : m.pairs;

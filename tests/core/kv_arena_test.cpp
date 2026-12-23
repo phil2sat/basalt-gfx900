@@ -3,7 +3,7 @@
 // virtual memory management (exits 77 without one).
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <string>
@@ -17,14 +17,14 @@ int fail(const char* what, const std::string& err = "") {
 
 size_t free_vram() {
     size_t f = 0, t = 0;
-    cudaMemGetInfo(&f, &t);
+    hipMemGetInfo(&f, &t);
     return f;
 }
 
 // every byte of the first `bytes` of `p` equals `v`
 bool all(const uint8_t* p, uint64_t bytes, uint8_t v) {
     std::vector<uint8_t> h((size_t) bytes);
-    if (cudaMemcpy(h.data(), p, (size_t) bytes, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+    if (hipMemcpy(h.data(), p, (size_t) bytes, hipMemcpyDeviceToHost) != hipSuccess) return false;
     for (const uint8_t x : h)
         if (x != v) return false;
     return true;
@@ -33,7 +33,7 @@ bool all(const uint8_t* p, uint64_t bytes, uint8_t v) {
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) {
         std::puts("no CUDA device: skipped");
         return 77;
     }
@@ -59,7 +59,7 @@ int main() {
     for (size_t i = 0; i < page_bytes.size(); ++i) {
         const uint64_t b = (uint64_t) a.cells() / kPage * page_bytes[i];
         if (!all(a.array(i), b, 0)) return fail("fresh pages are zero");
-        if (cudaMemset(a.array(i), (int) (i + 1), (size_t) b) != cudaSuccess) return fail("write");
+        if (hipMemset(a.array(i), (int) (i + 1), (size_t) b) != hipSuccess) return fail("write");
     }
     // back 200000 cells: the old cells kept, the new ones zero, the same addresses
     const int64_t c0 = a.cells();
@@ -102,12 +102,12 @@ int main() {
         const uint64_t pages = (uint64_t) b.cells() / kPage;
         if (!all(b.array(1), (pages + 2) * kRow, 0)) return fail("tail rows backed");
         std::vector<uint8_t> got((size_t) (pages * kPage * kTab / 64));
-        if (cudaMemcpy(got.data(), b.array(2), got.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return fail("read table");
+        if (hipMemcpy(got.data(), b.array(2), got.size(), hipMemcpyDeviceToHost) != hipSuccess) return fail("read table");
         for (size_t i = 0; i < got.size(); ++i)
             if (got[i] != table[i]) return fail("table filled from the host");
         // given back and mapped again, the table is filled again; the cells count never runs ahead of the tail
         if (!b.unmap(0, err) || b.cells() != 0 || !b.map(want, err)) return fail("remap", err);
-        if (cudaMemcpy(got.data(), b.array(2), got.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return fail("read table");
+        if (hipMemcpy(got.data(), b.array(2), got.size(), hipMemcpyDeviceToHost) != hipSuccess) return fail("read table");
         for (size_t i = 0; i < got.size(); ++i)
             if (got[i] != table[i]) return fail("table refilled");
         if (!b.map(b.max_cells(), err) || b.cells() != b.max_cells() || !all(b.array(1), (kPages + 2) * kRow, 0))
@@ -120,7 +120,7 @@ int main() {
         if (!d.open(page_bytes, kPages, kPage, err)) return fail("open grid", err);
         d.set_extent_cells(kGrid);
         if (!d.map(kGrid, err) || !d.map(8 * kGrid, err) || d.cells() < 8 * kGrid) return fail("map grid", err);
-        if (cudaMemset(d.array(0), 0x5a, (size_t) (3 * kGrid / kPage * page_bytes[0])) != cudaSuccess) return fail("fill grid");
+        if (hipMemset(d.array(0), 0x5a, (size_t) (3 * kGrid / kPage * page_bytes[0])) != hipSuccess) return fail("fill grid");
         if (!d.unmap(2 * kGrid + 1, err) || d.cells() != 3 * kGrid || d.mapped_bytes() != d.bytes_for(3 * kGrid))
             return fail("unmap to the grid", err);
         if (!all(d.array(0), 3 * kGrid / kPage * page_bytes[0], 0x5a)) return fail("kept below the grid line");

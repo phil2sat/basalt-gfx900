@@ -91,9 +91,9 @@ public:
 
     /// **HOT VRAM RESIZE, OPT-IN (--vram-elastic).**  With a segment size set before `open`/`open_sized`, the arena is
     /// one reserved address range backed by physical segments of that size (CUDA virtual memory management) instead of
-    /// one cudaMalloc, so `shrink` can give the tail's VRAM back to the driver - for another program - and `grow` can
+    /// one hipMalloc, so `shrink` can give the tail's VRAM back to the driver - for another program - and `grow` can
     /// take it again, while every slot keeps its address (the captured graphs, the verify plan's pointers and the
-    /// prompt path's loan all hold addresses into it).  0 (the default): one cudaMalloc.  The slots past `slots()`
+    /// prompt path's loan all hold addresses into it).  0 (the default): one hipMalloc.  The slots past `slots()`
     /// after a shrink must hold no resident expert and no loan: the CALLER evicts them first (they become CPU misses).
     void set_segment_bytes(int64_t seg_bytes) { seg_req_ = seg_bytes > 0 ? seg_bytes : 0; }
     /// **THE ELASTIC TAIL.**  With `tail_bytes` set before `open`/`open_sized` (and no segment size), the arena is
@@ -168,7 +168,7 @@ public:
     /// the token path the fill and the kernel that reads it are ordered by one stream and waiting would be a
     /// synchronisation per layer.  At STARTUP there is no such ordering to lean on: the source is pageable host
     /// memory, `verify_slot` reads the slot back on the LEGACY stream, and a legacy-stream copy is not ordered
-    /// against a `cudaStreamNonBlocking` one.  The first version used the async form and `verify_slot` refused
+    /// against a `hipStreamNonBlocking` one.  The first version used the async form and `verify_slot` refused
     /// the whole run with "slot 0 differs from the arena at byte 0" - which is the check doing its job.
     bool fill_slot_blocking(int32_t slot, const uint8_t* host_blob, std::string& err, int64_t bytes = 0);
     /// `fill_slot_blocking`'s copy on the same (legacy) stream, but queued: many slots are refilled with one
@@ -192,7 +192,7 @@ private:
     void release_segmented();
     uint8_t* base_ = nullptr;
     int64_t live_slots_ = 0;   // slots() - all of them unless shrunk
-    int64_t seg_req_ = 0;   // the segment size asked for (0: one cudaMalloc)
+    int64_t seg_req_ = 0;   // the segment size asked for (0: one hipMalloc)
     int64_t seg_ = 0;   // the segment size used (a multiple of the driver's granularity)
     uint64_t reserved_ = 0;   // the reserved address range's size
     std::vector<unsigned long long> segs_;   // each segment's physical handle (0: unmapped)

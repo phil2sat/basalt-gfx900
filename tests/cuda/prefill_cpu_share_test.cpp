@@ -14,7 +14,7 @@
 
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -35,14 +35,14 @@ namespace mmq = basalt::prefill::mmq;
 
 constexpr int N = 2560, FF = 640, K = 10, GROUP = 16;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(hipMalloc(&p, n), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -157,7 +157,7 @@ struct MmqBufs {
 // `direct`: no gathers - the products read the blobs where they are (they must lie at a fixed stride, every expert
 // with rows: the timing part's layout), the cost of MMQ's own kernels alone
 void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const Routing& r, const float* x_dev,
-             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, int64_t rows, cudaStream_t s,
+             const int32_t* src_dev, const std::vector<const uint8_t*>& blob, int64_t rows, hipStream_t s,
              bool direct = false, size_t stride = 0) {
     const size_t gub = mmq::matrix_bytes(p.gu, 1280, N), db = mmq::matrix_bytes(p.d, N, FF);
     const int E = (int) r.cnt.size();
@@ -170,7 +170,7 @@ void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const
     for (size_t g = 0; g < ng; ++g)
         for (size_t i = 0; i <= GROUP; ++i)
             bh[n + 1 + g * (GROUP + 1) + i] = bh[std::min(n, g * GROUP + i)] - bh[g * GROUP];
-    ck(cudaMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, cudaMemcpyHostToDevice, s), "bounds");
+    ck(hipMemcpyAsync(b.bounds.p, bh.data(), bh.size() * 4, hipMemcpyHostToDevice, s), "bounds");
     mmq::iota(b.ident.as<int32_t>(), rows, s);
     mmq::quantize(x_dev, src_dev, b.xq.p, (int) p.gu, N, N, rows, s);
     for (size_t j = 0; j < n; ++j) {
@@ -186,8 +186,8 @@ void run_mmq(const Pair& p, const Geo& geo, mmq::Context& ctx, MmqBufs& b, const
         int64_t maxr = 0;
         for (size_t i = j0; i <= j; ++i) maxr = std::max<int64_t>(maxr, r.cnt[(size_t) order[i]]);
         if (!direct) {
-            ck(cudaMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
-            ck(cudaMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
+            ck(hipMemsetAsync(b.grp_gu.as<uint8_t>() + (size_t) ngx * gub, 0, 4096, s), "tail");
+            ck(hipMemsetAsync(b.grp_d.as<uint8_t>() + (size_t) ngx * db, 0, 4096, s), "tail");
         }
         const uint8_t* b0 = blob[(size_t) order[j0]];
         mmq::Product gu;
@@ -237,13 +237,13 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
 
 std::vector<float> download(const Dev& d, size_t n) {
     std::vector<float> h(n);
-    ck(cudaMemcpy(h.data(), d.p, n * 4, cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d.p, n * 4, hipMemcpyDeviceToHost), "download");
     return h;
 }
 
 
 // part 1: the CPU pool and MMQ against the reference
-void run_pair(const Pair& p, bool outliers, basalt::kernels::cpu::ExpertPool& pool, cudaStream_t s) {
+void run_pair(const Pair& p, bool outliers, basalt::kernels::cpu::ExpertPool& pool, hipStream_t s) {
     namespace cpu = basalt::kernels::cpu;
     constexpr int T = 12, E = 64;
     const Geo geo(p);
@@ -255,7 +255,7 @@ void run_pair(const Pair& p, bool outliers, basalt::kernels::cpu::ExpertPool& po
         host[(size_t) e] = make_blob(p, geo, rng);
         dev.push_back(std::make_unique<Dev>(geo.bytes + 64));
         uint8_t* q = dev.back()->as<uint8_t>() + 2 * (size_t) (e % 2);
-        ck(cudaMemcpy(q, host[(size_t) e].data(), geo.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(q, host[(size_t) e].data(), geo.bytes, hipMemcpyHostToDevice), "blob");
         blob[(size_t) e] = q;
     }
     const std::vector<float> x = make_x(T, rng, 5, outliers);
@@ -272,13 +272,13 @@ void run_pair(const Pair& p, bool outliers, basalt::kernels::cpu::ExpertPool& po
                 outliers ? "with outliers" : "plain", T, used, maxr);
 
     Dev x_dev(x.size() * 4), src_dev((size_t) rows * 4);
-    ck(cudaMemcpy(x_dev.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, cudaMemcpyHostToDevice), "src");
-    ck(cudaDeviceSynchronize(), "uploads");
+    ck(hipMemcpy(x_dev.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(src_dev.p, r.src.data(), r.src.size() * 4, hipMemcpyHostToDevice), "src");
+    ck(hipDeviceSynchronize(), "uploads");
     mmq::Context ctx;
     MmqBufs mb(p, rows, E);
     run_mmq(p, geo, ctx, mb, r, x_dev.as<float>(), src_dev.as<int32_t>(), blob, rows, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const std::vector<float> y_mmq = download(mb.dm, (size_t) rows * N);
 
     // the CPU: one job per routed expert, its rows in sorted-row order
@@ -379,7 +379,7 @@ void run_pair(const Pair& p, bool outliers, basalt::kernels::cpu::ExpertPool& po
 int main(int argc, char** argv) {
     try {
         int n_dev = 0;
-        if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
             std::printf("no CUDA device - skipped\n");
             return 77;
         }
@@ -388,13 +388,13 @@ int main(int argc, char** argv) {
                               {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"},
                               {GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, "IQ3_XXS / IQ4_NL"},
                               {GGML_TYPE_IQ4_XS, GGML_TYPE_Q2_0, "IQ4_XS / Q2_0"}};
-        cudaStream_t s = nullptr;
-        ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+        hipStream_t s = nullptr;
+        ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
         basalt::kernels::cpu::ExpertPool pool((std::max)(1, (int) basalt::kernels::cpu::physical_cores(true).size()),
                                                     basalt::kernels::cpu::PoolAffinity::All);
         for (const Pair& p : pairs)
             for (bool outliers : {false, true}) run_pair(p, outliers, pool, s);
-        ck(cudaStreamDestroy(s), "destroy");
+        ck(hipStreamDestroy(s), "destroy");
         std::printf("prefill CPU share parity passed\n");
         return 0;
     } catch (const std::exception& e) {

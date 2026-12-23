@@ -10,7 +10,7 @@
 // against either order.
 #include "basalt/kernels/sampler.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -24,9 +24,9 @@
 
 namespace {
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -105,29 +105,29 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
         const std::vector<int>& want, const std::vector<int>& hist = {}, int hist_len = 0) {
     float* d_l = nullptr;
     int* d_o = nullptr;
-    check(cudaMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
-    check(cudaMalloc(&d_o, (size_t) n_tokens * sizeof(int)), "malloc out");
-    check(cudaMemcpy(d_l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
+    check(hipMalloc(&d_l, logits.size() * sizeof(float)), "malloc logits");
+    check(hipMalloc(&d_o, (size_t) n_tokens * sizeof(int)), "malloc out");
+    check(hipMemcpy(d_l, logits.data(), logits.size() * sizeof(float), hipMemcpyHostToDevice), "copy");
     // -1 in every output slot first: a row the kernel leaves unwritten can never match (a verify window reads
     // every row, so "no output" is a wrong answer, not a skipped one)
-    check(cudaMemset(d_o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
+    check(hipMemset(d_o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
     int* d_h = nullptr;
     if (hist_len > 0) {
-        check(cudaMalloc(&d_h, hist.size() * sizeof(int)), "malloc hist");
-        check(cudaMemcpy(d_h, hist.data(), hist.size() * sizeof(int), cudaMemcpyHostToDevice), "copy hist");
+        check(hipMalloc(&d_h, hist.size() * sizeof(int)), "malloc hist");
+        check(hipMemcpy(d_h, hist.data(), hist.size() * sizeof(int), hipMemcpyHostToDevice), "copy hist");
     }
     basalt::kernels::sample_tokens(d_l, n_tokens, (int) (logits.size() / n_tokens), d_h, hist_len, p, d_o,
                                    nullptr);
     std::vector<int> got((size_t) n_tokens);
-    check(cudaMemcpy(got.data(), d_o, got.size() * sizeof(int), cudaMemcpyDeviceToHost), "back");
+    check(hipMemcpy(got.data(), d_o, got.size() * sizeof(int), hipMemcpyDeviceToHost), "back");
     int bad = 0;
     for (int t = 0; t < n_tokens; ++t) if (got[(size_t) t] != want[(size_t) t]) ++bad;
     std::printf("  %-34s %s (%d of %d differ)", name, bad ? "*** WRONG ***" : "matches", bad, n_tokens);
     if (bad) std::printf("   first: want %d got %d", want[0], got[0]);
     std::printf("\n");
-    cudaFree(d_l);
-    cudaFree(d_o);
-    if (d_h) cudaFree(d_h);
+    hipFree(d_l);
+    hipFree(d_o);
+    if (d_h) hipFree(d_h);
     return bad;
 }
 
@@ -606,12 +606,12 @@ int probe_parity() {
         float* d_l = nullptr;
         int *d_o = nullptr, *d_r = nullptr, *d_q = nullptr;
         float* d_p = nullptr;
-        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "probe logits");
-        check(cudaMalloc(&d_o, (size_t) T * sizeof(int)), "probe out");
-        check(cudaMalloc(&d_r, (size_t) T * sizeof(int)), "probe ref out");
-        check(cudaMalloc(&d_q, (size_t) T * sizeof(int)), "probe query");
-        check(cudaMalloc(&d_p, (size_t) T * sizeof(float)), "probe probs");
-        check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "probe copy");
+        check(hipMalloc(&d_l, l.size() * sizeof(float)), "probe logits");
+        check(hipMalloc(&d_o, (size_t) T * sizeof(int)), "probe out");
+        check(hipMalloc(&d_r, (size_t) T * sizeof(int)), "probe ref out");
+        check(hipMalloc(&d_q, (size_t) T * sizeof(int)), "probe query");
+        check(hipMalloc(&d_p, (size_t) T * sizeof(float)), "probe probs");
+        check(hipMemcpy(d_l, l.data(), l.size() * sizeof(float), hipMemcpyHostToDevice), "probe copy");
         for (const Case& c : cases) {
             basalt::kernels::SamplerParams p;
             p.top_k = c.top_k; p.top_p = c.top_p; p.min_p = c.min_p; p.temperature = c.temp; p.seed = 77; p.counter = 1000;
@@ -628,16 +628,16 @@ int probe_parity() {
                               : sl.ids[(size_t) (k < NV ? k : 900)];
             }
             const int nq = T - 1;   // as the verifier asks: the last row has no draft
-            check(cudaMemcpy(d_q, q.data(), (size_t) T * sizeof(int), cudaMemcpyHostToDevice), "probe query copy");
-            check(cudaMemset(d_p, 0xFF, (size_t) T * sizeof(float)), "probe fill");
+            check(hipMemcpy(d_q, q.data(), (size_t) T * sizeof(int), hipMemcpyHostToDevice), "probe query copy");
+            check(hipMemset(d_p, 0xFF, (size_t) T * sizeof(float)), "probe fill");
             basalt::kernels::sample_tokens(d_l, T, NV, nullptr, 0, p, d_r, nullptr);
             basalt::kernels::sample_tokens_probe(d_l, T, NV, nullptr, 0, p, d_o, d_q, nq, d_p, nullptr);
-            check(cudaDeviceSynchronize(), "probe sync");
+            check(hipDeviceSynchronize(), "probe sync");
             std::vector<int> ref((size_t) T), got((size_t) T);
             std::vector<float> pr((size_t) T);
-            check(cudaMemcpy(ref.data(), d_r, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost), "probe back");
-            check(cudaMemcpy(got.data(), d_o, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost), "probe back");
-            check(cudaMemcpy(pr.data(), d_p, (size_t) T * sizeof(float), cudaMemcpyDeviceToHost), "probe back");
+            check(hipMemcpy(ref.data(), d_r, (size_t) T * sizeof(int), hipMemcpyDeviceToHost), "probe back");
+            check(hipMemcpy(got.data(), d_o, (size_t) T * sizeof(int), hipMemcpyDeviceToHost), "probe back");
+            check(hipMemcpy(pr.data(), d_p, (size_t) T * sizeof(float), hipMemcpyDeviceToHost), "probe back");
             int pick_diff = 0, untouched = 0;
             double max_abs = 0.0, max_rel = 0.0;
             for (int t = 0; t < T; ++t) {
@@ -662,8 +662,8 @@ int probe_parity() {
                 basalt::kernels::sample_tokens_probe(d_l + (size_t) t * NV, 1, NV, nullptr, 0, p1, d_o, d_q + t, 1, d_p, nullptr);
                 float one = 0.0f;
                 int pick1 = 0;
-                check(cudaMemcpy(&one, d_p, 4, cudaMemcpyDeviceToHost), "probe width back");
-                check(cudaMemcpy(&pick1, d_o, 4, cudaMemcpyDeviceToHost), "probe width back");
+                check(hipMemcpy(&one, d_p, 4, hipMemcpyDeviceToHost), "probe width back");
+                check(hipMemcpy(&pick1, d_o, 4, hipMemcpyDeviceToHost), "probe width back");
                 if (std::memcmp(&one, &pr[(size_t) t], 4) != 0 || pick1 != ref[(size_t) t]) ++width_diff;
             }
             const bool fail = pick_diff > 0 || untouched > 0 || width_diff > 0 || max_abs > 1e-6;
@@ -672,7 +672,7 @@ int probe_parity() {
                         fail ? "  *** WRONG ***" : "");
             bad += fail ? 1 : 0;
         }
-        cudaFree(d_l); cudaFree(d_o); cudaFree(d_r); cudaFree(d_q); cudaFree(d_p);
+        hipFree(d_l); hipFree(d_o); hipFree(d_r); hipFree(d_q); hipFree(d_p);
     }
     return bad;
 }
@@ -686,27 +686,27 @@ struct DeviceRows {
     int n_tokens = 0, nv = 0, hist_len = 0;
     DeviceRows(const std::vector<float>& logits, int n_tokens_, const std::vector<int>& hist, int hist_len_)
         : n_tokens(n_tokens_), nv((int) (logits.size() / (size_t) n_tokens_)), hist_len(hist_len_) {
-        check(cudaMalloc(&l, logits.size() * sizeof(float)), "malloc logits");
-        check(cudaMalloc(&o, (size_t) n_tokens * sizeof(int)), "malloc out");
-        check(cudaMemcpy(l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
+        check(hipMalloc(&l, logits.size() * sizeof(float)), "malloc logits");
+        check(hipMalloc(&o, (size_t) n_tokens * sizeof(int)), "malloc out");
+        check(hipMemcpy(l, logits.data(), logits.size() * sizeof(float), hipMemcpyHostToDevice), "copy");
         if (hist_len > 0) {
-            check(cudaMalloc(&h, hist.size() * sizeof(int)), "malloc hist");
-            check(cudaMemcpy(h, hist.data(), hist.size() * sizeof(int), cudaMemcpyHostToDevice), "copy hist");
+            check(hipMalloc(&h, hist.size() * sizeof(int)), "malloc hist");
+            check(hipMemcpy(h, hist.data(), hist.size() * sizeof(int), hipMemcpyHostToDevice), "copy hist");
         }
     }
     DeviceRows(const DeviceRows&) = delete;
     DeviceRows& operator=(const DeviceRows&) = delete;
     ~DeviceRows() {
-        cudaFree(l);
-        cudaFree(o);
-        if (h) cudaFree(h);
+        hipFree(l);
+        hipFree(o);
+        if (h) hipFree(h);
     }
-    std::vector<int> sample(const basalt::kernels::SamplerParams& p, cudaStream_t stream) {
-        check(cudaMemset(o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
+    std::vector<int> sample(const basalt::kernels::SamplerParams& p, hipStream_t stream) {
+        check(hipMemset(o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
         basalt::kernels::sample_tokens(l, n_tokens, nv, h, hist_len, p, o, stream);
-        if (stream != nullptr) check(cudaStreamSynchronize(stream), "stream sync");
+        if (stream != nullptr) check(hipStreamSynchronize(stream), "stream sync");
         std::vector<int> got((size_t) n_tokens);
-        check(cudaMemcpy(got.data(), o, got.size() * sizeof(int), cudaMemcpyDeviceToHost), "back");
+        check(hipMemcpy(got.data(), o, got.size() * sizeof(int), hipMemcpyDeviceToHost), "back");
         return got;
     }
 };
@@ -722,8 +722,8 @@ std::vector<int> window_of(const std::vector<int>& hist, int hist_len, int t, in
 // `--bench`: the sampled path alone at the engine's vocabulary, per call, on the path the environment selects.
 void bench_sampled() {
     const int NV = 248320;
-    cudaStream_t s = nullptr;
-    check(cudaStreamCreate(&s), "stream");
+    hipStream_t s = nullptr;
+    check(hipStreamCreate(&s), "stream");
     std::mt19937 rng(20);
     std::normal_distribution<float> g(0.0f, 3.0f);
     for (int T : {1, 4, 8}) {
@@ -731,53 +731,53 @@ void bench_sampled() {
         for (auto& v : l) v = g(rng);
         float* d_l = nullptr;
         int* d_o = nullptr;
-        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "bench logits");
-        check(cudaMalloc(&d_o, (size_t) T * sizeof(int)), "bench out");
-        check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "bench copy");
+        check(hipMalloc(&d_l, l.size() * sizeof(float)), "bench logits");
+        check(hipMalloc(&d_o, (size_t) T * sizeof(int)), "bench out");
+        check(hipMemcpy(d_l, l.data(), l.size() * sizeof(float), hipMemcpyHostToDevice), "bench copy");
         for (int k : {20, 64, 1000, 0}) {   // 1000 and 0 (the whole vocabulary): the wide path
             basalt::kernels::SamplerParams p;
             p.top_k = k; p.top_p = 0.95f; p.temperature = 0.7f; p.seed = 1;
             for (int w = 0; w < 3; ++w) basalt::kernels::sample_tokens(d_l, T, NV, nullptr, 0, p, d_o, s);
-            check(cudaStreamSynchronize(s), "bench warmup");
-            cudaEvent_t e0, e1;
-            check(cudaEventCreate(&e0), "event");
-            check(cudaEventCreate(&e1), "event");
+            check(hipStreamSynchronize(s), "bench warmup");
+            hipEvent_t e0, e1;
+            check(hipEventCreate(&e0), "event");
+            check(hipEventCreate(&e1), "event");
             const int iters = 50;
-            check(cudaEventRecord(e0, s), "record");
+            check(hipEventRecord(e0, s), "record");
             for (int it = 0; it < iters; ++it) {
                 p.counter = (uint64_t) it;
                 basalt::kernels::sample_tokens(d_l, T, NV, nullptr, 0, p, d_o, s);
             }
-            check(cudaEventRecord(e1, s), "record");
-            check(cudaEventSynchronize(e1), "bench sync");
+            check(hipEventRecord(e1, s), "record");
+            check(hipEventSynchronize(e1), "bench sync");
             float ms = 0.0f;
-            check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+            check(hipEventElapsedTime(&ms, e0, e1), "elapsed");
             std::printf("  bench: n_vocab %d, rows %d, top_k %4d, top_p 0.95: %8.1f us per call\n", NV, T, k,
                         1000.0 * (double) ms / iters);
             int* d_q = nullptr;
             float* d_p = nullptr;
-            check(cudaMalloc(&d_q, (size_t) T * sizeof(int)), "bench query");
-            check(cudaMalloc(&d_p, (size_t) T * sizeof(float)), "bench probs");
-            check(cudaMemset(d_q, 0, (size_t) T * sizeof(int)), "bench query fill");
-            check(cudaEventRecord(e0, s), "record");
+            check(hipMalloc(&d_q, (size_t) T * sizeof(int)), "bench query");
+            check(hipMalloc(&d_p, (size_t) T * sizeof(float)), "bench probs");
+            check(hipMemset(d_q, 0, (size_t) T * sizeof(int)), "bench query fill");
+            check(hipEventRecord(e0, s), "record");
             for (int it = 0; it < iters; ++it) {
                 p.counter = (uint64_t) it;
                 basalt::kernels::sample_tokens_probe(d_l, T, NV, nullptr, 0, p, d_o, d_q, T, d_p, s);
             }
-            check(cudaEventRecord(e1, s), "record");
-            check(cudaEventSynchronize(e1), "bench sync");
-            check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+            check(hipEventRecord(e1, s), "record");
+            check(hipEventSynchronize(e1), "bench sync");
+            check(hipEventElapsedTime(&ms, e0, e1), "elapsed");
             std::printf("  bench: the same with the query probe:              %8.1f us per call\n",
                         1000.0 * (double) ms / iters);
-            cudaFree(d_q);
-            cudaFree(d_p);
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
+            hipFree(d_q);
+            hipFree(d_p);
+            hipEventDestroy(e0);
+            hipEventDestroy(e1);
         }
-        cudaFree(d_l);
-        cudaFree(d_o);
+        hipFree(d_l);
+        hipFree(d_o);
     }
-    cudaStreamDestroy(s);
+    hipStreamDestroy(s);
 }
 
 // `--split`: the one-launch splits (sample_tokens_split 1, 2) and the wide path (3, at every length) against the
@@ -790,8 +790,8 @@ int split_parity(bool bench) {
     using namespace basalt::kernels;
     int bad = 0;
     std::mt19937 rng(91);
-    cudaStream_t s = nullptr;
-    check(cudaStreamCreate(&s), "stream");
+    hipStream_t s = nullptr;
+    check(hipStreamCreate(&s), "stream");
     const int max_t = 8, H = 80;
     constexpr int kSplits = 4;
     int* d_o[kSplits] = {};
@@ -803,16 +803,16 @@ int split_parity(bool bench) {
     float* d_b = nullptr;
     float* d_l = nullptr;
     for (int v = 0; v < kSplits; ++v) {
-        check(cudaMalloc(&d_o[v], max_t * sizeof(int)), "out");
-        check(cudaMalloc(&d_p[v], max_t * sizeof(float)), "probs");
-        check(cudaMalloc(&d_top[v], (size_t) max_t * NTOP * sizeof(int)), "kept lists");
+        check(hipMalloc(&d_o[v], max_t * sizeof(int)), "out");
+        check(hipMalloc(&d_p[v], max_t * sizeof(float)), "probs");
+        check(hipMalloc(&d_top[v], (size_t) max_t * NTOP * sizeof(int)), "kept lists");
     }
     const int vocabs[] = {248320, 262144, 106299, 4097, 4096, 300, 20, 7};
     const int max_nv = 262144;
-    check(cudaMalloc(&d_q, max_t * sizeof(int)), "query");
-    check(cudaMalloc(&d_h, (size_t) max_t * H * sizeof(int)), "history");
-    check(cudaMalloc(&d_b, (size_t) max_nv * sizeof(float)), "bias");
-    check(cudaMalloc(&d_l, (size_t) max_t * max_nv * sizeof(float)), "logits");
+    check(hipMalloc(&d_q, max_t * sizeof(int)), "query");
+    check(hipMalloc(&d_h, (size_t) max_t * H * sizeof(int)), "history");
+    check(hipMalloc(&d_b, (size_t) max_nv * sizeof(float)), "bias");
+    check(hipMalloc(&d_l, (size_t) max_t * max_nv * sizeof(float)), "logits");
     int ncase = 0, nfail = 0, nref = 0, nref_fail = 0;
     for (int nv : vocabs) {
         for (int c = 0; c < 40; ++c) {
@@ -841,30 +841,30 @@ int split_parity(bool bench) {
             if (bias) {
                 std::vector<float> b((size_t) nv, 0.0f);
                 for (int i = 0; i < nv; i += 13) b[(size_t) i] = (i % 2) ? 2.5f : -std::numeric_limits<float>::infinity();
-                check(cudaMemcpy(d_b, b.data(), (size_t) nv * 4, cudaMemcpyHostToDevice), "bias");
+                check(hipMemcpy(d_b, b.data(), (size_t) nv * 4, hipMemcpyHostToDevice), "bias");
                 p.logit_bias = d_b;
             }
             std::vector<int> q((size_t) T);
             for (int t = 0; t < T; ++t) q[(size_t) t] = (int) (rng() % (unsigned) nv);
-            check(cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice), "logits");
-            check(cudaMemcpy(d_h, hist.data(), hist.size() * 4, cudaMemcpyHostToDevice), "history");
-            check(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "query");
+            check(hipMemcpy(d_l, l.data(), l.size() * 4, hipMemcpyHostToDevice), "logits");
+            check(hipMemcpy(d_h, hist.data(), hist.size() * 4, hipMemcpyHostToDevice), "history");
+            check(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "query");
             std::vector<int> o[kSplits], top[kSplits];
             std::vector<uint32_t> pb[kSplits];
             const bool narrow = sampled_k(p.top_k, nv) <= 64;   // the wide path keeps no list
             for (int v = 0; v < kSplits; ++v) {
-                check(cudaMemset(d_p[v], 0xff, max_t * sizeof(float)), "probs fill");
-                check(cudaMemset(d_top[v], 0x7f, (size_t) max_t * NTOP * sizeof(int)), "kept lists fill");
+                check(hipMemset(d_p[v], 0xff, max_t * sizeof(float)), "probs fill");
+                check(hipMemset(d_top[v], 0x7f, (size_t) max_t * NTOP * sizeof(int)), "kept lists fill");
                 SamplerParams pv = p;
                 if (narrow && v < 3) { pv.top_ids = d_top[v]; pv.n_top = NTOP; }
                 sample_tokens_split(v, d_l, T, nv, pen ? d_h : nullptr, pen ? H : 0, pv, d_o[v], d_q, T, d_p[v], s);
-                check(cudaStreamSynchronize(s), "sync");
+                check(hipStreamSynchronize(s), "sync");
                 o[v].resize((size_t) T);
                 pb[v].resize((size_t) T);
                 top[v].resize((size_t) T * NTOP);
-                check(cudaMemcpy(o[v].data(), d_o[v], (size_t) T * 4, cudaMemcpyDeviceToHost), "out");
-                check(cudaMemcpy(pb[v].data(), d_p[v], (size_t) T * 4, cudaMemcpyDeviceToHost), "probs");
-                check(cudaMemcpy(top[v].data(), d_top[v], top[v].size() * 4, cudaMemcpyDeviceToHost), "kept lists");
+                check(hipMemcpy(o[v].data(), d_o[v], (size_t) T * 4, hipMemcpyDeviceToHost), "out");
+                check(hipMemcpy(pb[v].data(), d_p[v], (size_t) T * 4, hipMemcpyDeviceToHost), "probs");
+                check(hipMemcpy(top[v].data(), d_top[v], top[v].size() * 4, hipMemcpyDeviceToHost), "kept lists");
             }
             ++ncase;
             for (int v = 1; v < kSplits; ++v) {
@@ -929,12 +929,12 @@ int split_parity(bool bench) {
         std::normal_distribution<float> g(0.0f, 3.0f);
         std::vector<float> l((size_t) max_t * NV);
         for (auto& v : l) v = g(rng);
-        check(cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice), "logits");
+        check(hipMemcpy(d_l, l.data(), l.size() * 4, hipMemcpyHostToDevice), "logits");
         std::vector<int> q((size_t) max_t, 0);
-        check(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "query");
-        cudaEvent_t e0, e1;
-        check(cudaEventCreate(&e0), "event");
-        check(cudaEventCreate(&e1), "event");
+        check(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "query");
+        hipEvent_t e0, e1;
+        check(hipEventCreate(&e0), "event");
+        check(hipEventCreate(&e1), "event");
         const char* names[] = {"two launches", "one launch rounds", "one launch sorted"};
         for (int T : {1, 2, 3, 4, 7}) {
             for (int v = 0; v < 3; ++v) {
@@ -942,16 +942,16 @@ int split_parity(bool bench) {
                 p.top_k = 20; p.top_p = 0.95f; p.temperature = 0.6f; p.seed = 3;
                 const int iters = 400;
                 for (int w = 0; w < 10; ++w) sample_tokens_split(v, d_l, T, NV, nullptr, 0, p, d_o[v], d_q, T - 1, d_p[v], s);
-                check(cudaStreamSynchronize(s), "warmup");
-                check(cudaEventRecord(e0, s), "record");
+                check(hipStreamSynchronize(s), "warmup");
+                check(hipEventRecord(e0, s), "record");
                 for (int it = 0; it < iters; ++it) {
                     p.counter = (uint64_t) it;
                     sample_tokens_split(v, d_l, T, NV, nullptr, 0, p, d_o[v], d_q, T - 1, d_p[v], s);
                 }
-                check(cudaEventRecord(e1, s), "record");
-                check(cudaEventSynchronize(e1), "sync");
+                check(hipEventRecord(e1, s), "record");
+                check(hipEventSynchronize(e1), "sync");
                 float ms = 0.0f;
-                check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                check(hipEventElapsedTime(&ms, e0, e1), "elapsed");
                 std::printf("  bench: split n_vocab %d rows %d top_k 20 top_p 0.95 probe %-16s %7.2f us per call\n", NV, T,
                             names[v], 1000.0 * (double) ms / iters);
             }
@@ -962,26 +962,26 @@ int split_parity(bool bench) {
                 const int iters = 400;
                 for (int w = 0; w < 10; ++w)
                     sample_tokens_split(2, d_l, T, NV, nullptr, 0, p, d_o[2], d_q, T - 1, d_p[2], s);
-                check(cudaStreamSynchronize(s), "warmup");
-                check(cudaEventRecord(e0, s), "record");
+                check(hipStreamSynchronize(s), "warmup");
+                check(hipEventRecord(e0, s), "record");
                 for (int it = 0; it < iters; ++it) {
                     p.counter = (uint64_t) it;
                     sample_tokens_split(2, d_l, T, NV, nullptr, 0, p, d_o[2], d_q, T - 1, d_p[2], s);
                 }
-                check(cudaEventRecord(e1, s), "record");
-                check(cudaEventSynchronize(e1), "sync");
+                check(hipEventRecord(e1, s), "record");
+                check(hipEventSynchronize(e1), "sync");
                 float ms = 0.0f;
-                check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                check(hipEventElapsedTime(&ms, e0, e1), "elapsed");
                 std::printf("  bench: split n_vocab %d rows %d top_k 20 top_p 0.95 probe %-16s %7.2f us per call\n", NV,
                             T, "sorted + kept", 1000.0 * (double) ms / iters);
             }
         }
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
+        hipEventDestroy(e0);
+        hipEventDestroy(e1);
     }
-    for (int v = 0; v < kSplits; ++v) { cudaFree(d_o[v]); cudaFree(d_p[v]); cudaFree(d_top[v]); }
-    cudaFree(d_q); cudaFree(d_h); cudaFree(d_b); cudaFree(d_l);
-    cudaStreamDestroy(s);
+    for (int v = 0; v < kSplits; ++v) { hipFree(d_o[v]); hipFree(d_p[v]); hipFree(d_top[v]); }
+    hipFree(d_q); hipFree(d_h); hipFree(d_b); hipFree(d_l);
+    hipStreamDestroy(s);
     return bad;
 }
 
@@ -1004,8 +1004,8 @@ int drawn_parity() {
     std::vector<float> l((size_t) rows * vocab);
     for (int t = 0; t < rows; ++t) std::copy(one.begin(), one.end(), l.begin() + (size_t) t * vocab);
     float* dl = nullptr;
-    check(cudaMalloc(&dl, l.size() * sizeof(float)), "drawn logits");
-    check(cudaMemcpy(dl, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "drawn logits upload");
+    check(hipMalloc(&dl, l.size() * sizeof(float)), "drawn logits");
+    check(hipMemcpy(dl, l.data(), l.size() * sizeof(float), hipMemcpyHostToDevice), "drawn logits upload");
     // q: the six boosted ids flattened, a zero on top[3], and mass on ids outside the kept list
     std::vector<int> qid = {101, 2002, 30003, 77, 123456, 248000, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
     std::vector<float> qp = {0.22f, 0.2f, 0.16f, 0.0f, 0.14f, 0.12f, 0.03f, 0.02f, 0.02f, 0.02f, 0.02f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f};
@@ -1018,17 +1018,17 @@ int drawn_parity() {
         for (int j = 0; j < Q; ++j) { hq[(size_t) t * Q + j] = qid[(size_t) j]; hp[(size_t) t * Q + j] = qp[(size_t) j]; }
     int *dq = nullptr, *dd = nullptr, *dout = nullptr, *dquery = nullptr;
     float *dqp = nullptr, *dprob = nullptr;
-    check(cudaMalloc(&dq, hq.size() * sizeof(int)), "q ids");
-    check(cudaMalloc(&dqp, hp.size() * sizeof(float)), "q p");
-    check(cudaMalloc(&dd, rows * sizeof(int)), "drafts");
-    check(cudaMalloc(&dout, rows * sizeof(int)), "out");
-    check(cudaMalloc(&dquery, rows * sizeof(int)), "query");
-    check(cudaMalloc(&dprob, rows * sizeof(float)), "prob");
-    check(cudaMemcpy(dq, hq.data(), hq.size() * sizeof(int), cudaMemcpyHostToDevice), "q ids upload");
-    check(cudaMemcpy(dqp, hp.data(), hp.size() * sizeof(float), cudaMemcpyHostToDevice), "q p upload");
+    check(hipMalloc(&dq, hq.size() * sizeof(int)), "q ids");
+    check(hipMalloc(&dqp, hp.size() * sizeof(float)), "q p");
+    check(hipMalloc(&dd, rows * sizeof(int)), "drafts");
+    check(hipMalloc(&dout, rows * sizeof(int)), "out");
+    check(hipMalloc(&dquery, rows * sizeof(int)), "query");
+    check(hipMalloc(&dprob, rows * sizeof(float)), "prob");
+    check(hipMemcpy(dq, hq.data(), hq.size() * sizeof(int), hipMemcpyHostToDevice), "q ids upload");
+    check(hipMemcpy(dqp, hp.data(), hp.size() * sizeof(float), hipMemcpyHostToDevice), "q p upload");
     std::discrete_distribution<int> qdraw(qp.begin(), qp.end());
     int* dtop = nullptr;
-    check(cudaMalloc(&dtop, (size_t) rows * 32 * sizeof(int)), "kept lists");
+    check(hipMalloc(&dtop, (size_t) rows * 32 * sizeof(int)), "kept lists");
     for (const int top_k : {20, 32}) for (const int split : {0, 1, 2}) {
         basalt::kernels::SamplerParams p;
         p.top_k = top_k; p.top_p = 0.95f; p.temperature = 0.9f; p.seed = 99;
@@ -1037,7 +1037,7 @@ int drawn_parity() {
         p.top_ids = dtop; p.n_top = 32;
         basalt::kernels::sample_tokens_split(split, dl, rows, vocab, nullptr, 0, p, dout, nullptr, 0, nullptr, nullptr);
         std::vector<int> kept_list(32);
-        check(cudaMemcpy(kept_list.data(), dtop, 32 * sizeof(int), cudaMemcpyDeviceToHost), "kept list read");
+        check(hipMemcpy(kept_list.data(), dtop, 32 * sizeof(int), hipMemcpyDeviceToHost), "kept list read");
         p.top_ids = nullptr; p.n_top = 0;
         std::vector<int> ids = qid;
         for (int v : kept_list)
@@ -1047,9 +1047,9 @@ int drawn_parity() {
             std::vector<int> qq((size_t) rows, ids[0]);
             for (int t = 0; t < rows && i0 + t < ids.size(); ++t) qq[(size_t) t] = ids[i0 + t];
             std::vector<float> pr((size_t) rows);
-            check(cudaMemcpy(dquery, qq.data(), rows * sizeof(int), cudaMemcpyHostToDevice), "query upload");
+            check(hipMemcpy(dquery, qq.data(), rows * sizeof(int), hipMemcpyHostToDevice), "query upload");
             basalt::kernels::sample_tokens_split(split, dl, rows, vocab, nullptr, 0, p, dout, dquery, rows, dprob, nullptr);
-            check(cudaMemcpy(pr.data(), dprob, rows * sizeof(float), cudaMemcpyDeviceToHost), "prob read");
+            check(hipMemcpy(pr.data(), dprob, rows * sizeof(float), hipMemcpyDeviceToHost), "prob read");
             for (int t = 0; t < rows && i0 + t < ids.size(); ++t) pw[i0 + t] = pr[(size_t) t];
         }
         double pin = 0, keep_want = 0;
@@ -1066,10 +1066,10 @@ int drawn_parity() {
         std::vector<int> dr((size_t) rows), out((size_t) rows);
         for (int c = 0; c < calls; ++c) {
             for (int t = 0; t < rows; ++t) dr[(size_t) t] = qid[(size_t) qdraw(rng)];
-            check(cudaMemcpy(dd, dr.data(), rows * sizeof(int), cudaMemcpyHostToDevice), "drafts upload");
+            check(hipMemcpy(dd, dr.data(), rows * sizeof(int), hipMemcpyHostToDevice), "drafts upload");
             p.counter = (uint64_t) c * rows;
             basalt::kernels::sample_tokens_split(split, dl, rows, vocab, nullptr, 0, p, dout, nullptr, 0, nullptr, nullptr);
-            check(cudaMemcpy(out.data(), dout, rows * sizeof(int), cudaMemcpyDeviceToHost), "out read");
+            check(hipMemcpy(out.data(), dout, rows * sizeof(int), hipMemcpyDeviceToHost), "out read");
             for (int t = 0; t < rows; ++t) {
                 n += 1;
                 kept += out[(size_t) t] == dr[(size_t) t];
@@ -1096,8 +1096,8 @@ int drawn_parity() {
         std::vector<float> wl((size_t) rows * vocab);
         for (int t = 0; t < rows; ++t) std::copy(wone.begin(), wone.end(), wl.begin() + (size_t) t * vocab);
         float* dwl = nullptr;
-        check(cudaMalloc(&dwl, wl.size() * sizeof(float)), "wide drawn logits");
-        check(cudaMemcpy(dwl, wl.data(), wl.size() * sizeof(float), cudaMemcpyHostToDevice), "wide drawn upload");
+        check(hipMalloc(&dwl, wl.size() * sizeof(float)), "wide drawn logits");
+        check(hipMemcpy(dwl, wl.data(), wl.size() * sizeof(float), hipMemcpyHostToDevice), "wide drawn upload");
         struct WCase { const char* name; int top_k; float top_p; float min_p; float temp; int split; };
         const WCase wcases[] = {
             {"wide split=3 top_k=20 top_p=0.95", 20, 0.95f, 0.0f, 0.9f, 3},
@@ -1114,9 +1114,9 @@ int drawn_parity() {
                 std::vector<int> qq((size_t) rows, ids[0]);
                 for (int t = 0; t < rows && i0 + t < ids.size(); ++t) qq[(size_t) t] = ids[i0 + t];
                 std::vector<float> pr((size_t) rows);
-                check(cudaMemcpy(dquery, qq.data(), rows * sizeof(int), cudaMemcpyHostToDevice), "wquery");
+                check(hipMemcpy(dquery, qq.data(), rows * sizeof(int), hipMemcpyHostToDevice), "wquery");
                 basalt::kernels::sample_tokens_split(wc.split, dwl, rows, vocab, nullptr, 0, p, dout, dquery, rows, dprob, nullptr);
-                check(cudaMemcpy(pr.data(), dprob, rows * sizeof(float), cudaMemcpyDeviceToHost), "wprob");
+                check(hipMemcpy(pr.data(), dprob, rows * sizeof(float), hipMemcpyDeviceToHost), "wprob");
                 for (int t = 0; t < rows && i0 + t < ids.size(); ++t) pw[i0 + t] = pr[(size_t) t];
             }
             double pin = 0, keep_want = 0;
@@ -1132,10 +1132,10 @@ int drawn_parity() {
             std::vector<int> dr((size_t) rows), out((size_t) rows);
             for (int c = 0; c < calls; ++c) {
                 for (int t = 0; t < rows; ++t) dr[(size_t) t] = qid[(size_t) qdraw(rng)];
-                check(cudaMemcpy(dd, dr.data(), rows * sizeof(int), cudaMemcpyHostToDevice), "wdrafts");
+                check(hipMemcpy(dd, dr.data(), rows * sizeof(int), hipMemcpyHostToDevice), "wdrafts");
                 p.counter = (uint64_t) c * rows;
                 basalt::kernels::sample_tokens_split(wc.split, dwl, rows, vocab, nullptr, 0, p, dout, nullptr, 0, nullptr, nullptr);
-                check(cudaMemcpy(out.data(), dout, rows * sizeof(int), cudaMemcpyDeviceToHost), "wout");
+                check(hipMemcpy(out.data(), dout, rows * sizeof(int), hipMemcpyDeviceToHost), "wout");
                 for (int t = 0; t < rows - 1; ++t) {
                     n += 1;
                     kept += out[(size_t) t] == dr[(size_t) t];
@@ -1165,51 +1165,51 @@ int drawn_parity() {
         // Speed check: 8 rows, top_k=0 drawn, sorted vs sort-free (a non-null qprob with n_query 0 keeps the
         // top_p 1.0 chain on the sorted path).
         {
-            cudaEvent_t e0, e1;
-            cudaEventCreate(&e0); cudaEventCreate(&e1);
+            hipEvent_t e0, e1;
+            hipEventCreate(&e0); hipEventCreate(&e1);
             basalt::kernels::SamplerParams p;
             p.top_k = 0; p.top_p = 0.95f; p.temperature = 1.0f; p.seed = 42;
             p.q_ids = dq; p.q_p = dqp; p.q_n = Q; p.drafts = dd; p.n_drawn = 7;
             for (int w = 0; w < 5; ++w) basalt::kernels::sample_tokens(dwl, 8, vocab, nullptr, 0, p, dout, nullptr);
-            cudaDeviceSynchronize();
-            cudaEventRecord(e0);
+            hipDeviceSynchronize();
+            hipEventRecord(e0);
             for (int it = 0; it < 50; ++it) {
                 p.counter = (uint64_t) it * 8;
                 basalt::kernels::sample_tokens(dwl, 8, vocab, nullptr, 0, p, dout, nullptr);
             }
-            cudaEventRecord(e1); cudaEventSynchronize(e1);
-            float sorted95_ms = 0; cudaEventElapsedTime(&sorted95_ms, e0, e1);
+            hipEventRecord(e1); hipEventSynchronize(e1);
+            float sorted95_ms = 0; hipEventElapsedTime(&sorted95_ms, e0, e1);
             p.top_p = 1.0f;
             for (int w = 0; w < 5; ++w)
                 basalt::kernels::sample_tokens_probe(dwl, 8, vocab, nullptr, 0, p, dout, nullptr, 0, dprob, nullptr);
-            cudaDeviceSynchronize();
-            cudaEventRecord(e0);
+            hipDeviceSynchronize();
+            hipEventRecord(e0);
             for (int it = 0; it < 50; ++it) {
                 p.counter = (uint64_t) it * 8;
                 basalt::kernels::sample_tokens_probe(dwl, 8, vocab, nullptr, 0, p, dout, nullptr, 0, dprob, nullptr);
             }
-            cudaEventRecord(e1); cudaEventSynchronize(e1);
-            float sorted_ms = 0; cudaEventElapsedTime(&sorted_ms, e0, e1);
+            hipEventRecord(e1); hipEventSynchronize(e1);
+            float sorted_ms = 0; hipEventElapsedTime(&sorted_ms, e0, e1);
             for (int w = 0; w < 5; ++w) basalt::kernels::sample_tokens(dwl, 8, vocab, nullptr, 0, p, dout, nullptr);
-            cudaDeviceSynchronize();
-            cudaEventRecord(e0);
+            hipDeviceSynchronize();
+            hipEventRecord(e0);
             for (int it = 0; it < 50; ++it) {
                 p.counter = (uint64_t) it * 8;
                 basalt::kernels::sample_tokens(dwl, 8, vocab, nullptr, 0, p, dout, nullptr);
             }
-            cudaEventRecord(e1); cudaEventSynchronize(e1);
-            float nosort_ms = 0; cudaEventElapsedTime(&nosort_ms, e0, e1);
+            hipEventRecord(e1); hipEventSynchronize(e1);
+            float nosort_ms = 0; hipEventElapsedTime(&nosort_ms, e0, e1);
             std::printf("  bench: wide sorted drawn (8 rows, n_drawn=7, top_k=0 top_p=0.95): %.1f us/call\n",
                         1000.0 * sorted95_ms / 50.0);
             std::printf("  bench: wide sorted drawn (8 rows, n_drawn=7, top_k=0 top_p=1.0): %.1f us/call\n",
                         1000.0 * sorted_ms / 50.0);
             std::printf("  bench: wide nosort drawn (8 rows, n_drawn=7, top_k=0 top_p=1.0): %.1f us/call\n",
                         1000.0 * nosort_ms / 50.0);
-            cudaEventDestroy(e0); cudaEventDestroy(e1);
+            hipEventDestroy(e0); hipEventDestroy(e1);
         }
-        cudaFree(dwl);
+        hipFree(dwl);
     }
-    cudaFree(dl); cudaFree(dq); cudaFree(dqp); cudaFree(dd); cudaFree(dout); cudaFree(dquery); cudaFree(dprob); cudaFree(dtop);
+    hipFree(dl); hipFree(dq); hipFree(dqp); hipFree(dd); hipFree(dout); hipFree(dquery); hipFree(dprob); hipFree(dtop);
     return bad;
 }
 
@@ -1255,8 +1255,8 @@ int main(int argc, char** argv) {
         for (int t = 0; t < NT; ++t)
             for (int v = 0; v < NV; ++v) adjusted[(size_t) t * NV + v] += bias[(size_t) v];
         float* db = nullptr;
-        check(cudaMalloc(&db, (size_t) NV * sizeof(float)), "bias malloc");
-        check(cudaMemcpy(db, bias.data(), (size_t) NV * sizeof(float), cudaMemcpyHostToDevice), "bias upload");
+        check(hipMalloc(&db, (size_t) NV * sizeof(float)), "bias malloc");
+        check(hipMemcpy(db, bias.data(), (size_t) NV * sizeof(float), hipMemcpyHostToDevice), "bias upload");
         std::vector<int> hist((size_t) NT * 4, 7);
         DeviceRows raw(l, NT, hist, 4), expected(adjusted, NT, hist, 4);
         for (bool greedy : {true, false}) for (bool penalty : {false, true}) {
@@ -1285,9 +1285,9 @@ int main(int argc, char** argv) {
             }
         }
         std::vector<float> unchanged(l.size());
-        check(cudaMemcpy(unchanged.data(), raw.l, l.size() * sizeof(float), cudaMemcpyDeviceToHost), "raw logits");
+        check(hipMemcpy(unchanged.data(), raw.l, l.size() * sizeof(float), hipMemcpyDeviceToHost), "raw logits");
         if (unchanged != l) { std::printf("logit_bias: the logits were modified\n"); ++bad; }
-        cudaFree(db);
+        hipFree(db);
         // the engine's vocabulary with one permitted token that has the lowest logit: every setting must pick it;
         // and one boosted token among zeros
         const int vocab = 248320, only = 109266;
@@ -1296,10 +1296,10 @@ int main(int argc, char** argv) {
         large[(size_t) only] = -50;
         boost[(size_t) only] = 100;
         float *dbans = nullptr, *dboost = nullptr;
-        check(cudaMalloc(&dbans, (size_t) vocab * sizeof(float)), "bans malloc");
-        check(cudaMalloc(&dboost, (size_t) vocab * sizeof(float)), "boost malloc");
-        check(cudaMemcpy(dbans, bans.data(), bans.size() * sizeof(float), cudaMemcpyHostToDevice), "bans upload");
-        check(cudaMemcpy(dboost, boost.data(), boost.size() * sizeof(float), cudaMemcpyHostToDevice), "boost upload");
+        check(hipMalloc(&dbans, (size_t) vocab * sizeof(float)), "bans malloc");
+        check(hipMalloc(&dboost, (size_t) vocab * sizeof(float)), "boost malloc");
+        check(hipMemcpy(dbans, bans.data(), bans.size() * sizeof(float), hipMemcpyHostToDevice), "bans upload");
+        check(hipMemcpy(dboost, boost.data(), boost.size() * sizeof(float), hipMemcpyHostToDevice), "boost upload");
         std::vector<float> zeros((size_t) vocab);
         std::mt19937 zr(5); std::normal_distribution<float> zg(0.0f, 1.0f);
         for (auto& x : zeros) x = zg(zr);
@@ -1315,8 +1315,8 @@ int main(int argc, char** argv) {
                 if (spread.sample(p, nullptr) != std::vector<int>{only}) { std::printf("logit_bias: the boosted token lost (k=%d greedy=%d)\n", k, (int) greedy); ++bad; }
             }
         }
-        cudaFree(dbans);
-        cudaFree(dboost);
+        hipFree(dbans);
+        hipFree(dboost);
     }
 
     // ---- fixture 1: plain greedy.  top_k = 0 (disabled), top_p = 1 (disabled), T = 1 -> argmax.
@@ -1379,15 +1379,15 @@ int main(int argc, char** argv) {
         std::vector<int> wa((size_t) NT);
         for (int t = 0; t < NT; ++t) wa[(size_t) t] = reference_pick({l.begin() + (size_t) t * NV, l.begin() + (size_t) (t + 1) * NV}, a, false);
         float* d_l = nullptr; int *d_a = nullptr, *d_b = nullptr;
-        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "m1");
-        check(cudaMalloc(&d_a, (size_t) NT * sizeof(int)), "m2");
-        check(cudaMalloc(&d_b, (size_t) NT * sizeof(int)), "m3");
-        check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "c1");
+        check(hipMalloc(&d_l, l.size() * sizeof(float)), "m1");
+        check(hipMalloc(&d_a, (size_t) NT * sizeof(int)), "m2");
+        check(hipMalloc(&d_b, (size_t) NT * sizeof(int)), "m3");
+        check(hipMemcpy(d_l, l.data(), l.size() * sizeof(float), hipMemcpyHostToDevice), "c1");
         basalt::kernels::sample_tokens(d_l, NT, NV, nullptr, 0, a, d_a, nullptr);
         basalt::kernels::sample_tokens(d_l, NT, NV, nullptr, 0, b, d_b, nullptr);
         std::vector<int> ga((size_t) NT), gb((size_t) NT);
-        check(cudaMemcpy(ga.data(), d_a, ga.size() * sizeof(int), cudaMemcpyDeviceToHost), "g1");
-        check(cudaMemcpy(gb.data(), d_b, gb.size() * sizeof(int), cudaMemcpyDeviceToHost), "g2");
+        check(hipMemcpy(ga.data(), d_a, ga.size() * sizeof(int), hipMemcpyDeviceToHost), "g1");
+        check(hipMemcpy(gb.data(), d_b, gb.size() * sizeof(int), hipMemcpyDeviceToHost), "g2");
         int mismatch = 0, wrong = 0;
         for (int t = 0; t < NT; ++t) {
             if (ga[(size_t) t] != gb[(size_t) t]) ++mismatch;
@@ -1397,7 +1397,7 @@ int main(int argc, char** argv) {
                     "greedy ignores the seed", (!mismatch && !wrong) ? "matches" : "*** WRONG ***", mismatch,
                     wrong);
         bad += mismatch + wrong;
-        cudaFree(d_l); cudaFree(d_a); cudaFree(d_b);
+        hipFree(d_l); hipFree(d_a); hipFree(d_b);
     }
 
 
@@ -1873,27 +1873,27 @@ int main(int argc, char** argv) {
         std::vector<float> uniform(count * vocab, 0.0f);
         float* input = nullptr;
         int* output = nullptr;
-        check(cudaMalloc(&input, uniform.size() * sizeof(float)), "counter logits");
-        check(cudaMalloc(&output, count * sizeof(int)), "counter output");
-        check(cudaMemcpy(input, uniform.data(), uniform.size() * sizeof(float), cudaMemcpyHostToDevice), "counter upload");
+        check(hipMalloc(&input, uniform.size() * sizeof(float)), "counter logits");
+        check(hipMalloc(&output, count * sizeof(int)), "counter output");
+        check(hipMemcpy(input, uniform.data(), uniform.size() * sizeof(float), hipMemcpyHostToDevice), "counter upload");
         basalt::kernels::SamplerParams p;
         p.top_k = vocab; p.top_p = 1.0f; p.seed = 123; p.counter = (uint64_t(1) << 32) + 7;
         basalt::kernels::sample_tokens(input, count, vocab, nullptr, 0, p, output, nullptr);
         std::vector<int> batch(count), singles(count), repeated(count);
-        check(cudaMemcpy(batch.data(), output, count * sizeof(int), cudaMemcpyDeviceToHost), "counter batch");
+        check(hipMemcpy(batch.data(), output, count * sizeof(int), hipMemcpyDeviceToHost), "counter batch");
         for (int i = 0; i < count; ++i) {
             auto one = p; one.counter += i;
             basalt::kernels::sample_tokens(input, 1, vocab, nullptr, 0, one, output + i, nullptr);
         }
-        check(cudaMemcpy(singles.data(), output, count * sizeof(int), cudaMemcpyDeviceToHost), "counter singles");
+        check(hipMemcpy(singles.data(), output, count * sizeof(int), hipMemcpyDeviceToHost), "counter singles");
         basalt::kernels::sample_tokens(input, count, vocab, nullptr, 0, p, output, nullptr);
-        check(cudaMemcpy(repeated.data(), output, count * sizeof(int), cudaMemcpyDeviceToHost), "counter repeated");
+        check(hipMemcpy(repeated.data(), output, count * sizeof(int), hipMemcpyDeviceToHost), "counter repeated");
         bool varies = false;
         for (int i = 1; i < count; ++i) varies |= batch[i] != batch[0];
         const bool valid = batch == singles && batch == repeated && varies;
         std::printf("  sampler draw counter segmentation/repeat: %s\n", valid ? "PASS" : "FAIL");
         bad += !valid;
-        cudaFree(input); cudaFree(output);
+        hipFree(input); hipFree(output);
     }
 
     // ---- fixture 16: THE WHOLE top_k LIST, POSITION BY POSITION, UNDER TIES.  A pick shows the list
@@ -2002,8 +2002,8 @@ int main(int argc, char** argv) {
     // with another kept token, or the tie rule would go untested.
     {
         const int T = 17, H = 64;
-        cudaStream_t cs = nullptr;
-        check(cudaStreamCreate(&cs), "fixture 17 stream");
+        hipStream_t cs = nullptr;
+        check(hipStreamCreate(&cs), "fixture 17 stream");
         int wrong = 0, draws = 0, tied = 0;
         for (int nv : {248320, 512}) {
             std::mt19937 rng((unsigned) (1700 + nv));
@@ -2037,7 +2037,7 @@ int main(int argc, char** argv) {
                 for (int top_k : {1, 20, 64, 100, 0})
                     for (float top_p : {0.9f, 1.0f})
                         for (float min_p : {0.0f, 0.05f})
-                            for (cudaStream_t st : {(cudaStream_t) nullptr, cs}) {
+                            for (hipStream_t st : {(hipStream_t) nullptr, cs}) {
                                 basalt::kernels::SamplerParams p = base;
                                 p.top_k = top_k; p.top_p = top_p; p.min_p = min_p;
                                 p.counter = (uint64_t) (1000 * ++config);
@@ -2065,7 +2065,7 @@ int main(int argc, char** argv) {
                             }
             }
         }
-        cudaStreamDestroy(cs);
+        hipStreamDestroy(cs);
         std::printf("  %-34s %s (%d of %d draws differ; %d picks tie with another kept token)\n",
                     "sampled draws under ties", wrong || !tied ? "*** WRONG ***" : "matches", wrong, draws, tied);
         bad += wrong + (tied == 0);
@@ -2111,27 +2111,27 @@ int main(int argc, char** argv) {
             for (int t = 0; t < T; ++t)
                 lists.push_back(mirror_select(l.data() + (size_t) t * nv, nv, window_of(hist, H, t, H), p, k));
             DeviceRows rows(l, T, hist, H);
-            cudaStream_t cs = nullptr;
-            check(cudaStreamCreate(&cs), "fixture 18 stream");
-            check(cudaMemset(rows.o, 0xFF, (size_t) T * sizeof(int)), "fixture 18 fill");
-            cudaGraph_t graph = nullptr;
-            cudaGraphExec_t exec = nullptr;
-            check(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "begin capture");
+            hipStream_t cs = nullptr;
+            check(hipStreamCreate(&cs), "fixture 18 stream");
+            check(hipMemset(rows.o, 0xFF, (size_t) T * sizeof(int)), "fixture 18 fill");
+            hipGraph_t graph = nullptr;
+            hipGraphExec_t exec = nullptr;
+            check(hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal), "begin capture");
             basalt::kernels::sample_tokens(rows.l, T, nv, rows.h, H, p, rows.o, cs);
-            check(cudaStreamEndCapture(cs, &graph), "end capture");
-            check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+            check(hipStreamEndCapture(cs, &graph), "end capture");
+            check(hipGraphInstantiate(&exec, graph, 0), "instantiate");
             for (int replay = 0; replay < 2; ++replay) {
-                check(cudaMemset(rows.o, 0xFF, (size_t) T * sizeof(int)), "fixture 18 refill");
-                check(cudaGraphLaunch(exec, cs), "graph launch");
-                check(cudaStreamSynchronize(cs), "graph sync");
+                check(hipMemset(rows.o, 0xFF, (size_t) T * sizeof(int)), "fixture 18 refill");
+                check(hipGraphLaunch(exec, cs), "graph launch");
+                check(hipStreamSynchronize(cs), "graph sync");
                 std::vector<int> got((size_t) T);
-                check(cudaMemcpy(got.data(), rows.o, got.size() * sizeof(int), cudaMemcpyDeviceToHost), "back");
+                check(hipMemcpy(got.data(), rows.o, got.size() * sizeof(int), hipMemcpyDeviceToHost), "back");
                 compare("captured graph", got, lists, k, p);
             }
-            cudaGraphExecDestroy(exec);
-            cudaGraphDestroy(graph);
+            hipGraphExecDestroy(exec);
+            hipGraphDestroy(graph);
             compare("same stream, uncaptured", rows.sample(p, cs), lists, k, p);
-            cudaStreamDestroy(cs);
+            hipStreamDestroy(cs);
         }
         for (int T : {64, 70}) {
             const int nv = 512;

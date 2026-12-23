@@ -19,7 +19,7 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdio>
@@ -44,9 +44,9 @@ constexpr int kK64 = 2;                   // 64-value MMA steps per stage (stage
 constexpr int kScaleSlots = (kStages + 2) / 2;   // an activation scale tile (256 values) serves two stages
 constexpr int kScaleTileBytes = kBT * 16;        // 256 tokens x 16 groups
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "fp4 dense: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "fp4 dense: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -586,9 +586,9 @@ EncodeFn encode_fn() {
     static const EncodeFn f = [] {
         void* q = nullptr;
         cudaDriverEntryPointQueryResult r{};
-        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &q, 12000, cudaEnableDefault, &r) != cudaSuccess ||
+        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &q, 12000, cudaEnableDefault, &r) != hipSuccess ||
             r != cudaDriverEntryPointSuccess) {
-            cudaGetLastError();
+            hipGetLastError();
             return (EncodeFn) nullptr;
         }
         return reinterpret_cast<EncodeFn>(q);
@@ -621,14 +621,14 @@ TmaDesc map_2d(const void* base, uint64_t cols, uint64_t rows, uint64_t stride, 
 int64_t padded(int64_t tokens) { return (tokens + kBT - 1) / kBT * kBT; }
 
 template <bool SWIGLU, bool ADD, bool BF = false> void launch(Params p, const void* w0, const void* w1, int64_t rows, int64_t K,
-                                             const void* act, int64_t tokens, cudaStream_t s) {
+                                             const void* act, int64_t tokens, hipStream_t s) {
     constexpr int loaded_rows = kBR / (SWIGLU ? 2 : 1);
     static std::atomic<bool> configured[64];   // the shared-memory opt-in is per device and per kernel
     int dev = 0;
-    ck(cudaGetDevice(&dev), "device");
-    if (dev < 0 || dev >= 64) ck(cudaErrorInvalidDevice, "device range");
+    ck(hipGetDevice(&dev), "device");
+    if (dev < 0 || dev >= 64) ck(hipErrorInvalidDevice, "device range");
     if (!configured[dev].load(std::memory_order_acquire)) {
-        ck(cudaFuncSetAttribute(kernel<SWIGLU, ADD, BF>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem), "smem");
+        ck(hipFuncSetAttribute(reinterpret_cast<const void*>(kernel<SWIGLU, ADD, BF>), hipFuncAttributeMaxDynamicSharedMemorySize, kSmem), "smem");
         configured[dev].store(true, std::memory_order_release);
     }
     const uint8_t* a = (const uint8_t*) act;
@@ -653,7 +653,7 @@ template <bool SWIGLU, bool ADD, bool BF = false> void launch(Params p, const vo
     p.tok_tiles = (int) ((tokens + kBT - 1) / kBT);
     const int64_t row_tiles = rows / loaded_rows;
     kernel<SWIGLU, ADD, BF><<<(unsigned) (row_tiles * p.tok_tiles), kThreads, kSmem, s>>>(p);
-    ck(cudaGetLastError(), "product");
+    ck(hipGetLastError(), "product");
 }
 
 // `bf16`: the output rows are BF16, written by tensor stores (16-byte aligned, a multiple of 16 bytes apart).
@@ -683,8 +683,8 @@ void quantize(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act,
     uint8_t* codes = (uint8_t*) act;
     uint8_t* scales = codes + (size_t) rows * (size_t) (cols / 2);
     const unsigned grid = (unsigned) ((padded(rows) + 7) / 8);
-    quantize_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(x, codes, scales, gs, (int) cols, ld, rows);
-    ck(cudaGetLastError(), "quantize");
+    quantize_kernel<false><<<grid, 256, 0, (hipStream_t) stream>>>(x, codes, scales, gs, (int) cols, ld, rows);
+    ck(hipGetLastError(), "quantize");
 }
 
 void quantize_amax(const uint16_t* x, const float* rowmax, int64_t rows, int64_t cols, int64_t ld, void* act, float* gs,
@@ -697,9 +697,9 @@ void quantize_amax(const uint16_t* x, const float* rowmax, int64_t rows, int64_t
     uint8_t* codes = (uint8_t*) act;
     uint8_t* scales = codes + (size_t) rows * (size_t) (cols / 2);
     const unsigned grid = (unsigned) ((padded(rows) + 7) / 8);
-    quantize_kernel<false, true, __nv_bfloat16><<<grid, 256, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), codes, scales, gs, (int) cols, ld, rows, nullptr, 0.0f,
+    quantize_kernel<false, true, __nv_bfloat16><<<grid, 256, 0, (hipStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), codes, scales, gs, (int) cols, ld, rows, nullptr, 0.0f,
                                                                           static_cast<float*>(nullptr), rowmax);
-    ck(cudaGetLastError(), "quantize_amax");
+    ck(hipGetLastError(), "quantize_amax");
 }
 
 void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, int64_t cols, void* act, float* gs, float* xn,
@@ -712,8 +712,8 @@ void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, 
     uint8_t* codes = (uint8_t*) act;
     uint8_t* scales = codes + (size_t) rows * (size_t) (cols / 2);
     const unsigned grid = (unsigned) ((padded(rows) + 7) / 8);
-    quantize_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(x, codes, scales, gs, (int) cols, cols, rows, w, eps, xn);
-    ck(cudaGetLastError(), "rms_norm_quantize");
+    quantize_kernel<true><<<grid, 256, 0, (hipStream_t) stream>>>(x, codes, scales, gs, (int) cols, cols, rows, w, eps, xn);
+    ck(hipGetLastError(), "rms_norm_quantize");
 }
 
 void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs, int64_t tokens,
@@ -724,8 +724,8 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     p.ws[0] = w_scale;
     p.dst = dst;
     p.ld = ld;
-    if (add) launch<false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-    else launch<false, false>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
+    if (add) launch<false, true>(p, w, nullptr, rows, K, act, tokens, (hipStream_t) stream);
+    else launch<false, false>(p, w, nullptr, rows, K, act, tokens, (hipStream_t) stream);
 }
 
 void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
@@ -736,7 +736,7 @@ void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, 
     p.ws[0] = w_scale;
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
-    launch<false, false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
+    launch<false, false, true>(p, w, nullptr, rows, K, act, tokens, (hipStream_t) stream);
 }
 
 void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
@@ -747,7 +747,7 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     p.ws[0] = w_scale;
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
-    launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
+    launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (hipStream_t) stream);
 }
 
 void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t rows, int64_t cols, void* act, float* gs,
@@ -761,10 +761,10 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
     uint8_t* codes = (uint8_t*) act;
     uint8_t* scales = codes + (size_t) rows * (size_t) (cols / 2);
     const unsigned grid = (unsigned) ((padded(rows) + 7) / 8);
-    quantize_kernel<true, false, __nv_bfloat16, __nv_bfloat16><<<grid, 256, 0, (cudaStream_t) stream>>>(
+    quantize_kernel<true, false, __nv_bfloat16, __nv_bfloat16><<<grid, 256, 0, (hipStream_t) stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(x), codes, scales, gs, (int) cols, cols, rows, w, eps,
         reinterpret_cast<__nv_bfloat16*>(xn));
-    ck(cudaGetLastError(), "rms_norm_quantize");
+    ck(hipGetLastError(), "rms_norm_quantize");
 }
 
 void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows, int64_t K,
@@ -772,14 +772,14 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     check(w_gate, w_up, rows, K, tokens, act, dst, ld, "swiglu", true, gs);
     Params p{};
     p.amax = amax;
-    if (amax && cudaMemsetAsync(amax, 0, (size_t) tokens * sizeof(float), (cudaStream_t) stream) != cudaSuccess)
-        ck(cudaGetLastError(), "swiglu amax");
+    if (amax && hipMemsetAsync(amax, 0, (size_t) tokens * sizeof(float), (hipStream_t) stream) != hipSuccess)
+        ck(hipGetLastError(), "swiglu amax");
     p.gs = gs;
     p.ws[0] = s_gate;
     p.ws[1] = s_up;
     p.hdst = reinterpret_cast<__nv_bfloat16*>(dst);
     p.ld = ld;
-    launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (cudaStream_t) stream);
+    launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (hipStream_t) stream);
 }
 
 }  // namespace basalt::prefill::fp4_dense

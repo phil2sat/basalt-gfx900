@@ -8,7 +8,7 @@
 #if !defined(BASALT_HIP)
 #include <cuda_fp8.h>
 #endif
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -56,7 +56,7 @@ void fill_blocks(std::vector<uint8_t>& buf, uint64_t seed) {
 
 int main(int argc, char** argv) {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
 
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
         const int E = 2304, F = 1152, n = 128, rows = 4096, k_used = 8, pairs = rows * k_used;
@@ -64,21 +64,21 @@ int main(int argc, char** argv) {
         const size_t d_bytes = (size_t) E * (F / 128) * sizeof(block_mxfp8);
         const size_t blob = gu_bytes + d_bytes;
         const size_t stride = ((blob + 15) / 16) * 16;
-        uint8_t* dw; cudaMalloc(&dw, (size_t) n * stride + 64); cudaMemset(dw, 0x38, (size_t) n * stride);
-        float *dx, *dout; cudaMalloc(&dx, (size_t) rows * E * 4); cudaMalloc(&dout, (size_t) pairs * E * 4);
-        uint16_t* dh16; cudaMalloc(&dh16, (size_t) pairs * F * 2);
+        uint8_t* dw; hipMalloc(&dw, (size_t) n * stride + 64); hipMemset(dw, 0x38, (size_t) n * stride);
+        float *dx, *dout; hipMalloc(&dx, (size_t) rows * E * 4); hipMalloc(&dout, (size_t) pairs * E * 4);
+        uint16_t* dh16; hipMalloc(&dh16, (size_t) pairs * F * 2);
         void *da_x, *da_h;
-        cudaMalloc(&da_x, mx::act_bytes(rows, E));
-        cudaMalloc(&da_h, mx::act_bytes(pairs, F));
+        hipMalloc(&da_x, mx::act_bytes(rows, E));
+        hipMalloc(&da_h, mx::act_bytes(pairs, F));
         std::vector<int32_t> hb(n + 1), hids(pairs), hdst(pairs);
         for (int j = 0; j <= n; ++j) hb[j] = j * (pairs / n);
         for (int i = 0; i < pairs; ++i) { hids[i] = i % rows; hdst[i] = i; }
         int32_t *db, *dids, *ddst, *dtile, *dblk;
-        cudaMalloc(&db, (n + 1) * 4); cudaMalloc(&dids, pairs * 4); cudaMalloc(&ddst, pairs * 4);
-        cudaMalloc(&dtile, (n + 1) * 4); cudaMalloc(&dblk, (n + 1) * 4);
-        cudaMemcpy(db, hb.data(), (n + 1) * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dids, hids.data(), pairs * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(ddst, hdst.data(), pairs * 4, cudaMemcpyHostToDevice);
+        hipMalloc(&db, (n + 1) * 4); hipMalloc(&dids, pairs * 4); hipMalloc(&ddst, pairs * 4);
+        hipMalloc(&dtile, (n + 1) * 4); hipMalloc(&dblk, (n + 1) * 4);
+        hipMemcpy(db, hb.data(), (n + 1) * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dids, hids.data(), pairs * 4, hipMemcpyHostToDevice);
+        hipMemcpy(ddst, hdst.data(), pairs * 4, hipMemcpyHostToDevice);
         mx::plan_blocks(db, n, dblk, nullptr);
 
         mx::Product gu{};
@@ -95,14 +95,14 @@ int main(int argc, char** argv) {
         mx::run(gu, nullptr);
         mx::quantize_f16(dh16, pairs, F, F, da_h, nullptr);
         mx::run(dn, nullptr);
-        cudaDeviceSynchronize();
+        hipDeviceSynchronize();
 
-        cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
+        hipEvent_t a, b; hipEventCreate(&a); hipEventCreate(&b);
         auto meas = [&](const char* label, double ops, auto fn) {
-            cudaEventRecord(a);
+            hipEventRecord(a);
             for (int i = 0; i < 10; ++i) fn();
-            cudaEventRecord(b); cudaEventSynchronize(b);
-            float ms; cudaEventElapsedTime(&ms, a, b); ms /= 10.0f;
+            hipEventRecord(b); hipEventSynchronize(b);
+            float ms; hipEventElapsedTime(&ms, a, b); ms /= 10.0f;
             std::printf("%-14s: %7.1f us (%5.1f TOP/s)\n", label, ms * 1e3, ops / (ms * 1e9));
         };
         meas("quant_x", 0.0, [&]{ mx::quantize_tokens(dx, rows, E, E, da_x, nullptr); });
@@ -142,16 +142,16 @@ int main(int argc, char** argv) {
 
     uint8_t* dw; float *dx, *dout; uint16_t* dh16; void *da_x, *da_h;
     int32_t *db, *dids, *ddst, *dtile, *dblk;
-    cudaMalloc(&dw, hw.size()); cudaMemcpy(dw, hw.data(), hw.size(), cudaMemcpyHostToDevice);
-    cudaMalloc(&dx, hx.size() * 4); cudaMemcpy(dx, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice);
-    cudaMalloc(&dh16, (size_t) pairs * F * 2);
-    cudaMalloc(&dout, (size_t) pairs * E * 4);
-    cudaMalloc(&da_x, mx::act_bytes(tokens, E));
-    cudaMalloc(&da_h, mx::act_bytes(pairs, F));
-    cudaMalloc(&db, 4 * 4); cudaMemcpy(db, hb.data(), 16, cudaMemcpyHostToDevice);
-    cudaMalloc(&dids, pairs * 4); cudaMemcpy(dids, hids.data(), pairs * 4, cudaMemcpyHostToDevice);
-    cudaMalloc(&ddst, pairs * 4); cudaMemcpy(ddst, hdst.data(), pairs * 4, cudaMemcpyHostToDevice);
-    cudaMalloc(&dtile, 16); cudaMalloc(&dblk, 16);
+    hipMalloc(&dw, hw.size()); hipMemcpy(dw, hw.data(), hw.size(), hipMemcpyHostToDevice);
+    hipMalloc(&dx, hx.size() * 4); hipMemcpy(dx, hx.data(), hx.size() * 4, hipMemcpyHostToDevice);
+    hipMalloc(&dh16, (size_t) pairs * F * 2);
+    hipMalloc(&dout, (size_t) pairs * E * 4);
+    hipMalloc(&da_x, mx::act_bytes(tokens, E));
+    hipMalloc(&da_h, mx::act_bytes(pairs, F));
+    hipMalloc(&db, 4 * 4); hipMemcpy(db, hb.data(), 16, hipMemcpyHostToDevice);
+    hipMalloc(&dids, pairs * 4); hipMemcpy(dids, hids.data(), pairs * 4, hipMemcpyHostToDevice);
+    hipMalloc(&ddst, pairs * 4); hipMemcpy(ddst, hdst.data(), pairs * 4, hipMemcpyHostToDevice);
+    hipMalloc(&dtile, 16); hipMalloc(&dblk, 16);
 
     mx::plan_blocks(db, n, dblk, nullptr);
     mx::quantize_tokens(dx, tokens, E, E, da_x, nullptr);
@@ -175,10 +175,10 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> hax(ax_bytes), hah(ah_bytes);
     std::vector<uint16_t> hh16((size_t) pairs * F);
     std::vector<float> hout((size_t) pairs * E);
-    cudaMemcpy(hax.data(), da_x, ax_bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(hah.data(), da_h, ah_bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(hh16.data(), dh16, hh16.size() * 2, cudaMemcpyDeviceToHost);
-    cudaMemcpy(hout.data(), dout, hout.size() * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(hax.data(), da_x, ax_bytes, hipMemcpyDeviceToHost);
+    hipMemcpy(hah.data(), da_h, ah_bytes, hipMemcpyDeviceToHost);
+    hipMemcpy(hh16.data(), dh16, hh16.size() * 2, hipMemcpyDeviceToHost);
+    hipMemcpy(hout.data(), dout, hout.size() * 4, hipMemcpyDeviceToHost);
 
     const size_t ax_soff = ((size_t) tokens * E + 15) & ~(size_t) 15;
     const size_t ah_soff = ((size_t) pairs * F + 15) & ~(size_t) 15;

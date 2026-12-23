@@ -18,7 +18,7 @@
 
 #ifdef BASALT_IQ1S_GPU
 #include "basalt/kernels/iq_kernels.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #endif
 
 #include <algorithm>
@@ -334,22 +334,22 @@ void cpu_dot() {
 #ifdef BASALT_IQ1S_GPU
 namespace kg = basalt::kernels;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
 template<typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
-template<typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "h2d"); }
+template<typename T> void up(T* d, const std::vector<T>& h) { ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "h2d"); }
 template<typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "d2h");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "d2h");
     return h;
 }
 
@@ -367,7 +367,7 @@ std::vector<double> q81_deq(const std::vector<uint8_t>& q, int tok) {
 }
 
 // the single-matrix kernel against the dequantized rows
-void gpu_mmvq(cudaStream_t s) {
+void gpu_mmvq(hipStream_t s) {
     std::mt19937 rng(3);
     const int rows = 256, NC = 4;
     auto w = random_rows(19, rows, H, 0.01f, rng);
@@ -383,7 +383,7 @@ void gpu_mmvq(cudaStream_t s) {
     auto* dy = dalloc<float>((size_t) NC * rows);
     kg::quantize_q8_1_rows(dx, NC, H, xq, s);
     kg::iq_mmvq(19, dw, xq, dy, H, rows, NC, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const auto y = down(dy, (size_t) NC * rows);
     const auto q = down(xq, (size_t) NC * H / 32 * 36);
     Err e;
@@ -399,7 +399,7 @@ void gpu_mmvq(cudaStream_t s) {
     bool same = true;
     for (int c = 0; c < NC; ++c) {
         kg::iq_mmvq(19, dw, xq + (size_t) c * H / 32 * 36, dy, H, rows, 1, s);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         const auto y1 = down(dy, rows);
         same = same && std::memcmp(y1.data(), &y[(size_t) c * rows], rows * 4) == 0;
     }
@@ -410,14 +410,14 @@ void gpu_mmvq(cudaStream_t s) {
     // dequantizer
     auto* dq = dalloc<float>((size_t) rows * H);
     kg::iq_dequant_f32(19, dw, (int64_t) rows * H, dq, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const auto dqh = down(dq, (size_t) rows * H);
     Err ed;
     for (size_t i = 0; i < dqh.size(); ++i) ed.add(dqh[i], deq[i]);
     const bool okd = ed.max_abs == 0.0 || ed.rms() < 1e-6;
     std::printf("gpu IQ1_S dequant vs ggml CPU dequantizer: rel RMS %.2e, max abs %.2e  %s\n", ed.rms(), ed.max_abs, okd ? "ok" : "FAIL");
     if (!okd) ++g_fail;
-    cudaFree(dw); cudaFree(dx); cudaFree(xq); cudaFree(dy); cudaFree(dq);
+    hipFree(dw); hipFree(dx); hipFree(xq); hipFree(dy); hipFree(dq);
 }
 
 // the grouped expert call: T tokens x K experts of NB distinct blobs, against double; then the window checks
@@ -426,7 +426,7 @@ struct Window {
     std::vector<int> ids;   // T*K expert ids
 };
 
-void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
+void gpu_pair(int gu, int d, bool bench, hipStream_t s) {
     std::mt19937 rng(100 + gu * 7 + d);
     const int NB = 8;
     std::vector<Expert> ex;
@@ -441,7 +441,7 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
     const size_t slot = (L.bytes + 255) & ~(size_t) 255;
     auto* blobs = dalloc<uint8_t>(slot * NB);
     for (int b = 0; b < NB; ++b)
-        ck(cudaMemcpy(blobs + slot * b, ex[b].blob.data(), L.bytes, cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(blobs + slot * b, ex[b].blob.data(), L.bytes, hipMemcpyHostToDevice), "blob");
     const int TMAX = 6;
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> x((size_t) TMAX * H);
@@ -450,7 +450,7 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
     up(dx, x);
     auto* xq = dalloc<uint8_t>((size_t) TMAX * H / 32 * 36);
     kg::quantize_q8_1_rows(dx, TMAX, H, xq, s);
-    ck(cudaStreamSynchronize(s), "sync");
+    ck(hipStreamSynchronize(s), "sync");
     const auto xqh = down(xq, (size_t) TMAX * H / 32 * 36);
 
     // one call: the (token, expert) entries given; groups by expert
@@ -483,7 +483,7 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
         auto* dtok = dalloc<int32_t>(n);
         up(dptr, gptr); up(dstart, start); up(ddst, dst); up(dtok, tk);
         const int32_t ngv = ng;
-        ck(cudaMemcpy(dng, &ngv, 4, cudaMemcpyHostToDevice), "ng");
+        ck(hipMemcpy(dng, &ngv, 4, hipMemcpyHostToDevice), "ng");
         const size_t sb = kg::native_expert_scratch_bytes(n, FF);
         auto* scr = dalloc<uint8_t>(sb);
         auto* dout = dalloc<float>((size_t) n * H);
@@ -493,9 +493,9 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
             kg::native_expert_grouped(kg::native_expert_layout(gu, d, H, FF, kLimit), dptr, dstart, dng, ddst, dtok, ng, n, xq, scr, dout, s);
         else
             kg::native_expert_grouped(L, dptr, dstart, dng, ddst, dtok, ng, n, xq, scr, dout, s);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         out_rows = down(dout, (size_t) n * H);
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dng); cudaFree(ddst); cudaFree(dtok); cudaFree(scr); cudaFree(dout);
+        hipFree(dptr); hipFree(dstart); hipFree(dng); hipFree(ddst); hipFree(dtok); hipFree(scr); hipFree(dout);
     };
 
     // the window: 6 tokens x 6 distinct experts of 8, different expert sets per token
@@ -575,30 +575,30 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
         auto* dtok = dalloc<int32_t>(n);
         up(dptr, gptr); up(dstart, start); up(ddst, dst); up(dtok, tk);
         const int32_t ngv = n;
-        ck(cudaMemcpy(dng, &ngv, 4, cudaMemcpyHostToDevice), "ng");
+        ck(hipMemcpy(dng, &ngv, 4, hipMemcpyHostToDevice), "ng");
         auto* scr = dalloc<uint8_t>(kg::native_expert_scratch_bytes(n, FF));
         auto* dout = dalloc<float>((size_t) n * H);
         for (int i = 0; i < 20; ++i)
             kg::native_expert_grouped_clamped(L, kLimit, dptr, dstart, dng, ddst, dtok, n, n, xq, scr, dout, s);
-        ck(cudaStreamSynchronize(s), "sync");
-        cudaEvent_t a, b;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
+        ck(hipStreamSynchronize(s), "sync");
+        hipEvent_t a, b;
+        hipEventCreate(&a);
+        hipEventCreate(&b);
         const int it = 200;
-        cudaEventRecord(a, s);
+        hipEventRecord(a, s);
         for (int i = 0; i < it; ++i)
             kg::native_expert_grouped_clamped(L, kLimit, dptr, dstart, dng, ddst, dtok, n, n, xq, scr, dout, s);
-        cudaEventRecord(b, s);
-        cudaEventSynchronize(b);
+        hipEventRecord(b, s);
+        hipEventSynchronize(b);
         float ms = 0;
-        cudaEventElapsedTime(&ms, a, b);
+        hipEventElapsedTime(&ms, a, b);
         const double us = ms * 1000.0 / it;
         const double bytes = (double) K * L.bytes;
         std::printf("bench gpu %s/%s grouped clamped, 1 token x %d experts: %.1f us/call, %.0f MB read, %.0f GB/s (weights only)\n",
                     nm(gu), nm(d), K, us, bytes / 1e6, bytes / (us * 1e3));
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dng); cudaFree(ddst); cudaFree(dtok); cudaFree(scr); cudaFree(dout);
+        hipFree(dptr); hipFree(dstart); hipFree(dng); hipFree(ddst); hipFree(dtok); hipFree(scr); hipFree(dout);
     }
-    cudaFree(blobs); cudaFree(dx); cudaFree(xq);
+    hipFree(blobs); hipFree(dx); hipFree(xq);
 }
 #endif
 
@@ -749,8 +749,8 @@ int main(int argc, char** argv) {
     cpu_pair(40, 40, rng);   // NVFP4 experts
 #ifdef BASALT_IQ1S_GPU
     if (!cpu_only) {
-        cudaStream_t s;
-        ck(cudaStreamCreate(&s), "stream");
+        hipStream_t s;
+        ck(hipStreamCreate(&s), "stream");
         gpu_mmvq(s);
         gpu_pair(19, 19, bench, s);
         gpu_pair(16, 16, bench, s);

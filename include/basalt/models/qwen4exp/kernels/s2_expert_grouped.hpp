@@ -29,7 +29,7 @@ namespace basalt::kernels {
 /// Bytes of caller-owned scratch `moe_hit_grouped_s2` needs for `n_hits` experts.
 ///
 /// Two regions: the gate/up activations (`n_hits x 2 x FF` floats) and the quantized intermediate
-/// (`n_hits x (FF/32) x 34` bytes).  Carved from the caller's arena rather than allocated - a `cudaMalloc`
+/// (`n_hits x (FF/32) x 34` bytes).  Carved from the caller's arena rather than allocated - a `hipMalloc`
 /// on the token path is forbidden and illegal during stream capture, and this is called from both.
 uint64_t moe_hit_grouped_scratch_bytes(int64_t n_hits, int64_t n_embd, int64_t n_ff);
 

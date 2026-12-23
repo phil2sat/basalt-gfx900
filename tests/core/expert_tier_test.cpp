@@ -6,7 +6,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/platform/file.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -86,7 +86,7 @@ struct Model {
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev < 1) {
         std::printf("expert_tier_test: no GPU, skipped\n");
         return 77;
     }
@@ -122,7 +122,7 @@ int main() {
         spec.admit_uses = k;
         core::ExpertTier tier(spec);
         float* h_rows = nullptr;
-        CHECK(cudaHostAlloc((void**) &h_rows, 128 * kDim * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess);
+        CHECK(hipHostMalloc((void**) &h_rows, 128 * kDim * sizeof(float), hipHostMallocMapped | hipHostMallocPortable) == hipSuccess);
         core::LoadPlan plan;
         std::string err;
         core::ExpertTier::Reserve reserve;
@@ -169,7 +169,7 @@ int main() {
             for (int e = 0; e < kExperts; ++e) {
                 const core::ExpertTier::Source src = tier.locate(l, e);
                 if (!src.dev) continue;
-                CHECK(cudaMemcpy(back.data(), src.dev, blob, cudaMemcpyDeviceToHost) == cudaSuccess);
+                CHECK(hipMemcpy(back.data(), src.dev, blob, hipMemcpyDeviceToHost) == hipSuccess);
                 CHECK(std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + (size_t) e) * blob, blob) == 0);
                 ++checked;
             }
@@ -202,12 +202,12 @@ int main() {
             for (int e = 0; e < kExperts; ++e) {
                 const core::ExpertTier::Source src = tier.locate(l, e);
                 if (!src.dev) continue;
-                CHECK(cudaMemcpy(back.data(), src.dev, blob, cudaMemcpyDeviceToHost) == cudaSuccess);
+                CHECK(hipMemcpy(back.data(), src.dev, blob, hipMemcpyDeviceToHost) == hipSuccess);
                 CHECK(std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + (size_t) e) * blob, blob) == 0);
                 ++checked;
             }
         CHECK(checked == kLayers * kSlots);
-        cudaFreeHost(h_rows);
+        hipHostFree(h_rows);
     }
     // a bounded lend (ExpertTierSpec::lend_segment) with copies weighted by layer: half the arena goes, every layer keeps a
     // prefix of its slots in proportion to its share and its most recently used experts, every slot it says it holds has
@@ -232,7 +232,7 @@ int main() {
         spec.lend_segment = 2ull << 20;
         core::ExpertTier tier(spec);
         float* h_rows = nullptr;
-        CHECK(cudaHostAlloc((void**) &h_rows, 128 * kDim * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess);
+        CHECK(hipHostMalloc((void**) &h_rows, 128 * kDim * sizeof(float), hipHostMallocMapped | hipHostMallocPortable) == hipSuccess);
         core::LoadPlan plan;
         std::string err;
         core::ExpertTier::Reserve reserve;
@@ -256,7 +256,7 @@ int main() {
                 for (int e = 0; e < kExperts; ++e) {
                     const core::ExpertTier::Source src = tier.locate(l, e);
                     if (!src.dev) continue;
-                    good = good && cudaMemcpy(back.data(), src.dev, blob, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                    good = good && hipMemcpy(back.data(), src.dev, blob, hipMemcpyDeviceToHost) == hipSuccess &&
                            std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + (size_t) e) * blob, blob) == 0;
                 }
             return good;
@@ -283,7 +283,7 @@ int main() {
             int before[kLayers];
             for (int l = 0; l < kLayers; ++l) before[l] = held(l);
             size_t free_b = 0, total_b = 0;
-            cudaMemGetInfo(&free_b, &total_b);
+            hipMemGetInfo(&free_b, &total_b);
             const uint64_t arena = (uint64_t) full * blob;
             CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + arena / 2));
             const int64_t kept = tier.slots();
@@ -303,7 +303,7 @@ int main() {
             CHECK(bytes_right());
             CHECK(tier.slots() == kept);
             // A retry can borrow another segment while preserving the newest experts in the smaller arena.
-            CHECK(cudaMemGetInfo(&free_b, &total_b) == cudaSuccess);
+            CHECK(hipMemGetInfo(&free_b, &total_b) == hipSuccess);
             CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + spec.lend_segment));
             CHECK(tier.slots() > 0 && tier.slots() < kept);
             for (int l = 0; l < kLayers; ++l) CHECK(tier.locate(l, last[l][3]).dev != nullptr);
@@ -314,11 +314,11 @@ int main() {
             CHECK(bytes_right());
             for (int l = 0; l < kLayers; ++l) CHECK(held(l) == before[l]);
             // a lend that the arena cannot cover gives nothing up
-            cudaMemGetInfo(&free_b, &total_b);
+            hipMemGetInfo(&free_b, &total_b);
             CHECK(!tier.lend((uint64_t) free_b - tier.free_floor() + 4 * arena));
             CHECK(tier.slots() == full);
             // a part lent, then all of it (a prompt that needs more): reclaim opens the whole arena, which lends in parts again
-            cudaMemGetInfo(&free_b, &total_b);
+            hipMemGetInfo(&free_b, &total_b);
             CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + arena / 2));
             tier.lend_all();
             CHECK(tier.slots() == 0 && !tier.partial_lend());
@@ -326,7 +326,7 @@ int main() {
             CHECK(tier.slots() == full && tier.partial_lend());
             run(400);
             CHECK(bytes_right());
-            cudaMemGetInfo(&free_b, &total_b);
+            hipMemGetInfo(&free_b, &total_b);
             CHECK(tier.lend((uint64_t) free_b - tier.free_floor() + arena / 2));
             CHECK(tier.slots() > 0 && tier.slots() < full);
             CHECK(bytes_right());
@@ -352,7 +352,7 @@ int main() {
             run(200);   // and the restored tier keeps working
             CHECK(bytes_right());
         }
-        cudaFreeHost(h_rows);
+        hipHostFree(h_rows);
     }
     // a second card holding homes of its own: a lookup of one of them is a second card hit, and its slots hold the pack's bytes
     if (n_dev >= 2) {
@@ -378,14 +378,14 @@ int main() {
         spec.gpus.cards[1].device = 1;
         // the card is left room for only some of the homes
         size_t free1 = 0, total1 = 0;
-        cudaSetDevice(1);
-        cudaMemGetInfo(&free1, &total1);
-        cudaSetDevice(0);
+        hipSetDevice(1);
+        hipMemGetInfo(&free1, &total1);
+        hipSetDevice(0);
         const uint64_t keep = (uint64_t) 20 << 20;   // what the card leaves for homes above its own buffers: a few of the 48
         spec.peer_reserve_mib = (int) ((free1 - keep) >> 20);
         core::ExpertTier tier(spec);
         float* h_rows = nullptr;
-        CHECK(cudaHostAlloc((void**) &h_rows, 128 * kDim * sizeof(float), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess);
+        CHECK(hipHostMalloc((void**) &h_rows, 128 * kDim * sizeof(float), hipHostMallocMapped | hipHostMallocPortable) == hipSuccess);
         core::LoadPlan plan;
         std::string err;
         core::ExpertTier::Reserve reserve;
@@ -427,7 +427,7 @@ int main() {
                     const core::ExpertTier::Source src = tier.locate(l, e);
                     const uint8_t* where = src.dev ? src.dev : src.peer;
                     if (!where) continue;
-                    CHECK(cudaMemcpy(back.data(), where, blob, cudaMemcpyDefault) == cudaSuccess);
+                    CHECK(hipMemcpy(back.data(), where, blob, hipMemcpyDefault) == hipSuccess);
                     CHECK(std::memcmp(back.data(), data.data() + ((size_t) l * kExperts + (size_t) e) * blob, blob) == 0);
                     peer_seen += src.peer != nullptr;
                 }
@@ -435,7 +435,7 @@ int main() {
             std::printf("expert_tier_test: two cards, %lld second-card or bus-fetched lookups, %d experts held by the second card\n",
                         (long long) tier.offloaded(), peer_seen);
         }
-        cudaFreeHost(h_rows);
+        hipHostFree(h_rows);
     }
     platform::close_fd(fd);
     std::printf("expert_tier_test: %s\n", g_fail ? "FAILED" : "ok");

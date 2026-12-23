@@ -9,7 +9,7 @@
 #include "basalt/platform/process.hpp"
 
 #if defined(BASALT_HIP)
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #endif
 
 #include <algorithm>
@@ -77,17 +77,17 @@ NvmlCards read_nvml() {
     NvmlCards out;
 #if defined(BASALT_HIP)
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n < 0) {
-        cudaGetLastError();
+    if (hipGetDeviceCount(&n) != hipSuccess || n < 0) {
+        hipGetLastError();
         return out;
     }
     for (int i = 0; i < n; ++i) {
-        cudaDeviceProp p{};
+        hipDeviceProp_t p{};
         GpuCard c;
         c.token = std::to_string(i);
         c.smi = i;
         std::string id;
-        if (cudaGetDeviceProperties(&p, i) == cudaSuccess) {
+        if (hipGetDeviceProperties(&p, i) == hipSuccess) {
             c.name = p.name;
             c.vram = static_cast<uint64_t>(p.totalGlobalMem);
             c.hip_arch = core::hip_arch_base(p.gcnArchName);

@@ -51,7 +51,7 @@ struct DecMoe {
     size_t x_stride = 0, xq_stride = 0;      ///< per ring, floats / bytes
     // the peer card
     int pdev = -1;
-    cudaStream_t ps = nullptr;
+    hipStream_t ps = nullptr;
     unsigned long long* ptab = nullptr;      ///< [n_layers * n_expert] blob address or 0
     basalt::kernels::NativeExpertLayout* lay = nullptr;
     void* pscr = nullptr;
@@ -67,7 +67,7 @@ struct DecMoe {
     struct XPeer {
         PeerExperts* peer = nullptr;
         int dev = -1;
-        cudaStream_t ps = nullptr;
+        hipStream_t ps = nullptr;
         int32_t* res = nullptr;                  ///< CUDA0: [n_layers * n_expert] its slot or -1
         std::vector<int32_t> shadow;             ///< what res holds
         unsigned long long* ptab = nullptr;      ///< its card: blob address or 0
@@ -88,8 +88,8 @@ struct DecMoe {
     unsigned long long* stage_host = nullptr;
     uint64_t stage_gen = 0;
     int32_t* stage_k = nullptr;
-    cudaStream_t st_s = nullptr;
-    cudaEvent_t st_fork = nullptr, st_join = nullptr;
+    hipStream_t st_s = nullptr;
+    hipEvent_t st_fork = nullptr, st_join = nullptr;
     int64_t stage_stride = 0;
     int stage_blocks = 0;
     int stage_min = 0;   // the fewest distinct CPU misses a layer stages a share of

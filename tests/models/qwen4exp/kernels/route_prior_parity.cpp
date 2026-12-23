@@ -14,7 +14,7 @@
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,25 +30,25 @@ using namespace basalt::kernels;
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int nd = 0;
-    if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
-        cudaGetLastError();
+    if (hipGetDeviceCount(&nd) != hipSuccess || nd < 1) {
+        hipGetLastError();
         std::printf("route_prior_parity: no CUDA device, skipped\n");
         return 77;
     }
     constexpr int NE = 512, K = 10, MAXT = kVerifyMaxT;
     std::mt19937 rng(20261030);
-    cudaStream_t s;
-    cudaStreamCreate(&s);
+    hipStream_t s;
+    hipStreamCreate(&s);
     float *d_l, *d_w, *d_w0;
     int32_t *d_ids, *d_ids0, *d_tab[ResidentTabs::kMax];
     unsigned long long* d_cnt;
-    cudaMalloc(&d_l, MAXT * NE * 4);
-    cudaMalloc(&d_w, MAXT * K * 4);
-    cudaMalloc(&d_w0, MAXT * K * 4);
-    cudaMalloc(&d_ids, MAXT * K * 4);
-    cudaMalloc(&d_ids0, MAXT * K * 4);
-    cudaMalloc(&d_cnt, 8 * 8);
-    for (auto& t : d_tab) cudaMalloc(&t, NE * 4);
+    hipMalloc(&d_l, MAXT * NE * 4);
+    hipMalloc(&d_w, MAXT * K * 4);
+    hipMalloc(&d_w0, MAXT * K * 4);
+    hipMalloc(&d_ids, MAXT * K * 4);
+    hipMalloc(&d_ids0, MAXT * K * 4);
+    hipMalloc(&d_cnt, 8 * 8);
+    for (auto& t : d_tab) hipMalloc(&t, NE * 4);
     long bad = 0, windows = 0, skipped = 0, swapped = 0, entries = 0;
     for (int it = 0; it < 3000; ++it) {
         const int nt = 1 + (int) (rng() % MAXT), ntab = 1 + (int) (rng() % ResidentTabs::kMax);
@@ -61,22 +61,22 @@ int main(int argc, char** argv) {
             for (int e = 0; e < NE; ++e) t[e] = rng() % 3 == 0 ? e : -1;
         ResidentTabs held;
         for (int q = 0; q < ntab; ++q) {
-            cudaMemcpy(d_tab[q], tab[q].data(), NE * 4, cudaMemcpyHostToDevice);
+            hipMemcpy(d_tab[q], tab[q].data(), NE * 4, hipMemcpyHostToDevice);
             held.add(d_tab[q]);
         }
-        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemset(d_cnt, 0, 8 * 8);
+        hipMemcpy(d_l, lg.data(), lg.size() * 4, hipMemcpyHostToDevice);
+        hipMemset(d_cnt, 0, 8 * 8);
         route_prior_top10(d_l, held, lambda, d_ids, d_w, nt, d_cnt, s);
         native_router_top10_multi(d_l, d_ids0, d_w0, nt, s);
-        cudaStreamSynchronize(s);
+        hipStreamSynchronize(s);
         std::vector<int32_t> gi(nt * K), gi0(nt * K);
         std::vector<float> gw(nt * K), gw0(nt * K);
         unsigned long long c[8] = {};
-        cudaMemcpy(gi.data(), d_ids, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(gw.data(), d_w, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(gi0.data(), d_ids0, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(gw0.data(), d_w0, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(c, d_cnt, sizeof c, cudaMemcpyDeviceToHost);
+        hipMemcpy(gi.data(), d_ids, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(gw.data(), d_w, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(gi0.data(), d_ids0, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(gw0.data(), d_w0, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(c, d_cnt, sizeof c, hipMemcpyDeviceToHost);
         ++windows;
         if (lambda == 0.0f) {
             bad += std::memcmp(gi.data(), gi0.data(), nt * K * 4) != 0 || std::memcmp(gw.data(), gw0.data(), nt * K * 4) != 0;
@@ -124,20 +124,20 @@ int main(int argc, char** argv) {
         std::vector<float> lg((size_t) MAXT * NE);
         std::normal_distribution<float> nrm(0.0f, 2.0f);
         for (auto& x : lg) x = nrm(rng);
-        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
+        hipMemcpy(d_l, lg.data(), lg.size() * 4, hipMemcpyHostToDevice);
         constexpr int kRuns = 2000;
-        cudaEvent_t a, b;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
+        hipEvent_t a, b;
+        hipEventCreate(&a);
+        hipEventCreate(&b);
         for (int pass = 0; pass < 2; ++pass) {
             for (int i = 0; i < 100; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : native_router_top10_multi(d_l, d_ids, d_w, MAXT, s);
-            cudaStreamSynchronize(s);
-            cudaEventRecord(a, s);
+            hipStreamSynchronize(s);
+            hipEventRecord(a, s);
             for (int i = 0; i < kRuns; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : native_router_top10_multi(d_l, d_ids, d_w, MAXT, s);
-            cudaEventRecord(b, s);
-            cudaEventSynchronize(b);
+            hipEventRecord(b, s);
+            hipEventSynchronize(b);
             float ms = 0;
-            cudaEventElapsedTime(&ms, a, b);
+            hipEventElapsedTime(&ms, a, b);
             std::printf("route_prior_parity: bench %d tokens, %s: %.2f us per launch\n", MAXT, pass ? "route_prior_top10 (4 tables, counters)" : "native_router_top10_multi", 1000.0 * ms / kRuns);
         }
     }

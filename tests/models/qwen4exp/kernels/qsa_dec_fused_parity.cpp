@@ -15,7 +15,7 @@
 
 #include <algorithm>
 #include <bit>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -28,19 +28,19 @@ namespace k = basalt::kernels;
 
 namespace {
 int g_fail = 0;
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
-template <typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
+template <typename T> void up(T* d, const std::vector<T>& h) { ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up"); }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
 template <typename T> size_t ndiff(const T* a, const T* b, size_t n) {
@@ -48,7 +48,7 @@ template <typename T> size_t ndiff(const T* a, const T* b, size_t n) {
     for (size_t i = 0; i < n; ++i) c += std::memcmp(a + i, b + i, sizeof(T)) != 0;
     return c;
 }
-template <typename T> void cpy(T* dst, const T* src, size_t n) { ck(cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyDeviceToDevice), "cpy"); }
+template <typename T> void cpy(T* dst, const T* src, size_t n) { ck(hipMemcpy(dst, src, n * sizeof(T), hipMemcpyDeviceToDevice), "cpy"); }
 
 // one QSA layer's cache and indexer state, twice (reference, fused)
 struct State {
@@ -109,8 +109,8 @@ int main(int argc, char** argv) {
         up(d, h);
     };
     rnd(knorm, HD, 0.2f, 1.f); rnd(iknorm, ID, 0.2f, 1.f); rnd(qnorm, HD, 0.2f, 1.f); rnd(iqnorm, ID, 0.2f, 1.f);
-    cudaStream_t cs;
-    ck(cudaStreamCreate(&cs), "stream");
+    hipStream_t cs;
+    ck(hipStreamCreate(&cs), "stream");
     std::vector<float> k_before_rotation, q_before_rotation;
     auto run = [&](int which, int n, bool capture_rotation_input = false) {
         State& x = st[which];
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
             k::copy_from_mapped(x.snap, x.tail, TS, cs);
             if (q4) {
                 if (capture_rotation_input) {
-                    ck(cudaStreamSynchronize(cs), "before K rotation");
+                    ck(hipStreamSynchronize(cs), "before K rotation");
                     k_before_rotation = down(kc, (size_t) n * NKV * HD);
                 }
                 k::fwht256_inplace_cuda(kc, n * NKV, cs);
@@ -144,13 +144,13 @@ int main(int argc, char** argv) {
             for (int t = 0; t < n; ++t)
                 k::native_qsa_indexer_append(raw + t * ID, steps + t * k::kStepCount + k::kStepPos, 0, iknorm, 1e-6f, ib,
                                              s, max_cells, sc, cs);
-            ck(cudaMemcpy2DAsync(qcur[0], (size_t) HD * 4, qfull, (size_t) HD * 2 * 4, (size_t) HD * 4, (size_t) (n * NH),
-                                 cudaMemcpyDeviceToDevice, cs), "split");
+            ck(hipMemcpy2DAsync(qcur[0], (size_t) HD * 4, qfull, (size_t) HD * 2 * 4, (size_t) HD * 4, (size_t) (n * NH),
+                                 hipMemcpyDeviceToDevice, cs), "split");
             k::native_qsa_rms_norm_weighted(qcur[0], qnorm, qcur[0], HD, n * NH, 1e-6f, cs);
             k::native_rope_apply(qcur[0], qcur[0], n * NH, HD, 64, sc, pos_q, cs);
             if (q4) {
                 if (capture_rotation_input) {
-                    ck(cudaStreamSynchronize(cs), "before Q rotation");
+                    ck(hipStreamSynchronize(cs), "before Q rotation");
                     q_before_rotation = down(qcur[0], (size_t) n * NH * HD);
                 }
                 k::fwht256_inplace_cuda(qcur[0], n * NH, cs);
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
                 cpy(qidx[w], qidx0, (size_t) n * IQ * ID);
                 run(w, n, q4 && p == 0 && w == 0);
             }
-            ck(cudaStreamSynchronize(cs), "sync");
+            ck(hipStreamSynchronize(cs), "sync");
             if (q4) {
                 const auto k0 = down(kcur[0], (size_t) n * NKV * HD), k1 = down(kcur[1], k0.size());
                 const auto q0 = down(qcur[0], (size_t) n * NH * HD), q1 = down(qcur[1], q0.size());
@@ -283,16 +283,16 @@ int main(int argc, char** argv) {
     // microbench: a window of n rows at a block-completing position
     for (int n : {1, 2, 3, 4, 8}) {
         float ms[2] = {0, 0};
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         for (int w = 0; w < 2; ++w) {
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, cs);
+                hipEventRecord(e0, cs);
                 for (int it = 0; it < iters; ++it) run(w, n);
-                cudaEventRecord(e1, cs);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[w], e0, e1);
+                hipEventRecord(e1, cs);
+                hipEventSynchronize(e1);
+                hipEventElapsedTime(&ms[w], e0, e1);
             }
         }
         // Main input/output rows and both packed pools. Ignore indexer metadata and cached norm weights.

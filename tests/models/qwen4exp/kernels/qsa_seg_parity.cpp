@@ -13,7 +13,7 @@
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -28,22 +28,22 @@ namespace k = basalt::kernels;
 
 namespace {
 int g_fail = 0;
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
-template <typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
+template <typename T> void up(T* d, const std::vector<T>& h) { ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up"); }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
-template <typename T> void cpy(T* dst, const T* src, size_t n) { ck(cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyDeviceToDevice), "cpy"); }
+template <typename T> void cpy(T* dst, const T* src, size_t n) { ck(hipMemcpy(dst, src, n * sizeof(T), hipMemcpyDeviceToDevice), "cpy"); }
 template <typename T> size_t bad(const T* a, const T* b, size_t n) {
     const auto x = down(a, n), y = down(b, n);
     size_t c = 0;
@@ -152,8 +152,8 @@ int main(int argc, char** argv) {
     const int CB = 2 + MAXROWS;
     std::mt19937 rng(23);
     std::normal_distribution<float> nd(0.f, 1.f);
-    cudaStream_t cs;
-    ck(cudaStreamCreate(&cs), "stream");
+    hipStream_t cs;
+    ck(hipStreamCreate(&cs), "stream");
 
     // slots: solo copy (A) and segment copy (B) of every slot and layer
     std::vector<Slot> A[NL], B[NL];
@@ -353,7 +353,7 @@ int main(int argc, char** argv) {
                 for (int j = 0; j < w.S; ++j) { solo_kv(w, j, l, int8); solo_rest(w, j, l, int8); }
                 seg_kv(w, l, int8);
                 seg_rest(w, l, int8);
-                ck(cudaStreamSynchronize(cs), "sync");
+                ck(hipStreamSynchronize(cs), "sync");
                 size_t d = 0;
                 cmp("kcur", bad(O[0].kcur, O[1].kcur, (size_t) R * NKV * HD), d);
                 cmp("qcur", bad(O[0].qcur, O[1].qcur, (size_t) R * NH * HD), d);
@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
                 // commit the window's kept rows on a restored tail, then advance
                 for (int j = 0; j < w.S; ++j) commit_solo(w, j);
                 commit_seg(w);
-                ck(cudaStreamSynchronize(cs), "sync");
+                ck(hipStreamSynchronize(cs), "sync");
             }
             cmp_state(tot, false);
             for (int j = 0; j < w.S; ++j) {
@@ -401,18 +401,18 @@ int main(int argc, char** argv) {
         w.R = R;
         stage(w, pos0, false);
         const k::QsaSegTable t = seg_table(w, 0);
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0);
+        hipEventCreate(&e1);
         auto time = [&](auto&& fn) {
             fn();
-            ck(cudaStreamSynchronize(cs), "warm");
-            cudaEventRecord(e0, cs);
+            ck(hipStreamSynchronize(cs), "warm");
+            hipEventRecord(e0, cs);
             for (int it = 0; it < iters; ++it) fn();
-            cudaEventRecord(e1, cs);
-            cudaEventSynchronize(e1);
+            hipEventRecord(e1, cs);
+            hipEventSynchronize(e1);
             float ms;
-            cudaEventElapsedTime(&ms, e0, e1);
+            hipEventElapsedTime(&ms, e0, e1);
             return 1e3 * ms / iters;
         };
         const double kv_s = time([&] { for (int j = 0; j < nseg; ++j) solo_kv(w, j, 0, true); });

@@ -6,7 +6,7 @@
 #include <cublasLt.h>
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -61,8 +61,8 @@ const MainAlgo& main_algo(int type, int64_t T, int64_t N, int64_t K, int64_t ldy
     MainAlgo& m = g_main_algos[std::make_tuple(type, T, N, K, ldy, ws)];
     if (m.op != nullptr) return m;
     int cur = 0;
-    cudaGetDevice(&cur);
-    cudaSetDevice(0);
+    hipGetDevice(&cur);
+    hipSetDevice(0);
     if (g_main_lt == nullptr && cublasLtCreate(&g_main_lt) != CUBLAS_STATUS_SUCCESS) g_main_lt = nullptr;
     const cudaDataType_t dt = (cudaDataType_t) type;
     const cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
@@ -85,8 +85,8 @@ const MainAlgo& main_algo(int type, int64_t T, int64_t N, int64_t K, int64_t ldy
     m.ok = ok;
     if (!ok) basalt::log::warn("basalt", "prefill gemm: no main-card algorithm for a %lld x %lld x %lld product: this card's "
                                "own (its bits may differ from the main card's)", (long long) T, (long long) N, (long long) K);
-    cudaSetDevice(cur);
-    (void) cudaGetLastError();
+    hipSetDevice(cur);
+    (void) hipGetLastError();
     return m;
 }
 
@@ -94,7 +94,7 @@ const MainAlgo& main_algo(int type, int64_t T, int64_t N, int64_t K, int64_t ldy
 
 bool Gemm::prepare_handle(std::string& err) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 16 || g_prepared[dev] != nullptr) return true;
     if (const cublasStatus_t s = cublasCreate(&g_prepared[dev]); s != CUBLAS_STATUS_SUCCESS) {
         g_prepared[dev] = nullptr;
@@ -108,8 +108,8 @@ Gemm::~Gemm() {
     if (handle_) cublasDestroy((cublasHandle_t) handle_);
     if (lt_) cublasLtDestroy((cublasLtHandle_t) lt_);
     if (!external_) {
-        if (scratch_) cudaFree(scratch_);
-        if (workspace_) cudaFree(workspace_);
+        if (scratch_) hipFree(scratch_);
+        if (workspace_) hipFree(workspace_);
     }
 }
 
@@ -117,7 +117,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
                          std::string& err) {
     cublasHandle_t h = nullptr;
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev >= 0 && dev < 16 && g_prepared[dev] != nullptr) {
         h = g_prepared[dev];
         g_prepared[dev] = nullptr;
@@ -128,7 +128,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
     handle_ = h;
     stream_ = stream;
     external_ = true;
-    note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
+    note(cublasSetStream(h, (hipStream_t) stream), "cublasSetStream");
     workspace_ = workspace;
     ws_bytes_ = ws_bytes;
     note(cublasSetWorkspace(h, workspace_, ws_bytes), "cublasSetWorkspace");
@@ -156,21 +156,21 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     }
     handle_ = h;
     stream_ = stream;
-    note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
+    note(cublasSetStream(h, (hipStream_t) stream), "cublasSetStream");
     // A fixed workspace so the handle never allocates on the way (and graphs could capture it later).
     const size_t ws = 32u << 20;
-    if (const cudaError_t e = cudaMalloc(&workspace_, ws); e != cudaSuccess) {
-        err = std::string("prefill gemm: workspace of 32 MiB: ") + cudaGetErrorString(e);
+    if (const hipError_t e = hipMalloc(&workspace_, ws); e != hipSuccess) {
+        err = std::string("prefill gemm: workspace of 32 MiB: ") + hipGetErrorString(e);
         return false;
     }
     note(cublasSetWorkspace(h, workspace_, ws), "cublasSetWorkspace");
     ws_bytes_ = ws;
-    if (int dev = 0; cudaGetDevice(&dev) == cudaSuccess && dev != 0 && basalt::core::diagnostics().main_card_bits) note(cublasLtCreate((cublasLtHandle_t*) &lt_), "cublasLtCreate");
+    if (int dev = 0; hipGetDevice(&dev) == hipSuccess && dev != 0 && basalt::core::diagnostics().main_card_bits) note(cublasLtCreate((cublasLtHandle_t*) &lt_), "cublasLtCreate");
     note(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH), "cublasSetMathMode");
     if (scratch_elems > 0) {
-        if (const cudaError_t e = cudaMalloc((void**) &scratch_, (size_t) scratch_elems * 2); e != cudaSuccess) {
+        if (const hipError_t e = hipMalloc((void**) &scratch_, (size_t) scratch_elems * 2); e != hipSuccess) {
             err = "prefill gemm: dequant scratch of " + std::to_string(scratch_elems * 2 >> 20) + " MiB: " +
-                  cudaGetErrorString(e);
+                  hipGetErrorString(e);
             return false;
         }
     }
@@ -193,7 +193,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
         const MainAlgo& m = main_algo(type, T, N, K, ldy, ws_bytes_);
         if (m.ok) {
             ck(cublasLtMatmul((cublasLtHandle_t) lt_, m.op, &alpha, W, m.a, X, m.b, &beta, Y, m.c, Y, m.c, &m.algo, workspace_,
-                              ws_bytes_, (cudaStream_t) stream_),
+                              ws_bytes_, (hipStream_t) stream_),
                "cublasLtMatmul");
             return;
         }
@@ -230,7 +230,7 @@ void Gemm::bf16_w16x(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, 
     for (int64_t n0 = 0; n0 < N; n0 += rows) {
         const int64_t n = std::min<int64_t>(rows, N - n0);
         const int64_t elems = n * K;
-        bf16_to_f16_kernel<<<(unsigned) ((elems + 255) / 256), 256, 0, (cudaStream_t) stream_>>>(W + n0 * K, scratch_,
+        bf16_to_f16_kernel<<<(unsigned) ((elems + 255) / 256), 256, 0, (hipStream_t) stream_>>>(W + n0 * K, scratch_,
                                                                                                elems);
         f16(X, scratch_, Y + n0, T, n, K, ldy);
     }

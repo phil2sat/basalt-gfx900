@@ -12,7 +12,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -25,8 +25,8 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 
 // Independent CPU selection: rank blocks by score, prefer the lower ID on ties, then emit cells in index order.
@@ -79,17 +79,17 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
     }
     int32_t *d_steps = nullptr, *ids_ref = nullptr, *ids_new = nullptr;
     float* d_scores = nullptr;
-    ck(cudaMalloc(&d_steps, steps.size() * 4), "malloc");
-    ck(cudaMalloc(&d_scores, scores.size() * 4), "malloc");
-    ck(cudaMalloc(&ids_ref, (size_t) (nq * cap) * 4), "malloc");
-    ck(cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
-    ck(cudaMemcpy(d_steps, steps.data(), steps.size() * 4, cudaMemcpyHostToDevice), "upload");
+    ck(hipMalloc(&d_steps, steps.size() * 4), "malloc");
+    ck(hipMalloc(&d_scores, scores.size() * 4), "malloc");
+    ck(hipMalloc(&ids_ref, (size_t) (nq * cap) * 4), "malloc");
+    ck(hipMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
+    ck(hipMemcpy(d_steps, steps.data(), steps.size() * 4, hipMemcpyHostToDevice), "upload");
     const int64_t active = counted ? steps[(size_t) ((nq - 1) * k::kStepCount + k::kStepNBid)] + 1 : -1;
     std::vector<int32_t> a((size_t) (nq * cap)), b(a.size());
     auto same = [&](const std::vector<float>& sc) -> int64_t {
-        ck(cudaMemcpy(d_scores, sc.data(), sc.size() * 4, cudaMemcpyHostToDevice), "upload");
-        ck(cudaMemset(ids_ref, 0xff, a.size() * 4), "memset");
-        ck(cudaMemset(ids_new, 0xff, a.size() * 4), "memset");
+        ck(hipMemcpy(d_scores, sc.data(), sc.size() * 4, hipMemcpyHostToDevice), "upload");
+        ck(hipMemset(ids_ref, 0xff, a.size() * 4), "memset");
+        ck(hipMemset(ids_new, 0xff, a.size() * 4), "memset");
         k::qsa_block_topk_ref(d_scores, d_steps, nq, max_blocks, cap, s, ids_ref, nullptr);
         if (require_cluster) {
             if (!k::qsa_block_topk_cluster(d_scores, d_steps, nq, max_blocks, cap, s, ids_new, nullptr)) {
@@ -99,9 +99,9 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
         } else {
             k::qsa_block_topk(d_scores, d_steps, nq, max_blocks, cap, s, ids_new, nullptr, active);
         }
-        ck(cudaDeviceSynchronize(), "sync");
-        ck(cudaMemcpy(a.data(), ids_ref, a.size() * 4, cudaMemcpyDeviceToHost), "down");
-        ck(cudaMemcpy(b.data(), ids_new, b.size() * 4, cudaMemcpyDeviceToHost), "down");
+        ck(hipDeviceSynchronize(), "sync");
+        ck(hipMemcpy(a.data(), ids_ref, a.size() * 4, hipMemcpyDeviceToHost), "down");
+        ck(hipMemcpy(b.data(), ids_new, b.size() * 4, hipMemcpyDeviceToHost), "down");
         int64_t n = 0;
         for (int64_t i = 0; i < nq; ++i) {
             const int32_t* step = steps.data() + i * k::kStepCount;
@@ -122,7 +122,7 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
         k::qsa_block_topk(d_scores + middle * max_blocks, d_steps + middle * k::kStepCount,
                           1, max_blocks, cap, s, ids_new, nullptr, one_active);
         std::vector<int32_t> single((size_t) width);
-        ck(cudaMemcpy(single.data(), ids_new, single.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "download single");
+        ck(hipMemcpy(single.data(), ids_new, single.size() * sizeof(int32_t), hipMemcpyDeviceToHost), "download single");
         if (!std::equal(single.begin(), single.end(), b.begin() + middle * cap)) {
             std::fprintf(stderr, "Top-k changed with batch width or position: context %lld\n", (long long) ctx);
             return -1;
@@ -130,31 +130,31 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
         return n;
     };
     const auto free_buffers = [&] {
-        cudaFree(d_steps);
-        cudaFree(d_scores);
-        cudaFree(ids_ref);
-        cudaFree(ids_new);
+        hipFree(d_steps);
+        hipFree(d_scores);
+        hipFree(ids_ref);
+        hipFree(ids_new);
     };
     const int64_t same_tied = same(tied), same_equal = same(equal), same_cont = same(scores);   // d_scores: continuous
     if (same_tied < 0 || same_equal < 0 || same_cont < 0) {
         free_buffers();
         return false;
     }
-    cudaEvent_t e0, e1;
-    ck(cudaEventCreate(&e0), "event");
-    ck(cudaEventCreate(&e1), "event");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "event");
+    ck(hipEventCreate(&e1), "event");
     auto timed = [&](auto f) {
-        ck(cudaEventRecord(e0), "record");
+        ck(hipEventRecord(e0), "record");
         for (int r = 0; r < reps; ++r) f();
-        ck(cudaEventRecord(e1), "record");
-        ck(cudaEventSynchronize(e1), "time");
+        ck(hipEventRecord(e1), "record");
+        ck(hipEventSynchronize(e1), "time");
         float ms = 0;
-        ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+        ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
         return ms / (float) reps;
     };
     const float t_ref = timed([&] { k::qsa_block_topk_ref(d_scores, d_steps, nq, max_blocks, cap, s, ids_ref, nullptr); });
     const float t_new = timed([&] { k::qsa_block_topk(d_scores, d_steps, nq, max_blocks, cap, s, ids_new, nullptr, active); });
-    cudaEventDestroy(e0); cudaEventDestroy(e1);
+    hipEventDestroy(e0); hipEventDestroy(e1);
     free_buffers();
     const bool ok = same_cont == nq && same_tied == nq && same_equal == nq;
     std::printf("%s context %lld under a capacity of %lld (%lld blocks), %lld queries %s: reference %.3f ms, "

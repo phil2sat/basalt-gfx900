@@ -20,7 +20,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -35,21 +35,21 @@ namespace k = basalt::kernels;
 
 namespace {
 int g_fail = 0;
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
 template <typename T> T* halloc(size_t n) {   // pinned, mapped; returns the device pointer
     void* h = nullptr;
     void* d = nullptr;
-    ck(cudaHostAlloc(&h, n * sizeof(T) + 64, cudaHostAllocMapped), "hostalloc");
+    ck(hipHostMalloc(&h, n * sizeof(T) + 64, hipHostMallocMapped), "hostalloc");
     std::memset(h, 0, n * sizeof(T) + 64);
-    ck(cudaHostGetDevicePointer(&d, h, 0), "devptr");
+    ck(hipHostGetDevicePointer(&d, h, 0), "devptr");
     return (T*) d;
 }
 
@@ -109,8 +109,8 @@ std::vector<int32_t> selection(int64_t n_kv, int64_t width, std::mt19937& rng) {
 }
 
 const uint8_t* host_of(const void* dev) {   // a mapped host pool's host address
-    cudaPointerAttributes a{};
-    ck(cudaPointerGetAttributes(&a, dev), "pointer attributes");
+    hipPointerAttribute_t a{};
+    ck(hipPointerGetAttributes(&a, dev), "pointer attributes");
     if (a.hostPointer == nullptr) { std::fprintf(stderr, "no host address\n"); std::exit(2); }
     return (const uint8_t*) a.hostPointer;
 }
@@ -148,7 +148,7 @@ bool run(int fmt) {
     {
         std::vector<int32_t> t(n_blocks);
         for (int64_t i = 0; i < n_blocks; ++i) t[i] = (int32_t) i;
-        ck(cudaMemcpy(ident, t.data(), n_blocks * 4, cudaMemcpyHostToDevice), "ident");
+        ck(hipMemcpy(ident, t.data(), n_blocks * 4, hipMemcpyHostToDevice), "ident");
     }
     k::KvStreamMap m;
     m.page_table = dalloc<int32_t>(n_blocks);
@@ -176,9 +176,9 @@ bool run(int fmt) {
         for (auto& x : hk) x = nd(rng) * ((pos % 17 == 0) ? 30.f : 1.f);
         for (auto& x : hv) x = nd(rng);
         const int32_t st[4] = {(int32_t) pos, (int32_t) (pos + 1), (int32_t) ((pos + 1) / 4), 0};
-        ck(cudaMemcpy(kc, hk.data(), hk.size() * 4, cudaMemcpyHostToDevice), "k");
-        ck(cudaMemcpy(vc, hv.data(), hv.size() * 4, cudaMemcpyHostToDevice), "v");
-        ck(cudaMemcpy(step, st, sizeof(st), cudaMemcpyHostToDevice), "step");
+        ck(hipMemcpy(kc, hk.data(), hk.size() * 4, hipMemcpyHostToDevice), "k");
+        ck(hipMemcpy(vc, hv.data(), hv.size() * 4, hipMemcpyHostToDevice), "v");
+        ck(hipMemcpy(step, st, sizeof(st), hipMemcpyHostToDevice), "step");
         append(ref, ident, step, kc, vc, s, fmt, nullptr);
         append(slots, m.page_table, step, kc, vc, s, fmt, &host.p);
         if (pos % 131 != 130 && pos != N - 1) continue;
@@ -195,21 +195,21 @@ bool run(int fmt) {
             hst[t * 4 + 3] = (int32_t) width;
         }
         for (auto& x : hq) x = nd(rng);
-        ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
-        ck(cudaMemcpy(steps, hst.data(), hst.size() * 4, cudaMemcpyHostToDevice), "steps");
-        ck(cudaMemcpy(q, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "q");
+        ck(hipMemcpy(ids, hids.data(), hids.size() * 4, hipMemcpyHostToDevice), "ids");
+        ck(hipMemcpy(steps, hst.data(), hst.size() * 4, hipMemcpyHostToDevice), "steps");
+        ck(hipMemcpy(q, hq.data(), hq.size() * 4, hipMemcpyHostToDevice), "q");
         k::qsa_decode_attn_batch(q, ref.attn(ident), ids, steps, cap, s, scratch, out_ref, n_q, nullptr);
         k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, fmt, ids, steps, n_q, cap, s, nullptr);
         k::qsa_decode_attn_batch(q, slots.attn(m.page_table), ids, steps, cap, s, scratch, out_str, n_q, nullptr);
-        ck(cudaDeviceSynchronize(), "batch");
-        ck(cudaMemcpy(a.data(), out_ref, (size_t) n_q * NH * D * 4, cudaMemcpyDeviceToHost), "a");
-        ck(cudaMemcpy(b2.data(), out_str, (size_t) n_q * NH * D * 4, cudaMemcpyDeviceToHost), "b");
+        ck(hipDeviceSynchronize(), "batch");
+        ck(hipMemcpy(a.data(), out_ref, (size_t) n_q * NH * D * 4, hipMemcpyDeviceToHost), "a");
+        ck(hipMemcpy(b2.data(), out_str, (size_t) n_q * NH * D * 4, hipMemcpyDeviceToHost), "b");
         if (std::memcmp(a.data(), b2.data(), (size_t) n_q * NH * D * 4) != 0) {
             if (bad++ < 5) std::fprintf(stderr, "  %s pos %lld n_q %d: streamed attention differs\n", name, (long long) pos, n_q);
         }
         // the map inverts itself
-        ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
-        ck(cudaMemcpy(sb.data(), m.slot_block, n_slots * 4, cudaMemcpyDeviceToHost), "sb");
+        ck(hipMemcpy(pt.data(), m.page_table, n_blocks * 4, hipMemcpyDeviceToHost), "pt");
+        ck(hipMemcpy(sb.data(), m.slot_block, n_slots * 4, hipMemcpyDeviceToHost), "sb");
         int64_t resident = 0;
         for (int64_t bk = 0; bk < n_blocks; ++bk) {
             if (pt[bk] < -1 || pt[bk] >= n_slots || (pt[bk] >= 0 && sb[pt[bk]] != bk)) {
@@ -239,13 +239,13 @@ bool run(int fmt) {
         const int64_t width = cap;
         std::vector<int32_t> hids((size_t) cap), hst = {(int32_t) (N - 1), (int32_t) N, (int32_t) (N / 4), (int32_t) width};
         for (int64_t i = 0; i < width; ++i) hids[i] = (int32_t) (N - width + i);   // the window's last cells
-        ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
-        ck(cudaMemcpy(steps, hst.data(), 16, cudaMemcpyHostToDevice), "steps");
+        ck(hipMemcpy(ids, hids.data(), hids.size() * 4, hipMemcpyHostToDevice), "ids");
+        ck(hipMemcpy(steps, hst.data(), 16, hipMemcpyHostToDevice), "steps");
         k::qsa_decode_attn_batch(q, ref.attn(ident), ids, steps, cap, s, scratch, out_ref, 1, nullptr);
         k::qsa_decode_attn_batch(q, ring.attn(rt), ids, steps, cap, s, scratch, out_str, 1, nullptr);
-        ck(cudaDeviceSynchronize(), "ring");
-        ck(cudaMemcpy(a.data(), out_ref, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "a");
-        ck(cudaMemcpy(b2.data(), out_str, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "b");
+        ck(hipDeviceSynchronize(), "ring");
+        ck(hipMemcpy(a.data(), out_ref, (size_t) NH * D * 4, hipMemcpyDeviceToHost), "a");
+        ck(hipMemcpy(b2.data(), out_str, (size_t) NH * D * 4, hipMemcpyDeviceToHost), "b");
         const bool ok = std::memcmp(a.data(), b2.data(), (size_t) NH * D * 4) == 0;
         std::printf("  %s ring restore: %s\n", name, ok ? "identical" : "DIFFERS");
         if (!ok) ++bad;
@@ -253,7 +253,7 @@ bool run(int fmt) {
         Pools back;
         back.alloc(n_blocks, s, fmt, true);
         k::kv_ring_save(ring.attn(rt), back.p, fmt, b0, b1, R, s, nullptr);
-        ck(cudaDeviceSynchronize(), "ring save");
+        ck(hipDeviceSynchronize(), "ring save");
         bool same = true;
         for (const auto& [x, y, len] : host_arrays(host, back, fmt, s))
             same = same && std::memcmp(x + (size_t) b0 * len, y + (size_t) b0 * len, (size_t) (b1 - b0) * len) == 0;
@@ -291,7 +291,7 @@ bool run_segments(bool bench) {
     {
         std::vector<int32_t> t(n_blocks);
         for (int64_t i = 0; i < n_blocks; ++i) t[i] = (int32_t) i;
-        ck(cudaMemcpy(ident, t.data(), n_blocks * 4, cudaMemcpyHostToDevice), "ident");
+        ck(hipMemcpy(ident, t.data(), n_blocks * 4, hipMemcpyHostToDevice), "ident");
     }
     auto new_map = [&] {
         k::KvStreamMap m;
@@ -330,8 +330,8 @@ bool run_segments(bool bench) {
                                     host_of(host[i].p.v_scale)};
     k::QsaSegSlot* d_str = dalloc<k::QsaSegSlot>(NS);
     k::QsaSegSlot* d_res = dalloc<k::QsaSegSlot>(NS);
-    ck(cudaMemcpy(d_str, h_str.data(), NS * sizeof(k::QsaSegSlot), cudaMemcpyHostToDevice), "slots");
-    ck(cudaMemcpy(d_res, h_res.data(), NS * sizeof(k::QsaSegSlot), cudaMemcpyHostToDevice), "slots");
+    ck(hipMemcpy(d_str, h_str.data(), NS * sizeof(k::QsaSegSlot), hipMemcpyHostToDevice), "slots");
+    ck(hipMemcpy(d_res, h_res.data(), NS * sizeof(k::QsaSegSlot), hipMemcpyHostToDevice), "slots");
     k::QsaSeg* d_rows = dalloc<k::QsaSeg>(MAXR);
     k::QsaSeg* d_segs = dalloc<k::QsaSeg>(MAXR);
 
@@ -379,11 +379,11 @@ bool run_segments(bool bench) {
             R += len;
         }
         for (auto& x : hq) x = nd(rng);
-        ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
-        ck(cudaMemcpy(steps, hst.data(), hst.size() * 4, cudaMemcpyHostToDevice), "steps");
-        ck(cudaMemcpy(q, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "q");
-        ck(cudaMemcpy(d_rows, rows.data(), rows.size() * sizeof(k::QsaSeg), cudaMemcpyHostToDevice), "rows");
-        ck(cudaMemcpy(d_segs, segs.data(), segs.size() * sizeof(k::QsaSeg), cudaMemcpyHostToDevice), "segs");
+        ck(hipMemcpy(ids, hids.data(), hids.size() * 4, hipMemcpyHostToDevice), "ids");
+        ck(hipMemcpy(steps, hst.data(), hst.size() * 4, hipMemcpyHostToDevice), "steps");
+        ck(hipMemcpy(q, hq.data(), hq.size() * 4, hipMemcpyHostToDevice), "q");
+        ck(hipMemcpy(d_rows, rows.data(), rows.size() * sizeof(k::QsaSeg), hipMemcpyHostToDevice), "rows");
+        ck(hipMemcpy(d_segs, segs.data(), segs.size() * sizeof(k::QsaSeg), hipMemcpyHostToDevice), "segs");
     };
     auto table = [&](const k::QsaSegSlot* d) {   // as many entries as rows, as the engine stages them
         k::QsaSegTable t;
@@ -413,9 +413,9 @@ bool run_segments(bool bench) {
             for (auto& x : hk) x = nd(rng) * ((pos % 17 == i) ? 30.f : 1.f);
             for (auto& x : hv) x = nd(rng);
             const int32_t st[4] = {(int32_t) pos, (int32_t) (pos + 1), (int32_t) ((pos + 1) / 4), 0};
-            ck(cudaMemcpy(kc, hk.data(), hk.size() * 4, cudaMemcpyHostToDevice), "k");
-            ck(cudaMemcpy(vc, hv.data(), hv.size() * 4, cudaMemcpyHostToDevice), "v");
-            ck(cudaMemcpy(step, st, sizeof(st), cudaMemcpyHostToDevice), "step");
+            ck(hipMemcpy(kc, hk.data(), hk.size() * 4, hipMemcpyHostToDevice), "k");
+            ck(hipMemcpy(vc, hv.data(), hv.size() * 4, hipMemcpyHostToDevice), "v");
+            ck(hipMemcpy(step, st, sizeof(st), hipMemcpyHostToDevice), "step");
             append(ref[i], ident, step, kc, vc, s, fmt, nullptr);
             if (i == RESIDENT) continue;
             append(pool[i], maps[i].page_table, step, kc, vc, s, fmt, &host[i].p);
@@ -429,11 +429,11 @@ bool run_segments(bool bench) {
         k::qsa_dec_attn_seg(q, table(d_res), true, ids, steps, cap, s, scratch, out_ref, R, nullptr);
         k::qsa_dec_attn_seg(q, table(d_str), true, ids, steps, cap, s, scratch, out_str, R, nullptr);
         for (int j = 0; j < nseg; ++j) solo_attn(j, out_solo);
-        ck(cudaDeviceSynchronize(), "window");
+        ck(hipDeviceSynchronize(), "window");
         // 1. the attention against the resident pools'
-        ck(cudaMemcpy(a.data(), out_ref, (size_t) R * NH * D * 4, cudaMemcpyDeviceToHost), "a");
-        ck(cudaMemcpy(b2.data(), out_str, (size_t) R * NH * D * 4, cudaMemcpyDeviceToHost), "b");
-        ck(cudaMemcpy(c3.data(), out_solo, (size_t) R * NH * D * 4, cudaMemcpyDeviceToHost), "c");
+        ck(hipMemcpy(a.data(), out_ref, (size_t) R * NH * D * 4, hipMemcpyDeviceToHost), "a");
+        ck(hipMemcpy(b2.data(), out_str, (size_t) R * NH * D * 4, hipMemcpyDeviceToHost), "b");
+        ck(hipMemcpy(c3.data(), out_solo, (size_t) R * NH * D * 4, hipMemcpyDeviceToHost), "c");
         if (std::memcmp(a.data(), b2.data(), (size_t) R * NH * D * 4) != 0)
             if (bad++ < 5) std::fprintf(stderr, "  segments pos %lld (%d segments, %d rows): streamed attention differs\n",
                                         (long long) pos, nseg, R);
@@ -446,10 +446,10 @@ bool run_segments(bool bench) {
             if (i == RESIDENT) continue;
             const k::KvStreamMap& m = maps[i];
             // 3. on the CPU: the selected blocks resident with the host copy's bytes, and the map inverts itself
-            ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
-            ck(cudaMemcpy(sb.data(), m.slot_block, n_slots * 4, cudaMemcpyDeviceToHost), "sb");
+            ck(hipMemcpy(pt.data(), m.page_table, n_blocks * 4, hipMemcpyDeviceToHost), "pt");
+            ck(hipMemcpy(sb.data(), m.slot_block, n_slots * 4, hipMemcpyDeviceToHost), "sb");
             const void* pa[4] = {pool[i].p.k_q, pool[i].p.v_q, pool[i].p.k_scale, pool[i].p.v_scale};
-            for (int r = 0; r < 4; ++r) ck(cudaMemcpy(dl[r].data(), pa[r], dl[r].size(), cudaMemcpyDeviceToHost), "pool");
+            for (int r = 0; r < 4; ++r) ck(hipMemcpy(dl[r].data(), pa[r], dl[r].size(), hipMemcpyDeviceToHost), "pool");
             std::set<int32_t> blocks;
             const k::QsaSeg& g = segs[(size_t) j];
             for (int t = g.first; t < g.first + g.len; ++t)
@@ -497,9 +497,9 @@ bool run_segments(bool bench) {
                 "selected blocks byte-equal to their host copies; %d failures\n", windows, (long long) checked_blocks, bad);
 
     if (bench && bad == 0) {   // every streamed slot in one window, 4 rows each, at the sequence's end
-        cudaEvent_t e0, e1;
-        ck(cudaEventCreate(&e0), "event");
-        ck(cudaEventCreate(&e1), "event");
+        hipEvent_t e0, e1;
+        ck(hipEventCreate(&e0), "event");
+        ck(hipEventCreate(&e1), "event");
         constexpr int kIters = 50;
         const uint64_t blk = k::kv_block_bytes(s, fmt);
         for (const bool cold : {false, true}) {
@@ -514,13 +514,13 @@ bool run_segments(bool bench) {
                     uint64_t before = 0;
                     for (int i = 0; i < NS; ++i)
                         if (i != RESIDENT) before += k::kv_stream_counters(pass == 0 ? maps[i] : tmaps[i]).misses;
-                    ck(cudaEventRecord(e0, nullptr), "record");
+                    ck(hipEventRecord(e0, nullptr), "record");
                     if (pass == 0) k::kv_stream_resolve_seg(table(d_str), ids, steps, cap, s, nullptr);
                     else for (int j = 0; j < nseg; ++j) solo(j);
-                    ck(cudaEventRecord(e1, nullptr), "record");
-                    ck(cudaEventSynchronize(e1), "sync");
+                    ck(hipEventRecord(e1, nullptr), "record");
+                    ck(hipEventSynchronize(e1), "sync");
                     float ms = 0;
-                    ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                    ck(hipEventElapsedTime(&ms, e0, e1), "elapsed");
                     (pass == 0 ? us_seg : us_solo) += ms * 1000.0 / kIters;
                     uint64_t after = 0;
                     for (int i = 0; i < NS; ++i)

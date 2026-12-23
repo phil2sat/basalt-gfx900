@@ -4,7 +4,7 @@
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdio>
 #include <random>
@@ -14,7 +14,7 @@ namespace p = basalt::kernels::nvfp4p;
 
 int main() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return 77;
+    if (hipGetDeviceCount(&n) != hipSuccess || n == 0) return 77;
     const int64_t rows = 256, K = 640;
     std::mt19937 rng(4);
     std::vector<uint8_t> blk(p::bytes(rows, K));
@@ -22,12 +22,12 @@ int main() {
     for (size_t i = 0; i < blk.size(); i += 36)
         for (int s = 0; s < 4; ++s) blk[i + s] = (uint8_t) (rng() % 0x7F);
     void *d_b, *d_p;
-    cudaMalloc(&d_b, blk.size());
-    cudaMalloc(&d_p, blk.size());
-    cudaMemcpy(d_b, blk.data(), blk.size(), cudaMemcpyHostToDevice);
+    hipMalloc(&d_b, blk.size());
+    hipMalloc(&d_p, blk.size());
+    hipMemcpy(d_b, blk.data(), blk.size(), hipMemcpyHostToDevice);
     p::from_blocks(d_b, rows, K, d_p, nullptr);
     std::vector<uint8_t> pl(blk.size());
-    cudaMemcpy(pl.data(), d_p, pl.size(), cudaMemcpyDeviceToHost);
+    hipMemcpy(pl.data(), d_p, pl.size(), hipMemcpyDeviceToHost);
     static const float e2m1[16] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6, -0.0f, -0.5f, -1, -1.5f, -2, -3, -4, -6};
     int bad = 0;
     std::vector<float> ref(64);
@@ -45,12 +45,12 @@ int main() {
         }
     // and back: the blocks bit for bit
     void* d_b2;
-    cudaMalloc(&d_b2, blk.size());
+    hipMalloc(&d_b2, blk.size());
     p::to_blocks(d_p, rows, K, d_b2, nullptr);
     std::vector<uint8_t> back(blk.size());
-    cudaMemcpy(back.data(), d_b2, back.size(), cudaMemcpyDeviceToHost);
+    hipMemcpy(back.data(), d_b2, back.size(), hipMemcpyDeviceToHost);
     const bool round = back == blk;
-    const bool ok = bad == 0 && round && cudaGetLastError() == cudaSuccess;
+    const bool ok = bad == 0 && round && hipGetLastError() == hipSuccess;
     std::printf("nvfp4 planes from ggml blocks: %s (%d values differ); back to blocks: %s\n",
                 bad == 0 ? "same values" : "WRONG  FAIL", bad, round ? "bitwise" : "DIFFER  FAIL");
     return ok ? 0 : 1;

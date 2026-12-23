@@ -20,7 +20,7 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -31,9 +31,9 @@
 namespace basalt::prefill::fused {
 namespace {
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fused experts: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill fused experts: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -360,32 +360,32 @@ DevInfo g_dev[32];
 
 const DevInfo& dev_info() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     std::lock_guard<std::mutex> lk(g_mu);
     DevInfo& d = g_dev[dev & 31];
     if (d.done) return d;
     d.done = true;
     int major = 0, minor = 0;
-    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-    cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
-    cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
+    hipDeviceGetAttribute(&major, hipDeviceAttributeComputeCapabilityMajor, dev);
+    hipDeviceGetAttribute(&minor, hipDeviceAttributeComputeCapabilityMinor, dev);
+    hipDeviceGetAttribute(&d.sms, hipDeviceAttributeMultiprocessorCount, dev);
     d.cc = 10 * major + minor;
     if (d.cc < 80) return d;
     // the device code of this card's arch must have the kernels (a build without a tensor-core target has an empty body)
-    cudaFuncAttributes fa{};
-    if (cudaFuncGetAttributes(&fa, expert_kernel<true>) != cudaSuccess || fa.ptxVersion < 80) {
-        cudaGetLastError();
+    hipFuncAttributes fa{};
+    if (hipFuncGetAttributes(&fa, reinterpret_cast<const void*>(expert_kernel<true>)) != hipSuccess || fa.ptxVersion < 80) {
+        hipGetLastError();
         d.cc = 0;
         return d;
     }
-    ck(cudaFuncSetAttribute(expert_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem_bytes(true)),
+    ck(hipFuncSetAttribute(reinterpret_cast<const void*>(expert_kernel<true>), hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem_bytes(true)),
        "smem gu");
-    ck(cudaFuncSetAttribute(expert_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem_bytes(false)),
+    ck(hipFuncSetAttribute(reinterpret_cast<const void*>(expert_kernel<false>), hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem_bytes(false)),
        "smem down");
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, expert_kernel<true>, THREADS, smem_bytes(true));
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, expert_kernel<false>, THREADS, smem_bytes(false));
+    hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, reinterpret_cast<const void*>(expert_kernel<true>), THREADS, smem_bytes(true));
+    hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, reinterpret_cast<const void*>(expert_kernel<false>), THREADS, smem_bytes(false));
     if (d.occ_gu < 1 || d.occ_d < 1) d.cc = 0;                   // does not fit this card: the MMQ path
-    cudaGetLastError();
+    hipGetLastError();
     return d;
 }
 
@@ -405,8 +405,8 @@ size_t group_bytes(int64_t n, int n_expert) {   // + 64: moe_fused_iq.cu's v2 it
 void quantize_act(const float* x, int64_t rows, int64_t cols, void* xa, void* stream) {
     if (rows <= 0) return;
     const int64_t nblk = rows * (cols / 64);
-    quant_act_kernel<<<blocks(nblk, 8), 256, 0, (cudaStream_t) stream>>>(x, nblk, (uint8_t*) xa);
-    ck(cudaGetLastError(), "quantize_act");
+    quant_act_kernel<<<blocks(nblk, 8), 256, 0, (hipStream_t) stream>>>(x, nblk, (uint8_t*) xa);
+    ck(hipGetLastError(), "quantize_act");
 }
 
 void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, int32_t* slot, int32_t* src,
@@ -415,23 +415,23 @@ void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, in
         basalt::log::error("basalt", "prefill fused experts: %d experts (the grouping takes 1 to 1024)", n_expert);
         std::exit(1);
     }
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     const Tables tb = tables(scratch, n_expert);
-    ck(cudaMemsetAsync(tb.cnt, 0, (size_t) n_expert * 4, s), "group memset");
+    ck(hipMemsetAsync(tb.cnt, 0, (size_t) n_expert * 4, s), "group memset");
     if (n > 0) {
         const unsigned nb = std::min<unsigned>(blocks(n, 1024), 4u * (unsigned) std::max(dev_info().sms, 1));
         count_kernel<<<nb, 1024, (size_t) n_expert * 4, s>>>(ids, n, n_expert, tb.cnt);
     }
     scan_kernel<<<1, (unsigned) ((n_expert + 31) / 32 * 32), 0, s>>>(tb, n_expert);
     if (n > 0) place_kernel<<<blocks(n, 256), 256, 0, s>>>(ids, n, k, n_expert, tb, slot, src);
-    ck(cudaGetLastError(), "group");
+    ck(hipGetLastError(), "group");
 }
 
 void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const void* xa, const int32_t* src,
              void* ha, float* dm, void* stream) {
     if (b.e1 <= b.e0 || n <= 0) return;
     const DevInfo& d = dev_info();
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     const Tables tb = tables(const_cast<void*>(scratch), n_expert);
     // the most tiles the batch can have: every row in it, plus a partial tile per expert
     const int64_t tiles = (n + kTileRows - 1) / kTileRows + (b.e1 - b.e0);
@@ -440,7 +440,7 @@ void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const
     expert_kernel<true><<<g_gu, THREADS, smem_bytes(true), s>>>(b, tb, (const uint8_t*) xa, src, (uint8_t*) ha,
                                                                 nullptr);
     expert_kernel<false><<<g_d, THREADS, smem_bytes(false), s>>>(b, tb, (const uint8_t*) ha, src, nullptr, dm);
-    ck(cudaGetLastError(), "experts");
+    ck(hipGetLastError(), "experts");
 }
 
 }  // namespace basalt::prefill::fused

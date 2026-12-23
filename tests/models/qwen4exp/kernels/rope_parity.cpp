@@ -27,7 +27,7 @@
 #include "basalt/models/qwen4exp/kernels/rope.hpp"
 #include "basalt/models/qwen4exp/kernels/native_rope.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -39,9 +39,9 @@
 
 namespace {
 
-void check(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void check(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -107,18 +107,18 @@ int main(int argc, char** argv) {
 
     float *d_x = nullptr, *d_out = nullptr, *d_cos = nullptr, *d_sin = nullptr;
     int* d_pos = nullptr;
-    check(cudaMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
-    check(cudaMalloc(&d_out, ref.size() * sizeof(float)), "malloc out");
-    check(cudaMalloc(&d_cos, hcos.size() * sizeof(float)), "malloc cos");
-    check(cudaMalloc(&d_sin, hsin.size() * sizeof(float)), "malloc sin");
-    check(cudaMalloc(&d_pos, pos.size() * sizeof(int)), "malloc pos");
-    check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "copy x");
-    check(cudaMemcpy(d_cos, hcos.data(), hcos.size() * sizeof(float), cudaMemcpyHostToDevice), "copy cos");
-    check(cudaMemcpy(d_sin, hsin.data(), hsin.size() * sizeof(float), cudaMemcpyHostToDevice), "copy sin");
-    check(cudaMemcpy(d_pos, pos.data(), pos.size() * sizeof(int), cudaMemcpyHostToDevice), "copy pos");
+    check(hipMalloc(&d_x, x.size() * sizeof(float)), "malloc x");
+    check(hipMalloc(&d_out, ref.size() * sizeof(float)), "malloc out");
+    check(hipMalloc(&d_cos, hcos.size() * sizeof(float)), "malloc cos");
+    check(hipMalloc(&d_sin, hsin.size() * sizeof(float)), "malloc sin");
+    check(hipMalloc(&d_pos, pos.size() * sizeof(int)), "malloc pos");
+    check(hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice), "copy x");
+    check(hipMemcpy(d_cos, hcos.data(), hcos.size() * sizeof(float), hipMemcpyHostToDevice), "copy cos");
+    check(hipMemcpy(d_sin, hsin.data(), hsin.size() * sizeof(float), hipMemcpyHostToDevice), "copy sin");
+    check(hipMemcpy(d_pos, pos.data(), pos.size() * sizeof(int), hipMemcpyHostToDevice), "copy pos");
     basalt::kernels::rope_neox_apply(d_x, d_out, rows, head_dim, n_rot, d_cos, d_sin, d_pos, nullptr);
     std::vector<float> got(ref.size());
-    check(cudaMemcpy(got.data(), d_out, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "back");
+    check(hipMemcpy(got.data(), d_out, got.size() * sizeof(float), hipMemcpyDeviceToHost), "back");
 
     // A RELATIVE TOLERANCE, NOT BIT EQUALITY.  *c - b*s is one of the expressions the compiler is free to
     // contract into an FMA, and the host and device compilers choose differently - so a handful of values
@@ -157,13 +157,13 @@ int main(int argc, char** argv) {
         std::vector<float> e((size_t) head_dim, 0.0f);
         e[0] = 1.0f;
         std::vector<float> o((size_t) head_dim, 0.0f);
-        check(cudaMemcpy(d_x, e.data(), e.size() * sizeof(float), cudaMemcpyHostToDevice), "copy e");
+        check(hipMemcpy(d_x, e.data(), e.size() * sizeof(float), hipMemcpyHostToDevice), "copy e");
         // position 7, NOT position 0: at pos 0 sin is exactly 0, so dim half legitimately does not move and
         // the check would report the correct kernel as wrong.  The first version made exactly that mistake.
         int p7 = 7;
-        check(cudaMemcpy(d_pos, &p7, sizeof(int), cudaMemcpyHostToDevice), "copy p7");
+        check(hipMemcpy(d_pos, &p7, sizeof(int), hipMemcpyHostToDevice), "copy p7");
         basalt::kernels::rope_neox_apply(d_x, d_out, 1, head_dim, n_rot, d_cos, d_sin, d_pos, nullptr);
-        check(cudaMemcpy(o.data(), d_out, o.size() * sizeof(float), cudaMemcpyDeviceToHost), "back e");
+        check(hipMemcpy(o.data(), d_out, o.size() * sizeof(float), hipMemcpyDeviceToHost), "back e");
         const float* chk[4] = {&e[0], &e[1], &e[half], &e[half + 1]};
         (void) chk;
         const bool adjacent_moved = (o[1] != 0.0f);
@@ -321,13 +321,13 @@ int main(int argc, char** argv) {
                 basalt::kernels::rope_neox_pair(xr[i], xr[half + i], c, s, orow[i], orow[half + i]);
             }
         }
-        check(cudaMemcpy(d_x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "copy x");
-        check(cudaMemcpy(d_cos, yc.data(), yc.size() * sizeof(float), cudaMemcpyHostToDevice), "copy ycos");
-        check(cudaMemcpy(d_sin, ys.data(), ys.size() * sizeof(float), cudaMemcpyHostToDevice), "copy ysin");
-        check(cudaMemcpy(d_pos, pos.data(), pos.size() * sizeof(int), cudaMemcpyHostToDevice), "copy pos");
+        check(hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice), "copy x");
+        check(hipMemcpy(d_cos, yc.data(), yc.size() * sizeof(float), hipMemcpyHostToDevice), "copy ycos");
+        check(hipMemcpy(d_sin, ys.data(), ys.size() * sizeof(float), hipMemcpyHostToDevice), "copy ysin");
+        check(hipMemcpy(d_pos, pos.data(), pos.size() * sizeof(int), hipMemcpyHostToDevice), "copy pos");
         basalt::kernels::rope_neox_apply(d_x, d_out, rows, head_dim, n_rot, d_cos, d_sin, d_pos, nullptr);
         std::vector<float> got2(ref2.size());
-        check(cudaMemcpy(got2.data(), d_out, got2.size() * sizeof(float), cudaMemcpyDeviceToHost), "back");
+        check(hipMemcpy(got2.data(), d_out, got2.size() * sizeof(float), hipMemcpyDeviceToHost), "back");
         long long rot2_bad = 0;
         double worst2 = 0.0;
         for (size_t i = 0; i < ref2.size(); ++i) {
@@ -366,25 +366,25 @@ int main(int argc, char** argv) {
 
         float *d_x2 = nullptr, *d_t2 = nullptr, *d_n2 = nullptr, *d_c2 = nullptr, *d_s2 = nullptr;
         int* d_p2 = nullptr;
-        check(cudaMalloc(&d_x2, x2.size() * sizeof(float)), "malloc x2");
-        check(cudaMalloc(&d_t2, x2.size() * sizeof(float)), "malloc t2");
-        check(cudaMalloc(&d_n2, x2.size() * sizeof(float)), "malloc n2");
-        check(cudaMalloc(&d_c2, sc.size() * sizeof(float)), "malloc c2");
-        check(cudaMalloc(&d_s2, ss.size() * sizeof(float)), "malloc s2");
-        check(cudaMalloc(&d_p2, pos2.size() * sizeof(int)), "malloc p2");
-        check(cudaMemcpy(d_x2, x2.data(), x2.size() * sizeof(float), cudaMemcpyHostToDevice), "copy x2");
-        check(cudaMemcpy(d_c2, sc.data(), sc.size() * sizeof(float), cudaMemcpyHostToDevice), "copy c2");
-        check(cudaMemcpy(d_s2, ss.data(), ss.size() * sizeof(float), cudaMemcpyHostToDevice), "copy s2");
-        check(cudaMemcpy(d_p2, pos2.data(), pos2.size() * sizeof(int), cudaMemcpyHostToDevice), "copy p2");
+        check(hipMalloc(&d_x2, x2.size() * sizeof(float)), "malloc x2");
+        check(hipMalloc(&d_t2, x2.size() * sizeof(float)), "malloc t2");
+        check(hipMalloc(&d_n2, x2.size() * sizeof(float)), "malloc n2");
+        check(hipMalloc(&d_c2, sc.size() * sizeof(float)), "malloc c2");
+        check(hipMalloc(&d_s2, ss.size() * sizeof(float)), "malloc s2");
+        check(hipMalloc(&d_p2, pos2.size() * sizeof(int)), "malloc p2");
+        check(hipMemcpy(d_x2, x2.data(), x2.size() * sizeof(float), hipMemcpyHostToDevice), "copy x2");
+        check(hipMemcpy(d_c2, sc.data(), sc.size() * sizeof(float), hipMemcpyHostToDevice), "copy c2");
+        check(hipMemcpy(d_s2, ss.data(), ss.size() * sizeof(float), hipMemcpyHostToDevice), "copy s2");
+        check(hipMemcpy(d_p2, pos2.data(), pos2.size() * sizeof(int), hipMemcpyHostToDevice), "copy p2");
         // The native path demands an explicit stream - a null one is refused by validation, not defaulted.
-        cudaStream_t cs5 = nullptr;
-        check(cudaStreamCreate(&cs5), "stream5");
+        hipStream_t cs5 = nullptr;
+        check(hipStreamCreate(&cs5), "stream5");
         basalt::kernels::rope_neox_apply(d_x2, d_t2, nrows, head_dim, n_rot, d_c2, d_s2, d_p2, nullptr);
         basalt::kernels::native_rope_apply(d_x2, d_n2, nrows, head_dim, n_rot, yarn, d_p2, cs5);
-        check(cudaStreamSynchronize(cs5), "sync5");
+        check(hipStreamSynchronize(cs5), "sync5");
         std::vector<float> got_t(x2.size()), got_n(x2.size());
-        check(cudaMemcpy(got_t.data(), d_t2, got_t.size() * sizeof(float), cudaMemcpyDeviceToHost), "back t2");
-        check(cudaMemcpy(got_n.data(), d_n2, got_n.size() * sizeof(float), cudaMemcpyDeviceToHost), "back n2");
+        check(hipMemcpy(got_t.data(), d_t2, got_t.size() * sizeof(float), hipMemcpyDeviceToHost), "back t2");
+        check(hipMemcpy(got_n.data(), d_n2, got_n.size() * sizeof(float), hipMemcpyDeviceToHost), "back n2");
         long long agree_bad = 0;
         double worst = 0.0;
         for (int r = 0; r < nrows; ++r) {
@@ -406,14 +406,14 @@ int main(int argc, char** argv) {
         // not disturb.
         basalt::kernels::RopeScaling none5;               // all defaults: type None, freq_scale 1, mscale 1
         basalt::kernels::native_rope_apply(d_x2, d_n2, nrows, head_dim, n_rot, none5, d_p2, cs5);
-        check(cudaStreamSynchronize(cs5), "sync5b");
-        check(cudaMemcpy(got_n.data(), d_n2, got_n.size() * sizeof(float), cudaMemcpyDeviceToHost), "back n2b");
+        check(hipStreamSynchronize(cs5), "sync5b");
+        check(hipMemcpy(got_n.data(), d_n2, got_n.size() * sizeof(float), hipMemcpyDeviceToHost), "back n2b");
         std::vector<float> nc5((size_t) npos * half), ns5((size_t) npos * half);
         basalt::kernels::build_rope_table(n_rot, none5, npos, nc5.data(), ns5.data());
-        check(cudaMemcpy(d_c2, nc5.data(), nc5.size() * sizeof(float), cudaMemcpyHostToDevice), "copy c2b");
-        check(cudaMemcpy(d_s2, ns5.data(), ns5.size() * sizeof(float), cudaMemcpyHostToDevice), "copy s2b");
+        check(hipMemcpy(d_c2, nc5.data(), nc5.size() * sizeof(float), hipMemcpyHostToDevice), "copy c2b");
+        check(hipMemcpy(d_s2, ns5.data(), ns5.size() * sizeof(float), hipMemcpyHostToDevice), "copy s2b");
         basalt::kernels::rope_neox_apply(d_x2, d_t2, nrows, head_dim, n_rot, d_c2, d_s2, d_p2, nullptr);
-        check(cudaMemcpy(got_t.data(), d_t2, got_t.size() * sizeof(float), cudaMemcpyDeviceToHost), "back t2b");
+        check(hipMemcpy(got_t.data(), d_t2, got_t.size() * sizeof(float), hipMemcpyDeviceToHost), "back t2b");
         long long none_bad5 = 0;
         double worst5 = 0.0;
         for (int r = 0; r < nrows; ++r) {

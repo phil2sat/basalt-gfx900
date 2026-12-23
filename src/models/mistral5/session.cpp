@@ -209,13 +209,13 @@ bool Session::init(std::string& err) {
         !runtime::check(hipMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_),
                         "clearing convolution state", err)) return false;
     void* h = nullptr;
-    if (!runtime::check(hipHostAlloc(&h, (size_t) kStage * 2 * kRows * 4 + 32 * 4, hipHostAllocDefault),
+    if (!runtime::check(hipHostAlloc(&h, (size_t) kStage * 2 * kRows * 4 + 32 * 4, hipHostMallocDefault),
                         "allocating pinned session staging", err)) return false;
     pinned_.push_back(h);
     io_h_ = (int32_t*) h;
     pick_h_ = io_h_ + (size_t) kStage * 2 * kRows;
     if (m_.mtp()) {
-        if (!runtime::check(hipHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, hipHostAllocDefault),
+        if (!runtime::check(hipHostAlloc(&h, 64 * 4 + (size_t) kMaxDrafts * bk::kLogprobStride * 4, hipHostMallocDefault),
                             "allocating pinned MTP staging", err)) return false;
         pinned_.push_back(h);
         ds_.io_h = (int32_t*) h;

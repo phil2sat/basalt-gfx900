@@ -10,7 +10,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <chrono>
 #include <cmath>
@@ -25,16 +25,16 @@ namespace {
 constexpr int NH = 24, NKV = 4, HD = 256, ROT = 64;
 constexpr double kPi = 3.14159265358979323846;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
 
 template <class T> T* dev(size_t n) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+    ck(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
     return (T*) p;
 }
 
@@ -128,18 +128,18 @@ uint8_t code_at(const std::vector<uint8_t>& codes, size_t at) { return (uint8_t)
 basalt::kernels::KvInt8 alloc4(size_t values) {
     basalt::kernels::KvInt8 f;
     f.fp4 = true;
-    ck(cudaMalloc(&f.k, values / 2), "malloc");
-    ck(cudaMalloc(&f.v, values / 2), "malloc");
-    ck(cudaMalloc(&f.ks, values / 16), "malloc");
-    ck(cudaMalloc(&f.vs, values / 16), "malloc");
+    ck(hipMalloc(&f.k, values / 2), "malloc");
+    ck(hipMalloc(&f.v, values / 2), "malloc");
+    ck(hipMalloc(&f.ks, values / 16), "malloc");
+    ck(hipMalloc(&f.vs, values / 16), "malloc");
     return f;
 }
 
 void free4(const basalt::kernels::KvInt8& f) {
-    cudaFree(f.k);
-    cudaFree(f.v);
-    cudaFree(f.ks);
-    cudaFree(f.vs);
+    hipFree(f.k);
+    hipFree(f.v);
+    hipFree(f.ks);
+    hipFree(f.vs);
 }
 
 // the normalized 256-point Hadamard transform (Sylvester order) of one head's values
@@ -173,7 +173,7 @@ float f32_from_bf16(uint16_t h) {
 
 int main(int argc, char** argv) {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) {
         std::printf("no GPU\n");
         return 77;
     }
@@ -225,17 +225,17 @@ int main(int argc, char** argv) {
         int32_t* d_pos = dev<int32_t>(pos.size());
         const int64_t cell0 = 10;
         uint16_t *d_kc = dev<uint16_t>((size_t) (cell0 + T) * NKV * HD), *d_vc = dev<uint16_t>((size_t) (cell0 + T) * NKV * HD);
-        ck(cudaMemcpy(d_qf, qf.data(), qf.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_k, k.data(), k.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_v, v.data(), v.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_qn, qn.data(), HD * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_kn, kn.data(), HD * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_pos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qf, qf.data(), qf.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_k, k.data(), k.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_v, v.data(), v.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qn, qn.data(), HD * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_kn, kn.data(), HD * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_pos, pos.data(), pos.size() * 4, hipMemcpyHostToDevice), "copy");
         basalt::kernels::attn_qk_prepare(d_qf, d_k, d_v, d_qn, d_kn, 1e-6f, rope, d_pos, T, NH, NKV, d_qo, d_kc, d_vc, cell0, nullptr);
         std::vector<float> qo((size_t) T * NH * HD);
         std::vector<uint16_t> kc((size_t) (cell0 + T) * NKV * HD);
-        ck(cudaMemcpy(qo.data(), d_qo, qo.size() * 4, cudaMemcpyDeviceToHost), "copy");
-        ck(cudaMemcpy(kc.data(), d_kc, kc.size() * 2, cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(qo.data(), d_qo, qo.size() * 4, hipMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(kc.data(), d_kc, kc.size() * 2, hipMemcpyDeviceToHost), "copy");
         Err eq, ek;
         for (int t = 0; t < T; ++t)
             for (int j = 0; j < NH + NKV; ++j) {
@@ -288,28 +288,28 @@ int main(int argc, char** argv) {
         float *d_qf = dev<float>(qf.size()), *d_k = dev<float>(k.size()), *d_v = dev<float>(v.size()), *d_qn = dev<float>(HD),
               *d_kn = dev<float>(HD), *d_qo = dev<float>((size_t) T * NH * HD);
         int32_t* d_pos = dev<int32_t>(pos.size());
-        ck(cudaMemcpy(d_qf, qf.data(), qf.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_k, k.data(), k.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_v, v.data(), v.size() * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_qn, qn.data(), HD * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_kn, kn.data(), HD * 4, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_pos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qf, qf.data(), qf.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_k, k.data(), k.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_v, v.data(), v.size() * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qn, qn.data(), HD * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_kn, kn.data(), HD * 4, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_pos, pos.data(), pos.size() * 4, hipMemcpyHostToDevice), "copy");
         const basalt::kernels::KvInt8 f4 = alloc4(cellv), b4 = alloc4(cellv);
         for (const auto& f : {f4, b4}) {
-            ck(cudaMemset(f.k, 0, cellv / 2), "memset");
-            ck(cudaMemset(f.v, 0, cellv / 2), "memset");
-            ck(cudaMemset(f.ks, 0, cellv / 16), "memset");
-            ck(cudaMemset(f.vs, 0, cellv / 16), "memset");
+            ck(hipMemset(f.k, 0, cellv / 2), "memset");
+            ck(hipMemset(f.v, 0, cellv / 2), "memset");
+            ck(hipMemset(f.ks, 0, cellv / 16), "memset");
+            ck(hipMemset(f.vs, 0, cellv / 16), "memset");
         }
         basalt::kernels::attn_qk_prepare(d_qf, d_k, d_v, d_qn, d_kn, 1e-6f, rope, d_pos, T, NH, NKV, d_qo, nullptr, nullptr, cell0,
                                          nullptr, 256, true, 0, nullptr, f4);
         std::vector<float> qo((size_t) T * NH * HD);
         std::vector<uint8_t> kc4(cellv / 2), vc4(cellv / 2), ks4(cellv / 16), vs4(cellv / 16);
-        ck(cudaMemcpy(qo.data(), d_qo, qo.size() * 4, cudaMemcpyDeviceToHost), "copy");
-        ck(cudaMemcpy(kc4.data(), f4.k, kc4.size(), cudaMemcpyDeviceToHost), "copy");
-        ck(cudaMemcpy(vc4.data(), f4.v, vc4.size(), cudaMemcpyDeviceToHost), "copy");
-        ck(cudaMemcpy(ks4.data(), f4.ks, ks4.size(), cudaMemcpyDeviceToHost), "copy");
-        ck(cudaMemcpy(vs4.data(), f4.vs, vs4.size(), cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(qo.data(), d_qo, qo.size() * 4, hipMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(kc4.data(), f4.k, kc4.size(), hipMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(vc4.data(), f4.v, vc4.size(), hipMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(ks4.data(), f4.ks, ks4.size(), hipMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(vs4.data(), f4.vs, vs4.size(), hipMemcpyDeviceToHost), "copy");
         std::vector<double> inv_freq(ROT / 2);
         for (int i = 0; i < ROT / 2; ++i) inv_freq[(size_t) i] = std::pow(1e7, -2.0 * i / ROT);
         Err eq;
@@ -382,18 +382,18 @@ int main(int argc, char** argv) {
             for (int s = 0; s < T; ++s)
                 for (int w = 1; s + w <= T; ++w) {
                     if (s == 0 && w == T) continue;   // the full launch itself
-                    ck(cudaMemset(w4.k, 0xab, cellv / 2), "memset");   // a cell the launch left unwritten cannot match
-                    ck(cudaMemset(w4.v, 0xab, cellv / 2), "memset");
-                    ck(cudaMemset(w4.ks, 0xab, cellv / 16), "memset");
-                    ck(cudaMemset(w4.vs, 0xab, cellv / 16), "memset");
+                    ck(hipMemset(w4.k, 0xab, cellv / 2), "memset");   // a cell the launch left unwritten cannot match
+                    ck(hipMemset(w4.v, 0xab, cellv / 2), "memset");
+                    ck(hipMemset(w4.ks, 0xab, cellv / 16), "memset");
+                    ck(hipMemset(w4.vs, 0xab, cellv / 16), "memset");
                     basalt::kernels::attn_qk_prepare(d_qf + (size_t) s * NH * 2 * HD, d_k + (size_t) s * crow, d_v + (size_t) s * crow,
                                                      d_qn, d_kn, 1e-6f, rope, d_pos + (size_t) s * 3, w, NH, NKV, d_qw, nullptr,
                                                      nullptr, s, nullptr, 256, true, 0, nullptr, w4);
-                    ck(cudaMemcpy(qw.data(), d_qw, (size_t) w * qrow * 4, cudaMemcpyDeviceToHost), "copy");
-                    ck(cudaMemcpy(kw.data(), w4.k, kw.size(), cudaMemcpyDeviceToHost), "copy");
-                    ck(cudaMemcpy(vw.data(), w4.v, vw.size(), cudaMemcpyDeviceToHost), "copy");
-                    ck(cudaMemcpy(ksw.data(), w4.ks, ksw.size(), cudaMemcpyDeviceToHost), "copy");
-                    ck(cudaMemcpy(vsw.data(), w4.vs, vsw.size(), cudaMemcpyDeviceToHost), "copy");
+                    ck(hipMemcpy(qw.data(), d_qw, (size_t) w * qrow * 4, hipMemcpyDeviceToHost), "copy");
+                    ck(hipMemcpy(kw.data(), w4.k, kw.size(), hipMemcpyDeviceToHost), "copy");
+                    ck(hipMemcpy(vw.data(), w4.v, vw.size(), hipMemcpyDeviceToHost), "copy");
+                    ck(hipMemcpy(ksw.data(), w4.ks, ksw.size(), hipMemcpyDeviceToHost), "copy");
+                    ck(hipMemcpy(vsw.data(), w4.vs, vsw.size(), hipMemcpyDeviceToHost), "copy");
                     const size_t at = (size_t) s * crow, full = ((size_t) cell0 + s) * crow, n = (size_t) w * crow;
                     rows_same = rows_same && std::memcmp(qw.data(), &qo[(size_t) s * qrow], (size_t) w * qrow * 4) == 0 &&
                                 std::memcmp(&kw[at / 2], &kc4[full / 2], n / 2) == 0 &&
@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
                         "of 1-%d rows at other cells: %s\n", windows, T - 1, rows_same ? "yes" : "NO");
             if (!rows_same) ++fails;
             free4(w4);
-            cudaFree(d_qw);
+            hipFree(d_qw);
         }
         // the BF16 form on the same values
         std::vector<uint16_t> qb(qf.size()), kb(k.size()), vb(v.size());
@@ -415,26 +415,26 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < v.size(); ++i) vb[i] = bf16_from_f32(v[i]);
         uint16_t *d_qb = dev<uint16_t>(qb.size()), *d_kb = dev<uint16_t>(kb.size()), *d_vb = dev<uint16_t>(vb.size()),
                  *d_qob = dev<uint16_t>((size_t) T * NH * HD);
-        ck(cudaMemcpy(d_qb, qb.data(), qb.size() * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_kb, kb.data(), kb.size() * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_vb, vb.data(), vb.size() * 2, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qb, qb.data(), qb.size() * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_kb, kb.data(), kb.size() * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_vb, vb.data(), vb.size() * 2, hipMemcpyHostToDevice), "copy");
         basalt::kernels::attn_qk_prepare_bf16(d_qb, d_kb, d_vb, d_qn, d_kn, 1e-6f, rope, d_pos, T, NH, NKV, d_qob, cell0, nullptr, b4,
                                               nullptr, nullptr);
         std::vector<uint8_t> a(cellv / 2 + cellv / 16), bb(a.size());
         bool same = true;
         for (int t = 0; t < 2; ++t) {
-            ck(cudaMemcpy(a.data(), t ? f4.v : f4.k, cellv / 2, cudaMemcpyDeviceToHost), "copy");
-            ck(cudaMemcpy(a.data() + cellv / 2, t ? f4.vs : f4.ks, cellv / 16, cudaMemcpyDeviceToHost), "copy");
-            ck(cudaMemcpy(bb.data(), t ? b4.v : b4.k, cellv / 2, cudaMemcpyDeviceToHost), "copy");
-            ck(cudaMemcpy(bb.data() + cellv / 2, t ? b4.vs : b4.ks, cellv / 16, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(a.data(), t ? f4.v : f4.k, cellv / 2, hipMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(a.data() + cellv / 2, t ? f4.vs : f4.ks, cellv / 16, hipMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(bb.data(), t ? b4.v : b4.k, cellv / 2, hipMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(bb.data() + cellv / 2, t ? b4.vs : b4.ks, cellv / 16, hipMemcpyDeviceToHost), "copy");
             same = same && a == bb;
         }
         std::printf("attn_qk_prepare_bf16 (nvfp4 cache): the same codes and scales as the fp32 form: %s\n", same ? "yes" : "NO");
         if (!same) ++fails;
         free4(f4);
         free4(b4);
-        cudaFree(d_qf); cudaFree(d_k); cudaFree(d_v); cudaFree(d_qn); cudaFree(d_kn); cudaFree(d_qo); cudaFree(d_pos);
-        cudaFree(d_qb); cudaFree(d_kb); cudaFree(d_vb); cudaFree(d_qob);
+        hipFree(d_qf); hipFree(d_k); hipFree(d_v); hipFree(d_qn); hipFree(d_kn); hipFree(d_qo); hipFree(d_pos);
+        hipFree(d_qb); hipFree(d_kb); hipFree(d_vb); hipFree(d_qob);
     }
 
     // ---- attention: a cache of L cells, decode windows and a prompt chunk
@@ -448,9 +448,9 @@ int main(int argc, char** argv) {
     uint16_t *d_kc = dev<uint16_t>(kc.size()), *d_vc = dev<uint16_t>(vc.size());
     float *d_q = dev<float>(q.size()), *d_out = dev<float>(q.size());
     float* d_scr = dev<float>(basalt::kernels::gqa_decode_scratch_floats(max_cells, basalt::kernels::kGqaMaxWindow, NH));
-    ck(cudaMemcpy(d_kc, kc.data(), kc.size() * 2, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_vc, vc.data(), vc.size() * 2, cudaMemcpyHostToDevice), "copy");
-    ck(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_kc, kc.data(), kc.size() * 2, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_vc, vc.data(), vc.size() * 2, hipMemcpyHostToDevice), "copy");
+    ck(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "copy");
     const int64_t p0 = L - TP;
     // reference for the last 8 rows and a few early ones
     const std::vector<int> rows = {0, 1, 57, TP - 8, TP - 7, TP - 6, TP - 5, TP - 4, TP - 3, TP - 2, TP - 1};
@@ -464,7 +464,7 @@ int main(int argc, char** argv) {
     for (int T = 1; T <= TW; ++T) {
         const int r0 = TP - T;
         basalt::kernels::gqa_decode_attn(d_q + (size_t) r0 * NH * HD, d_kc, d_vc, NH, NKV, p0 + r0, T, d_scr, max_cells, d_out, nullptr);
-        ck(cudaMemcpy(got.data(), d_out, (size_t) T * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(got.data(), d_out, (size_t) T * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
         // row TP-1 is the window's last row: compare with the single-row window
         const float* last = &got[(size_t) (T - 1) * NH * HD];
         if (T == 1) std::memcpy(single.data(), last, (size_t) NH * HD * 4);
@@ -490,14 +490,14 @@ int main(int argc, char** argv) {
         float* d_s2 = dev<float>(basalt::kernels::gqa_decode_scratch_floats(cap2, 16, NH));
         int32_t* d_at = dev<int32_t>(2);
         const int32_t at2[2] = {(int32_t) at, 0};
-        ck(cudaMemcpy(d_k2, k2.data(), k2.size() * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_v2, v2.data(), v2.size() * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(d_at, at2, sizeof at2, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_k2, k2.data(), k2.size() * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_v2, v2.data(), v2.size() * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_at, at2, sizeof at2, hipMemcpyHostToDevice), "copy");
         std::vector<float> h1((size_t) 8 * NH * HD), h2(h1.size());
         basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at, 8, d_s2, cap2, d_out, nullptr);
-        ck(cudaMemcpy(h1.data(), d_out, h1.size() * 4, cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(h1.data(), d_out, h1.size() * 4, hipMemcpyDeviceToHost), "copy");
         basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at, 8, d_s2, cap2, d_out, nullptr, d_at);
-        ck(cudaMemcpy(h2.data(), d_out, h2.size() * 4, cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(h2.data(), d_out, h2.size() * 4, hipMemcpyDeviceToHost), "copy");
         const bool same = std::memcmp(h1.data(), h2.data(), h1.size() * 4) == 0;
         std::printf("gqa_decode_attn: device first cell at %lld of %lld cells bitwise the host launch: %s\n", (long long) at,
                     (long long) cap2, same ? "yes" : "NO");
@@ -506,52 +506,52 @@ int main(int argc, char** argv) {
             const int TA = 5, TB = 7;
             std::vector<float> solo((size_t) (TA + TB) * NH * HD), seg(solo.size());
             basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, 3000, TA, d_s2, cap2, d_out, nullptr);
-            ck(cudaMemcpy(solo.data(), d_out, (size_t) TA * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(solo.data(), d_out, (size_t) TA * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
             basalt::kernels::gqa_decode_attn(d_q + (size_t) TA * NH * HD, d_k2, d_v2, NH, NKV, at - TB, TB, d_s2, cap2, d_out, nullptr);
-            ck(cudaMemcpy(solo.data() + (size_t) TA * NH * HD, d_out, (size_t) TB * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(solo.data() + (size_t) TA * NH * HD, d_out, (size_t) TB * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
             const int32_t atb[2] = {(int32_t) (at - TB), 0};
-            ck(cudaMemcpy(d_at, atb, sizeof atb, cudaMemcpyHostToDevice), "copy");
+            ck(hipMemcpy(d_at, atb, sizeof atb, hipMemcpyHostToDevice), "copy");
             basalt::kernels::GqaSeg sg[2];
             sg[0].T = TA; sg[0].k_cache = d_k2; sg[0].v_cache = d_v2; sg[0].pos0 = 3000;
             sg[1].T = TB; sg[1].k_cache = d_k2; sg[1].v_cache = d_v2; sg[1].pos0 = at - TB; sg[1].pos_dev = d_at;
             basalt::kernels::gqa_decode_attn_segs(d_q, NH, NKV, sg, 2, d_s2, cap2, d_out, nullptr);
-            ck(cudaMemcpy(seg.data(), d_out, seg.size() * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(seg.data(), d_out, seg.size() * 4, hipMemcpyDeviceToHost), "copy");
             const bool same_seg = std::memcmp(solo.data(), seg.data(), seg.size() * 4) == 0;
             std::printf("gqa_decode_attn_segs: windows of %d and %d rows in one launch bitwise their own launches: %s\n", TA, TB,
                         same_seg ? "yes" : "NO");
             if (!same_seg) ++fails;
-            ck(cudaMemcpy(d_at, at2, sizeof at2, cudaMemcpyHostToDevice), "copy");
+            ck(hipMemcpy(d_at, at2, sizeof at2, hipMemcpyHostToDevice), "copy");
         }
         // its cost at a short context in a large capacity, against the host launch's grid of the chunks in use
         const int32_t near_at[2] = {2999, 0};
-        ck(cudaMemcpy(d_at, near_at, sizeof near_at, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_at, near_at, sizeof near_at, hipMemcpyHostToDevice), "copy");
         double us[2];
         for (int dv = 0; dv < 2; ++dv) {
             for (int i = 0; i < 5; ++i)
                 basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, 2999, 1, d_s2, cap2, d_out, nullptr, dv ? d_at : nullptr);
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 200; ++i)
                 basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, 2999, 1, d_s2, cap2, d_out, nullptr, dv ? d_at : nullptr);
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             us[dv] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200;
         }
         std::printf("bench: decode 1 row x 3000 cells in %lld: %.1f us host first cell, %.1f us device first cell\n",
                     (long long) cap2, us[0], us[1]);
         for (int T : {1, 8, 16}) {   // a window of T rows near 12K cells
             for (int i = 0; i < 5; ++i) basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at - 8, T, d_s2, cap2, d_out, nullptr);
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 100; ++i) basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at - 8, T, d_s2, cap2, d_out, nullptr);
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             std::printf("bench: decode %d rows x %lld cells: %.1f us\n", T, (long long) at, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 100);
         }
-        cudaFree(d_k2); cudaFree(d_v2); cudaFree(d_s2); cudaFree(d_at);
+        hipFree(d_k2); hipFree(d_v2); hipFree(d_s2); hipFree(d_at);
     }
     // prompt chunk
     basalt::kernels::gqa_prompt_attn(d_q, d_kc, d_vc, NH, NKV, p0, TP, d_out, nullptr);
     std::vector<float> pr(q.size());
-    ck(cudaMemcpy(pr.data(), d_out, pr.size() * 4, cudaMemcpyDeviceToHost), "copy");
+    ck(hipMemcpy(pr.data(), d_out, pr.size() * 4, hipMemcpyDeviceToHost), "copy");
     Err ep;
     for (size_t i = 0; i < rows.size(); ++i)
         for (int j = 0; j < NH * HD; ++j) ep.add(pr[(size_t) rows[i] * NH * HD + j], want[i][(size_t) j]);
@@ -581,14 +581,14 @@ int main(int argc, char** argv) {
         quant(kc, k8, ks, kd);
         quant(vc, v8, vs, vd);
         basalt::kernels::KvInt8 q8;
-        ck(cudaMalloc(&q8.k, k8.size()), "malloc");
-        ck(cudaMalloc(&q8.v, v8.size()), "malloc");
-        ck(cudaMalloc(&q8.ks, ks.size() * 2), "malloc");
-        ck(cudaMalloc(&q8.vs, vs.size() * 2), "malloc");
-        cudaMemcpy(q8.k, k8.data(), k8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.v, v8.data(), v8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.ks, ks.data(), ks.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.vs, vs.data(), vs.size() * 2, cudaMemcpyHostToDevice);
+        ck(hipMalloc(&q8.k, k8.size()), "malloc");
+        ck(hipMalloc(&q8.v, v8.size()), "malloc");
+        ck(hipMalloc(&q8.ks, ks.size() * 2), "malloc");
+        ck(hipMalloc(&q8.vs, vs.size() * 2), "malloc");
+        hipMemcpy(q8.k, k8.data(), k8.size(), hipMemcpyHostToDevice);
+        hipMemcpy(q8.v, v8.data(), v8.size(), hipMemcpyHostToDevice);
+        hipMemcpy(q8.ks, ks.data(), ks.size() * 2, hipMemcpyHostToDevice);
+        hipMemcpy(q8.vs, vs.data(), vs.size() * 2, hipMemcpyHostToDevice);
         // the prompt kernel rounds the queries to int8 per 64 dims (amax / 127) for its int8 QK: references on the
         // queries as given and on those
         auto ref8 = [&](const float* qrow, int64_t visible, double* w, double* wq) {
@@ -607,7 +607,7 @@ int main(int argc, char** argv) {
         basalt::kernels::gqa_decode_attn(d_q + (size_t) (TP - 1) * NH * HD, nullptr, nullptr, NH, NKV, p0 + TP - 1, 1, d_scr,
                                          max_cells, d_out, nullptr, nullptr, q8);
         std::vector<float> g8((size_t) NH * HD);
-        ck(cudaMemcpy(g8.data(), d_out, g8.size() * 4, cudaMemcpyDeviceToHost), "copy");
+        ck(hipMemcpy(g8.data(), d_out, g8.size() * 4, hipMemcpyDeviceToHost), "copy");
         Err e8;
         for (int j = 0; j < NH * HD; ++j) e8.add(g8[(size_t) j], w8[(size_t) j]);
         std::printf("int8 cache: decode max abs %.3g rel %.3g vs double on the dequantized cells\n", e8.abs, e8.rel);
@@ -621,7 +621,7 @@ int main(int argc, char** argv) {
         std::vector<float> qb((size_t) TB * NH * HD);
         for (auto& x : qb) x = 2.0f * nd(rng);
         float *d_qb = dev<float>(qb.size()), *d_ob = dev<float>(qb.size());
-        ck(cudaMemcpy(d_qb, qb.data(), qb.size() * 4, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(d_qb, qb.data(), qb.size() * 4, hipMemcpyHostToDevice), "copy");
         const size_t split_floats = basalt::kernels::gqa_prompt_split_floats(TP, NH, 8);
         float* d_split = dev<float>(split_floats);
         for (int cfg = 0; cfg < 3; ++cfg) {
@@ -631,7 +631,7 @@ int main(int argc, char** argv) {
             basalt::kernels::gqa_prompt_attn(cfg < 2 ? d_q : d_qb, nullptr, nullptr, NH, NKV, pp, T, d_ob, nullptr, q8,
                                              cfg == 1 ? d_split : nullptr, cfg == 1 ? split_floats : 0);
             std::vector<float> po((size_t) T * NH * HD);
-            ck(cudaMemcpy(po.data(), d_ob, po.size() * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(po.data(), d_ob, po.size() * 4, hipMemcpyDeviceToHost), "copy");
             Err p8, p8q;
             for (const int r : {0, 1, 57, 63, 64, 65, 127, 128, 255, T - 2, T - 1, 1000, 2047}) {
                 if (r >= T) continue;
@@ -648,9 +648,9 @@ int main(int argc, char** argv) {
             // 64-cell tile (half a step of 1/255 of the tile's largest product each), summed exactly in int32
             if (p8q.abs > 2e-2 || p8.abs > 3e-2) ++fails;
         }
-        cudaFree(d_qb);
-        cudaFree(d_ob);
-        cudaFree(d_split);
+        hipFree(d_qb);
+        hipFree(d_ob);
+        hipFree(d_split);
     }
 
     // ---- NVFP4 cache: the same cells as codes and per-16 scales (the write rule), the decode kernel against the reference
@@ -666,10 +666,10 @@ int main(int argc, char** argv) {
             quant4(x, c4[t], s4[t], d4[t]);
         }
         const basalt::kernels::KvInt8 f4 = alloc4(n);
-        ck(cudaMemcpy(f4.k, c4[0].data(), n / 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.v, c4[1].data(), n / 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.ks, s4[0].data(), n / 16, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.vs, s4[1].data(), n / 16, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.k, c4[0].data(), n / 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.v, c4[1].data(), n / 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.ks, s4[0].data(), n / 16, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.vs, s4[1].data(), n / 16, hipMemcpyHostToDevice), "copy");
         std::vector<double> w4((size_t) NH * HD);
         ref_attn(&q[(size_t) (TP - 1) * NH * HD], d4[0], d4[1], p0 + TP, w4.data());
         std::vector<float> one((size_t) NH * HD), win((size_t) TW * NH * HD);
@@ -678,7 +678,7 @@ int main(int argc, char** argv) {
         for (int T = 1; T <= TW; ++T) {
             basalt::kernels::gqa_decode_attn(d_q + (size_t) (TP - T) * NH * HD, nullptr, nullptr, NH, NKV, p0 + TP - T, T, d_scr,
                                              max_cells, d_out, nullptr, nullptr, f4);
-            ck(cudaMemcpy(win.data(), d_out, (size_t) T * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(win.data(), d_out, (size_t) T * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
             const float* last = &win[(size_t) (T - 1) * NH * HD];
             if (T == 1) {
                 std::memcpy(one.data(), last, one.size() * 4);
@@ -694,10 +694,10 @@ int main(int argc, char** argv) {
             const int TA = 5, TB = 7;
             std::vector<float> solo((size_t) (TA + TB) * NH * HD), seg(solo.size());
             basalt::kernels::gqa_decode_attn(d_q, nullptr, nullptr, NH, NKV, 1000, TA, d_scr, max_cells, d_out, nullptr, nullptr, f4);
-            ck(cudaMemcpy(solo.data(), d_out, (size_t) TA * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(solo.data(), d_out, (size_t) TA * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
             basalt::kernels::gqa_decode_attn(d_q + (size_t) TA * NH * HD, nullptr, nullptr, NH, NKV, 2500, TB, d_scr, max_cells, d_out,
                                              nullptr, nullptr, f4);
-            ck(cudaMemcpy(solo.data() + (size_t) TA * NH * HD, d_out, (size_t) TB * NH * HD * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(solo.data() + (size_t) TA * NH * HD, d_out, (size_t) TB * NH * HD * 4, hipMemcpyDeviceToHost), "copy");
             basalt::kernels::GqaSeg sg[2];
             sg[0].T = TA;
             sg[0].pos0 = 1000;
@@ -706,7 +706,7 @@ int main(int argc, char** argv) {
             sg[1].T = TB;
             sg[1].pos0 = 2500;
             basalt::kernels::gqa_decode_attn_segs(d_q, NH, NKV, sg, 2, d_scr, max_cells, d_out, nullptr);
-            ck(cudaMemcpy(seg.data(), d_out, seg.size() * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(seg.data(), d_out, seg.size() * 4, hipMemcpyDeviceToHost), "copy");
             const bool same_seg = std::memcmp(solo.data(), seg.data(), seg.size() * 4) == 0;
             std::printf("nvfp4 cache: windows of %d and %d rows in one launch bitwise their own launches: %s\n", TA, TB,
                         same_seg ? "yes" : "NO");
@@ -714,14 +714,14 @@ int main(int argc, char** argv) {
         }
         {
             basalt::kernels::KvInt8 c8;
-            ck(cudaMalloc(&c8.k, n), "malloc");
-            ck(cudaMalloc(&c8.v, n), "malloc");
-            ck(cudaMalloc(&c8.ks, n / 64 * 2), "malloc");
-            ck(cudaMalloc(&c8.vs, n / 64 * 2), "malloc");
+            ck(hipMalloc(&c8.k, n), "malloc");
+            ck(hipMalloc(&c8.v, n), "malloc");
+            ck(hipMalloc(&c8.ks, n / 64 * 2), "malloc");
+            ck(hipMalloc(&c8.vs, n / 64 * 2), "malloc");
             basalt::kernels::kv4_to_int8(f4, c8, L, NKV, nullptr);
             basalt::kernels::gqa_prompt_attn(d_q, nullptr, nullptr, NH, NKV, p0, TP, d_out, nullptr, c8);
             std::vector<float> po(q.size());
-            ck(cudaMemcpy(po.data(), d_out, po.size() * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(po.data(), d_out, po.size() * 4, hipMemcpyDeviceToHost), "copy");
             Err p4;
             std::vector<double> wr((size_t) NH * HD);
             for (const int r : {0, 1, 57, 63, 64, 65, 127, 128, 255, TP - 2, TP - 1}) {
@@ -732,29 +732,29 @@ int main(int argc, char** argv) {
                         p4.abs, p4.rel);
             // the int8 prompt kernel's own rounding (int8 queries, u8 probabilities) on top of the copy's int8 rounding
             if (p4.abs > 3e-2) ++fails;
-            cudaFree(c8.k); cudaFree(c8.v); cudaFree(c8.ks); cudaFree(c8.vs);
+            hipFree(c8.k); hipFree(c8.v); hipFree(c8.ks); hipFree(c8.vs);
         }
         free4(f4);
     }
 
     // ---- microbench: one decode row at 3000 cells, and the 300-row chunk
-    cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+    hipEvent_t a, b;
+    hipEventCreate(&a);
+    hipEventCreate(&b);
     const int reps = 50;
-    cudaEventRecord(a);
+    hipEventRecord(a);
     for (int i = 0; i < reps; ++i)
         basalt::kernels::gqa_decode_attn(d_q, d_kc, d_vc, NH, NKV, L - 1, 1, d_scr, max_cells, d_out, nullptr);
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    hipEventRecord(b);
+    hipEventSynchronize(b);
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
+    hipEventElapsedTime(&ms, a, b);
     const double us_dec = 1000.0 * ms / reps, bytes = (double) L * NKV * HD * 2 * 2;
-    cudaEventRecord(a);
+    hipEventRecord(a);
     for (int i = 0; i < 10; ++i) basalt::kernels::gqa_prompt_attn(d_q, d_kc, d_vc, NH, NKV, p0, TP, d_out, nullptr);
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
-    cudaEventElapsedTime(&ms, a, b);
+    hipEventRecord(b);
+    hipEventSynchronize(b);
+    hipEventElapsedTime(&ms, a, b);
     const double us_pr = 1000.0 * ms / 10;
     double flops = 0;
     for (int t = 0; t < TP; ++t) flops += 4.0 * NH * HD * (double) (p0 + t + 1);
@@ -768,17 +768,17 @@ int main(int argc, char** argv) {
             float* bq = dev<float>((size_t) T2 * NH * HD);
             float* bo = dev<float>((size_t) T2 * NH * HD);
             basalt::kernels::KvInt8 b8;
-            cudaMalloc(&b8.k, (size_t) cells * NKV * HD);
-            cudaMalloc(&b8.v, (size_t) cells * NKV * HD);
-            cudaMalloc(&b8.ks, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMalloc(&b8.vs, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMemset(bk, 0x2A, (size_t) cells * NKV * HD * 2);
-            cudaMemset(bv, 0x2A, (size_t) cells * NKV * HD * 2);
-            cudaMemset(bq, 0x3C, (size_t) T2 * NH * HD * 4);
-            cudaMemset(b8.k, 0x11, (size_t) cells * NKV * HD);
-            cudaMemset(b8.v, 0x11, (size_t) cells * NKV * HD);
-            cudaMemset(b8.ks, 0x20, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMemset(b8.vs, 0x20, (size_t) cells * NKV * HD / 64 * 2);
+            hipMalloc(&b8.k, (size_t) cells * NKV * HD);
+            hipMalloc(&b8.v, (size_t) cells * NKV * HD);
+            hipMalloc(&b8.ks, (size_t) cells * NKV * HD / 64 * 2);
+            hipMalloc(&b8.vs, (size_t) cells * NKV * HD / 64 * 2);
+            hipMemset(bk, 0x2A, (size_t) cells * NKV * HD * 2);
+            hipMemset(bv, 0x2A, (size_t) cells * NKV * HD * 2);
+            hipMemset(bq, 0x3C, (size_t) T2 * NH * HD * 4);
+            hipMemset(b8.k, 0x11, (size_t) cells * NKV * HD);
+            hipMemset(b8.v, 0x11, (size_t) cells * NKV * HD);
+            hipMemset(b8.ks, 0x20, (size_t) cells * NKV * HD / 64 * 2);
+            hipMemset(b8.vs, 0x20, (size_t) cells * NKV * HD / 64 * 2);
             double fl = 0;
             for (int64_t t = 0; t < T2; ++t) fl += 4.0 * NH * HD * (double) (pp + t + 1);
             // fp16, int8, int8 with scratch for three key splits
@@ -788,16 +788,16 @@ int main(int argc, char** argv) {
                 const basalt::kernels::KvInt8 kv = run ? b8 : basalt::kernels::KvInt8{};
                 float* scr = run == 2 ? bs : nullptr;
                 basalt::kernels::gqa_prompt_attn(bq, bk, bv, NH, NKV, pp, T2, bo, nullptr, kv, scr, sf);
-                cudaEventRecord(a);
+                hipEventRecord(a);
                 for (int i = 0; i < 5; ++i) basalt::kernels::gqa_prompt_attn(bq, bk, bv, NH, NKV, pp, T2, bo, nullptr, kv, scr, sf);
-                cudaEventRecord(b);
-                cudaEventSynchronize(b);
-                cudaEventElapsedTime(&ms, a, b);
+                hipEventRecord(b);
+                hipEventSynchronize(b);
+                hipEventElapsedTime(&ms, a, b);
                 std::printf("bench: prompt chunk 2048 rows at %lld cells, %s cache: %.2f ms (%.1f TFLOP/s)\n", (long long) cells,
                             run == 0 ? "fp16" : run == 1 ? "int8" : "int8 split scratch", ms / 5, fl / (ms / 5) / 1e9);
             }
-            cudaFree(bs);
-            cudaFree(bk); cudaFree(bv); cudaFree(bq); cudaFree(bo); cudaFree(b8.k); cudaFree(b8.v); cudaFree(b8.ks); cudaFree(b8.vs);
+            hipFree(bs);
+            hipFree(bk); hipFree(bv); hipFree(bq); hipFree(bo); hipFree(b8.k); hipFree(b8.v); hipFree(b8.ks); hipFree(b8.vs);
         }
     }
     // ---- an NVFP4 cache's int8 copy (kv4_to_int8): random codes and scales, every code and scale bit for bit the int8
@@ -819,25 +819,25 @@ int main(int argc, char** argv) {
         static const float e2m1[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
         basalt::kernels::KvInt8 f4, o8;
         f4.fp4 = true;
-        ck(cudaMalloc(&f4.k, n / 2), "malloc");
-        ck(cudaMalloc(&f4.v, n / 2), "malloc");
-        ck(cudaMalloc(&f4.ks, n / 16), "malloc");
-        ck(cudaMalloc(&f4.vs, n / 16), "malloc");
-        ck(cudaMalloc(&o8.k, n), "malloc");
-        ck(cudaMalloc(&o8.v, n), "malloc");
-        ck(cudaMalloc(&o8.ks, n / 64 * 2), "malloc");
-        ck(cudaMalloc(&o8.vs, n / 64 * 2), "malloc");
-        ck(cudaMemcpy(f4.k, c4[0].data(), n / 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.v, c4[1].data(), n / 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.ks, s4[0].data(), n / 16, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(f4.vs, s4[1].data(), n / 16, cudaMemcpyHostToDevice), "copy");
+        ck(hipMalloc(&f4.k, n / 2), "malloc");
+        ck(hipMalloc(&f4.v, n / 2), "malloc");
+        ck(hipMalloc(&f4.ks, n / 16), "malloc");
+        ck(hipMalloc(&f4.vs, n / 16), "malloc");
+        ck(hipMalloc(&o8.k, n), "malloc");
+        ck(hipMalloc(&o8.v, n), "malloc");
+        ck(hipMalloc(&o8.ks, n / 64 * 2), "malloc");
+        ck(hipMalloc(&o8.vs, n / 64 * 2), "malloc");
+        ck(hipMemcpy(f4.k, c4[0].data(), n / 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.v, c4[1].data(), n / 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.ks, s4[0].data(), n / 16, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(f4.vs, s4[1].data(), n / 16, hipMemcpyHostToDevice), "copy");
         basalt::kernels::kv4_to_int8(f4, o8, cells, NKV, nullptr);
         std::vector<int8_t> g8(n);
         std::vector<uint16_t> gs(n / 64);
         size_t bad = 0;
         for (int t = 0; t < 2; ++t) {
-            ck(cudaMemcpy(g8.data(), t ? o8.v : o8.k, n, cudaMemcpyDeviceToHost), "copy");
-            ck(cudaMemcpy(gs.data(), t ? o8.vs : o8.ks, n / 64 * 2, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(g8.data(), t ? o8.v : o8.k, n, hipMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(gs.data(), t ? o8.vs : o8.ks, n / 64 * 2, hipMemcpyDeviceToHost), "copy");
             for (size_t g = 0; g < n / 64; ++g) {
                 float x[64], amax = 0;
                 for (int i = 0; i < 64; ++i) {
@@ -863,26 +863,26 @@ int main(int argc, char** argv) {
             basalt::kernels::KvInt8 b4, b8;
             b4.fp4 = true;
             const size_t nb = (size_t) big * NKV * HD;
-            cudaMalloc(&b4.k, nb / 2); cudaMalloc(&b4.v, nb / 2); cudaMalloc(&b4.ks, nb / 16); cudaMalloc(&b4.vs, nb / 16);
-            cudaMalloc(&b8.k, nb); cudaMalloc(&b8.v, nb); cudaMalloc(&b8.ks, nb / 32); cudaMalloc(&b8.vs, nb / 32);
-            cudaMemset(b4.k, 0x35, nb / 2); cudaMemset(b4.v, 0x35, nb / 2); cudaMemset(b4.ks, 0x30, nb / 16); cudaMemset(b4.vs, 0x30, nb / 16);
+            hipMalloc(&b4.k, nb / 2); hipMalloc(&b4.v, nb / 2); hipMalloc(&b4.ks, nb / 16); hipMalloc(&b4.vs, nb / 16);
+            hipMalloc(&b8.k, nb); hipMalloc(&b8.v, nb); hipMalloc(&b8.ks, nb / 32); hipMalloc(&b8.vs, nb / 32);
+            hipMemset(b4.k, 0x35, nb / 2); hipMemset(b4.v, 0x35, nb / 2); hipMemset(b4.ks, 0x30, nb / 16); hipMemset(b4.vs, 0x30, nb / 16);
             basalt::kernels::kv4_to_int8(b4, b8, big, NKV, nullptr);
-            cudaEvent_t a2, b2;
-            cudaEventCreate(&a2);
-            cudaEventCreate(&b2);
-            cudaEventRecord(a2);
+            hipEvent_t a2, b2;
+            hipEventCreate(&a2);
+            hipEventCreate(&b2);
+            hipEventRecord(a2);
             for (int i = 0; i < 10; ++i) basalt::kernels::kv4_to_int8(b4, b8, big, NKV, nullptr);
-            cudaEventRecord(b2);
-            cudaEventSynchronize(b2);
+            hipEventRecord(b2);
+            hipEventSynchronize(b2);
             float ms2 = 0;
-            cudaEventElapsedTime(&ms2, a2, b2);
+            hipEventElapsedTime(&ms2, a2, b2);
             const double bytes2 = (double) nb * 2 * (0.5 + 1.0 / 16 + 1.0 + 1.0 / 32);
             std::printf("bench: kv4_to_int8 %lld cells: %.3f ms (%.0f GB/s)\n", (long long) big, ms2 / 10, bytes2 / (ms2 / 10) / 1e6);
             // decode windows at the end of the same cells, int8 against NVFP4
             constexpr int TWB = basalt::kernels::kGqaMaxWindow;
             float* dsb = dev<float>(basalt::kernels::gqa_decode_scratch_floats(big, TWB, NH));
             float *dqb = dev<float>((size_t) TWB * NH * HD), *dob = dev<float>((size_t) TWB * NH * HD);
-            cudaMemset(dqb, 0x3C, (size_t) TWB * NH * HD * 4);
+            hipMemset(dqb, 0x3C, (size_t) TWB * NH * HD * 4);
             for (int T : {1, 16})
                 for (int fmt = 0; fmt < 2; ++fmt) {
                     const basalt::kernels::KvInt8 kv = fmt ? b4 : b8;
@@ -890,21 +890,21 @@ int main(int argc, char** argv) {
                         basalt::kernels::gqa_decode_attn(dqb, nullptr, nullptr, NH, NKV, big - T, T, dsb, big, dob, nullptr, nullptr, kv);
                     };
                     for (int i = 0; i < 3; ++i) run();
-                    cudaEventRecord(a2);
+                    hipEventRecord(a2);
                     for (int i = 0; i < 50; ++i) run();
-                    cudaEventRecord(b2);
-                    cudaEventSynchronize(b2);
-                    cudaEventElapsedTime(&ms2, a2, b2);
+                    hipEventRecord(b2);
+                    hipEventSynchronize(b2);
+                    hipEventElapsedTime(&ms2, a2, b2);
                     const double kvb = (double) big * NKV * HD * 2 * (fmt ? 0.5 + 1.0 / 16 : 1.0 + 1.0 / 32);
                     std::printf("bench: decode %d rows x %lld cells, %s cache: %.1f us (%.0f GB/s of K/V)\n", T, (long long) big,
                                 fmt ? "nvfp4" : "int8", 1000.0 * ms2 / 50, kvb / (ms2 / 50) / 1e6);
                 }
-            cudaFree(dsb); cudaFree(dqb); cudaFree(dob);
-            cudaFree(b4.k); cudaFree(b4.v); cudaFree(b4.ks); cudaFree(b4.vs);
-            cudaFree(b8.k); cudaFree(b8.v); cudaFree(b8.ks); cudaFree(b8.vs);
+            hipFree(dsb); hipFree(dqb); hipFree(dob);
+            hipFree(b4.k); hipFree(b4.v); hipFree(b4.ks); hipFree(b4.vs);
+            hipFree(b8.k); hipFree(b8.v); hipFree(b8.ks); hipFree(b8.vs);
         }
-        cudaFree(f4.k); cudaFree(f4.v); cudaFree(f4.ks); cudaFree(f4.vs);
-        cudaFree(o8.k); cudaFree(o8.v); cudaFree(o8.ks); cudaFree(o8.vs);
+        hipFree(f4.k); hipFree(f4.v); hipFree(f4.ks); hipFree(f4.vs);
+        hipFree(o8.k); hipFree(o8.v); hipFree(o8.ks); hipFree(o8.vs);
     }
     // ---- the decode kernel's bits are frozen: random fp16 and int8 caches, many (pos0, T), a device pos0, two windows in one launch.
     // The hashes below are those of the kernel before its next-chunk fetch; a change that must not move a bit leaves them as they are.
@@ -932,28 +932,28 @@ int main(int argc, char** argv) {
         quant(hk, k8, ks);
         quant(hv, v8, vs);
         uint16_t *dk = dev<uint16_t>(n), *dv = dev<uint16_t>(n);
-        ck(cudaMemcpy(dk, hk.data(), n * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(dv, hv.data(), n * 2, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(dk, hk.data(), n * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(dv, hv.data(), n * 2, hipMemcpyHostToDevice), "copy");
         basalt::kernels::KvInt8 c8;
-        ck(cudaMalloc(&c8.k, n), "malloc");
-        ck(cudaMalloc(&c8.v, n), "malloc");
-        ck(cudaMalloc(&c8.ks, ks.size() * 2), "malloc");
-        ck(cudaMalloc(&c8.vs, vs.size() * 2), "malloc");
-        ck(cudaMemcpy(c8.k, k8.data(), n, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(c8.v, v8.data(), n, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(c8.ks, ks.data(), ks.size() * 2, cudaMemcpyHostToDevice), "copy");
-        ck(cudaMemcpy(c8.vs, vs.data(), vs.size() * 2, cudaMemcpyHostToDevice), "copy");
+        ck(hipMalloc(&c8.k, n), "malloc");
+        ck(hipMalloc(&c8.v, n), "malloc");
+        ck(hipMalloc(&c8.ks, ks.size() * 2), "malloc");
+        ck(hipMalloc(&c8.vs, vs.size() * 2), "malloc");
+        ck(hipMemcpy(c8.k, k8.data(), n, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(c8.v, v8.data(), n, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(c8.ks, ks.data(), ks.size() * 2, hipMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(c8.vs, vs.data(), vs.size() * 2, hipMemcpyHostToDevice), "copy");
         constexpr int TW2 = basalt::kernels::kGqaMaxWindow;
         std::vector<float> hq((size_t) TW2 * NH * HD);
         for (auto& x : hq) x = 2.0f * hn(hr);
         float *dq = dev<float>(hq.size()), *dout = dev<float>(hq.size());
         float* dscr = dev<float>(basalt::kernels::gqa_decode_scratch_floats(cap, TW2, NH));
         int32_t* dpos = dev<int32_t>(1);
-        ck(cudaMemcpy(dq, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "copy");
+        ck(hipMemcpy(dq, hq.data(), hq.size() * 4, hipMemcpyHostToDevice), "copy");
         std::vector<float> got(hq.size());
         unsigned long long hash[4] = {1469598103934665603ull, 1469598103934665603ull, 1469598103934665603ull, 1469598103934665603ull};
         const auto fold = [&](unsigned long long& h, size_t floats) {
-            ck(cudaMemcpy(got.data(), dout, floats * 4, cudaMemcpyDeviceToHost), "copy");
+            ck(hipMemcpy(got.data(), dout, floats * 4, hipMemcpyDeviceToHost), "copy");
             for (size_t i = 0; i < floats; ++i) {
                 unsigned u;
                 std::memcpy(&u, &got[i], 4);
@@ -973,7 +973,7 @@ int main(int argc, char** argv) {
                         fold(h[cache], (size_t) T * NH * HD);
                     }
                 for (int p0 : {1500, 3000}) {
-                    ck(cudaMemcpy(dpos, &p0, 4, cudaMemcpyHostToDevice), "copy");
+                    ck(hipMemcpy(dpos, &p0, 4, hipMemcpyHostToDevice), "copy");
                     basalt::kernels::gqa_decode_attn(dq, kk, vv, NH, NKV, 0, 3, dscr, cap, dout, nullptr, dpos, q8);
                     fold(h[2], (size_t) 3 * NH * HD);
                 }

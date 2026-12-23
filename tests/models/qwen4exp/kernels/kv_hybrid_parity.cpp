@@ -15,7 +15,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -29,13 +29,13 @@ namespace k = basalt::kernels;
 
 namespace {
 int g_fail = 0;
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 64), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 64), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 64), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 64), "memset");
     return p;
 }
 
@@ -87,7 +87,7 @@ int main() {
     std::vector<int32_t> table(pages);
     for (int i = 0; i < pages; ++i) table[i] = (i * 5 + 3) % pages;
     int32_t* d_table = dalloc<int32_t>(pages);
-    ck(cudaMemcpy(d_table, table.data(), pages * 4, cudaMemcpyHostToDevice), "table");
+    ck(hipMemcpy(d_table, table.data(), pages * 4, hipMemcpyHostToDevice), "table");
 
     std::vector<float> K((size_t) cells * H * D), V((size_t) cells * H * D);
     for (auto& x : K) x = nd(rng) * 0.5f;
@@ -134,25 +134,25 @@ int main() {
 
     int append_bad = 0, gather_bad = 0;
     for (int c = 0; c < cells; ++c) {
-        ck(cudaMemcpy(d_kcur, &K[(size_t) c * H * D], (size_t) H * D * 4, cudaMemcpyHostToDevice), "kcur");
-        ck(cudaMemcpy(d_vcur, &V[(size_t) c * H * D], (size_t) H * D * 4, cudaMemcpyHostToDevice), "vcur");
+        ck(hipMemcpy(d_kcur, &K[(size_t) c * H * D], (size_t) H * D * 4, hipMemcpyHostToDevice), "kcur");
+        ck(hipMemcpy(d_vcur, &V[(size_t) c * H * D], (size_t) H * D * 4, hipMemcpyHostToDevice), "vcur");
         int32_t step[k::kStepCount];
         k::qsa_step_fill(step, c, s);
-        ck(cudaMemcpy(d_step, step, sizeof step, cudaMemcpyHostToDevice), "step");
+        ck(hipMemcpy(d_step, step, sizeof step, hipMemcpyHostToDevice), "step");
         // exactly what qsa_layer's hybrid branch does
         k::fwht256_inplace_cuda(d_vcur, H, nullptr);
         k::kv_append_q8_step(d_kq, d_kq, d_ks, d_ks, d_table, d_step, d_kcur, d_kcur, s, nullptr, nullptr);
         k::kv_append_q4_step(d_v4, d_v4, d_table, d_step, d_vcur, d_vcur, s, nullptr, nullptr);
-        ck(cudaGetLastError() != cudaSuccess ? cudaGetLastError() : cudaSuccess, "append");
+        ck(hipGetLastError() != hipSuccess ? hipGetLastError() : hipSuccess, "append");
     }
-    ck(cudaDeviceSynchronize(), "append sync");
+    ck(hipDeviceSynchronize(), "append sync");
 
     std::vector<int8_t> hk((size_t) cells * H * D);
     std::vector<uint16_t> hks((size_t) cells * H * G);
     std::vector<uint8_t> hv4((size_t) cells * H * q4_row);
-    ck(cudaMemcpy(hk.data(), d_kq, hk.size(), cudaMemcpyDeviceToHost), "kq");
-    ck(cudaMemcpy(hks.data(), d_ks, hks.size() * 2, cudaMemcpyDeviceToHost), "ks");
-    ck(cudaMemcpy(hv4.data(), d_v4, hv4.size(), cudaMemcpyDeviceToHost), "v4");
+    ck(hipMemcpy(hk.data(), d_kq, hk.size(), hipMemcpyDeviceToHost), "kq");
+    ck(hipMemcpy(hks.data(), d_ks, hks.size() * 2, hipMemcpyDeviceToHost), "ks");
+    ck(hipMemcpy(hv4.data(), d_v4, hv4.size(), hipMemcpyDeviceToHost), "v4");
     // the pools are PHYSICAL (page, head, slot); the reference is by LOGICAL cell - compare through the table
     const k::block_q4_0* hv4b = reinterpret_cast<const k::block_q4_0*>(hv4.data());
     for (int c = 0; c < cells; ++c) {
@@ -177,18 +177,18 @@ int main() {
     std::vector<int32_t> ids(cells);
     for (int i = 0; i < cells; ++i) ids[i] = i;
     int32_t* d_ids = dalloc<int32_t>(cells);
-    ck(cudaMemcpy(d_ids, ids.data(), cells * 4, cudaMemcpyHostToDevice), "ids");
+    ck(hipMemcpy(d_ids, ids.data(), cells * 4, hipMemcpyHostToDevice), "ids");
     int32_t step[k::kStepCount];
     k::qsa_step_fill(step, cells - 1, s);
     step[k::kStepWidth] = cells;   // select everything
-    ck(cudaMemcpy(d_step, step, sizeof step, cudaMemcpyHostToDevice), "step2");
+    ck(hipMemcpy(d_step, step, sizeof step, hipMemcpyHostToDevice), "step2");
     uint16_t *d_ksc = dalloc<uint16_t>((size_t) cells * H * D), *d_vsc = dalloc<uint16_t>((size_t) cells * H * D);
     k::kv_gather_q8_step(d_kq, d_kq, d_ks, d_ks, d_table, d_ids, d_step, cells, s, d_ksc, d_ksc, nullptr);
     k::kv_gather_q4_step(d_v4, d_v4, d_table, d_ids, d_step, cells, s, d_vsc, d_vsc, nullptr);
-    ck(cudaDeviceSynchronize(), "gather sync");
+    ck(hipDeviceSynchronize(), "gather sync");
     std::vector<uint16_t> h_ksc((size_t) cells * H * D), h_vsc((size_t) cells * H * D);
-    ck(cudaMemcpy(h_ksc.data(), d_ksc, h_ksc.size() * 2, cudaMemcpyDeviceToHost), "ksc");
-    ck(cudaMemcpy(h_vsc.data(), d_vsc, h_vsc.size() * 2, cudaMemcpyDeviceToHost), "vsc");
+    ck(hipMemcpy(h_ksc.data(), d_ksc, h_ksc.size() * 2, hipMemcpyDeviceToHost), "ksc");
+    ck(hipMemcpy(h_vsc.data(), d_vsc, h_vsc.size() * 2, hipMemcpyDeviceToHost), "vsc");
     for (int c = 0; c < cells; ++c)
         for (int h = 0; h < H; ++h)
             for (int d = 0; d < D; ++d) {
@@ -207,16 +207,16 @@ int main() {
     std::vector<float> q((size_t) QH * D);
     for (auto& x : q) x = nd(rng);
     float* d_q = dalloc<float>(q.size());
-    ck(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice), "q");
+    ck(hipMemcpy(d_q, q.data(), q.size() * 4, hipMemcpyHostToDevice), "q");
     k::QsaAttnPools pools;
     pools.k_q = d_kq; pools.k_scale = d_ks; pools.v_q4 = d_v4; pools.page_table = d_table;
     float* d_scr = dalloc<float>(k::qsa_decode_attn_scratch_floats(cells, s) + 16);
     float* d_attn = dalloc<float>((size_t) QH * D);
     k::qsa_decode_attn_step(d_q, pools, d_ids, d_step, cells, s, d_scr, d_attn, nullptr);
     k::fwht256_inplace_cuda(d_attn, QH, nullptr);   // the engine's inverse rotation of the output
-    ck(cudaDeviceSynchronize(), "attn sync");
+    ck(hipDeviceSynchronize(), "attn sync");
     std::vector<float> h_attn((size_t) QH * D);
-    ck(cudaMemcpy(h_attn.data(), d_attn, h_attn.size() * 4, cudaMemcpyDeviceToHost), "attn");
+    ck(hipMemcpy(h_attn.data(), d_attn, h_attn.size() * 4, hipMemcpyDeviceToHost), "attn");
 
     // reference A: attention over the SAME dequantized K/V (isolates the kernel; fp32 host math)
     // reference B: attention over the TRUE unquantized K/V (bounds the format's error)
@@ -260,26 +260,26 @@ int main() {
         std::vector<float> q2((size_t) nq * QH * D);
         for (auto& x : q2) x = nd(rng);
         float* d_q2 = dalloc<float>(q2.size());
-        ck(cudaMemcpy(d_q2, q2.data(), q2.size() * 4, cudaMemcpyHostToDevice), "q2");
+        ck(hipMemcpy(d_q2, q2.data(), q2.size() * 4, hipMemcpyHostToDevice), "q2");
         // the batched kernel indexes ids[z * cap + ...]: one FULL selection per query
         std::vector<int32_t> ids2((size_t) nq * cells);
         for (int i = 0; i < nq; ++i) for (int c = 0; c < cells; ++c) ids2[(size_t) i * cells + c] = c;
         int32_t* d_ids2 = dalloc<int32_t>((size_t) nq * cells);
-        ck(cudaMemcpy(d_ids2, ids2.data(), ids2.size() * 4, cudaMemcpyHostToDevice), "ids2");
+        ck(hipMemcpy(d_ids2, ids2.data(), ids2.size() * 4, hipMemcpyHostToDevice), "ids2");
         int32_t* d_steps2 = dalloc<int32_t>(nq * k::kStepCount);
         for (int i = 0; i < nq; ++i) {
             int32_t st2[k::kStepCount];
             k::qsa_step_fill(st2, cells - 1 - i, s);
             st2[k::kStepWidth] = cells - i;   // slightly different widths, as verify's windows have
-            ck(cudaMemcpy(d_steps2 + i * k::kStepCount, st2, sizeof st2, cudaMemcpyHostToDevice), "steps2");
+            ck(hipMemcpy(d_steps2 + i * k::kStepCount, st2, sizeof st2, hipMemcpyHostToDevice), "steps2");
         }
         float* d_scr2 = dalloc<float>(k::qsa_decode_attn_scratch_floats(cells, s) * nq + 64);
         float* d_at2 = dalloc<float>((size_t) nq * QH * D);
         k::qsa_decode_attn_batch(d_q2, pools, d_ids2, d_steps2, cells, s, d_scr2, d_at2, nq, nullptr);
         k::fwht256_inplace_cuda(d_at2, (int64_t) nq * QH, nullptr);
-        ck(cudaDeviceSynchronize(), "attn2 sync");
+        ck(hipDeviceSynchronize(), "attn2 sync");
         std::vector<float> h_at2((size_t) nq * QH * D);
-        ck(cudaMemcpy(h_at2.data(), d_at2, h_at2.size() * 4, cudaMemcpyDeviceToHost), "at2");
+        ck(hipMemcpy(h_at2.data(), d_at2, h_at2.size() * 4, hipMemcpyDeviceToHost), "at2");
         double max_b = 0.0;
         double per_q[2] = {0.0, 0.0};
         for (int i = 0; i < nq; ++i)
@@ -333,9 +333,9 @@ int main() {
             g_fail = 1;
         } else {
             k::fwht256_inplace_cuda(d_at4, QH, nullptr);
-            ck(cudaDeviceSynchronize(), "at4 sync");
+            ck(hipDeviceSynchronize(), "at4 sync");
             std::vector<float> h_at4((size_t) QH * D);
-            ck(cudaMemcpy(h_at4.data(), d_at4, h_at4.size() * 4, cudaMemcpyDeviceToHost), "at4");
+            ck(hipMemcpy(h_at4.data(), d_at4, h_at4.size() * 4, hipMemcpyDeviceToHost), "at4");
             double max_p = 0.0;
             for (size_t i = 0; i < h_at4.size(); ++i)
                 max_p = std::max(max_p, (double) std::fabs(h_at4[i] - ref_deq[i]));

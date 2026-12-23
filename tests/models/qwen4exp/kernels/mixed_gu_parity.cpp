@@ -23,7 +23,7 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -44,9 +44,9 @@ constexpr int64_t H = 2560, FF = 640;
 constexpr int TG = 22, TU = 16, TD = 42, NB = 9;
 int g_fail = 0;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", what, hipGetErrorString(e));
         std::exit(2);
     }
 }
@@ -56,13 +56,13 @@ void check(bool ok, const std::string& what) {
 }
 template<typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 template<typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "download");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "download");
     return h;
 }
 
@@ -130,8 +130,8 @@ void add_err(Err& e, const float* got, const double* ref) {
 }
 
 void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
-    cudaStream_t s;
-    ck(cudaStreamCreate(&s), "stream");
+    hipStream_t s;
+    ck(hipStreamCreate(&s), "stream");
     const k::NativeExpertLayout LM = k::native_expert_layout(TG, TD, H, FF, 0.0f, TU), LA = k::native_expert_layout(TG, TD, H, FF),
                                 LB = k::native_expert_layout(TU, TD, H, FF);
     check(k::native_expert_supported(TG, TD, H, FF, TU) && k::dec_moe_formats_ok(TG, TD, H, FF, TU) &&
@@ -145,19 +145,19 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
         const Expert& e = ex[(size_t) b];
         const auto m = cat({&e.g, &e.u, &e.d}), a = cat({&e.g, &e.g, &e.d}), c = cat({&e.u, &e.u, &e.d});
         check(m.size() == LM.bytes && a.size() == LA.bytes && c.size() == LB.bytes, "blob sizes as the layouts say");
-        ck(cudaMemcpy(blobs + slot * (size_t) (3 * b), m.data(), m.size(), cudaMemcpyHostToDevice), "blob");
-        ck(cudaMemcpy(blobs + slot * (size_t) (3 * b + 1), a.data(), a.size(), cudaMemcpyHostToDevice), "blob");
-        ck(cudaMemcpy(blobs + slot * (size_t) (3 * b + 2), c.data(), c.size(), cudaMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(blobs + slot * (size_t) (3 * b), m.data(), m.size(), hipMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(blobs + slot * (size_t) (3 * b + 1), a.data(), a.size(), hipMemcpyHostToDevice), "blob");
+        ck(hipMemcpy(blobs + slot * (size_t) (3 * b + 2), c.data(), c.size(), hipMemcpyHostToDevice), "blob");
     }
     const int MT = k::kVerifyMaxT, cap = k::kDmCap;
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> x((size_t) (MT * H));
     for (auto& v : x) v = nd(rng);
     float* dx = dalloc<float>(x.size());
-    ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+    ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
     uint8_t* xq = dalloc<uint8_t>((size_t) (MT * (H / 32) * 36));
     k::quantize_q8_1_rows(dx, MT, H, xq, s);
-    ck(cudaStreamSynchronize(s), "quantize");
+    ck(hipStreamSynchronize(s), "quantize");
     // the activations as the kernels see them: q8_1 dequantized
     std::vector<float> xs((size_t) (MT * H));
     {
@@ -192,19 +192,19 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
         ds.resize((size_t) ne);
         std::iota(ds.begin(), ds.end(), 0);
         std::shuffle(ds.begin(), ds.end(), rng);
-        ck(cudaMemcpy(start, st.data(), st.size() * 4, cudaMemcpyHostToDevice), "start");
-        ck(cudaMemcpy(n, &ng, 4, cudaMemcpyHostToDevice), "n");
-        ck(cudaMemcpy(dst, ds.data(), ds.size() * 4, cudaMemcpyHostToDevice), "dst");
-        ck(cudaMemcpy(tok, tk.data(), tk.size() * 4, cudaMemcpyHostToDevice), "tok");
+        ck(hipMemcpy(start, st.data(), st.size() * 4, hipMemcpyHostToDevice), "start");
+        ck(hipMemcpy(n, &ng, 4, hipMemcpyHostToDevice), "n");
+        ck(hipMemcpy(dst, ds.data(), ds.size() * 4, hipMemcpyHostToDevice), "dst");
+        ck(hipMemcpy(tok, tk.data(), tk.size() * 4, hipMemcpyHostToDevice), "tok");
         // which: 0 mixed, 1 all IQ2_S, 2 all IQ2_XXS
         auto run = [&](int which, std::vector<float>& o, std::vector<float>& gate, std::vector<float>& up) {
             std::vector<unsigned long long> p;
             for (int e : gexp) p.push_back((unsigned long long) (blobs + slot * (size_t) (3 * e + which)));
-            ck(cudaMemcpy(ptr, p.data(), p.size() * 8, cudaMemcpyHostToDevice), "ptr");
-            ck(cudaMemset(out, 0xff, (size_t) cap * H * 4), "memset");
+            ck(hipMemcpy(ptr, p.data(), p.size() * 8, hipMemcpyHostToDevice), "ptr");
+            ck(hipMemset(out, 0xff, (size_t) cap * H * 4), "memset");
             k::native_expert_grouped(which == 0 ? LM : which == 1 ? LA : LB, ptr, start, n, dst, tok, cap, cap, xq, scr,
                                      out, s);
-            ck(cudaStreamSynchronize(s), "grouped");
+            ck(hipStreamSynchronize(s), "grouped");
             o = down(out, (size_t) cap * H);
             gate = down((const float*) scr, (size_t) ne * FF);
             up = down((const float*) (scr + fa), (size_t) ne * FF);
@@ -218,17 +218,17 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
         // the persistent kernel's items on the same plan (its pointers are the mixed blobs now)
         for (const bool g2 : {false, true}) {
             float* out2 = dalloc<float>((size_t) cap * H);
-            ck(cudaMemset(out2, 0xff, (size_t) cap * H * 4), "memset");
-            ck(cudaMemset(pscr, 0, scr_bytes), "memset");
+            ck(hipMemset(out2, 0xff, (size_t) cap * H * 4), "memset");
+            ck(hipMemset(pscr, 0, scr_bytes), "memset");
             k::dec_moe_peer_math_test(LM, ptr, start, ng, tok, dst, xq, pscr, out2, s, g2);
-            ck(cudaStreamSynchronize(s), "peer math");
+            ck(hipStreamSynchronize(s), "peer math");
             const auto o2 = down(out2, (size_t) cap * H);
             size_t diff = 0;
             for (int e = 0; e < ne; ++e)
                 diff += std::memcmp(&o2[(size_t) ds[(size_t) e] * H], &om[(size_t) ds[(size_t) e] * H], H * 4) != 0;
             check(diff == 0, std::string("T ") + std::to_string(T) + ": peer math" + (g2 ? " (gate/up two rows a warp)" : "") +
                                  " rows = grouped rows (" + std::to_string(diff) + " differ)");
-            cudaFree(out2);
+            hipFree(out2);
         }
         // each entry alone in a one-entry group: the same rows
         {
@@ -238,13 +238,13 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
                 for (int e = st[(size_t) gi]; e < st[(size_t) gi + 1]; ++e) {
                     const int32_t one_st[2] = {0, 1}, one_n = 1, one_tok = tk[(size_t) e], one_dst = 0;
                     const unsigned long long p = (unsigned long long) (blobs + slot * (size_t) (3 * gexp[(size_t) gi]));
-                    ck(cudaMemcpy(ptr, &p, 8, cudaMemcpyHostToDevice), "ptr");
-                    ck(cudaMemcpy(start, one_st, 8, cudaMemcpyHostToDevice), "start");
-                    ck(cudaMemcpy(n, &one_n, 4, cudaMemcpyHostToDevice), "n");
-                    ck(cudaMemcpy(tok, &one_tok, 4, cudaMemcpyHostToDevice), "tok");
-                    ck(cudaMemcpy(dst, &one_dst, 4, cudaMemcpyHostToDevice), "dst");
+                    ck(hipMemcpy(ptr, &p, 8, hipMemcpyHostToDevice), "ptr");
+                    ck(hipMemcpy(start, one_st, 8, hipMemcpyHostToDevice), "start");
+                    ck(hipMemcpy(n, &one_n, 4, hipMemcpyHostToDevice), "n");
+                    ck(hipMemcpy(tok, &one_tok, 4, hipMemcpyHostToDevice), "tok");
+                    ck(hipMemcpy(dst, &one_dst, 4, hipMemcpyHostToDevice), "dst");
                     k::native_expert_grouped(LM, ptr, start, n, dst, tok, cap, cap, xq, scr, out, s);
-                    ck(cudaStreamSynchronize(s), "grouped");
+                    ck(hipStreamSynchronize(s), "grouped");
                     const auto r = down(out, (size_t) H);
                     diff += std::memcmp(r.data(), &om[(size_t) ds[(size_t) e] * H], H * 4) != 0;
                 }
@@ -269,9 +269,9 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
     std::printf("  vs the double reference (max abs / worst row's max rel): mixed %.3e / %.3e, all-IQ2_S %.3e / %.3e, "
                 "all-IQ2_XXS %.3e / %.3e\n", em.max_abs, em.max_rel, ea.max_abs, ea.max_rel, eb.max_abs, eb.max_rel);
     check(em.max_rel <= 2.0 * std::max(ea.max_rel, eb.max_rel), "the mixed rows' error is that of the uniform layers");
-    cudaFree(blobs); cudaFree(dx); cudaFree(xq); cudaFree(scr); cudaFree(pscr); cudaFree(out);
-    cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
-    cudaStreamDestroy(s);
+    hipFree(blobs); hipFree(dx); hipFree(xq); hipFree(scr); hipFree(pscr); hipFree(out);
+    hipFree(ptr); hipFree(start); hipFree(n); hipFree(dst); hipFree(tok);
+    hipStreamDestroy(s);
 }
 
 // ------------------------------------------------------------------------------------------------ CPU
@@ -378,7 +378,7 @@ int main() {
     }
     cpu_part(ex, rng);
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) {
         std::printf("  no CUDA device: the GPU part is skipped\n");
     } else {
         gpu_part(ex, rng);

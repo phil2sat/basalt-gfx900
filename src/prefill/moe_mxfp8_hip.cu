@@ -6,7 +6,7 @@
 #include "basalt/log.hpp"
 
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -26,9 +26,9 @@ constexpr int kThreads = 256;     // 8 wave32s
 constexpr int kBlockBytes = 132;  // sizeof(block_mxfp8): 4 UE8M0 + 128 E4M3
 
 void ck(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill mxfp8 hip: %s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill mxfp8 hip: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -509,7 +509,7 @@ void plan_blocks(const int32_t* bounds, int n, int32_t* blk_off, void* stream) {
     }
     int p2 = 1;
     while (p2 < n) p2 <<= 1;
-    plan_blocks_kernel<<<1, p2, 0, static_cast<cudaStream_t>(stream)>>>(bounds, n, blk_off);
+    plan_blocks_kernel<<<1, p2, 0, static_cast<hipStream_t>(stream)>>>(bounds, n, blk_off);
     ck("plan_blocks");
 }
 
@@ -523,7 +523,7 @@ void quantize_tokens(const float* x, int64_t rows, int64_t cols, int64_t ld, voi
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
-    quantize_mxfp8_kernel<float><<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+    quantize_mxfp8_kernel<float><<<grid, threads, 0, static_cast<hipStream_t>(stream)>>>(
         x, rows, cols, ld, codes, codes + scale_off(rows, cols));
     ck("quantize_tokens");
 }
@@ -538,7 +538,7 @@ void quantize_f16(const uint16_t* x, int64_t rows, int64_t cols, int64_t ld, voi
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
-    quantize_mxfp8_kernel<uint16_t><<<grid, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+    quantize_mxfp8_kernel<uint16_t><<<grid, threads, 0, static_cast<hipStream_t>(stream)>>>(
         x, rows, cols, ld, codes, codes + scale_off(rows, cols));
     ck("quantize_f16");
 }
@@ -569,7 +569,7 @@ void run(const Product& p, void* stream) {
     a.gate_softcap = p.gate_softcap;
     a.up_softcap = p.up_softcap;
     const dim3 grid((unsigned) (p.w_rows / kBR), (unsigned) p.blocks);
-    cudaStream_t s = static_cast<cudaStream_t>(stream);
+    hipStream_t s = static_cast<hipStream_t>(stream);
     if (p.ids && p.swiglu)       gemm_kernel<true, true><<<grid, kThreads, 0, s>>>(a);
     else if (!p.ids && p.swiglu) gemm_kernel<false, true><<<grid, kThreads, 0, s>>>(a);
     else if (p.ids && !p.swiglu) gemm_kernel<true, false><<<grid, kThreads, 0, s>>>(a);

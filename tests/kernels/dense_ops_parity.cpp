@@ -9,7 +9,7 @@
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -21,19 +21,19 @@ namespace {
 
 std::mt19937 rng(11);
 std::normal_distribution<float> nd(0.f, 1.f);
-cudaStream_t S;
+hipStream_t S;
 int fails = 0;
 
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, h.size() * sizeof(T));
-    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hipMalloc(&d, h.size() * sizeof(T));
+    hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice);
     return d;
 }
 template <class T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaStreamSynchronize(S);
-    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    hipStreamSynchronize(S);
+    hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost);
     return h;
 }
 std::vector<float> randn(size_t n, float sd = 1.f) {
@@ -68,14 +68,14 @@ float fb(uint16_t h) {
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
-    cudaStreamCreate(&S);
+    if (hipGetDeviceCount(&n_dev) != hipSuccess || n_dev == 0) return 77;
+    hipStreamCreate(&S);
     const int H = 5120, FF = 17408, T = 8;
     {   // rms_norm_rows into a strided output
         auto x = randn((size_t) T * H), w = randn(H, 0.2f);
         for (auto& v : w) v += 1.0f;
         float *dx = up(x), *dw = up(w), *dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * 2 * H * 4);
+        hipMalloc(&dy, (size_t) T * 2 * H * 4);
         basalt::kernels::rms_norm_rows(dx, dw, dy, T, H, 1e-6f, S, 2 * H);
         auto y = down(dy, (size_t) T * 2 * H);
         std::vector<float> got;
@@ -95,7 +95,7 @@ int main() {
         auto g = randn((size_t) T * FF, 3.f), u = randn((size_t) T * FF, 3.f);
         std::vector<float> sg = {0.37f}, su = {1.9f};
         float *dg = up(g), *du = up(u), *dsg = up(sg), *dsu = up(su), *dh = nullptr;
-        cudaMalloc(&dh, (size_t) T * FF * 4);
+        hipMalloc(&dh, (size_t) T * FF * 4);
         basalt::kernels::swiglu_scaled(dg, du, dsg, dsu, dh, T, FF, FF, S);
         auto h = down(dh, (size_t) T * FF);
         std::vector<double> want(h.size());
@@ -113,7 +113,7 @@ int main() {
         float* dx = up(x);
         uint16_t* dw = up(w);
         float* dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * N * 4);
+        hipMalloc(&dy, (size_t) T * N * 4);
         basalt::kernels::bf16_rows_dot(dx, dw, dy, T, N, H, S);
         auto y = down(dy, (size_t) T * N);
         std::vector<double> want(y.size());
@@ -137,11 +137,11 @@ int main() {
             auto x = randn((size_t) Tc * H);
             for (size_t i = 0; i < x.size(); i += 97) x[i] *= 8.f;   // a few large activations
             float *dx = up(x), *dg = nullptr, *db = nullptr, *dab = nullptr, *dg0 = nullptr, *db0 = nullptr;
-            cudaMalloc(&dg, (size_t) Tc * HV * 4);
-            cudaMalloc(&db, (size_t) Tc * HV * 4);
-            cudaMalloc(&dg0, (size_t) Tc * HV * 4);
-            cudaMalloc(&db0, (size_t) Tc * HV * 4);
-            cudaMalloc(&dab, (size_t) Tc * N * 4);
+            hipMalloc(&dg, (size_t) Tc * HV * 4);
+            hipMalloc(&db, (size_t) Tc * HV * 4);
+            hipMalloc(&dg0, (size_t) Tc * HV * 4);
+            hipMalloc(&db0, (size_t) Tc * HV * 4);
+            hipMalloc(&dab, (size_t) Tc * N * 4);
             basalt::kernels::gdn_gating_proj(dx, dw, ddt, dsa, dg, db, Tc, HV, H, S);
             basalt::kernels::bf16_rows_dot(dx, dw, dab, Tc, N, H, S);
             basalt::kernels::gdn_gates(dab, ddt, dsa, dg0, db0, Tc, S);
@@ -169,21 +169,21 @@ int main() {
             report("  old g", gg0, wg, 3e-4);
             report("  old beta", bb0, wb, 3e-5);
             if (Tc == 2048) {   // microbench
-                cudaEvent_t e0, e1;
-                cudaEventCreate(&e0); cudaEventCreate(&e1);
+                hipEvent_t e0, e1;
+                hipEventCreate(&e0); hipEventCreate(&e1);
                 const int R = 200;
                 for (int pass = 0; pass < 2; ++pass) {
-                    cudaEventRecord(e0, S);
+                    hipEventRecord(e0, S);
                     for (int r = 0; r < R; ++r) {
                         if (pass == 0) {
                             basalt::kernels::bf16_rows_dot(dx, dw, dab, Tc, N, H, S);
                             basalt::kernels::gdn_gates(dab, ddt, dsa, dg0, db0, Tc, S);
                         } else basalt::kernels::gdn_gating_proj(dx, dw, ddt, dsa, dg, db, Tc, HV, H, S);
                     }
-                    cudaEventRecord(e1, S);
-                    cudaEventSynchronize(e1);
+                    hipEventRecord(e1, S);
+                    hipEventSynchronize(e1);
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     std::printf("  bench T=2048 %s: %.1f us per call\n", pass ? "gdn_gating_proj" : "bf16_rows_dot + gdn_gates", 1e3 * ms / R);
                 }
             }
@@ -193,22 +193,22 @@ int main() {
         const int C = 10240, Tc = 2048;
         auto q = randn((size_t) Tc * C), cw = randn((size_t) C * 4, 0.5f), hh = randn((size_t) C * 3);
         float *dq = up(q), *dcw = up(cw), *dh = up(hh), *dout = nullptr;
-        cudaMalloc(&dout, (size_t) Tc * C * 4);
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
-        cudaEventRecord(e0, S);
+        hipMalloc(&dout, (size_t) Tc * C * 4);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0); hipEventCreate(&e1);
+        hipEventRecord(e0, S);
         for (int r = 0; r < 100; ++r) basalt::kernels::gdn_conv(dh, dq, dcw, dout, Tc, S);
-        cudaEventRecord(e1, S);
-        cudaEventSynchronize(e1);
+        hipEventRecord(e1, S);
+        hipEventSynchronize(e1);
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        hipEventElapsedTime(&ms, e0, e1);
         std::printf("  bench gdn_conv T=2048: %.1f us per call, %.0f GB/s\n", 1e3 * ms / 100, 2.0 * Tc * C * 4 / (ms / 100 * 1e-3) / 1e9);
     }
     {   // dyn_conv2: base + dynamic two-tap convolution along the block, 16-channel groups
         const int G = 16, groups = H / G, LD = 4 * groups;
         auto x = randn((size_t) T * H), dyn = randn((size_t) T * LD, 0.3f), base = randn(2 * (size_t) H, 0.5f);
         float *dx = up(x), *dd = up(dyn), *db = up(base), *dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * H * 4);
+        hipMalloc(&dy, (size_t) T * H * 4);
         basalt::kernels::dyn_conv2(dx, dd + 2 * groups, LD, db, dy, T, H, G, S);   // the second half, as `finish` reads
         auto y = down(dy, (size_t) T * H);
         std::vector<double> want(y.size());
@@ -238,8 +238,8 @@ int main() {
         float *dlp = up(lp), *dh = up(h), *dconf = nullptr;
         uint16_t *dp = up(pred), *ds = up(succ);
         int32_t *da = up(std::vector<int32_t>{anchor}), *dids = nullptr;
-        cudaMalloc(&dids, P * 4);
-        cudaMalloc(&dconf, P * 4);
+        hipMalloc(&dids, P * 4);
+        hipMalloc(&dconf, P * 4);
         basalt::kernels::candidate_path(dlp, basalt::kernels::kLogprobStride, K, dh, dp, ds, R, da, P, dids, dconf, {}, S);
         auto ids = down(dids, P);
         auto conf = down(dconf, P);
@@ -289,8 +289,8 @@ int main() {
         float* dq = up(q);
         uint16_t *dk = up(kc), *dv = up(vc);
         float *dout = nullptr, *dscr = nullptr;
-        cudaMalloc(&dout, (size_t) B * NH * HD * 4);
-        cudaMalloc(&dscr, basalt::kernels::gqa_decode_scratch_floats(CAP, B, NH, HD) * 4);
+        hipMalloc(&dout, (size_t) B * NH * HD * 4);
+        hipMalloc(&dscr, basalt::kernels::gqa_decode_scratch_floats(CAP, B, NH, HD) * 4);
         basalt::kernels::gqa_window_attn(dq, dk, dv, NH, NKV, HD, pos, B, pos + B, W, CAP, dscr, CAP, dout, S, wc.block);
         auto out = down(dout, (size_t) B * NH * HD);
         std::vector<double> want(out.size());
@@ -317,18 +317,18 @@ int main() {
                 }
             }
         report(wc.name, out, want, 2e-4);
-        cudaFree(dq);
-        cudaFree(dk);
-        cudaFree(dv);
-        cudaFree(dout);
-        cudaFree(dscr);
+        hipFree(dq);
+        hipFree(dk);
+        hipFree(dv);
+        hipFree(dout);
+        hipFree(dscr);
     }
     {   // f32_rows_dot: K % 32 != 0 fallback (K = 48, K % 16 == 0) and T = 1023, 1024, 3072 dispatch boundaries
         for (const int TR : {65, 1024}) {
             const int NR = 67, KR = 48;
             auto x = randn((size_t) TR * KR), w = randn((size_t) NR * KR, 0.2f);
             float *dx = up(x), *dw = up(w), *dy = nullptr;
-            cudaMalloc(&dy, (size_t) TR * NR * 4);
+            hipMalloc(&dy, (size_t) TR * NR * 4);
             basalt::kernels::f32_rows_dot(dx, dw, dy, TR, NR, KR, S);
             auto y = down(dy, (size_t) TR * NR);
             std::vector<double> want(y.size());
@@ -339,17 +339,17 @@ int main() {
                     want[(size_t) r * NR + n] = acc;
                 }
             report(TR == 65 ? "f32_rows_dot K=48" : "f32_rows_dot K=48 1K", y, want, 1e-4);
-            cudaFree(dx);
-            cudaFree(dw);
-            cudaFree(dy);
+            hipFree(dx);
+            hipFree(dw);
+            hipFree(dy);
         }
         {
             const int TMAX = 3072, NR = 130, KR = 64;
             auto x = randn((size_t) TMAX * KR), w = randn((size_t) NR * KR, 0.2f);
             float *dx = up(x), *dw = up(w), *dy_1023 = nullptr, *dy_1024 = nullptr, *dy_3072 = nullptr;
-            cudaMalloc(&dy_1023, (size_t) 1023 * NR * 4);
-            cudaMalloc(&dy_1024, (size_t) 1024 * NR * 4);
-            cudaMalloc(&dy_3072, (size_t) TMAX * NR * 4);
+            hipMalloc(&dy_1023, (size_t) 1023 * NR * 4);
+            hipMalloc(&dy_1024, (size_t) 1024 * NR * 4);
+            hipMalloc(&dy_3072, (size_t) TMAX * NR * 4);
             basalt::kernels::f32_rows_dot(dx, dw, dy_1023, 1023, NR, KR, S);
             basalt::kernels::f32_rows_dot(dx, dw, dy_1024, 1024, NR, KR, S);
             basalt::kernels::f32_rows_dot(dx, dw, dy_3072, TMAX, NR, KR, S);
@@ -375,11 +375,11 @@ int main() {
             const bool bit_1024 = std::memcmp(y1024.data(), y3072.data(), y1024.size() * 4) == 0;
             std::printf("f32_rows_dot tiles    T=1023/1024/3072 %s\n", (bit_1023 && bit_1024) ? "bitwise" : "FAIL");
             if (!(bit_1023 && bit_1024)) ++fails;
-            cudaFree(dx);
-            cudaFree(dw);
-            cudaFree(dy_1023);
-            cudaFree(dy_1024);
-            cudaFree(dy_3072);
+            hipFree(dx);
+            hipFree(dw);
+            hipFree(dy_1023);
+            hipFree(dy_1024);
+            hipFree(dy_3072);
         }
     }
     std::printf("%s\n", fails ? "FAIL" : "PASS");

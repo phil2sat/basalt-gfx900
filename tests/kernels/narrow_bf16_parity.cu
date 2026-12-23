@@ -6,7 +6,7 @@
 #include "basalt/kernels/narrow_bf16.cuh"
 
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -80,17 +80,17 @@ void check(const char* what, unsigned in, int half, unsigned got, unsigned alt, 
 
 int main() {
     int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    if (hipGetDeviceCount(&ndev) != hipSuccess || ndev == 0) return 77;
     unsigned *got, *alt;
-    if (cudaMalloc(&got, 4 * kN * sizeof(unsigned)) != cudaSuccess ||
-        cudaMalloc(&alt, 4 * kN * sizeof(unsigned)) != cudaSuccess)
+    if (hipMalloc(&got, 4 * kN * sizeof(unsigned)) != hipSuccess ||
+        hipMalloc(&alt, 4 * kN * sizeof(unsigned)) != hipSuccess)
         return 77;
     std::vector<unsigned> g(4 * kN), a(4 * kN);
 
     e4m3<<<kN / 256, 256>>>(got, alt);
-    if (cudaMemcpy(g.data(), got, kN * sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess ||
-        cudaMemcpy(a.data(), alt, kN * sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess) {
-        std::printf("FAIL: e4m3 kernel: %s\n", cudaGetErrorString(cudaGetLastError()));
+    if (hipMemcpy(g.data(), got, kN * sizeof(unsigned), hipMemcpyDeviceToHost) != hipSuccess ||
+        hipMemcpy(a.data(), alt, kN * sizeof(unsigned), hipMemcpyDeviceToHost) != hipSuccess) {
+        std::printf("FAIL: e4m3 kernel: %s\n", hipGetErrorString(hipGetLastError()));
         return 1;
     }
     for (unsigned i = 0; i < kN; ++i)
@@ -98,9 +98,9 @@ int main() {
     std::printf("e4m3x2: NaN 0x7f -> 0x%04x, 0xff -> 0x%04x\n", g[0x7f] & 0xffffu, g[0xff] & 0xffffu);
 
     e2m1<<<kN / 256, 256>>>(got, alt);
-    if (cudaMemcpy(g.data(), got, 4 * kN * sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess ||
-        cudaMemcpy(a.data(), alt, 4 * kN * sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess) {
-        std::printf("FAIL: e2m1 kernel: %s\n", cudaGetErrorString(cudaGetLastError()));
+    if (hipMemcpy(g.data(), got, 4 * kN * sizeof(unsigned), hipMemcpyDeviceToHost) != hipSuccess ||
+        hipMemcpy(a.data(), alt, 4 * kN * sizeof(unsigned), hipMemcpyDeviceToHost) != hipSuccess) {
+        std::printf("FAIL: e2m1 kernel: %s\n", hipGetErrorString(hipGetLastError()));
         return 1;
     }
     for (unsigned i = 0; i < kN; ++i) {

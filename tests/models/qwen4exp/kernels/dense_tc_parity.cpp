@@ -13,7 +13,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -75,9 +75,9 @@ uint16_t sane_half(std::mt19937& rng) {
     return (uint16_t) (((r >> 31) << 15) | ((5u + (r >> 10) % 5u) << 10) | (r & 0x3ffu));
 }
 
-bool ck(cudaError_t e, const char* what) {
-    if (e == cudaSuccess) return true;
-    std::printf("CUDA: %s: %s\n", what, cudaGetErrorString(e));
+bool ck(hipError_t e, const char* what) {
+    if (e == hipSuccess) return true;
+    std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 
@@ -123,7 +123,7 @@ std::vector<double> cpu_q8_0(const Case& c, const std::vector<uint8_t>& w, const
     return y;
 }
 
-bool parity(const Case& c, cudaStream_t s) {
+bool parity(const Case& c, hipStream_t s) {
     constexpr int TM = 8;
     std::mt19937 rng(777u + (unsigned) c.type * 31u + (unsigned) c.n_out);
     const std::vector<uint8_t> w = make_weights(c, rng);
@@ -134,30 +134,30 @@ bool parity(const Case& c, cudaStream_t s) {
     void *dw = nullptr, *xq = nullptr;
     float *dx = nullptr, *yref = nullptr, *yt = nullptr;
     const std::size_t ybytes = (std::size_t) TM * c.n_out * 4;
-    if (!ck(cudaMalloc(&dw, w.size()), "malloc") || !ck(cudaMalloc(&xq, qcol * TM), "malloc") ||
-        !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&yref, ybytes), "malloc") ||
-        !ck(cudaMalloc(&yt, ybytes * (TM + 1)), "malloc"))
+    if (!ck(hipMalloc(&dw, w.size()), "malloc") || !ck(hipMalloc(&xq, qcol * TM), "malloc") ||
+        !ck(hipMalloc(&dx, x.size() * 4), "malloc") || !ck(hipMalloc(&yref, ybytes), "malloc") ||
+        !ck(hipMalloc(&yt, ybytes * (TM + 1)), "malloc"))
         return false;
-    cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+    hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice);
+    hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
     // IQ3_S has only the one-tile path; the engine takes it where dense_tc_supported says so, so does the test
     if (c.type == 21 && !basalt::kernels::dense_tc_supported(c.type, c.n_in, c.n_out, dw)) {
         std::printf("%-12s %5d x %5d  skipped: shape outside the one-tile path on this device\n", c.name, c.n_in, c.n_out);
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+        hipFree(dw); hipFree(xq); hipFree(dx); hipFree(yref); hipFree(yt);
         return true;
     }
-    cudaDeviceSynchronize();   // pageable copies may still be in flight for a non-blocking stream
+    hipDeviceSynchronize();   // pageable copies may still be in flight for a non-blocking stream
     basalt::kernels::native_quantize_q8_1(dx, xq, c.n_in, TM, s);
     for (int j = 0; j < TM; ++j)
         basalt::kernels::native_mmvq(c.type, dw, (const uint8_t*) xq + j * qcol, yref + (std::size_t) j * c.n_out,
                                      c.n_in, c.n_out, 1, s);
-    cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s);
+    hipMemsetAsync(yt, 0xff, ybytes * (TM + 1), s);
     for (int T = 1; T <= TM; ++T)
         basalt::kernels::dense_tc(c.type, dw, xq, yt + (std::size_t) T * TM * c.n_out, c.n_in, c.n_out, T, s);
-    if (!ck(cudaStreamSynchronize(s), "run")) return false;
+    if (!ck(hipStreamSynchronize(s), "run")) return false;
     std::vector<float> ref((std::size_t) TM * c.n_out), got((std::size_t) (TM + 1) * TM * c.n_out);
-    cudaMemcpy(ref.data(), yref, ybytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(got.data(), yt, got.size() * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(ref.data(), yref, ybytes, hipMemcpyDeviceToHost);
+    hipMemcpy(got.data(), yt, got.size() * 4, hipMemcpyDeviceToHost);
     long long bits = 0, nonfinite = 0;
     const float* g8 = got.data() + (std::size_t) TM * TM * c.n_out;
     for (int T = 1; T <= TM; ++T)
@@ -179,7 +179,7 @@ bool parity(const Case& c, cudaStream_t s) {
     bool ok = bits == 0 && nonfinite == 0 && rms < 1e-3;
     if (c.type == 8) {   // against float64, for every T's columns; native_mmvq's own error alongside
         std::vector<uint8_t> xh(qcol * TM);
-        cudaMemcpy(xh.data(), xq, xh.size(), cudaMemcpyDeviceToHost);
+        hipMemcpy(xh.data(), xq, xh.size(), hipMemcpyDeviceToHost);
         const std::vector<double> ex = cpu_q8_0(c, w, xh, TM);
         double dd = 0, dn = 0, rr = 0, mx = 0;
         for (std::size_t i = 0; i < ex.size(); ++i) {
@@ -204,13 +204,13 @@ bool parity(const Case& c, cudaStream_t s) {
                 "%.3e  rms %.3e  %s\n",
                 c.name, c.n_in, c.n_out, bits == 0 ? "yes" : "NO", bits, nonfinite, maxd / std::max(maxr, 1e-30), rms,
                 ok ? "PASS" : "FAIL");
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+    hipFree(dw); hipFree(xq); hipFree(dx); hipFree(yref); hipFree(yt);
     return ok;
 }
 
 // dense_tc_pair of a qkv and a z case: each output's T columns bitwise equal to the 8-column call, and its error
 // against native_mmvq
-bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
+bool pair_parity(const Case& a, const Case& b, hipStream_t s) {
     constexpr int TM = 8;
     std::mt19937 rng(4242u + (unsigned) a.type * 7u + (unsigned) b.type);
     const std::vector<uint8_t> wa = make_weights(a, rng), wb = make_weights(b, rng);
@@ -220,14 +220,14 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
     const std::size_t qcol = basalt::kernels::native_q8_1_bytes(a.n_in, 1);
     void *dwa = nullptr, *dwb = nullptr, *xq = nullptr;
     float *dx = nullptr, *ra = nullptr, *rb = nullptr, *ya = nullptr, *yb = nullptr;
-    cudaMalloc(&dwa, wa.size()); cudaMalloc(&dwb, wb.size()); cudaMalloc(&xq, qcol * TM);
-    cudaMalloc(&dx, x.size() * 4);
-    cudaMalloc(&ra, (std::size_t) TM * a.n_out * 4); cudaMalloc(&rb, (std::size_t) TM * b.n_out * 4);
-    cudaMalloc(&ya, (std::size_t) (TM + 1) * TM * a.n_out * 4); cudaMalloc(&yb, (std::size_t) (TM + 1) * TM * b.n_out * 4);
-    cudaMemcpy(dwa, wa.data(), wa.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dwb, wb.data(), wb.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaDeviceSynchronize();
+    hipMalloc(&dwa, wa.size()); hipMalloc(&dwb, wb.size()); hipMalloc(&xq, qcol * TM);
+    hipMalloc(&dx, x.size() * 4);
+    hipMalloc(&ra, (std::size_t) TM * a.n_out * 4); hipMalloc(&rb, (std::size_t) TM * b.n_out * 4);
+    hipMalloc(&ya, (std::size_t) (TM + 1) * TM * a.n_out * 4); hipMalloc(&yb, (std::size_t) (TM + 1) * TM * b.n_out * 4);
+    hipMemcpy(dwa, wa.data(), wa.size(), hipMemcpyHostToDevice);
+    hipMemcpy(dwb, wb.data(), wb.size(), hipMemcpyHostToDevice);
+    hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+    hipDeviceSynchronize();
     basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, TM, s);
     for (int j = 0; j < TM; ++j) {
         basalt::kernels::native_mmvq(a.type, dwa, (const uint8_t*) xq + j * qcol, ra + (std::size_t) j * a.n_out, a.n_in,
@@ -238,15 +238,15 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
     for (int T = 1; T <= TM; ++T)
         basalt::kernels::dense_tc_pair(a.type, dwa, ya + (std::size_t) T * TM * a.n_out, a.n_out, b.type, dwb,
                                        yb + (std::size_t) T * TM * b.n_out, b.n_out, xq, a.n_in, T, s);
-    if (!ck(cudaStreamSynchronize(s), "pair run")) return false;
+    if (!ck(hipStreamSynchronize(s), "pair run")) return false;
     bool ok = true;
     for (int m = 0; m < 2; ++m) {
         const Case& c = m == 0 ? a : b;
         float* dy = m == 0 ? ya : yb;
         float* dr = m == 0 ? ra : rb;
         std::vector<float> ref((std::size_t) TM * c.n_out), got((std::size_t) (TM + 1) * TM * c.n_out);
-        cudaMemcpy(ref.data(), dr, ref.size() * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(got.data(), dy, got.size() * 4, cudaMemcpyDeviceToHost);
+        hipMemcpy(ref.data(), dr, ref.size() * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(got.data(), dy, got.size() * 4, hipMemcpyDeviceToHost);
         long long bits = 0;
         const float* g8 = got.data() + (std::size_t) TM * TM * c.n_out;
         for (int T = 1; T <= TM; ++T)
@@ -273,46 +273,46 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
                     (unsigned long long) h, k ? "PASS" : "FAIL");
         ok = ok && k;
     }
-    cudaFree(dwa); cudaFree(dwb); cudaFree(xq); cudaFree(dx); cudaFree(ra); cudaFree(rb); cudaFree(ya); cudaFree(yb);
+    hipFree(dwa); hipFree(dwb); hipFree(xq); hipFree(dx); hipFree(ra); hipFree(rb); hipFree(ya); hipFree(yb);
     return ok;
 }
 
 // µs per call: NL calls on NL distinct weight copies (> L2), captured once as a graph, best of `reps` replays
 template<typename F>
-double time_graph(F&& call, int NL, cudaStream_t s, int reps = 7) {
-    cudaGraph_t g;
-    cudaGraphExec_t ge;
-    cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal);
+double time_graph(F&& call, int NL, hipStream_t s, int reps = 7) {
+    hipGraph_t g;
+    hipGraphExec_t ge;
+    hipStreamBeginCapture(s, hipStreamCaptureModeGlobal);
     {
         basalt::kernels::PdlScope ps(true);   // with PDL=1, as the verify graphs launch them
         for (int l = 0; l < NL; ++l) call(l);
     }
-    cudaStreamEndCapture(s, &g);
-    cudaGraphInstantiate(&ge, g, 0);
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
-    cudaGraphLaunch(ge, s);
+    hipStreamEndCapture(s, &g);
+    hipGraphInstantiate(&ge, g, 0);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
+    hipGraphLaunch(ge, s);
     std::vector<float> ms;
     for (int r = 0; r < reps; ++r) {
-        cudaEventRecord(e0, s);
-        cudaGraphLaunch(ge, s);
-        cudaEventRecord(e1, s);
-        cudaEventSynchronize(e1);
+        hipEventRecord(e0, s);
+        hipGraphLaunch(ge, s);
+        hipEventRecord(e1, s);
+        hipEventSynchronize(e1);
         float m = 0;
-        cudaEventElapsedTime(&m, e0, e1);
+        hipEventElapsedTime(&m, e0, e1);
         ms.push_back(m);
     }
     std::sort(ms.begin(), ms.end());
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipGraphExecDestroy(ge);
+    hipGraphDestroy(g);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
     return 1000.0 * ms[ms.size() / 2] / NL;
 }
 
 // --bench-cases NAMES (comma-separated substrings) picks the cases; --bench-warm replays one weight copy (L2-warm)
-void bench(cudaStream_t s, const char* pick, bool warm) {
+void bench(hipStream_t s, const char* pick, bool warm) {
     std::vector<const Case*> sel;
     for (const Case& c : CASES) {
         bool on = pick == nullptr ? (&c == &CASES[0] || &c == &CASES[1] || &c == &CASES[3] || &c == &CASES[4] ||
@@ -338,16 +338,16 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
         uint8_t* dw = nullptr;
         void* xq = nullptr;
         float *dx = nullptr, *y = nullptr;
-        cudaMalloc(&dw, wb * NL);
-        for (int l = 0; l < (warm ? 1 : NL); ++l) cudaMemcpy(dw + wb * l, w.data(), wb, cudaMemcpyHostToDevice);
-        cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(c->n_in, 8));
-        cudaMalloc(&dx, (std::size_t) 8 * c->n_in * 4);
-        cudaMalloc(&y, (std::size_t) 8 * c->n_out * 4);
+        hipMalloc(&dw, wb * NL);
+        for (int l = 0; l < (warm ? 1 : NL); ++l) hipMemcpy(dw + wb * l, w.data(), wb, hipMemcpyHostToDevice);
+        hipMalloc(&xq, basalt::kernels::native_q8_1_bytes(c->n_in, 8));
+        hipMalloc(&dx, (std::size_t) 8 * c->n_in * 4);
+        hipMalloc(&y, (std::size_t) 8 * c->n_out * 4);
         std::vector<float> x((std::size_t) 8 * c->n_in);
         std::normal_distribution<float> nd(0.f, 1.f);
         for (auto& v : x) v = nd(rng);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaDeviceSynchronize();
+        hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+        hipDeviceSynchronize();
         basalt::kernels::native_quantize_q8_1(dx, xq, c->n_in, 8, s);
         std::printf("%-12s %5d x %5d  %.1f MB  floor %.2f us at 1.79 TB/s\n", c->name, c->n_in, c->n_out, wb / 1e6,
                     wb / 1.79e6);
@@ -361,12 +361,12 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
             }, NL, s);
             std::printf("  %2d  %8.2f %7.0f %8.2f %7.0f   %.2fx\n", T, tn, wb / tn / 1e3, td, wb / td / 1e3, tn / td);
         }
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(y);
+        hipFree(dw); hipFree(xq); hipFree(dx); hipFree(y);
     }
 }
 
 // --bench-pair: dense_tc_pair of qkv + z against dense_tc qkv then native z, L2-cold (--bench-warm: L2-warm)
-void bench_pair(cudaStream_t s, bool warm) {
+void bench_pair(hipStream_t s, bool warm) {
     const int pairs[][2] = {{0, 6}, {1, 5}, {3, 5}, {0, 4}, {1, 6}, {3, 6}, {25, 26}};
     std::printf("\npair bench: us per call (median of 7 graph replays)\n");
     for (const auto& pr : pairs) {
@@ -380,21 +380,21 @@ void bench_pair(cudaStream_t s, bool warm) {
         uint8_t* dw = nullptr;
         void* xq = nullptr;
         float *dx = nullptr, *y0 = nullptr, *y1 = nullptr;
-        cudaMalloc(&dw, wb * NW);
+        hipMalloc(&dw, wb * NW);
         const std::size_t off1 = (wba + 255) & ~(std::size_t) 255;
         for (int l = 0; l < NW; ++l) {
-            cudaMemcpy(dw + wb * l, w0.data(), wba, cudaMemcpyHostToDevice);
-            cudaMemcpy(dw + wb * l + off1, w1.data(), wbb, cudaMemcpyHostToDevice);
+            hipMemcpy(dw + wb * l, w0.data(), wba, hipMemcpyHostToDevice);
+            hipMemcpy(dw + wb * l + off1, w1.data(), wbb, hipMemcpyHostToDevice);
         }
-        cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(a.n_in, 8));
-        cudaMalloc(&dx, (std::size_t) 8 * a.n_in * 4);
-        cudaMalloc(&y0, (std::size_t) 8 * a.n_out * 4);
-        cudaMalloc(&y1, (std::size_t) 8 * b.n_out * 4);
+        hipMalloc(&xq, basalt::kernels::native_q8_1_bytes(a.n_in, 8));
+        hipMalloc(&dx, (std::size_t) 8 * a.n_in * 4);
+        hipMalloc(&y0, (std::size_t) 8 * a.n_out * 4);
+        hipMalloc(&y1, (std::size_t) 8 * b.n_out * 4);
         std::vector<float> x((std::size_t) 8 * a.n_in);
         std::normal_distribution<float> nd(0.f, 1.f);
         for (auto& v : x) v = nd(rng);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaDeviceSynchronize();
+        hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+        hipDeviceSynchronize();
         basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, 8, s);
         std::printf("%-10s + %-10s %.1f MB  floor %.2f us at 1.79 TB/s\n   T   serial us   pair us   GB/s\n", a.name,
                     b.name, (wba + wbb) / 1e6, (wba + wbb) / 1.79e6);
@@ -411,7 +411,7 @@ void bench_pair(cudaStream_t s, bool warm) {
             }, NL, s);
             std::printf("  %2d  %8.2f  %8.2f  %6.0f\n", T, ts, tp, (wba + wbb) / tp / 1e3);
         }
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(y0); cudaFree(y1);
+        hipFree(dw); hipFree(xq); hipFree(dx); hipFree(y0); hipFree(y1);
     }
 }
 
@@ -419,14 +419,14 @@ void bench_pair(cudaStream_t s, bool warm) {
 
 int main(int argc, char** argv) {
     int dev = 0, major = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+    hipGetDevice(&dev);
+    hipDeviceGetAttribute(&major, hipDeviceAttributeComputeCapabilityMajor, dev);
     if (major < 9) {
         std::printf("dense_tc needs thread-block clusters; skipped\n");
         return 77;
     }
-    cudaStream_t s;
-    cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking);
+    hipStream_t s;
+    hipStreamCreateWithFlags(&s, hipStreamNonBlocking);
     bool only_bench = false, run_bench = false, pair_only = false, bench_pair_on = false, warm = false;
     const char* pick = nullptr;
     for (int i = 1; i < argc; ++i) {

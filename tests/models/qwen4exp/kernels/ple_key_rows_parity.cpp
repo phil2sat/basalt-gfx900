@@ -13,7 +13,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -25,24 +25,24 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 template <typename T> T* dalloc(size_t n) {
     T* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
-    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
+    ck(hipMalloc(&p, n * sizeof(T) + 256), "malloc");
+    ck(hipMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
 }
 // a pageable copy may return before it lands and the non-blocking test stream does not wait for it: finish it here
 template <typename T> void up(T* d, const std::vector<T>& h) {
-    ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
-    ck(cudaDeviceSynchronize(), "up sync");
+    ck(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice), "up");
+    ck(hipDeviceSynchronize(), "up sync");
 }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
-    ck(cudaDeviceSynchronize(), "down sync");
+    ck(hipDeviceSynchronize(), "down sync");
     std::vector<T> h(n);
-    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
+    ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "down");
     return h;
 }
 size_t ndiff(const std::vector<float>& a, const std::vector<float>& b) {
@@ -97,10 +97,10 @@ int main(int argc, char** argv) {
     up(kb, h_kb); up(vb, h_vb); up(cw, conv); up(k8, h_k8); up(k2, h_k2); up(bo, h_bo); up(inj, h_inj); up(emb, h_emb);
     up(nk, h_nk); up(nq, h_nq); up(nc, h_nc);
     void* scratch = nullptr;
-    ck(cudaMalloc(&scratch, k::ple_block_scratch_bytes() + (size_t) D * 4 + 256), "scratch");
+    ck(hipMalloc(&scratch, k::ple_block_scratch_bytes() + (size_t) D * 4 + 256), "scratch");
     float* normalized = (float*) ((uint8_t*) scratch + k::ple_block_scratch_bytes());
-    cudaStream_t st;
-    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stream");
+    hipStream_t st;
+    ck(hipStreamCreateWithFlags(&st, hipStreamNonBlocking), "stream");
 
     struct Form { const char* name; k::PleWeights w; };
     std::vector<Form> forms(3);
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
         }
         const auto rk = down(key1, (size_t) MT * D), rv = down(val1, (size_t) MT * N);
         for (int T = 1; T <= MT; ++T) {
-            ck(cudaMemsetAsync(key, 0xa5, (size_t) MT * D * 4, st), "poison");
+            ck(hipMemsetAsync(key, 0xa5, (size_t) MT * D * 4, st), "poison");
             k::ple_key_rows(emb, T, w, key, q8, st);
             k::bf16_gemv_fp32_mmvf_multi(emb, N, vb, val, N, N, N, T, st);
             const auto gk = down(key, (size_t) T * D), gv = down(val, (size_t) T * N);
@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
                 po.result = Rt;
                 k::ple_block(emb + (size_t) t * N, Rt, h, w, po, scratch, st);
                 k::ple_history_advance(h, normalized, st);
-                ck(cudaMemcpyAsync(sn + (size_t) t * HS, h, (size_t) HS * 4, cudaMemcpyDeviceToDevice, st), "snap");
+                ck(hipMemcpyAsync(sn + (size_t) t * HS, h, (size_t) HS * 4, hipMemcpyDeviceToDevice, st), "snap");
             }
         };
         auto window = [&](int T, const k::SegRow* segs) {
@@ -206,10 +206,10 @@ int main(int argc, char** argv) {
             k::native_ple_window(a, w, st);
         };
         auto reset = [&] {
-            ck(cudaDeviceSynchronize(), "sync");
+            ck(hipDeviceSynchronize(), "sync");
             up(R, h_R); up(hist, h_hist);
-            ck(cudaMemset(snap, 0, (size_t) MT * HS * 4), "memset");
-            ck(cudaDeviceSynchronize(), "sync");
+            ck(hipMemset(snap, 0, (size_t) MT * HS * 4), "memset");
+            ck(hipDeviceSynchronize(), "sync");
         };
         for (int T = 1; T <= MT; ++T) {
             for (int trial = 0; trial < 6; ++trial) {
@@ -260,22 +260,22 @@ int main(int argc, char** argv) {
             float ms[2];
             for (int v = 0; v < 2; ++v) {
                 reset();
-                cudaGraph_t g;
-                cudaGraphExec_t ge;
-                ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal), "capture");
+                hipGraph_t g;
+                hipGraphExec_t ge;
+                ck(hipStreamBeginCapture(st, hipStreamCaptureModeThreadLocal), "capture");
                 if (v == 0) chain(0, T, hist, snap); else window(T, nullptr);
-                ck(cudaStreamEndCapture(st, &g), "end capture");
-                ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-                for (int i = 0; i < 20; ++i) cudaGraphLaunch(ge, st);
-                cudaEvent_t e0, e1;
-                cudaEventCreate(&e0); cudaEventCreate(&e1);
-                cudaEventRecord(e0, st);
-                for (int i = 0; i < iters; ++i) cudaGraphLaunch(ge, st);
-                cudaEventRecord(e1, st);
-                ck(cudaEventSynchronize(e1), "bench");
-                cudaEventElapsedTime(&ms[v], e0, e1);
-                cudaGraphExecDestroy(ge); cudaGraphDestroy(g);
-                cudaEventDestroy(e0); cudaEventDestroy(e1);
+                ck(hipStreamEndCapture(st, &g), "end capture");
+                ck(hipGraphInstantiate(&ge, g, 0), "instantiate");
+                for (int i = 0; i < 20; ++i) hipGraphLaunch(ge, st);
+                hipEvent_t e0, e1;
+                hipEventCreate(&e0); hipEventCreate(&e1);
+                hipEventRecord(e0, st);
+                for (int i = 0; i < iters; ++i) hipGraphLaunch(ge, st);
+                hipEventRecord(e1, st);
+                ck(hipEventSynchronize(e1), "bench");
+                hipEventElapsedTime(&ms[v], e0, e1);
+                hipGraphExecDestroy(ge); hipGraphDestroy(g);
+                hipEventDestroy(e0); hipEventDestroy(e1);
             }
             std::printf("bench: %s key T=%d  per-row chain %.2f us  window %.2f us\n", forms[f].name, T,
                         1000.0f * ms[0] / iters, 1000.0f * ms[1] / iters);

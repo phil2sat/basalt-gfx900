@@ -12,7 +12,7 @@
 
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -45,11 +45,11 @@ int main(int argc, char** argv) {
     if (T < 1 || T > NTOK || G < 1) { std::fprintf(stderr, "tokens 1..8, groups >= 1\n"); return 2; }
     const int64_t H = 2560, FF_FULL = 640, FF = FF_FULL;   // Flash-Next's expert geometry
     int failures = 0;
-    cudaStream_t s;
-    cudaStreamCreate(&s);
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipStream_t s;
+    hipStreamCreate(&s);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (int l : layers) {
         const basalt::TensorInfo* t[3] = {};
         const char* roles[3] = {"gate", "up", "down"};
@@ -90,16 +90,16 @@ int main(int argc, char** argv) {
         float* dout;
         unsigned long long* dptr;
         int32_t *dstart, *dn, *ddst, *dtok;
-        cudaMalloc((void**) &dblob, blobs.size());
-        cudaMalloc(&dx, x.size() * 4);
-        cudaMalloc(&dxq, (size_t) NTOK * H / 32 * 36);
-        cudaMalloc(&dscr, K::native_expert_scratch_bytes(NE, FF));
-        cudaMalloc((void**) &dout, (size_t) NE * H * 4);
-        cudaMalloc((void**) &dptr, (size_t) G * 8);
-        cudaMalloc((void**) &dstart, (size_t) (G + 1) * 4);
-        cudaMalloc((void**) &dn, 4);
-        cudaMalloc((void**) &ddst, (size_t) NE * 4);
-        cudaMalloc((void**) &dtok, (size_t) NE * 4);
+        hipMalloc((void**) &dblob, blobs.size());
+        hipMalloc(&dx, x.size() * 4);
+        hipMalloc(&dxq, (size_t) NTOK * H / 32 * 36);
+        hipMalloc(&dscr, K::native_expert_scratch_bytes(NE, FF));
+        hipMalloc((void**) &dout, (size_t) NE * H * 4);
+        hipMalloc((void**) &dptr, (size_t) G * 8);
+        hipMalloc((void**) &dstart, (size_t) (G + 1) * 4);
+        hipMalloc((void**) &dn, 4);
+        hipMalloc((void**) &ddst, (size_t) NE * 4);
+        hipMalloc((void**) &dtok, (size_t) NE * 4);
         for (int g = 0; g < G; ++g) {
             ptr[g] = (unsigned long long) (dblob + (size_t) g * f.bytes);
             start[g] = g * T;
@@ -109,26 +109,26 @@ int main(int argc, char** argv) {
             }
         }
         start[G] = NE;
-        cudaMemcpy(dblob, blobs.data(), blobs.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dptr, ptr.data(), (size_t) G * 8, cudaMemcpyHostToDevice);
-        cudaMemcpy(dstart, start.data(), (size_t) (G + 1) * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dn, &G, 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(ddst, dst.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dtok, tok.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
+        hipMemcpy(dblob, blobs.data(), blobs.size(), hipMemcpyHostToDevice);
+        hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dptr, ptr.data(), (size_t) G * 8, hipMemcpyHostToDevice);
+        hipMemcpy(dstart, start.data(), (size_t) (G + 1) * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dn, &G, 4, hipMemcpyHostToDevice);
+        hipMemcpy(ddst, dst.data(), (size_t) NE * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dtok, tok.data(), (size_t) NE * 4, hipMemcpyHostToDevice);
         K::quantize_q8_1_rows((const float*) dx, NTOK, H, dxq, s);
         auto run = [&](int m, int phase) {
             K::native_expert_set_mode(m, phase);
             K::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, G, NE, dxq, dscr, dout, s);
         };
         std::vector<float> ref((size_t) NE * H), got((size_t) NE * H);
-        cudaMemsetAsync(dout, 0xff, got.size() * 4, s);
+        hipMemsetAsync(dout, 0xff, got.size() * 4, s);
         run(mref, 0);
-        cudaMemcpyAsync(ref.data(), dout, ref.size() * 4, cudaMemcpyDeviceToHost, s);
-        cudaMemsetAsync(dout, 0xff, got.size() * 4, s);
+        hipMemcpyAsync(ref.data(), dout, ref.size() * 4, hipMemcpyDeviceToHost, s);
+        hipMemsetAsync(dout, 0xff, got.size() * 4, s);
         run(mode, 0);
-        cudaMemcpyAsync(got.data(), dout, got.size() * 4, cudaMemcpyDeviceToHost, s);
-        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("layer %d: CUDA error\n", l); return 1; }
+        hipMemcpyAsync(got.data(), dout, got.size() * 4, hipMemcpyDeviceToHost, s);
+        if (hipStreamSynchronize(s) != hipSuccess) { std::printf("layer %d: CUDA error\n", l); return 1; }
         size_t ndiff = 0;
         double worst = 0;
         for (size_t i = 0; i < ref.size(); ++i)
@@ -138,12 +138,12 @@ int main(int argc, char** argv) {
             }
         auto time = [&](int m, int phase) {
             for (int i = 0; i < 10; ++i) run(m, phase);
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int i = 0; i < iters; ++i) run(m, phase);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            hipEventElapsedTime(&ms, e0, e1);
             return 1e3 * ms / iters;
         };
         const double gu_b = (double) G * 2 * f.up_off, d_b = (double) G * dsz;
@@ -162,8 +162,8 @@ int main(int argc, char** argv) {
             ++failures;
         }
         K::native_expert_set_mode(-1, 0);
-        cudaFree(dblob); cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout); cudaFree(dptr);
-        cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
+        hipFree(dblob); hipFree(dx); hipFree(dxq); hipFree(dscr); hipFree(dout); hipFree(dptr);
+        hipFree(dstart); hipFree(dn); hipFree(ddst); hipFree(dtok);
     }
     std::printf("native_expert_bench: %d differing\n", failures);
     return failures ? 1 : 0;

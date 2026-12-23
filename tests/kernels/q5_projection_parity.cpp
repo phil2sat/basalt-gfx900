@@ -3,7 +3,7 @@
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/ggml/ggml.h"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -27,20 +27,20 @@ int main(int argc, char** argv) {
     const size_t elements = (size_t) rows * (size_t) cols;
     const uint8_t* source = gguf.tensor_data(*t);
     void *dweight = nullptr, *dfloat = nullptr, *dbf16 = nullptr;
-    if (cudaMalloc(&dweight, weight_bytes) != cudaSuccess ||
-        cudaMalloc(&dfloat, elements * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&dbf16, elements * sizeof(uint16_t)) != cudaSuccess) {
+    if (hipMalloc(&dweight, weight_bytes) != hipSuccess ||
+        hipMalloc(&dfloat, elements * sizeof(float)) != hipSuccess ||
+        hipMalloc(&dbf16, elements * sizeof(uint16_t)) != hipSuccess) {
         std::fprintf(stderr, "CUDA allocation failed\n");
         return 1;
     }
-    cudaMemcpy(dweight, source, weight_bytes, cudaMemcpyHostToDevice);
+    hipMemcpy(dweight, source, weight_bytes, hipMemcpyHostToDevice);
     basalt::kernels::dequant_f32(7, dweight, 0, rows, cols, (float*) dfloat, nullptr);
     basalt::kernels::dequant_bf16(7, dweight, 0, rows, cols, (uint16_t*) dbf16, nullptr);
     std::vector<float> got(elements), ref(elements);
     std::vector<uint16_t> got_bf16(elements);
-    cudaMemcpy(got.data(), dfloat, elements * sizeof(float), cudaMemcpyDeviceToHost);
-    cudaMemcpy(got_bf16.data(), dbf16, elements * sizeof(uint16_t), cudaMemcpyDeviceToHost);
-    cudaFree(dweight); cudaFree(dfloat); cudaFree(dbf16);
+    hipMemcpy(got.data(), dfloat, elements * sizeof(float), hipMemcpyDeviceToHost);
+    hipMemcpy(got_bf16.data(), dbf16, elements * sizeof(uint16_t), hipMemcpyDeviceToHost);
+    hipFree(dweight); hipFree(dfloat); hipFree(dbf16);
     const auto* traits = ggml_get_type_traits(GGML_TYPE_Q5_1);
     for (int64_t r = 0; r < rows; ++r)
         traits->to_float(source + (size_t) r * (size_t) (cols / 32) * 24,

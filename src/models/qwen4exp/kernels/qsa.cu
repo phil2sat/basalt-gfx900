@@ -478,7 +478,7 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
     const int h = blockIdx.x;
     const int d = threadIdx.x;
     // AN EMPTY SELECTION IS HANDLED HERE, not by a host early return.  A host check of `n_ids == 0` followed by
-    // `cudaMemsetAsync` of the output is not possible, because `n_ids` is a device value - so the branch is on the
+    // `hipMemsetAsync` of the output is not possible, because `n_ids` is a device value - so the branch is on the
     // device, and this is also the only form a graph can replay: the launch is unconditional and the kernel
     // decides.  Below the selection bound the selection is the IDENTITY, so `n_ids` is never 0 there; it is
     // reachable only for a genuinely empty cache, and the reference returns zeros for that.
@@ -563,7 +563,7 @@ inline unsigned grid_for(long long n, int threads) {
 /// already read the device values; the layer will pass its own buffer once it captures.
 ///
 /// It is per-PROCESS and reused, which is safe because the upload and the kernel that reads it are on the same
-/// stream and the host is the only writer.  `cudaMemcpyAsync` on the null stream is ordered against the null
+/// stream and the host is the only writer.  `hipMemcpyAsync` on the null stream is ordered against the null
 /// stream's kernels, which is what every direct-launch caller here uses.
 namespace {
 

@@ -260,7 +260,7 @@ struct QsaState {
     /// straight into: the replay would read whatever the stack held, and the step counts would be wrong in a way
     /// that looks like a working token.
     ///
-    /// Pinned as well as fixed, because a pageable source would make `cudaMemcpyAsync` a synchronous staged
+    /// Pinned as well as fixed, because a pageable source would make `hipMemcpyAsync` a synchronous staged
     /// copy and give back the overlap the doorbell protocol exists for.
     int32_t* host_step = nullptr;    ///< (kStepCount,) pinned
     int32_t* host_pos = nullptr;     ///< (n_head,) pinned
@@ -394,9 +394,9 @@ bool qsa_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer,
 ///
 ///   * **THE WAIT MUST POLL THE DRIVER.**  A host spin that only reads a memory location may never see the kernel run:
 ///     the driver can BATCH command submission, and a memory-only spin gives it no reason to flush.  So `h_seq` is
-///     read AND `cudaEventQuery` is called, which is a query and not a blocking sync - there are zero synchronization
+///     read AND `hipEventQuery` is called, which is a query and not a blocking sync - there are zero synchronization
 ///     calls in the layer loop.
-///   * **THE WRITE MUST BE CAPTURABLE, AND A KERNEL IS.**  `cudaEventRecord` inside a capture is SILENTLY DROPPED.  A
+///   * **THE WRITE MUST BE CAPTURABLE, AND A KERNEL IS.**  `hipEventRecord` inside a capture is SILENTLY DROPPED.  A
 ///     mid-graph doorbell KERNEL is captured normally, and the host sees a pinned handoff early in the graph.
 ///
 /// The memory is MAPPED PINNED, so it has one address for the device and another for the host and both refer to the
@@ -587,7 +587,7 @@ bool block_layer(const WeightTable& tables, const ModelGeometry& g, int64_t laye
 /// **`half` EXISTS SO THE CAPTURED GRAPH CAN BE SPLIT FOR MEASUREMENT, AND IT IS THE ONLY REASON.**
 ///
 /// A per-stage breakdown of the CAPTURED graph is needed to see what GR, GDN and the router cost.  The
-/// `--no-capture` table cannot supply one: its `moe_finish` figure is a host-gap artefact.  An event recorded BETWEEN two `cudaGraphLaunch` calls IS valid, so the answer is to capture the
+/// `--no-capture` table cannot supply one: its `moe_finish` figure is a host-gap artefact.  An event recorded BETWEEN two `hipGraphLaunch` calls IS valid, so the answer is to capture the
 /// layer as more than one graph and time them from outside.
 ///
 /// `half` selects a prefix of the stages, and the seam is the one this file already documents:

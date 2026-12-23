@@ -2,7 +2,7 @@
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <cstdio>
@@ -19,8 +19,8 @@ void check(bool ok, const char* label) {
     ++checks;
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); std::exit(1); }
 }
-void cuda_check(cudaError_t e) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); std::exit(1); }
+void cuda_check(hipError_t e) {
+    if (e != hipSuccess) { std::fprintf(stderr, "CUDA: %s\n", hipGetErrorString(e)); std::exit(1); }
 }
 struct Fixture {
     ModelGeometry g;
@@ -33,13 +33,13 @@ struct Fixture {
         if (!n) return;
         void* raw = nullptr;
         if (pinned) {
-            cuda_check(cudaHostAlloc(&raw, n, cudaHostAllocMapped));
+            cuda_check(hipHostMalloc(&raw, n, hipHostMallocMapped));
             host.push_back(raw);
             void* mapped = nullptr;
-            cuda_check(cudaHostGetDevicePointer(&mapped, raw, 0));
+            cuda_check(hipHostGetDevicePointer(&mapped, raw, 0));
             p = static_cast<T*>(mapped);
         } else {
-            cuda_check(cudaMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
+            cuda_check(hipMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
         }
     }
     Fixture(int fmt, int mode) {
@@ -89,7 +89,7 @@ struct Fixture {
         for (size_t i=0;i<sources.size();++i) {
             std::vector<uint8_t> data(sizes[i]);
             for (size_t j=0;j<data.size();++j) data[j]=(uint8_t)(salt+i*31+j*7+j/257);
-            if (!data.empty()) cuda_check(cudaMemcpy(sources[i],data.data(),data.size(),cudaMemcpyDefault));
+            if (!data.empty()) cuda_check(hipMemcpy(sources[i],data.data(),data.size(),hipMemcpyDefault));
         }
     }
     void fill_after(uint8_t salt, int64_t first_dirty) {
@@ -97,10 +97,10 @@ struct Fixture {
             const size_t offset = i == 4 ? size_t(first_dirty/4)*g.idx_key_dim*4
                                          : (sizes[i]/size_t(state.max_cells))*size_t((first_dirty/4)*4);
             if (sizes[i] > offset)
-                cuda_check(cudaMemset(static_cast<uint8_t*>(sources[i])+offset, salt, sizes[i]-offset));
+                cuda_check(hipMemset(static_cast<uint8_t*>(sources[i])+offset, salt, sizes[i]-offset));
         }
     }
-    ~Fixture() { for (void* p:device) cudaFree(p); for (void* p:host) cudaFreeHost(p); }
+    ~Fixture() { for (void* p:device) hipFree(p); for (void* p:host) hipHostFree(p); }
 };
 bool equal(const ConversationKv& a,const ConversationKv& b) {
     return a.k==b.k && a.v==b.v && a.k_scale==b.k_scale && a.v_scale==b.v_scale && a.pooled==b.pooled;
@@ -129,11 +129,11 @@ void full_session(int fmt, int mode, int experts) {
         for (const auto& [p,n] : std::vector<std::pair<void*,size_t>>{
                  {ss.gdn_state,sizes.gdn},{ss.ple_hist,sizes.ple},{main.state.idx_tail,sizes.tail},
                  {main.state.idx_dead,sizes.dead},{main.state.idx_block_pos,sizes.block_pos}})
-            cuda_check(cudaMemset(p,salt,n));
+            cuda_check(hipMemset(p,salt,n));
         // A real indexer maintains its spare pooled row as a copy of idx_dead.
-        cuda_check(cudaMemcpy(main.state.idx_pooled+(ids.size()/4)*g.idx_key_dim,
-                              main.state.idx_dead,sizes.dead,cudaMemcpyDeviceToDevice));
-        cuda_check(cudaDeviceSynchronize());
+        cuda_check(hipMemcpy(main.state.idx_pooled+(ids.size()/4)*g.idx_key_dim,
+                              main.state.idx_dead,sizes.dead,hipMemcpyDeviceToDevice));
+        cuda_check(hipDeviceSynchronize());
     };
     fill(13);
     ConversationCheckpoint checkpoint;
@@ -145,8 +145,8 @@ void full_session(int fmt, int mode, int experts) {
         ConversationCheckpoint deferred;
         deferred.ids=checkpoint.ids;
         check(conversation_checkpoint_save_deferred(deferral,deferred,ss,g,err) && deferral.pending()==deferred.state_a.data(),"issue deferred checkpoint save");
-        cuda_check(cudaMemset(ss.gdn_state,0x5a,sizes.gdn));
-        cuda_check(cudaDeviceSynchronize());
+        cuda_check(hipMemset(ss.gdn_state,0x5a,sizes.gdn));
+        cuda_check(hipDeviceSynchronize());
         check(deferral.finish(err) && deferral.pending()==nullptr,"finish deferred checkpoint save");
         check(deferred.state_a.size()==checkpoint.state_a.size() &&
               std::equal(deferred.state_a.begin(),deferred.state_a.end(),checkpoint.state_a.begin()) &&
@@ -155,8 +155,8 @@ void full_session(int fmt, int mode, int experts) {
               std::equal(deferred.state_d.begin(),deferred.state_d.end(),checkpoint.state_d.begin()) &&
               std::equal(deferred.state_e.begin(),deferred.state_e.end(),checkpoint.state_e.begin()),
               "deferred checkpoint bytes match the plain save");
-        cuda_check(cudaMemset(ss.gdn_state,13,sizes.gdn));
-        cuda_check(cudaDeviceSynchronize());
+        cuda_check(hipMemset(ss.gdn_state,13,sizes.gdn));
+        cuda_check(hipDeviceSynchronize());
     }
     checkpoint.used = 17;
     checkpoints.push_back(std::move(checkpoint));
@@ -185,11 +185,11 @@ void full_session(int fmt, int mode, int experts) {
         const uint8_t* original = nullptr;
         reuse.kv[0].k.visit(0,1,[&](const uint8_t* p,size_t,size_t){original=p;return true;});
         main.fill_after(91,dirty); draft.fill_after(91,std::max<int64_t>(0,dirty-1));
-        cuda_check(cudaMemset(ss.gdn_state,91,sizes.gdn));
+        cuda_check(hipMemset(ss.gdn_state,91,sizes.gdn));
         ids.resize(70);
         for (size_t i=65;i<ids.size();++i) ids[i]=int32_t(i+1);
-        cuda_check(cudaMemcpy(main.state.idx_pooled+(ids.size()/4)*g.idx_key_dim,
-                              main.state.idx_dead,sizes.dead,cudaMemcpyDeviceToDevice));
+        cuda_check(hipMemcpy(main.state.idx_pooled+(ids.size()/4)*g.idx_key_dim,
+                              main.state.idx_dead,sizes.dead,hipMemcpyDeviceToDevice));
         SavedConversation fresh,incremental;
         check(conversation_snapshot_save(fresh,view,ss,g,draft.state,err),"full capture reference after growth or rewind");
         size_t peak=0,reused=0;
@@ -251,7 +251,7 @@ void full_session(int fmt, int mode, int experts) {
     check(conversation_snapshot_restore(a,ss,g,draft.state,err)==ConversationRestore::restored,"restore A after stage images");
     check(conversation_checkpoint_restore(a.checkpoints[0],ss,g,err),"restore early running checkpoint");
     std::vector<uint8_t> spare(sizes.dead);
-    cuda_check(cudaMemcpy(spare.data(),main.state.idx_pooled,sizes.dead,cudaMemcpyDeviceToHost));
+    cuda_check(hipMemcpy(spare.data(),main.state.idx_pooled,sizes.dead,hipMemcpyDeviceToHost));
     check(std::equal(spare.begin(),spare.end(),a.checkpoints[0].state_d.begin(),a.checkpoints[0].state_d.end()),"checkpoint rebuilds spare row over a later completed block");
     check(ss.ple_prev[0]==2 && ss.ple_prev[1]==3,"checkpoint PLE token window");
 }
@@ -268,7 +268,7 @@ void elastic_backing() {
     check(arena.map(4, err) && arena.cells() >= 4 && arena.cells() < 65,"back a short prefix");
     Fixture f(kKvInt8,0);
     f.fill(13);
-    cuda_check(cudaDeviceSynchronize());
+    cuda_check(hipDeviceSynchronize());
     ConversationKv image;
     check(conversation_kv_save(image,f.state,f.g,65,true,err),"snapshot a long conversation");
     f.state.kv_arena=&arena;
@@ -284,7 +284,7 @@ void elastic_backing() {
 
 int main() {
     int devices=0;
-    if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    if (hipGetDeviceCount(&devices)!=hipSuccess || !devices) return 77;
     elastic_backing();
     for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {
         if (fmt==3 && mode!=0) continue;
@@ -313,14 +313,14 @@ int main() {
             std::string err;
             f.fill(13);
             ConversationKv a,b,restored;
-            cuda_check(cudaDeviceSynchronize());
+            cuda_check(hipDeviceSynchronize());
             check(conversation_kv_save(a,f.state,f.g,upto,index,err),"save A");
             check(a.bytes()==conversation_kv_bytes(f.state,f.g,upto,index),"size estimate equals snapshot payload");
             f.fill(177);
             check(conversation_kv_save(b,f.state,f.g,upto,index,err),"save B");
             check(upto==0 || !equal(a,b),"fixture changes state");
             check(conversation_kv_restore(a,f.state,f.g,upto,index,err),"restore A over B");
-            cuda_check(cudaDeviceSynchronize());
+            cuda_check(hipDeviceSynchronize());
             check(conversation_kv_save(restored,f.state,f.g,upto,index,err),"read back restored A");
             check(equal(a,restored),"A/B/A byte-exact K/V and indexer state");
             uint64_t fingerprint = 0;
@@ -328,9 +328,9 @@ int main() {
             {
                 Fixture h(fmt,mode);   // another session of the same layout: A copied into it on the device
                 h.fill(177);
-                cuda_check(cudaDeviceSynchronize());
+                cuda_check(hipDeviceSynchronize());
                 check(conversation_kv_copy(f.state,h.state,f.g,upto,index,err),"copy A into another session");
-                cuda_check(cudaDeviceSynchronize());
+                cuda_check(hipDeviceSynchronize());
                 ConversationKv copied;
                 check(conversation_kv_save(copied,h.state,h.g,upto,index,err),"read back the copy");
                 check(equal(a,copied),"device copy byte-exact K/V and indexer state");
@@ -339,7 +339,7 @@ int main() {
             }
             if (mode==1) {
                 std::vector<int32_t> table((size_t)f.state.n_pages);
-                cuda_check(cudaMemcpy(table.data(),f.state.page_table,table.size()*4,cudaMemcpyDeviceToHost));
+                cuda_check(hipMemcpy(table.data(),f.state.page_table,table.size()*4,hipMemcpyDeviceToHost));
                 check(std::all_of(table.begin(),table.end(),[](int32_t x){return x==-1;}),"stale VRAM pages invalidated");
             }
             if (mode==2 && upto>0) {
@@ -351,7 +351,7 @@ int main() {
                 const void* slots=fmt==kKvQ4?(void*)f.state.k_q4:fmt==kKvInt8?(void*)f.state.k_q:(void*)f.state.k_pool;
                 std::vector<uint8_t> got(code_block);
                 for (int64_t page=b0;page<b1;++page) {
-                    cuda_check(cudaMemcpy(got.data(),(const uint8_t*)slots+(page%f.state.n_slots)*code_block,code_block,cudaMemcpyDeviceToHost));
+                    cuda_check(hipMemcpy(got.data(),(const uint8_t*)slots+(page%f.state.n_slots)*code_block,code_block,hipMemcpyDeviceToHost));
                     std::vector<uint8_t> expected(code_block);
                     check(a.k.read(expected.data(), page*code_block, code_block),"read segmented expected draft page");
                     check(got == expected,"draft ring contains restored pages");

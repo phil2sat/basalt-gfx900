@@ -7,7 +7,7 @@
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -33,9 +33,9 @@ template <int TM> __host__ __device__ constexpr int stages() { return TM == 1 ? 
 template <int TM> __host__ __device__ constexpr int smem_bytes() { return stages<TM>() * (TM * kBlockTiles * kAStage + kBStage); }
 constexpr int kThreads = 256;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fp4: %s: %s", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill fp4: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -853,26 +853,26 @@ size_t scale_count(int64_t rows, int experts) {
 }
 
 void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
-    plan_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(bounds, n, tile_off);
-    ck(cudaGetLastError(), "plan");
+    plan_kernel<<<1, 32, 0, (hipStream_t) stream>>>(bounds, n, tile_off);
+    ck(hipGetLastError(), "plan");
 }
 
 void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream) {
     if (n <= 0 || n > 1024) { basalt::log::error("basalt", "prefill fp4: %d experts to plan", n); std::exit(1); }
-    plan_blocks_kernel<<<1, (n + 31) / 32 * 32, 0, (cudaStream_t) stream>>>(bounds, n, tile_off, blk_off);
-    ck(cudaGetLastError(), "plan blocks");
+    plan_blocks_kernel<<<1, (n + 31) / 32 * 32, 0, (hipStream_t) stream>>>(bounds, n, tile_off, blk_off);
+    ck(hipGetLastError(), "plan blocks");
 }
 
 void rebase(const int32_t* bounds, int n, int32_t* out, void* stream) {
-    rebase_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(bounds, n, out);
-    ck(cudaGetLastError(), "rebase");
+    rebase_kernel<<<1, 32, 0, (hipStream_t) stream>>>(bounds, n, out);
+    ck(hipGetLastError(), "rebase");
 }
 
 void quantize(const float* x, const int32_t* ids, const int32_t* bounds, const int32_t* tile_off, int n, void* a4,
               float* gs, int64_t cols, int64_t ld, int64_t rows, void* stream, bool two) {
     if (rows <= 0) return;
     const unsigned grid = (unsigned) ((rows + 7) / 8);
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     if (two) {
         if (cols == 1152) quantize_kernel<3, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
         else { basalt::log::error("basalt", "prefill fp4: %lld columns (two terms)", (long long) cols); std::exit(1); }
@@ -881,17 +881,17 @@ void quantize(const float* x, const int32_t* ids, const int32_t* bounds, const i
     else if (cols == 5120) quantize_kernel<10, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else if (cols == 17408) quantize_kernel<34, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else { basalt::log::error("basalt", "prefill fp4: %lld columns", (long long) cols); std::exit(1); }
-    ck(cudaGetLastError(), "quantize");
+    ck(hipGetLastError(), "quantize");
 }
 
 void quantize_f16(const uint16_t* x, const int32_t* bounds, const int32_t* tile_off, int n, void* a4,
                   float* gs, int64_t cols, int64_t ld, int64_t rows, void* stream) {
     if (rows <= 0) return;
     const unsigned grid = (unsigned) ((rows + 7) / 8);
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     if (cols == 1152) quantize_f16_kernel<3><<<grid, 256, 0, s>>>(x, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else { basalt::log::error("basalt", "prefill fp4: %lld fp16 columns", (long long) cols); std::exit(1); }
-    ck(cudaGetLastError(), "quantize_f16");
+    ck(hipGetLastError(), "quantize_f16");
 }
 
 size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) (cols / 2 + cols / 16); }
@@ -900,48 +900,48 @@ void quantize_tokens(const float* x, int64_t tokens, int64_t cols, int64_t ld, v
                      bool two) {
     if (tokens <= 0) return;
     const unsigned grid = (unsigned) ((tokens + 7) / 8);
-    const cudaStream_t s = (cudaStream_t) stream;
+    const hipStream_t s = (hipStream_t) stream;
     if (two) {
         if (cols == 2304) quantize_kernel<5, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else { basalt::log::error("basalt", "prefill fp4: %lld token columns (two terms)", (long long) cols); std::exit(1); }
     } else if (cols == 2560) quantize_kernel<5, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
     else if (cols == 640) quantize_kernel<2, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
     else { basalt::log::error("basalt", "prefill fp4: %lld columns", (long long) cols); std::exit(1); }
-    ck(cudaGetLastError(), "quantize tokens");
+    ck(hipGetLastError(), "quantize tokens");
 }
 
 void gather_tails(const Product& p, size_t tail_off, float* dst, void* stream) {
     GemmArgs a{};
     for (int j = 0; j < p.n; ++j) a.blob[j] = p.blob[j];
-    tails_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(a, tail_off, p.n, dst);
-    ck(cudaGetLastError(), "tails");
+    tails_kernel<<<1, 32, 0, (hipStream_t) stream>>>(a, tail_off, p.n, dst);
+    ck(hipGetLastError(), "tails");
 }
 
 // the shared-memory opt-in is per device and per kernel (a layer split runs these on several, from different threads)
-template <bool GATHER, bool SWIGLU, bool FLAT = false, bool TWO = false> void launch(const GemmArgs& a, dim3 grid, cudaStream_t s) {
+template <bool GATHER, bool SWIGLU, bool FLAT = false, bool TWO = false> void launch(const GemmArgs& a, dim3 grid, hipStream_t s) {
     static std::atomic<bool> configured[64];
     int dev = 0;
-    ck(cudaGetDevice(&dev), "device");
-    if (dev < 0 || dev >= 64) ck(cudaErrorInvalidDevice, "device range");
+    ck(hipGetDevice(&dev), "device");
+    if (dev < 0 || dev >= 64) ck(hipErrorInvalidDevice, "device range");
     if (!configured[dev].load(std::memory_order_acquire)) {
-        ck(cudaFuncSetAttribute(gemm_kernel<GATHER, SWIGLU, FLAT, TWO>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        ck(hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_kernel<GATHER, SWIGLU, FLAT, TWO>), hipFuncAttributeMaxDynamicSharedMemorySize,
                                 smem_bytes<TWO ? 2 : 1>()), "smem");
         configured[dev].store(true, std::memory_order_release);
     }
     gemm_kernel<GATHER, SWIGLU, FLAT, TWO><<<grid, kThreads, smem_bytes<TWO ? 2 : 1>(), s>>>(a);
-    ck(cudaGetLastError(), "gemm");
+    ck(hipGetLastError(), "gemm");
 }
-template <bool GATHER, bool SWIGLU> void launch256(const GemmArgs& a, dim3 grid, cudaStream_t s) {
+template <bool GATHER, bool SWIGLU> void launch256(const GemmArgs& a, dim3 grid, hipStream_t s) {
     static std::atomic<bool> configured[64];
     int dev = 0;
-    ck(cudaGetDevice(&dev), "device");
-    if (dev < 0 || dev >= 64) ck(cudaErrorInvalidDevice, "device range");
+    ck(hipGetDevice(&dev), "device");
+    if (dev < 0 || dev >= 64) ck(hipErrorInvalidDevice, "device range");
     if (!configured[dev].load(std::memory_order_acquire)) {
-        ck(cudaFuncSetAttribute(gemm_kernel_256<GATHER, SWIGLU>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem256), "smem");
+        ck(hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_kernel_256<GATHER, SWIGLU>), hipFuncAttributeMaxDynamicSharedMemorySize, kSmem256), "smem");
         configured[dev].store(true, std::memory_order_release);
     }
     gemm_kernel_256<GATHER, SWIGLU><<<grid, kThreads, kSmem256, s>>>(a);
-    ck(cudaGetLastError(), "gemm256");
+    ck(hipGetLastError(), "gemm256");
 }
 
 void run(const Product& p, void* stream) {
@@ -962,14 +962,14 @@ void run(const Product& p, void* stream) {
         if (p.two) {
             if (p.w_rows % kRows256 == 0) {
                 const dim3 grid256((unsigned) (p.w_rows / kRows256), (unsigned) p.blocks, 1);
-                if (p.swiglu) launch256<true, true>(a, grid256, (cudaStream_t) stream);
-                else launch256<false, false>(a, grid256, (cudaStream_t) stream);
+                if (p.swiglu) launch256<true, true>(a, grid256, (hipStream_t) stream);
+                else launch256<false, false>(a, grid256, (hipStream_t) stream);
             } else {
-                if (p.swiglu) launch<true, true, true, true>(a, grid, (cudaStream_t) stream);
-                else launch<false, false, true, true>(a, grid, (cudaStream_t) stream);
+                if (p.swiglu) launch<true, true, true, true>(a, grid, (hipStream_t) stream);
+                else launch<false, false, true, true>(a, grid, (hipStream_t) stream);
             }
-        } else if (p.swiglu) launch<true, true, true>(a, grid, (cudaStream_t) stream);
-        else launch<false, false, true>(a, grid, (cudaStream_t) stream);
+        } else if (p.swiglu) launch<true, true, true>(a, grid, (hipStream_t) stream);
+        else launch<false, false, true>(a, grid, (hipStream_t) stream);
         return;
     }
     if (p.n <= 0 || p.max_rows <= 0) return;
@@ -986,8 +986,8 @@ void run(const Product& p, void* stream) {
     const int block_rows = kBlockTiles * kTileTokens;
     const dim3 grid((unsigned) (p.w_rows / kRowsPerBlock), (unsigned) ((p.max_rows + block_rows - 1) / block_rows),
                     (unsigned) p.n);
-    if (p.swiglu) launch<true, true>(a, grid, (cudaStream_t) stream);
-    else launch<false, false>(a, grid, (cudaStream_t) stream);
+    if (p.swiglu) launch<true, true>(a, grid, (hipStream_t) stream);
+    else launch<false, false>(a, grid, (hipStream_t) stream);
 }
 
 int run_length(const Group& g, int i0, int64_t row_cap) {

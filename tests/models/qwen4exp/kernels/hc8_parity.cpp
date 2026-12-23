@@ -16,7 +16,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -51,7 +51,7 @@ float f16f(uint16_t h) {
 }
 std::vector<float> get(const float* d, size_t n) {
     std::vector<float> h(n);
-    cudaMemcpy(h.data(), d, n * 4, cudaMemcpyDeviceToHost);
+    hipMemcpy(h.data(), d, n * 4, hipMemcpyDeviceToHost);
     return h;
 }
 struct Err {
@@ -85,15 +85,15 @@ int main(int argc, char** argv) {
 
     uint16_t *dwd, *dwu, *dwi, *dqd, *dqu, *dqi;   // bf16, and the copies dequantized to bf16
     float *dwn, *dbo, *dinj;
-    cudaMalloc((void**) &dwd, wd.size() * 2); cudaMalloc((void**) &dwu, wu.size() * 2); cudaMalloc((void**) &dwi, wi.size() * 2);
-    cudaMalloc((void**) &dqd, wd.size() * 2); cudaMalloc((void**) &dqu, wu.size() * 2); cudaMalloc((void**) &dqi, wi.size() * 2);
-    cudaMalloc((void**) &dwn, D * 4); cudaMalloc((void**) &dbo, bo.size() * 4); cudaMalloc((void**) &dinj, inj.size() * 4);
-    cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), D * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
+    hipMalloc((void**) &dwd, wd.size() * 2); hipMalloc((void**) &dwu, wu.size() * 2); hipMalloc((void**) &dwi, wi.size() * 2);
+    hipMalloc((void**) &dqd, wd.size() * 2); hipMalloc((void**) &dqu, wu.size() * 2); hipMalloc((void**) &dqi, wi.size() * 2);
+    hipMalloc((void**) &dwn, D * 4); hipMalloc((void**) &dbo, bo.size() * 4); hipMalloc((void**) &dinj, inj.size() * 4);
+    hipMemcpy(dwd, wd.data(), wd.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwu, wu.data(), wu.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwi, wi.data(), wi.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwn, wn.data(), D * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dbo, bo.data(), bo.size() * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dinj, inj.data(), inj.size() * 4, hipMemcpyHostToDevice);
     const void* kd = K::hc8_adopt(dwd, LR, D);
     const void* ku = K::hc8_adopt(dwu, D, LR);
     const void* ki = K::hc8_adopt(dwi, HC, D);
@@ -103,10 +103,10 @@ int main(int argc, char** argv) {
     K::hc8_dequant_bf16(vd, 0, LR, dqd, nullptr);
     K::hc8_dequant_bf16(vu, 0, D, dqu, nullptr);
     K::hc8_dequant_bf16(vi, 0, HC, dqi, nullptr);
-    cudaDeviceSynchronize();
+    hipDeviceSynchronize();
     {   // the copies' quantization error
         std::vector<uint16_t> q(wd.size());
-        cudaMemcpy(q.data(), dqd, q.size() * 2, cudaMemcpyDeviceToHost);
+        hipMemcpy(q.data(), dqd, q.size() * 2, hipMemcpyDeviceToHost);
         double e2 = 0, w2 = 0;
         for (size_t i = 0; i < q.size(); ++i) {
             const double a = f32(wd[i]), b = f32(q[i]);
@@ -118,15 +118,15 @@ int main(int argc, char** argv) {
     // ---------------------------------------------------------------- 1. the read
     struct Out { float *R, *xn, *lo, *rs, *io, *mix; };
     auto alloc_out = [&](Out& o) {
-        cudaMalloc((void**) &o.R, (size_t) TM * D * 4); cudaMalloc((void**) &o.xn, (size_t) TM * D * 4);
-        cudaMalloc((void**) &o.lo, (size_t) TM * LR * 4); cudaMalloc((void**) &o.rs, (size_t) TM * HC * 4);
-        cudaMalloc((void**) &o.io, (size_t) TM * HC * 4); cudaMalloc((void**) &o.mix, (size_t) TM * N * 4);
+        hipMalloc((void**) &o.R, (size_t) TM * D * 4); hipMalloc((void**) &o.xn, (size_t) TM * D * 4);
+        hipMalloc((void**) &o.lo, (size_t) TM * LR * 4); hipMalloc((void**) &o.rs, (size_t) TM * HC * 4);
+        hipMalloc((void**) &o.io, (size_t) TM * HC * 4); hipMalloc((void**) &o.mix, (size_t) TM * N * 4);
     };
     Out o[3];
     for (auto& x : o) alloc_out(x);
     // run `which` (0: hc8 copies, 1: bf16, 2: dequantized copies through the bf16 read) on tokens `tok` in columns 0..n-1
     auto run = [&](int which, Out& out, const std::vector<int>& tok, bool apply, bool inject) {
-        cudaMemcpy(out.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
+        hipMemcpy(out.R, R.data(), R.size() * 4, hipMemcpyHostToDevice);
         K::FusedGrArgs a[K::kFusedGrMaxT];
         for (size_t c = 0; c < tok.size(); ++c) {
             const int t = tok[c];
@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
             x.mixed = out.mix + (size_t) t * N;
         }
         K::fused_gr_read_multi(a, (int) tok.size(), out.xn, nullptr);
-        cudaDeviceSynchronize();
+        hipDeviceSynchronize();
     };
     std::vector<int> all(TM);
     for (int t = 0; t < TM; ++t) all[t] = t;
@@ -192,12 +192,12 @@ int main(int argc, char** argv) {
     {   // gr_read on the copies: the one-token read
         const K::GrShapes gs{N, HC, LR};
         void* wsb = nullptr;
-        cudaMalloc(&wsb, K::gr_workspace_bytes(gs));
+        hipMalloc(&wsb, K::gr_workspace_bytes(gs));
         K::GrWorkspace ws;
         K::gr_workspace_init(gs, wsb, ws);
         float *mix, *io;
-        cudaMalloc((void**) &mix, N * 4); cudaMalloc((void**) &io, HC * 4);
-        cudaMemcpy(o[2].R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
+        hipMalloc((void**) &mix, N * 4); hipMalloc((void**) &io, HC * 4);
+        hipMemcpy(o[2].R, R.data(), R.size() * 4, hipMemcpyHostToDevice);
         K::gr_read(o[2].R + 3 * D, dwn, (const uint16_t*) kd, (const uint16_t*) ku, (const uint16_t*) ki, EPS, gs, ws, mix, io,
                    nullptr);
         run(0, o[0], {3}, false, true);
@@ -208,8 +208,8 @@ int main(int argc, char** argv) {
     }
 
     // ---------------------------------------------------------------- 2. the prompt path's product
-    cudaStream_t st;
-    cudaStreamCreate(&st);
+    hipStream_t st;
+    hipStreamCreate(&st);
     std::string err;
     basalt::prefill::Gemm big, small;
     if (!big.init(st, 32ll << 20, err) || !small.init(st, 1ll << 20, err)) { std::printf("FAIL: gemm init: %s\n", err.c_str()); return 1; }
@@ -228,8 +228,8 @@ int main(int argc, char** argv) {
         K::hc8_view(s.key, v);
         hq.resize((size_t) v.rows * v.cols);
         hs.resize((size_t) v.rows * v.srow);
-        cudaMemcpy(hq.data(), v.q, hq.size(), cudaMemcpyDeviceToHost);
-        cudaMemcpy(hs.data(), v.s, hs.size() * 2, cudaMemcpyDeviceToHost);
+        hipMemcpy(hq.data(), v.q, hq.size(), hipMemcpyDeviceToHost);
+        hipMemcpy(hs.data(), v.s, hs.size() * 2, hipMemcpyDeviceToHost);
         std::vector<uint16_t> X((size_t) s.T * s.K);
         for (size_t i = 0; i < X.size(); ++i) {
             X[i] = bf16(nd(rng));
@@ -237,14 +237,14 @@ int main(int argc, char** argv) {
         uint16_t* dX;
         float *Y0, *Y1, *Y2;
         const int64_t ldy = s.N + 8;
-        cudaMalloc((void**) &dX, X.size() * 2);
-        cudaMalloc((void**) &Y0, (size_t) s.T * ldy * 4); cudaMalloc((void**) &Y1, (size_t) s.T * ldy * 4);
-        cudaMalloc((void**) &Y2, (size_t) s.T * ldy * 4);
-        cudaMemcpy(dX, X.data(), X.size() * 2, cudaMemcpyHostToDevice);
+        hipMalloc((void**) &dX, X.size() * 2);
+        hipMalloc((void**) &Y0, (size_t) s.T * ldy * 4); hipMalloc((void**) &Y1, (size_t) s.T * ldy * 4);
+        hipMalloc((void**) &Y2, (size_t) s.T * ldy * 4);
+        hipMemcpy(dX, X.data(), X.size() * 2, hipMemcpyHostToDevice);
         big.bf16_w(dX, s.w, Y0, s.T, s.N, s.K, ldy);                         // bf16 matrix
         big.bf16_w(dX, (const uint16_t*) s.key, Y1, s.T, s.N, s.K, ldy);     // copy, one slice
         small.bf16_w(dX, (const uint16_t*) s.key, Y2, s.T, s.N, s.K, ldy);   // copy, row slices
-        cudaStreamSynchronize(st);
+        hipStreamSynchronize(st);
         const std::vector<float> y0 = get(Y0, (size_t) s.T * ldy), y1 = get(Y1, (size_t) s.T * ldy),
                                  y2 = get(Y2, (size_t) s.T * ldy);
         Err eb, ex;
@@ -269,26 +269,26 @@ int main(int argc, char** argv) {
         expect(ex.rel() < 5e-3, "the product against the copy in double");
         expect(eb.rel() < 5e-2, "the product against bf16");
         expect(sliced, "row slices");
-        cudaFree(dX); cudaFree(Y0); cudaFree(Y1); cudaFree(Y2);
+        hipFree(dX); hipFree(Y0); hipFree(Y1); hipFree(Y2);
     }
 
     // ---------------------------------------------------------------- 3. times
     if (bench) {
         void* evict = nullptr;
         const size_t eb = (size_t) 256 << 20;
-        cudaMalloc(&evict, eb);
-        cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
+        hipMalloc(&evict, eb);
+        hipEvent_t e0, e1;
+        hipEventCreate(&e0); hipEventCreate(&e1);
         auto time_us = [&](auto&& fn, int iters, bool cold) {
             double total = 0;
             for (int i = 0; i < iters + 3; ++i) {
-                if (cold) cudaMemsetAsync(evict, i & 0xff, eb, st);
-                cudaEventRecord(e0, st);
+                if (cold) hipMemsetAsync(evict, i & 0xff, eb, st);
+                hipEventRecord(e0, st);
                 fn();
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
+                hipEventRecord(e1, st);
+                hipEventSynchronize(e1);
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                hipEventElapsedTime(&ms, e0, e1);
                 if (i >= 3) total += ms;
             }
             return total * 1e3 / iters;
@@ -315,9 +315,9 @@ int main(int argc, char** argv) {
         for (int64_t T : {512, 2048, 8192}) {
             uint16_t* dX;
             float* Y;
-            cudaMalloc((void**) &dX, (size_t) T * D * 2);
-            cudaMalloc((void**) &Y, (size_t) T * D * 4);
-            cudaMemset(dX, 0, (size_t) T * D * 2);
+            hipMalloc((void**) &dX, (size_t) T * D * 2);
+            hipMalloc((void**) &Y, (size_t) T * D * 4);
+            hipMemset(dX, 0, (size_t) T * D * 2);
             const double dn16 = time_us([&] { big.bf16(dX, dwd, Y, T, LR, D); }, 20, false);
             const double dn8 = time_us([&] { big.bf16_w(dX, (const uint16_t*) kd, Y, T, LR, D); }, 20, false);
             const double up16 = time_us([&] { big.bf16(dX, dwu, Y, T, D, LR); }, 20, false);
@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
                         "matrix %.1f us (%.0f GB/s of %.1f MB)\n",
                         (long long) T, dn16, dn8, up16, up8, dq, (vd.bytes + wd.size() * 2.0) / dq / 1e3,
                         (vd.bytes + wd.size() * 2.0) / 1e6);
-            cudaFree(dX); cudaFree(Y);
+            hipFree(dX); hipFree(Y);
         }
     }
     std::printf("%s\n", g_fail ? "hc8_parity: FAILED" : "hc8_parity: ok");

@@ -22,7 +22,7 @@
 #include <cuda.h>
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -49,9 +49,9 @@ constexpr int SMEM = ACT_BYTES + W_BYTES + (2 * ST + 2) * 8 + BT * 4;
 constexpr int MAX_SEG = 3;
 
 void ck(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fp8: %s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill fp8: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -428,7 +428,7 @@ void quantize(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act,
     }
     uint8_t* codes = (uint8_t*) act;
     float* scale = (float*) (codes + scale_off(rows, cols));
-    quantize_kernel<false><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, cols, ld, codes, scale);
+    quantize_kernel<false><<<(unsigned) rows, 256, 0, (hipStream_t) stream>>>(x, cols, ld, codes, scale);
     ck("quantize");
 }
 
@@ -440,7 +440,7 @@ void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, 
     }
     uint8_t* codes = (uint8_t*) act;
     float* scale = (float*) (codes + scale_off(rows, cols));
-    quantize_kernel<true><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, cols, cols, codes, scale, w, eps, xn);
+    quantize_kernel<true><<<(unsigned) rows, 256, 0, (hipStream_t) stream>>>(x, cols, cols, codes, scale, w, eps, xn);
     ck("quantize");
 }
 
@@ -453,7 +453,7 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
     }
     uint8_t* codes = (uint8_t*) act;
     float* scale = (float*) (codes + scale_off(rows, cols));
-    quantize_kernel<true, __nv_bfloat16><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
+    quantize_kernel<true, __nv_bfloat16><<<(unsigned) rows, 256, 0, (hipStream_t) stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(x), cols, cols, codes, scale, w, eps, reinterpret_cast<__nv_bfloat16*>(xn));
     ck("quantize");
 }
@@ -466,9 +466,9 @@ EncodeFn encode_fn() {
     static const EncodeFn f = [] {
         void* fp = nullptr;
         cudaDriverEntryPointQueryResult q{};
-        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &fp, 12000, cudaEnableDefault, &q) != cudaSuccess ||
+        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &fp, 12000, cudaEnableDefault, &q) != hipSuccess ||
             q != cudaDriverEntryPointSuccess) {
-            cudaGetLastError();
+            hipGetLastError();
             return (EncodeFn) nullptr;
         }
         return reinterpret_cast<EncodeFn>(fp);
@@ -513,11 +513,11 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     }
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "prefill fp8: device %d out of range", dev); std::exit(1); }
     if (!raised[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(gemm_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) != cudaSuccess ||
-            cudaFuncSetAttribute(gemm_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) != cudaSuccess) {
+        if (hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_kernel<false>), hipFuncAttributeMaxDynamicSharedMemorySize, SMEM) != hipSuccess ||
+            hipFuncSetAttribute(reinterpret_cast<const void*>(gemm_kernel<true>), hipFuncAttributeMaxDynamicSharedMemorySize, SMEM) != hipSuccess) {
             basalt::log::error("basalt", "prefill fp8: shared-memory opt-in failed");
             std::exit(1);
         }
@@ -548,9 +548,9 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     p.k_tiles = (int) ((w_cols + BK - 1) / BK);   // a K tail past the tensor reads as zeros
     p.epi = (int) epi;
     if (bf16)
-        gemm_kernel<true><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (cudaStream_t) stream>>>(p);
+        gemm_kernel<true><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (hipStream_t) stream>>>(p);
     else
-        gemm_kernel<false><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (cudaStream_t) stream>>>(p);
+        gemm_kernel<false><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (hipStream_t) stream>>>(p);
     ck("gemm");
 }
 

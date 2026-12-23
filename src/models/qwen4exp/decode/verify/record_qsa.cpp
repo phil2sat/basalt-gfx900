@@ -177,10 +177,10 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         if (qb) norm_rope(v_.kcur_, wkn, (int) (n * NKV), (int) HD, pos_k);
         else for (int t = 0; t < T; ++t) norm_rope(v_.kcur_ + t * NKV * HD, wkn, (int) NKV, (int) HD, v_.pos_ + t * NH);
         if (st.kv_rot) {   // K and V rotated before they are stored (kv_q4.hpp)
-            fwht256_inplace_cuda(v_.kcur_, (int64_t) n * NKV, cs);
-            fwht256_inplace_cuda(v_.vcur_, (int64_t) n * NKV, cs);
+            fwht256_inplace_hip(v_.kcur_, (int64_t) n * NKV, cs);
+            fwht256_inplace_hip(v_.vcur_, (int64_t) n * NKV, cs);
         } else if (st.kv_hybrid) {   // K8V4: only V is rotated
-            fwht256_inplace_cuda(v_.vcur_, (int64_t) n * NKV, cs);
+            fwht256_inplace_hip(v_.vcur_, (int64_t) n * NKV, cs);
         }
         stamp(l, 8);
         copy_from_mapped(v_.tail_snap_ + (size_t) qi * TS, st.idx_tail, TS, cs);
@@ -230,7 +230,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             return false;
         }
         norm_rope(v_.qcur_, wqn, (int) (n * NH), (int) HD, v_.pos_);
-        if (st.kv_rot) fwht256_inplace_cuda(v_.qcur_, (int64_t) n * NH, cs);   // <Hq, Hk> = <q, k>
+        if (st.kv_rot) fwht256_inplace_hip(v_.qcur_, (int64_t) n * NH, cs);   // <Hq, Hk> = <q, k>
         bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wiq->data, v_.qidx_, IQ * ID,
                                   N, IQ * ID, n, cs);
         norm_rope(v_.qidx_, wiqn, (int) (n * IQ), (int) ID, pos_i);
@@ -243,7 +243,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             return false;
         }
         norm_rope(qc, wqn, (int) NH, (int) HD, v_.pos_ + t * NH);
-        if (st.kv_rot) fwht256_inplace_cuda(qc, NH, cs);   // <Hq, Hk> = <q, k>
+        if (st.kv_rot) fwht256_inplace_hip(qc, NH, cs);   // <Hq, Hk> = <q, k>
     }
     for (int t = 0; t < T; ++t) {
         float* qx = v_.qidx_ + t * IQ * ID;
@@ -299,7 +299,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                           s, v_.attn_scratch_, v_.attn_, n, cs);
     }
     stamp(l, 13);
-    if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
+    if (st.kv_rot || st.kv_hybrid) fwht256_inplace_hip(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
     if (qhalf && !chunk_attn) hipStreamWaitEvent(cs, v_.qev_[1], 0);
     if (gated_merge) {}   // the merge wrote attn32_
     else if (qb) native_qsa_gate_apply(v_.attn_, v_.qfull_, v_.attn32_,

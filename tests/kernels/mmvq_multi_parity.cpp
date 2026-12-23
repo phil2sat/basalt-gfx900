@@ -41,7 +41,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -87,15 +87,15 @@ uint16_t sane_half(std::mt19937& rng) {
 const int WIDTHS[] = {1, 2, 3, 4, 5, 6, 8};
 constexpr int COINCIDE_MAX_T = 4;
 
-bool ck(cudaError_t e, const char* what) {
-    if (e == cudaSuccess) return true;
-    std::printf("CUDA: %s: %s\n", what, cudaGetErrorString(e));
+bool ck(hipError_t e, const char* what) {
+    if (e == hipSuccess) return true;
+    std::printf("CUDA: %s: %s\n", what, hipGetErrorString(e));
     return false;
 }
 
 // Returns the number of outputs that differ bit for bit; counts the non-finite outputs and the differences on
 // outputs that are finite in both paths.
-long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, long long& diff_finite, bool& ran) {
+long long compare(const Case& c, int T, hipStream_t s, long long& nonfinite, long long& diff_finite, bool& ran) {
     ran = false;
     if (!basalt::kernels::native_mmvq_supported(c.type)) return -1;
 
@@ -133,17 +133,17 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
     float* dmulti = nullptr;
     float* dsingle = nullptr;
     const std::size_t ybytes = (std::size_t) T * c.n_out * 4;
-    if (!ck(cudaMalloc(&dw, wbytes), "malloc w") || !ck(cudaMalloc(&xq, qall), "malloc xq") ||
-        !ck(cudaMalloc(&dx, x.size() * 4), "malloc x") || !ck(cudaMalloc(&dmulti, ybytes), "malloc multi") ||
-        !ck(cudaMalloc(&dsingle, ybytes), "malloc single"))
+    if (!ck(hipMalloc(&dw, wbytes), "malloc w") || !ck(hipMalloc(&xq, qall), "malloc xq") ||
+        !ck(hipMalloc(&dx, x.size() * 4), "malloc x") || !ck(hipMalloc(&dmulti, ybytes), "malloc multi") ||
+        !ck(hipMalloc(&dsingle, ybytes), "malloc single"))
         return -1;
-    if (!ck(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w") ||
-        !ck(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x"))
+    if (!ck(hipMemcpy(dw, w.data(), wbytes, hipMemcpyHostToDevice), "copy w") ||
+        !ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "copy x"))
         return -1;
 
     // ONE quantization, shared by both paths: the quantization is not under test
     basalt::kernels::quantize_q8_1_rows(dx, T, c.n_in, xq, s);
-    if (!ck(cudaStreamSynchronize(s), "quantize")) return -1;
+    if (!ck(hipStreamSynchronize(s), "quantize")) return -1;
 
     try {
         basalt::kernels::native_mmvq(c.type, dw, xq, dmulti, c.n_in, c.n_out, T, s);
@@ -154,11 +154,11 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
         std::printf("%-12s T=%d: %s\n", c.name, T, e.what());
         return -1;
     }
-    if (!ck(cudaStreamSynchronize(s), "mmvq")) return -1;
+    if (!ck(hipStreamSynchronize(s), "mmvq")) return -1;
 
     std::vector<uint32_t> a((std::size_t) T * c.n_out), b(a.size());
-    if (!ck(cudaMemcpy(a.data(), dmulti, ybytes, cudaMemcpyDeviceToHost), "read multi") ||
-        !ck(cudaMemcpy(b.data(), dsingle, ybytes, cudaMemcpyDeviceToHost), "read single"))
+    if (!ck(hipMemcpy(a.data(), dmulti, ybytes, hipMemcpyDeviceToHost), "read multi") ||
+        !ck(hipMemcpy(b.data(), dsingle, ybytes, hipMemcpyDeviceToHost), "read single"))
         return -1;
 
     long long diff = 0;
@@ -175,7 +175,7 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
             if (both_finite) ++diff_finite;
         }
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(dmulti); cudaFree(dsingle);
+    hipFree(dw); hipFree(xq); hipFree(dx); hipFree(dmulti); hipFree(dsingle);
     ran = true;
     return diff;
 }
@@ -186,7 +186,7 @@ struct Totals {
     int powerless_cases = 0;   // cases where the control found no difference at any T > COINCIDE_MAX_T
 };
 
-int sweep(bool exact, cudaStream_t s, Totals& t) {
+int sweep(bool exact, hipStream_t s, Totals& t) {
     basalt::kernels::native_mmvq_set_multi_exact(exact);
     if (basalt::kernels::native_mmvq_multi_exact() != exact) {
         std::printf("native_mmvq_multi_exact() does not reflect what was set\n");
@@ -241,12 +241,12 @@ struct Buffers {
     Buffers(const Buffers&) = delete;
     Buffers& operator=(const Buffers&) = delete;
     ~Buffers() {
-        cudaFree(w); cudaFree(xq); cudaFree(x); cudaFree(y_mma); cudaFree(y_old); cudaFree(y_one);
+        hipFree(w); hipFree(xq); hipFree(x); hipFree(y_mma); hipFree(y_old); hipFree(y_one);
     }
 };
 
 // random IQ4_XS weights with sane fp16 scales and normal activations, quantized once; offsets in bytes (multiples of 4)
-bool fill(Buffers& b, int n_in, int n_out, int T, int w_off, int x_off, unsigned seed, cudaStream_t s) {
+bool fill(Buffers& b, int n_in, int n_out, int T, int w_off, int x_off, unsigned seed, hipStream_t s) {
     const std::size_t wbytes = basalt::kernels::native_mmvq_weight_bytes(IQ4XS, n_in, n_out);
     const std::size_t qall = basalt::kernels::native_q8_1_bytes(n_in, T);
     const std::size_t ybytes = (std::size_t) T * n_out * 4;
@@ -260,19 +260,19 @@ bool fill(Buffers& b, int n_in, int n_out, int T, int w_off, int x_off, unsigned
     std::vector<float> x((std::size_t) T * n_in);
     std::normal_distribution<float> nd(0.f, 1.f);
     for (auto& v : x) v = nd(rng);
-    if (!ck(cudaMalloc(&b.w, wbytes + 16), "malloc w") || !ck(cudaMalloc(&b.xq, qall + 16), "malloc xq") ||
-        !ck(cudaMalloc(&b.x, x.size() * 4), "malloc x") || !ck(cudaMalloc(&b.y_mma, ybytes), "malloc y") ||
-        !ck(cudaMalloc(&b.y_old, ybytes), "malloc y") || !ck(cudaMalloc(&b.y_one, ybytes), "malloc y"))
+    if (!ck(hipMalloc(&b.w, wbytes + 16), "malloc w") || !ck(hipMalloc(&b.xq, qall + 16), "malloc xq") ||
+        !ck(hipMalloc(&b.x, x.size() * 4), "malloc x") || !ck(hipMalloc(&b.y_mma, ybytes), "malloc y") ||
+        !ck(hipMalloc(&b.y_old, ybytes), "malloc y") || !ck(hipMalloc(&b.y_one, ybytes), "malloc y"))
         return false;
-    if (!ck(cudaMemcpy(b.w + w_off, w.data(), wbytes, cudaMemcpyHostToDevice), "copy w") ||
-        !ck(cudaMemcpy(b.x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "copy x"))
+    if (!ck(hipMemcpy(b.w + w_off, w.data(), wbytes, hipMemcpyHostToDevice), "copy w") ||
+        !ck(hipMemcpy(b.x, x.data(), x.size() * 4, hipMemcpyHostToDevice), "copy x"))
         return false;
     // the outputs start as three different byte patterns: an output a path does not write cannot compare equal
-    if (!ck(cudaMemset(b.y_mma, 0xff, ybytes), "memset") || !ck(cudaMemset(b.y_old, 0xfe, ybytes), "memset") ||
-        !ck(cudaMemset(b.y_one, 0xfd, ybytes), "memset"))
+    if (!ck(hipMemset(b.y_mma, 0xff, ybytes), "memset") || !ck(hipMemset(b.y_old, 0xfe, ybytes), "memset") ||
+        !ck(hipMemset(b.y_one, 0xfd, ybytes), "memset"))
         return false;
     basalt::kernels::quantize_q8_1_rows(b.x, T, n_in, b.xq + x_off, s);
-    return ck(cudaStreamSynchronize(s), "quantize");
+    return ck(hipStreamSynchronize(s), "quantize");
 }
 
 long long count_diff(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, long long& nonfinite) {
@@ -289,7 +289,7 @@ long long count_diff(const std::vector<uint32_t>& a, const std::vector<uint32_t>
 
 // One case: the tensor-core call against the dp4a multi-column call and T single-column calls.  False on a
 // difference, a non-finite output, a call that did not take the tensor-core kernel, or an error.
-bool compare_mma(const MmaCase& c, int T, int w_off, int x_off, cudaStream_t s) {
+bool compare_mma(const MmaCase& c, int T, int w_off, int x_off, hipStream_t s) {
     namespace k = basalt::kernels;
     Buffers b;
     if (!fill(b, c.n_in, c.n_out, T, w_off, x_off, 777u + (unsigned) c.n_in * 3u + (unsigned) c.n_out + (unsigned) T,
@@ -313,12 +313,12 @@ bool compare_mma(const MmaCase& c, int T, int w_off, int x_off, cudaStream_t s) 
         std::printf("IQ4_XS %5d x %5d T=%d: %s\n", c.n_in, c.n_out, T, e.what());
         return false;
     }
-    if (!ck(cudaStreamSynchronize(s), "mmvq")) return false;
+    if (!ck(hipStreamSynchronize(s), "mmvq")) return false;
     const std::size_t n = (std::size_t) T * c.n_out;
     std::vector<uint32_t> ym(n), yo(n), y1(n);
-    if (!ck(cudaMemcpy(ym.data(), b.y_mma, n * 4, cudaMemcpyDeviceToHost), "read") ||
-        !ck(cudaMemcpy(yo.data(), b.y_old, n * 4, cudaMemcpyDeviceToHost), "read") ||
-        !ck(cudaMemcpy(y1.data(), b.y_one, n * 4, cudaMemcpyDeviceToHost), "read"))
+    if (!ck(hipMemcpy(ym.data(), b.y_mma, n * 4, hipMemcpyDeviceToHost), "read") ||
+        !ck(hipMemcpy(yo.data(), b.y_old, n * 4, hipMemcpyDeviceToHost), "read") ||
+        !ck(hipMemcpy(y1.data(), b.y_one, n * 4, hipMemcpyDeviceToHost), "read"))
         return false;
     long long nonfinite = 0;
     const long long d_old = count_diff(ym, yo, nonfinite);
@@ -331,7 +331,7 @@ bool compare_mma(const MmaCase& c, int T, int w_off, int x_off, cudaStream_t s) 
     return ok;
 }
 
-int mma_section(cudaStream_t s) {
+int mma_section(hipStream_t s) {
     namespace k = basalt::kernels;
     std::printf("\n=== tensor-core IQ4_XS (MMVQ_MMA) ===\n");
     if (!k::native_mmvq_mma_available()) {
@@ -348,7 +348,7 @@ int mma_section(cudaStream_t s) {
     return bad;
 }
 
-void bench(cudaStream_t s) {
+void bench(hipStream_t s) {
     namespace k = basalt::kernels;
     if (!k::native_mmvq_mma_available()) {
         std::printf("\n--bench: the tensor-core kernel is not available here\n");
@@ -357,9 +357,9 @@ void bench(cudaStream_t s) {
     const bool env = k::native_mmvq_mma();
     const MmaCase shapes[] = {{2560, 10240}, {6144, 2560}, {2560, 12288}};
     std::printf("\n=== --bench: IQ4_XS us per call, dp4a exact / tensor-core ===\n");
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (const MmaCase& c : shapes) {
         std::printf("%5d -> %5d:", c.n_in, c.n_out);
         for (int T = 2; T <= 8; ++T) {
@@ -370,20 +370,20 @@ void bench(cudaStream_t s) {
                 k::native_mmvq_set_mma(mma == 1);
                 constexpr int N = 200;
                 for (int r = 0; r < 20; ++r) k::native_mmvq(IQ4XS, b.w, b.xq, b.y_old, c.n_in, c.n_out, T, s);
-                cudaEventRecord(e0, s);
+                hipEventRecord(e0, s);
                 for (int r = 0; r < N; ++r) k::native_mmvq(IQ4XS, b.w, b.xq, b.y_old, c.n_in, c.n_out, T, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                hipEventRecord(e1, s);
+                hipEventSynchronize(e1);
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                hipEventElapsedTime(&ms, e0, e1);
                 us[mma] = 1000.0f * ms / N;
             }
             std::printf("  T%d %.1f/%.1f", T, us[0], us[1]);
         }
         std::printf("\n");
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
     k::native_mmvq_set_mma(env);
 }
 
@@ -403,7 +403,7 @@ double half_to_double(uint16_t h) {
     return (h >> 15) ? -v : v;
 }
 
-bool compare_q80(const Q80Geom& g, cudaStream_t s) {
+bool compare_q80(const Q80Geom& g, hipStream_t s) {
     namespace k = basalt::kernels;
     constexpr int Q8_0 = 8, BYTES = 34;
     const std::size_t wbytes = k::native_mmvq_weight_bytes(Q8_0, g.n_in, g.n_out);
@@ -420,27 +420,27 @@ bool compare_q80(const Q80Geom& g, cudaStream_t s) {
     for (int i = 0; i < g.n_in; ++i) x[i] = x[g.n_in + i] = nd(rng);
     uint8_t *dw = nullptr, *dq = nullptr;
     float *dx = nullptr, *y1 = nullptr, *y2 = nullptr, *y3 = nullptr;
-    if (!ck(cudaMalloc(&dw, wbytes), "malloc") || !ck(cudaMalloc(&dq, 2 * qcol), "malloc") ||
-        !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&y1, (std::size_t) g.n_out * 4), "malloc") ||
-        !ck(cudaMalloc(&y2, (std::size_t) 2 * g.n_out * 4), "malloc") || !ck(cudaMalloc(&y3, (std::size_t) g.n_out * 4), "malloc"))
+    if (!ck(hipMalloc(&dw, wbytes), "malloc") || !ck(hipMalloc(&dq, 2 * qcol), "malloc") ||
+        !ck(hipMalloc(&dx, x.size() * 4), "malloc") || !ck(hipMalloc(&y1, (std::size_t) g.n_out * 4), "malloc") ||
+        !ck(hipMalloc(&y2, (std::size_t) 2 * g.n_out * 4), "malloc") || !ck(hipMalloc(&y3, (std::size_t) g.n_out * 4), "malloc"))
         return false;
-    cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemset(y1, 0xff, (std::size_t) g.n_out * 4);
-    cudaMemset(y2, 0xfe, (std::size_t) 2 * g.n_out * 4);
-    cudaMemset(y3, 0xfd, (std::size_t) g.n_out * 4);
+    hipMemcpy(dw, w.data(), wbytes, hipMemcpyHostToDevice);
+    hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
+    hipMemset(y1, 0xff, (std::size_t) g.n_out * 4);
+    hipMemset(y2, 0xfe, (std::size_t) 2 * g.n_out * 4);
+    hipMemset(y3, 0xfd, (std::size_t) g.n_out * 4);
     k::quantize_q8_1_rows(dx, 2, g.n_in, dq, s);
     k::native_mmvq(Q8_0, dw, dq, y1, g.n_in, g.n_out, 1, s);
     k::native_mmvq(Q8_0, dw, dq, y2, g.n_in, g.n_out, 2, s);
     k::native_q8_0_mmvq_stream(dw, dq, y3, g.n_in, g.n_out, s);
     std::vector<uint8_t> xq(2 * qcol);
     std::vector<float> a(g.n_out), b(2 * (std::size_t) g.n_out), c(g.n_out);
-    const bool ok_copy = ck(cudaStreamSynchronize(s), "mmvq") &&
-                         ck(cudaMemcpy(xq.data(), dq, 2 * qcol, cudaMemcpyDeviceToHost), "read") &&
-                         ck(cudaMemcpy(a.data(), y1, a.size() * 4, cudaMemcpyDeviceToHost), "read") &&
-                         ck(cudaMemcpy(b.data(), y2, b.size() * 4, cudaMemcpyDeviceToHost), "read") &&
-                         ck(cudaMemcpy(c.data(), y3, c.size() * 4, cudaMemcpyDeviceToHost), "read");
-    cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(y1); cudaFree(y2); cudaFree(y3);
+    const bool ok_copy = ck(hipStreamSynchronize(s), "mmvq") &&
+                         ck(hipMemcpy(xq.data(), dq, 2 * qcol, hipMemcpyDeviceToHost), "read") &&
+                         ck(hipMemcpy(a.data(), y1, a.size() * 4, hipMemcpyDeviceToHost), "read") &&
+                         ck(hipMemcpy(b.data(), y2, b.size() * 4, hipMemcpyDeviceToHost), "read") &&
+                         ck(hipMemcpy(c.data(), y3, c.size() * 4, hipMemcpyDeviceToHost), "read");
+    hipFree(dw); hipFree(dq); hipFree(dx); hipFree(y1); hipFree(y2); hipFree(y3);
     if (!ok_copy) return false;
     long long diff = 0, diff_stream = 0;
     double worst = 0.0, scale = 0.0;
@@ -472,7 +472,7 @@ bool compare_q80(const Q80Geom& g, cudaStream_t s) {
     return ok;
 }
 
-int q80_section(cudaStream_t s) {
+int q80_section(hipStream_t s) {
     std::printf("\n=== Q8_0 one column ===\n");
     int bad = 0;
     for (const Q80Geom& g : Q80_GEOMS) bad += !compare_q80(g, s);
@@ -482,7 +482,7 @@ int q80_section(cudaStream_t s) {
 // ---- native_q8_0_mmvq_segments: row ranges of one matrix with their own inputs in one launch, bitwise against a
 // native_mmvq call per range, at Inkling 2's attention projection (q 6552 rows, k and v 1056 each, n_in 2304: the q range
 // ends inside a 16-row tile) and at T = 1..8 (every kernel the calls take: one-row, columns, multi, tensor cores)
-int q80_segments_section(cudaStream_t s) {
+int q80_segments_section(hipStream_t s) {
     namespace k = basalt::kernels;
     std::printf("\n=== Q8_0 segments ===\n");
     constexpr int Q8_0 = 8, BYTES = 34, N_IN = 2304;
@@ -502,17 +502,17 @@ int q80_segments_section(cudaStream_t s) {
     uint8_t *dw = nullptr, *dq = nullptr;
     float *dx = nullptr, *ya = nullptr, *yb = nullptr;
     const std::size_t ybytes = (std::size_t) 8 * total * 4;
-    if (!ck(cudaMalloc(&dw, wbytes), "malloc") || !ck(cudaMalloc(&dq, 3 * 8 * qcol), "malloc") ||
-        !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&ya, ybytes), "malloc") ||
-        !ck(cudaMalloc(&yb, ybytes), "malloc"))
+    if (!ck(hipMalloc(&dw, wbytes), "malloc") || !ck(hipMalloc(&dq, 3 * 8 * qcol), "malloc") ||
+        !ck(hipMalloc(&dx, x.size() * 4), "malloc") || !ck(hipMalloc(&ya, ybytes), "malloc") ||
+        !ck(hipMalloc(&yb, ybytes), "malloc"))
         return 1;
-    cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+    hipMemcpy(dw, w.data(), wbytes, hipMemcpyHostToDevice);
+    hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice);
     k::quantize_q8_1_rows(dx, 3 * 8, N_IN, dq, s);
     int bad = 0;
     for (int T = 1; T <= 8; ++T) {
-        cudaMemset(ya, 0xff, ybytes);
-        cudaMemset(yb, 0xfe, ybytes);
+        hipMemset(ya, 0xff, ybytes);
+        hipMemset(yb, 0xfe, ybytes);
         k::Q80Segments sg;
         sg.n = 3;
         std::size_t yoff = 0;
@@ -526,8 +526,8 @@ int q80_segments_section(cudaStream_t s) {
         }
         k::native_q8_0_mmvq_segments(dw, sg, N_IN, T, s);
         std::vector<float> a(yoff), b(yoff);
-        if (!ck(cudaStreamSynchronize(s), "segments") || !ck(cudaMemcpy(a.data(), ya, yoff * 4, cudaMemcpyDeviceToHost), "read") ||
-            !ck(cudaMemcpy(b.data(), yb, yoff * 4, cudaMemcpyDeviceToHost), "read"))
+        if (!ck(hipStreamSynchronize(s), "segments") || !ck(hipMemcpy(a.data(), ya, yoff * 4, hipMemcpyDeviceToHost), "read") ||
+            !ck(hipMemcpy(b.data(), yb, yoff * 4, hipMemcpyDeviceToHost), "read"))
             return bad + 1;
         long long diff = 0, nonfinite = 0;
         for (std::size_t i = 0; i < yoff; ++i) {
@@ -539,18 +539,18 @@ int q80_segments_section(cudaStream_t s) {
         std::printf("Q8_0 segments T=%d (6552 + 1056 + 1056 rows of %d): %lld of %zu differ from a call per range, %lld non-finite  %s\n",
                     T, N_IN, diff, yoff, nonfinite, ok ? "ok" : "FAIL");
     }
-    cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(ya); cudaFree(yb);
+    hipFree(dw); hipFree(dq); hipFree(dx); hipFree(ya); hipFree(yb);
     return bad;
 }
 
 // The one-column Q8_0 kernel's time per call and its weight bytes' rate, at the shapes above (warm L2 excluded by
 // cycling through enough distinct weights).
-void bench_q80(cudaStream_t s) {
+void bench_q80(hipStream_t s) {
     namespace k = basalt::kernels;
     std::printf("\n=== --bench: Q8_0 one column, us per call (weights cycled past L2) ===\n");
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (const Q80Geom& g : Q80_GEOMS) {
         const std::size_t wbytes = k::native_mmvq_weight_bytes(8, g.n_in, g.n_out);
         const std::size_t stride = (wbytes + 255) / 256 * 256;   // every copy aligned
@@ -558,33 +558,33 @@ void bench_q80(cudaStream_t s) {
         uint8_t* dw = nullptr;
         uint8_t* dq = nullptr;
         float *dx = nullptr, *dy = nullptr;
-        if (!ck(cudaMalloc(&dw, stride * copies), "malloc") || !ck(cudaMalloc(&dq, k::native_q8_1_bytes(g.n_in, 1)), "malloc") ||
-            !ck(cudaMalloc(&dx, (std::size_t) g.n_in * 4), "malloc") || !ck(cudaMalloc(&dy, (std::size_t) g.n_out * 4), "malloc"))
+        if (!ck(hipMalloc(&dw, stride * copies), "malloc") || !ck(hipMalloc(&dq, k::native_q8_1_bytes(g.n_in, 1)), "malloc") ||
+            !ck(hipMalloc(&dx, (std::size_t) g.n_in * 4), "malloc") || !ck(hipMalloc(&dy, (std::size_t) g.n_out * 4), "malloc"))
             return;
-        cudaMemset(dw, 0x11, stride * copies);
-        cudaMemset(dx, 0, (std::size_t) g.n_in * 4);
+        hipMemset(dw, 0x11, stride * copies);
+        hipMemset(dx, 0, (std::size_t) g.n_in * 4);
         k::quantize_q8_1_rows(dx, 1, g.n_in, dq, s);
         for (int r = 0; r < copies; ++r) k::native_mmvq(8, dw + stride * r, dq, dy, g.n_in, g.n_out, 1, s);
         const int N = copies * 4;
         double us[2] = {0, 0};
         for (int v = 0; v < 2; ++v) {   // plain, streamed
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int r = 0; r < N; ++r) {
                 if (v == 0) k::native_mmvq(8, dw + stride * (r % copies), dq, dy, g.n_in, g.n_out, 1, s);
                 else k::native_q8_0_mmvq_stream(dw + stride * (r % copies), dq, dy, g.n_in, g.n_out, s);
             }
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            hipEventElapsedTime(&ms, e0, e1);
             us[v] = 1000.0 * ms / N;
         }
         std::printf("%5d -> %5d: %7.2f us  %6.0f GB/s, streamed %7.2f us (%.1f MB)\n", g.n_in, g.n_out, us[0],
                     wbytes / us[0] / 1e3, us[1], wbytes / 1e6);
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(dy);
+        hipFree(dw); hipFree(dq); hipFree(dx); hipFree(dy);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    hipEventDestroy(e0);
+    hipEventDestroy(e1);
 }
 
 }  // namespace
@@ -592,8 +592,8 @@ void bench_q80(cudaStream_t s) {
 int main(int argc, char** argv) {
     bool do_bench = false;
     for (int i = 1; i < argc; ++i) do_bench |= std::string(argv[i]) == "--bench";
-    cudaStream_t s;
-    if (!ck(cudaStreamCreate(&s), "stream create")) return 1;
+    hipStream_t s;
+    if (!ck(hipStreamCreate(&s), "stream create")) return 1;
 
     Totals on, off;
     const int bad = sweep(true, s, on);

@@ -1,7 +1,7 @@
 // GFX900 HIP compatibility regression tests for CUDA-style device intrinsics.
 #include "basalt/kernels/dp4a.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <array>
 #include <cstdint>
@@ -75,17 +75,17 @@ __global__ void wave64_semantics_kernel(Wave64Output* output) {
 bool test_native_wave64_semantics() {
     constexpr int kThreads = 64;
     Wave64Output* device_output = nullptr;
-    if (!check(cudaMalloc(&device_output, kThreads * sizeof(Wave64Output)), "cudaMalloc Wave64 output"))
+    if (!check(hipMalloc(&device_output, kThreads * sizeof(Wave64Output)), "hipMalloc Wave64 output"))
         return false;
 
     wave64_semantics_kernel<<<1, kThreads>>>(device_output);
-    bool ok = check(cudaGetLastError(), "wave64_semantics_kernel launch") &&
-              check(cudaDeviceSynchronize(), "wave64_semantics_kernel synchronize");
+    bool ok = check(hipGetLastError(), "wave64_semantics_kernel launch") &&
+              check(hipDeviceSynchronize(), "wave64_semantics_kernel synchronize");
 
     std::array<Wave64Output, kThreads> actual{};
     if (ok) {
-        ok = check(cudaMemcpy(actual.data(), device_output, sizeof(actual), cudaMemcpyDeviceToHost),
-                   "cudaMemcpy Wave64 results");
+        ok = check(hipMemcpy(actual.data(), device_output, sizeof(actual), hipMemcpyDeviceToHost),
+                   "hipMemcpy Wave64 results");
     }
     if (ok) {
         constexpr unsigned long long kExpectedBallot = 0x8000000000000001ull;
@@ -112,7 +112,7 @@ bool test_native_wave64_semantics() {
         }
     }
 
-    return check(cudaFree(device_output), "cudaFree Wave64 output") && ok;
+    return check(hipFree(device_output), "hipFree Wave64 output") && ok;
 }
 
 struct alignas(16) LoadInput {
@@ -143,9 +143,9 @@ __global__ void volatile_load_kernel(const LoadInput* input, LoadOutput* output)
     output->u8 = __ldcv(&input->u8);
 }
 
-bool check(cudaError_t status, const char* operation) {
-    if (status == cudaSuccess) return true;
-    std::fprintf(stderr, "%s: %s\n", operation, cudaGetErrorString(status));
+bool check(hipError_t status, const char* operation) {
+    if (status == hipSuccess) return true;
+    std::fprintf(stderr, "%s: %s\n", operation, hipGetErrorString(status));
     return false;
 }
 
@@ -153,14 +153,14 @@ bool test_default_stream_async_copy() {
     constexpr size_t kBytes = 64;
     uint8_t* device_src = nullptr;
     uint8_t* device_dst = nullptr;
-    cudaStream_t stream = nullptr;
+    hipStream_t stream = nullptr;
 
-    bool ok = check(cudaMalloc(&device_src, kBytes), "cudaMalloc default-stream source") &&
-              check(cudaMalloc(&device_dst, kBytes), "cudaMalloc default-stream destination");
+    bool ok = check(hipMalloc(&device_src, kBytes), "hipMalloc default-stream source") &&
+              check(hipMalloc(&device_dst, kBytes), "hipMalloc default-stream destination");
 
     auto verify = [&](uint8_t expected, const char* operation) {
         std::array<uint8_t, kBytes> actual{};
-        if (!check(cudaMemcpy(actual.data(), device_dst, kBytes, cudaMemcpyDeviceToHost), operation)) return false;
+        if (!check(hipMemcpy(actual.data(), device_dst, kBytes, hipMemcpyDeviceToHost), operation)) return false;
         for (uint8_t value : actual) {
             if (value != expected) {
                 std::fprintf(stderr, "%s: expected byte 0x%02x, got 0x%02x\n",
@@ -172,46 +172,46 @@ bool test_default_stream_async_copy() {
     };
 
     // CUDA's four-argument overload uses the default stream.
-    if (ok) ok = check(cudaMemset(device_src, 0x5a, kBytes), "cudaMemset four-argument source") &&
-                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice),
-                       "cudaMemcpyAsync four-argument overload") &&
-                 check(cudaDeviceSynchronize(), "four-argument copy synchronize") &&
+    if (ok) ok = check(hipMemset(device_src, 0x5a, kBytes), "hipMemset four-argument source") &&
+                 check(hipMemcpyAsync(device_dst, device_src, kBytes, hipMemcpyDeviceToDevice),
+                       "hipMemcpyAsync four-argument overload") &&
+                 check(hipDeviceSynchronize(), "four-argument copy synchronize") &&
                  verify(0x5a, "four-argument copy result");
 
     // CUDA also accepts integer literal zero as an explicit null stream.
-    if (ok) ok = check(cudaMemset(device_src, 0xa5, kBytes), "cudaMemset integer-zero source") &&
-                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, 0),
-                       "cudaMemcpyAsync with integer null stream") &&
-                 check(cudaDeviceSynchronize(), "integer-zero copy synchronize") &&
+    if (ok) ok = check(hipMemset(device_src, 0xa5, kBytes), "hipMemset integer-zero source") &&
+                 check(hipMemcpyAsync(device_dst, device_src, kBytes, hipMemcpyDeviceToDevice, 0),
+                       "hipMemcpyAsync with integer null stream") &&
+                 check(hipDeviceSynchronize(), "integer-zero copy synchronize") &&
                  verify(0xa5, "integer-zero copy result");
 
     // A real HIP stream must continue to pass through without conversion.
-    if (ok) ok = check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
-                       "cudaStreamCreateWithFlags default-stream test") &&
-                 check(cudaMemset(device_src, 0x3c, kBytes), "cudaMemset explicit-stream source") &&
-                 check(cudaDeviceSynchronize(), "explicit-stream source synchronize") &&
-                 check(cudaMemcpyAsync(device_dst, device_src, kBytes, cudaMemcpyDeviceToDevice, stream),
-                       "cudaMemcpyAsync with explicit stream") &&
-                 check(cudaStreamSynchronize(stream), "explicit-stream copy synchronize") &&
+    if (ok) ok = check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
+                       "hipStreamCreateWithFlags default-stream test") &&
+                 check(hipMemset(device_src, 0x3c, kBytes), "hipMemset explicit-stream source") &&
+                 check(hipDeviceSynchronize(), "explicit-stream source synchronize") &&
+                 check(hipMemcpyAsync(device_dst, device_src, kBytes, hipMemcpyDeviceToDevice, stream),
+                       "hipMemcpyAsync with explicit stream") &&
+                 check(hipStreamSynchronize(stream), "explicit-stream copy synchronize") &&
                  verify(0x3c, "explicit-stream copy result");
 
     bool freed = true;
-    if (stream) freed = check(cudaStreamDestroy(stream), "cudaStreamDestroy default-stream test") && freed;
-    if (device_dst) freed = check(cudaFree(device_dst), "cudaFree default-stream destination") && freed;
-    if (device_src) freed = check(cudaFree(device_src), "cudaFree default-stream source") && freed;
+    if (stream) freed = check(hipStreamDestroy(stream), "hipStreamDestroy default-stream test") && freed;
+    if (device_dst) freed = check(hipFree(device_dst), "hipFree default-stream destination") && freed;
+    if (device_src) freed = check(hipFree(device_src), "hipFree default-stream source") && freed;
     return freed && ok;
 }
 bool test_byte_perm() {
     uint32_t* device_output = nullptr;
-    if (!check(cudaMalloc(&device_output, kSelectorCount * sizeof(uint32_t)), "cudaMalloc byte_perm")) return false;
+    if (!check(hipMalloc(&device_output, kSelectorCount * sizeof(uint32_t)), "hipMalloc byte_perm")) return false;
 
     byte_perm_kernel<<<(kSelectorCount + 255u) / 256u, 256>>>(device_output);
-    bool ok = check(cudaGetLastError(), "byte_perm_kernel launch") &&
-              check(cudaDeviceSynchronize(), "byte_perm_kernel synchronize");
+    bool ok = check(hipGetLastError(), "byte_perm_kernel launch") &&
+              check(hipDeviceSynchronize(), "byte_perm_kernel synchronize");
 
     std::vector<uint32_t> actual(kSelectorCount);
-    if (ok) ok = check(cudaMemcpy(actual.data(), device_output, actual.size() * sizeof(uint32_t),
-                                  cudaMemcpyDeviceToHost), "cudaMemcpy byte_perm results");
+    if (ok) ok = check(hipMemcpy(actual.data(), device_output, actual.size() * sizeof(uint32_t),
+                                  hipMemcpyDeviceToHost), "hipMemcpy byte_perm results");
     if (ok) {
         for (uint32_t selector = 0; selector < kSelectorCount; ++selector) {
             const uint32_t expected = byte_perm_reference(kX, kY, selector);
@@ -224,8 +224,8 @@ bool test_byte_perm() {
         }
     }
 
-    const cudaError_t free_status = cudaFree(device_output);
-    return check(free_status, "cudaFree byte_perm") && ok;
+    const hipError_t free_status = hipFree(device_output);
+    return check(free_status, "hipFree byte_perm") && ok;
 }
 
 uint32_t abs4_reference(uint32_t value) {
@@ -273,27 +273,27 @@ bool test_byte_abs_and_unsigned_dp4a() {
     uint32_t* device_input = nullptr;
     uint32_t* device_absolute = nullptr;
     unsigned int* device_sums = nullptr;
-    bool ok = check(cudaMalloc(&device_input, input.size() * sizeof(uint32_t)), "cudaMalloc abs4 input") &&
-              check(cudaMalloc(&device_absolute, input.size() * sizeof(uint32_t)), "cudaMalloc abs4 output") &&
-              check(cudaMalloc(&device_sums, input.size() * sizeof(unsigned int)), "cudaMalloc abs4 sums");
+    bool ok = check(hipMalloc(&device_input, input.size() * sizeof(uint32_t)), "hipMalloc abs4 input") &&
+              check(hipMalloc(&device_absolute, input.size() * sizeof(uint32_t)), "hipMalloc abs4 output") &&
+              check(hipMalloc(&device_sums, input.size() * sizeof(unsigned int)), "hipMalloc abs4 sums");
     if (ok) {
-        ok = check(cudaMemcpy(device_input, input.data(), input.size() * sizeof(uint32_t), cudaMemcpyHostToDevice),
-                   "cudaMemcpy abs4 input");
+        ok = check(hipMemcpy(device_input, input.data(), input.size() * sizeof(uint32_t), hipMemcpyHostToDevice),
+                   "hipMemcpy abs4 input");
     }
     if (ok) {
         byte_abs_kernel<<<(input.size() + 127u) / 128u, 128>>>(device_input, device_absolute, device_sums,
                                                                static_cast<int>(input.size()));
-        ok = check(cudaGetLastError(), "byte_abs_kernel launch") &&
-             check(cudaDeviceSynchronize(), "byte_abs_kernel synchronize");
+        ok = check(hipGetLastError(), "byte_abs_kernel launch") &&
+             check(hipDeviceSynchronize(), "byte_abs_kernel synchronize");
     }
 
     std::vector<uint32_t> actual_absolute(input.size());
     std::vector<unsigned int> actual_sums(input.size());
     if (ok) {
-        ok = check(cudaMemcpy(actual_absolute.data(), device_absolute, actual_absolute.size() * sizeof(uint32_t),
-                              cudaMemcpyDeviceToHost), "cudaMemcpy abs4 output") &&
-             check(cudaMemcpy(actual_sums.data(), device_sums, actual_sums.size() * sizeof(unsigned int),
-                              cudaMemcpyDeviceToHost), "cudaMemcpy abs4 sums");
+        ok = check(hipMemcpy(actual_absolute.data(), device_absolute, actual_absolute.size() * sizeof(uint32_t),
+                              hipMemcpyDeviceToHost), "hipMemcpy abs4 output") &&
+             check(hipMemcpy(actual_sums.data(), device_sums, actual_sums.size() * sizeof(unsigned int),
+                              hipMemcpyDeviceToHost), "hipMemcpy abs4 sums");
     }
     if (ok) {
         for (size_t i = 0; i < input.size(); ++i) {
@@ -311,9 +311,9 @@ bool test_byte_abs_and_unsigned_dp4a() {
     }
 
     bool freed = true;
-    if (device_sums) freed = check(cudaFree(device_sums), "cudaFree abs4 sums") && freed;
-    if (device_absolute) freed = check(cudaFree(device_absolute), "cudaFree abs4 output") && freed;
-    if (device_input) freed = check(cudaFree(device_input), "cudaFree abs4 input") && freed;
+    if (device_sums) freed = check(hipFree(device_sums), "hipFree abs4 sums") && freed;
+    if (device_absolute) freed = check(hipFree(device_absolute), "hipFree abs4 output") && freed;
+    if (device_input) freed = check(hipFree(device_input), "hipFree abs4 input") && freed;
     return freed && ok;
 }
 
@@ -333,24 +333,24 @@ bool test_native_gfx900_dp4a() {
 
     uint32_t *da = nullptr, *db = nullptr, *dua = nullptr, *duo = nullptr;
     int32_t *dsa = nullptr, *dso = nullptr;
-    bool ok = check(cudaMalloc(&da, kCount * sizeof(uint32_t)), "native dp4a a") &&
-              check(cudaMalloc(&db, kCount * sizeof(uint32_t)), "native dp4a b") &&
-              check(cudaMalloc(&dua, kCount * sizeof(uint32_t)), "native dp4a unsigned accumulator") &&
-              check(cudaMalloc(&duo, kCount * sizeof(uint32_t)), "native dp4a unsigned output") &&
-              check(cudaMalloc(&dsa, kCount * sizeof(int32_t)), "native dp4a signed accumulator") &&
-              check(cudaMalloc(&dso, kCount * sizeof(int32_t)), "native dp4a signed output");
+    bool ok = check(hipMalloc(&da, kCount * sizeof(uint32_t)), "native dp4a a") &&
+              check(hipMalloc(&db, kCount * sizeof(uint32_t)), "native dp4a b") &&
+              check(hipMalloc(&dua, kCount * sizeof(uint32_t)), "native dp4a unsigned accumulator") &&
+              check(hipMalloc(&duo, kCount * sizeof(uint32_t)), "native dp4a unsigned output") &&
+              check(hipMalloc(&dsa, kCount * sizeof(int32_t)), "native dp4a signed accumulator") &&
+              check(hipMalloc(&dso, kCount * sizeof(int32_t)), "native dp4a signed output");
     if (ok) {
-        ok = check(cudaMemcpy(da, a.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload a") &&
-             check(cudaMemcpy(db, b.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload b") &&
-             check(cudaMemcpy(dua, unsigned_acc.data(), kCount * sizeof(uint32_t), cudaMemcpyHostToDevice), "native dp4a upload unsigned accumulator") &&
-             check(cudaMemcpy(dsa, signed_acc.data(), kCount * sizeof(int32_t), cudaMemcpyHostToDevice), "native dp4a upload signed accumulator");
+        ok = check(hipMemcpy(da, a.data(), kCount * sizeof(uint32_t), hipMemcpyHostToDevice), "native dp4a upload a") &&
+             check(hipMemcpy(db, b.data(), kCount * sizeof(uint32_t), hipMemcpyHostToDevice), "native dp4a upload b") &&
+             check(hipMemcpy(dua, unsigned_acc.data(), kCount * sizeof(uint32_t), hipMemcpyHostToDevice), "native dp4a upload unsigned accumulator") &&
+             check(hipMemcpy(dsa, signed_acc.data(), kCount * sizeof(int32_t), hipMemcpyHostToDevice), "native dp4a upload signed accumulator");
     }
     if (ok) {
         native_dp4a_kernel<<<(kCount + 127) / 128, 128>>>(da, db, dsa, dua, dso, duo, kCount);
-        ok = check(cudaGetLastError(), "native dp4a launch") &&
-             check(cudaDeviceSynchronize(), "native dp4a synchronize") &&
-             check(cudaMemcpy(signed_output.data(), dso, kCount * sizeof(int32_t), cudaMemcpyDeviceToHost), "native dp4a download signed") &&
-             check(cudaMemcpy(unsigned_output.data(), duo, kCount * sizeof(uint32_t), cudaMemcpyDeviceToHost), "native dp4a download unsigned");
+        ok = check(hipGetLastError(), "native dp4a launch") &&
+             check(hipDeviceSynchronize(), "native dp4a synchronize") &&
+             check(hipMemcpy(signed_output.data(), dso, kCount * sizeof(int32_t), hipMemcpyDeviceToHost), "native dp4a download signed") &&
+             check(hipMemcpy(unsigned_output.data(), duo, kCount * sizeof(uint32_t), hipMemcpyDeviceToHost), "native dp4a download unsigned");
     }
     if (ok) {
         for (int i = 0; i < kCount; ++i) {
@@ -374,12 +374,12 @@ bool test_native_gfx900_dp4a() {
     }
 
     bool freed = true;
-    if (dso) freed = check(cudaFree(dso), "native dp4a free signed output") && freed;
-    if (dsa) freed = check(cudaFree(dsa), "native dp4a free signed accumulator") && freed;
-    if (duo) freed = check(cudaFree(duo), "native dp4a free unsigned output") && freed;
-    if (dua) freed = check(cudaFree(dua), "native dp4a free unsigned accumulator") && freed;
-    if (db) freed = check(cudaFree(db), "native dp4a free b") && freed;
-    if (da) freed = check(cudaFree(da), "native dp4a free a") && freed;
+    if (dso) freed = check(hipFree(dso), "native dp4a free signed output") && freed;
+    if (dsa) freed = check(hipFree(dsa), "native dp4a free signed accumulator") && freed;
+    if (duo) freed = check(hipFree(duo), "native dp4a free unsigned output") && freed;
+    if (dua) freed = check(hipFree(dua), "native dp4a free unsigned accumulator") && freed;
+    if (db) freed = check(hipFree(db), "native dp4a free b") && freed;
+    if (da) freed = check(hipFree(da), "native dp4a free a") && freed;
     return freed && ok;
 }
 
@@ -397,23 +397,23 @@ bool test_volatile_vector_loads() {
 
     LoadInput* device_input = nullptr;
     LoadOutput* device_output = nullptr;
-    if (!check(cudaMalloc(&device_input, sizeof(LoadInput)), "cudaMalloc load input") ||
-        !check(cudaMalloc(&device_output, sizeof(LoadOutput)), "cudaMalloc load output")) {
-        if (device_input) cudaFree(device_input);
-        if (device_output) cudaFree(device_output);
+    if (!check(hipMalloc(&device_input, sizeof(LoadInput)), "hipMalloc load input") ||
+        !check(hipMalloc(&device_output, sizeof(LoadOutput)), "hipMalloc load output")) {
+        if (device_input) hipFree(device_input);
+        if (device_output) hipFree(device_output);
         return false;
     }
 
-    bool ok = check(cudaMemcpy(device_input, &input, sizeof(input), cudaMemcpyHostToDevice), "cudaMemcpy load input");
+    bool ok = check(hipMemcpy(device_input, &input, sizeof(input), hipMemcpyHostToDevice), "hipMemcpy load input");
     if (ok) {
         volatile_load_kernel<<<1, 1>>>(device_input, device_output);
-        ok = check(cudaGetLastError(), "volatile_load_kernel launch") &&
-             check(cudaDeviceSynchronize(), "volatile_load_kernel synchronize");
+        ok = check(hipGetLastError(), "volatile_load_kernel launch") &&
+             check(hipDeviceSynchronize(), "volatile_load_kernel synchronize");
     }
 
     LoadOutput output{};
-    if (ok) ok = check(cudaMemcpy(&output, device_output, sizeof(output), cudaMemcpyDeviceToHost),
-                       "cudaMemcpy load output");
+    if (ok) ok = check(hipMemcpy(&output, device_output, sizeof(output), hipMemcpyDeviceToHost),
+                       "hipMemcpy load output");
     if (ok) {
         ok = std::memcmp(&input.u4, &output.u4, sizeof(input.u4)) == 0 &&
              std::memcmp(&input.f4, &output.f4, sizeof(input.f4)) == 0 &&
@@ -422,16 +422,16 @@ bool test_volatile_vector_loads() {
         if (!ok) std::fprintf(stderr, "__ldcv scalar/vector bit patterns differ\n");
     }
 
-    const cudaError_t out_status = cudaFree(device_output);
-    const cudaError_t in_status = cudaFree(device_input);
-    return check(out_status, "cudaFree load output") && check(in_status, "cudaFree load input") && ok;
+    const hipError_t out_status = hipFree(device_output);
+    const hipError_t in_status = hipFree(device_input);
+    return check(out_status, "hipFree load output") && check(in_status, "hipFree load input") && ok;
 }
 
 }  // namespace
 
 int main() {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) return 77;
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) return 77;
     if (!test_native_wave64_semantics() || !test_default_stream_async_copy() || !test_byte_perm() ||
         !test_byte_abs_and_unsigned_dp4a() || !test_native_gfx900_dp4a() ||
         !test_volatile_vector_loads()) return 1;

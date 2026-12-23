@@ -255,15 +255,15 @@ void native_qsa_indexer_append(const float* raw, const int32_t* relative_pos_dev
     const RopeKernelArgs k = scaling.kernel_args(ROT);   // none: the identity constants
     const RopeTab rt = rope_table_for(scaling);
     if (rt.cos != nullptr)
-        append<true><<<1,THREADS,0,static_cast<cudaStream_t>(stream)>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+        append<true><<<1,THREADS,0,static_cast<hipStream_t>(stream)>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
             b.tail,b.dead,b.pooled,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
             k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt);
     else
-        append<false><<<1,THREADS,0,static_cast<cudaStream_t>(stream)>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+        append<false><<<1,THREADS,0,static_cast<hipStream_t>(stream)>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
             b.tail,b.dead,b.pooled,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
             k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes& s, const RopeScaling& scaling,
                                       void* stream) {
@@ -274,15 +274,15 @@ void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes&
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / ROT);
     const RopeKernelArgs k = scaling.kernel_args(ROT);
     const RopeTab rt = rope_table_for(scaling);
-    const cudaStream_t st = static_cast<cudaStream_t>(stream);
+    const hipStream_t st = static_cast<hipStream_t>(stream);
     if (rt.cos != nullptr)
         commit_layers<true><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
             k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
     else
         commit_layers<false><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
             k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
     if (a.n_layers <= 0 || a.n_seg <= 0) return;
@@ -292,7 +292,7 @@ void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, co
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / ROT);
     const RopeKernelArgs k = scaling.kernel_args(ROT);
     const RopeTab rt = rope_table_for(scaling);
-    const cudaStream_t st = static_cast<cudaStream_t>(stream);
+    const hipStream_t st = static_cast<hipStream_t>(stream);
     const dim3 grid((unsigned) a.n_layers, (unsigned) a.n_seg);
     if (rt.cos != nullptr)
         commit_seg<true><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor,
@@ -300,8 +300,8 @@ void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, co
     else
         commit_seg<false><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor,
                                                     k.attn_factor, mrope_table(), rt);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, int32_t pos_base, const float* gamma,
                                      float epsilon, const QsaIndexerBuffers& b, const QsaShapes& s, int64_t max_cells,
@@ -314,7 +314,7 @@ void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, in
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / ROT);
     const RopeKernelArgs k = scaling.kernel_args(ROT);   // none: the identity constants
     const float fsf = k.freq_scale, cl = k.corr_low, ch = k.corr_high, ef = k.ext_factor, ms = k.attn_factor;
-    const cudaStream_t st = static_cast<cudaStream_t>(stream);
+    const hipStream_t st = static_cast<hipStream_t>(stream);
     const int32_t* mtab = mrope_table();
     const RopeTab rt = rope_table_for(scaling);
     if (p0 == 0) {
@@ -335,21 +335,21 @@ void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, in
         append_blocks<false><<<(unsigned) (hi - first + 1), THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon,
             b.tail, b.dead, b.pooled, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
     append_tail<<<R - 1, D, 0, st>>>(raw, n, p0, b.tail);
-    const auto error = cudaGetLastError();
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
 }
 
 // Loads this copy's kernels now (the first launch of a file loads it: milliseconds of host time that would otherwise
 // stall the first prompt).  One attribute query per kernel is enough to touch the module.
 void warm() {
-    cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, append<true>);
-    (void) cudaFuncGetAttributes(&a, append<false>);
-    (void) cudaFuncGetAttributes(&a, commit_layers<true>);
-    (void) cudaFuncGetAttributes(&a, commit_layers<false>);
-    (void) cudaFuncGetAttributes(&a, append_first<true>);
-    (void) cudaFuncGetAttributes(&a, append_blocks<true>);
-    (void) cudaFuncGetAttributes(&a, append_tail);
-    (void) cudaGetLastError();
+    hipFuncAttributes a;
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(append<true>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(append<false>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(commit_layers<true>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(commit_layers<false>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(append_first<true>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(append_blocks<true>));
+    (void) hipFuncGetAttributes(&a, reinterpret_cast<const void*>(append_tail));
+    (void) hipGetLastError();
 }
 }  // namespace Q4_NS

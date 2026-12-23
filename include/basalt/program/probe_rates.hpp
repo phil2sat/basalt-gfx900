@@ -10,7 +10,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <chrono>
 #include <cstdio>
@@ -72,15 +72,15 @@ struct DevBuf {
     bool alloc(int d, size_t n) {
         dev = d;
         core::OnDevice od(d);
-        if (cudaMalloc(&p, n) == cudaSuccess) return true;
-        (void) cudaGetLastError();
+        if (hipMalloc(&p, n) == hipSuccess) return true;
+        (void) hipGetLastError();
         p = nullptr;
         return false;
     }
     ~DevBuf() {
         if (p == nullptr) return;
         core::OnDevice od(dev);
-        cudaFree(p);
+        hipFree(p);
     }
 };
 
@@ -90,19 +90,19 @@ struct HostBuf {
     HostBuf(const HostBuf&) = delete;
     HostBuf& operator=(const HostBuf&) = delete;
     bool alloc(size_t n, unsigned flags) {
-        if (cudaHostAlloc(&p, n, flags) == cudaSuccess) {
+        if (hipHostMalloc(&p, n, flags) == hipSuccess) {
             std::memset(p, 0, n);
             return true;
         }
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         p = nullptr;
         return false;
     }
-    ~HostBuf() { if (p != nullptr) cudaFreeHost(p); }
+    ~HostBuf() { if (p != nullptr) hipHostFree(p); }
 };
 
 struct Stream {
-    cudaStream_t s = nullptr;
+    hipStream_t s = nullptr;
     int dev = 0;
     Stream() = default;
     Stream(const Stream&) = delete;
@@ -110,13 +110,13 @@ struct Stream {
     bool make(int d) {
         dev = d;
         core::OnDevice od(d);
-        return cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) == cudaSuccess;
+        return hipStreamCreateWithFlags(&s, hipStreamNonBlocking) == hipSuccess;
     }
     ~Stream() {
         if (s == nullptr) return;
         core::OnDevice od(dev);
-        cudaStreamSynchronize(s);
-        cudaStreamDestroy(s);
+        hipStreamSynchronize(s);
+        hipStreamDestroy(s);
     }
 };
 

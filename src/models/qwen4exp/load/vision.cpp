@@ -127,8 +127,8 @@ int vision(Context& context) {
         // `ss.ple.hist` and the ready() check wait for `session_init`, which carves the history - the session is
         // allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
-        if (cudaMalloc((void**) &ple_emb_dev, (size_t) basalt::kernels::ple_n_embd() * 4) != cudaSuccess ||
-            cudaMalloc((void**) &ple_scratch, basalt::core::ple_run_scratch_bytes()) != cudaSuccess) {
+        if (hipMalloc((void**) &ple_emb_dev, (size_t) basalt::kernels::ple_n_embd() * 4) != hipSuccess ||
+            hipMalloc((void**) &ple_scratch, basalt::core::ple_run_scratch_bytes()) != hipSuccess) {
             basalt::log::error("basalt generate", "the PLE buffers failed");
             return 1;
         }
@@ -139,7 +139,7 @@ int vision(Context& context) {
     // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
     // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
     // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
-    basalt::vision::CudaEncoder vis_enc;
+    basalt::vision::HipEncoder vis_enc;
     const int vis_max_tokens = basalt::vision::Geometry{}.max_tokens;
     if (o.vision_in_engine && o.serve) {
         const auto t0 = Clock::now();
@@ -153,7 +153,7 @@ int vision(Context& context) {
         mp.release();
         void* tmp = nullptr;
         const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
-        if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
+        if (hipMalloc(&tmp, tmp_bytes) != hipSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
             basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
             return 1;
         }
@@ -165,7 +165,7 @@ int vision(Context& context) {
         basalt::vision::patchify(planar, sz, geo, patches);
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
-        cudaFree(tmp);
+        hipFree(tmp);
         if (!warm) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
@@ -177,8 +177,8 @@ int vision(Context& context) {
     }
 
     float* d_parts = nullptr;
-    if (cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
-        cudaMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
+    if (hipMalloc(&d_parts, (size_t) K * g.n_embd * 4) != hipSuccess ||
+        hipMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != hipSuccess) {
         basalt::log::error("basalt generate", "the parts buffer failed");
         return 1;
     }

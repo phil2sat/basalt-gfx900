@@ -13,7 +13,7 @@
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "basalt/core/weights.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <chrono>
 #include <cstdio>
@@ -83,7 +83,7 @@ struct Loaded {
     WeightTable wt;
     NativeDense dense;
     void* arena = nullptr;
-    ~Loaded() { if (arena) cudaFree(arena); }
+    ~Loaded() { if (arena) hipFree(arena); }
 };
 
 basalt::core::PackFiles pack_of(const fs::path& dir) {
@@ -100,7 +100,7 @@ void load(const fs::path& pack, const std::string& shard, Loaded& l) {
     if (!NativeDense::keep_unquantized_ple_key(pack_of(pack), l.skip, l.err)) return;
     uint64_t pool = 0;
     if (!WeightTable::pool_bytes(pack_of(pack), pool, l.err, &l.skip)) return;
-    if (cudaMalloc(&l.arena, pool ? pool : 256) != cudaSuccess) { l.err = "cudaMalloc"; return; }
+    if (hipMalloc(&l.arena, pool ? pool : 256) != hipSuccess) { l.err = "hipMalloc"; return; }
     if (!l.wt.load(pack_of(pack), l.arena, pool ? pool : 256, l.err, &l.skip)) return;
     l.ok = l.dense.load(shards, l.wt, l.err, true);
 }
@@ -109,7 +109,7 @@ void load(const fs::path& pack, const std::string& shard, Loaded& l) {
 int main() {
     basalt::models::register_builtin_models();
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
         std::printf("native_dense_ple_key_test: no CUDA device, skipped\n");
         return 77;
     }
@@ -134,7 +134,7 @@ int main() {
         check(k && !k->native_data, "no native key attached");
         if (k && k->data) {
             std::vector<unsigned char> back(NE0 * NE1 * 2);
-            cudaMemcpy(back.data(), k->data, back.size(), cudaMemcpyDeviceToHost);
+            hipMemcpy(back.data(), k->data, back.size(), hipMemcpyDeviceToHost);
             bool same = true;
             for (size_t i = 0; i < back.size(); ++i) same = same && back[i] == fixture::pattern(9, i);
             check(same, "the arena holds the BF16 bytes");

@@ -11,7 +11,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 #include <cstdio>
@@ -24,8 +24,8 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 }  // namespace
 
@@ -46,48 +46,48 @@ int main(int argc, char** argv) {
         std::memcpy(&hw[b * blk + 208], &d, 2);
     }
     void* w = nullptr;
-    ck(cudaMalloc(&w, wbytes), "w");
-    ck(cudaMemcpy(w, hw.data(), wbytes, cudaMemcpyHostToDevice), "w up");
+    ck(hipMalloc(&w, wbytes), "w");
+    ck(hipMemcpy(w, hw.data(), wbytes, hipMemcpyHostToDevice), "w up");
     std::vector<float> hx((size_t) MT * n_in);
     for (auto& v : hx) v = nd(rng);
     float* x = nullptr;
     void* xq = nullptr;
     float *y0 = nullptr, *y1 = nullptr;
-    ck(cudaMalloc(&x, hx.size() * 4), "x");
-    ck(cudaMemcpy(x, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice), "x up");
-    ck(cudaMalloc(&xq, k::native_q8_1_bytes(n_in, MT)), "xq");
-    ck(cudaMalloc(&y0, (size_t) MT * rows * 4), "y0");
-    ck(cudaMalloc(&y1, (size_t) MT * rows * 4), "y1");
-    cudaStream_t s;
-    ck(cudaStreamCreate(&s), "stream");
+    ck(hipMalloc(&x, hx.size() * 4), "x");
+    ck(hipMemcpy(x, hx.data(), hx.size() * 4, hipMemcpyHostToDevice), "x up");
+    ck(hipMalloc(&xq, k::native_q8_1_bytes(n_in, MT)), "xq");
+    ck(hipMalloc(&y0, (size_t) MT * rows * 4), "y0");
+    ck(hipMalloc(&y1, (size_t) MT * rows * 4), "y1");
+    hipStream_t s;
+    ck(hipStreamCreate(&s), "stream");
     k::native_quantize_q8_1(x, xq, n_in, MT, s);
     int fail = 0;
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     for (int nc = 1; nc <= MT; ++nc) {
-        ck(cudaMemset(y0, 0xff, (size_t) MT * rows * 4), "m0");
-        ck(cudaMemset(y1, 0xee, (size_t) MT * rows * 4), "m1");
+        ck(hipMemset(y0, 0xff, (size_t) MT * rows * 4), "m0");
+        ck(hipMemset(y1, 0xee, (size_t) MT * rows * 4), "m1");
         k::native_mmvq(14, w, xq, y0, n_in, rows, nc, s);
         k::q6k_head_mmvq(w, xq, y1, n_in, rows, nc, s);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         std::vector<float> a((size_t) nc * rows), b((size_t) nc * rows);
-        ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "a");
-        ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "b");
+        ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "a");
+        ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "b");
         size_t bad = 0;
         for (size_t i = 0; i < a.size(); ++i) bad += std::memcmp(&a[i], &b[i], 4) != 0;
         float ms[2] = {0, 0};
         for (int rep = 0; rep < 2; ++rep) {
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int it = 0; it < iters; ++it) k::native_mmvq(14, w, xq, y0, n_in, rows, nc, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms[0], e0, e1);
-            cudaEventRecord(e0, s);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&ms[0], e0, e1);
+            hipEventRecord(e0, s);
             for (int it = 0; it < iters; ++it) k::q6k_head_mmvq(w, xq, y1, n_in, rows, nc, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms[1], e0, e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&ms[1], e0, e1);
         }
         const double u0 = 1e3 * ms[0] / iters, u1 = 1e3 * ms[1] / iters;
         std::printf("ncols %d: %s (%zu of %zu differ) | native_mmvq %7.1f us %6.0f GB/s | q6k_head %7.1f us %6.0f GB/s | %.2fx\n",
@@ -101,9 +101,9 @@ int main(int argc, char** argv) {
         float* d_p = nullptr;
         int* r_id = nullptr;
         float* r_p = nullptr;
-        ck(cudaMalloc(&scratch, k::q6k_head_top1_scratch_bytes()), "scratch");
-        ck(cudaMemset(scratch, 0, k::q6k_head_top1_scratch_bytes()), "scratch0");
-        ck(cudaMalloc(&d_id, 64), "id"); ck(cudaMalloc(&d_p, 64), "p"); ck(cudaMalloc(&r_id, 64), "rid"); ck(cudaMalloc(&r_p, 64), "rp");
+        ck(hipMalloc(&scratch, k::q6k_head_top1_scratch_bytes()), "scratch");
+        ck(hipMemset(scratch, 0, k::q6k_head_top1_scratch_bytes()), "scratch0");
+        ck(hipMalloc(&d_id, 64), "id"); ck(hipMalloc(&d_p, 64), "p"); ck(hipMalloc(&r_id, 64), "rid"); ck(hipMalloc(&r_p, 64), "rp");
         double max_rel = 0;
         int id_bad = 0, logit_bad = 0;
         const int n_rows[] = {rows, 106299, 40525, 1000};
@@ -114,33 +114,33 @@ int main(int argc, char** argv) {
                 k::native_mmvq(14, w, xc, y0, n_in, rr, 1, s);
                 if (!k::sample_greedy_top_prob(y0, 1, rr, nullptr, r_id, r_p, s)) { std::printf("no reference top-prob\n"); break; }
                 if (!k::q6k_head_top1(w, xc, y1, n_in, rr, nullptr, d_id, d_p, scratch, s)) { std::printf("top1 refused\n"); fail = 1; break; }
-                ck(cudaStreamSynchronize(s), "sync");
+                ck(hipStreamSynchronize(s), "sync");
                 int a_id, b_id;
                 float a_p, b_p;
-                ck(cudaMemcpy(&a_id, r_id, 4, cudaMemcpyDeviceToHost), "a"); ck(cudaMemcpy(&b_id, d_id, 4, cudaMemcpyDeviceToHost), "b");
-                ck(cudaMemcpy(&a_p, r_p, 4, cudaMemcpyDeviceToHost), "c"); ck(cudaMemcpy(&b_p, d_p, 4, cudaMemcpyDeviceToHost), "d");
+                ck(hipMemcpy(&a_id, r_id, 4, hipMemcpyDeviceToHost), "a"); ck(hipMemcpy(&b_id, d_id, 4, hipMemcpyDeviceToHost), "b");
+                ck(hipMemcpy(&a_p, r_p, 4, hipMemcpyDeviceToHost), "c"); ck(hipMemcpy(&b_p, d_p, 4, hipMemcpyDeviceToHost), "d");
                 std::vector<float> a((size_t) rr), b((size_t) rr);
-                ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "la");
-                ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "lb");
+                ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "la");
+                ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "lb");
                 for (size_t i = 0; i < a.size(); ++i) logit_bad += std::memcmp(&a[i], &b[i], 4) != 0;
                 id_bad += a_id != b_id;
                 max_rel = std::max(max_rel, (double) std::fabs(a_p - b_p) / std::max(1e-30, (double) std::fabs(a_p)));
             }
             float ms[2] = {0, 0};
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, s);
+                hipEventRecord(e0, s);
                 for (int it = 0; it < iters; ++it) {
                     k::native_mmvq(14, w, xq, y0, n_in, rr, 1, s);
                     k::sample_greedy_top_prob(y0, 1, rr, nullptr, r_id, r_p, s);
                 }
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[0], e0, e1);
-                cudaEventRecord(e0, s);
+                hipEventRecord(e1, s);
+                hipEventSynchronize(e1);
+                hipEventElapsedTime(&ms[0], e0, e1);
+                hipEventRecord(e0, s);
                 for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, nullptr, d_id, d_p, scratch, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[1], e0, e1);
+                hipEventRecord(e1, s);
+                hipEventSynchronize(e1);
+                hipEventElapsedTime(&ms[1], e0, e1);
             }
             std::printf("top1 rows %6d: head + top-prob %7.1f us | fused %7.1f us\n", rr, 1e3 * ms[0] / iters, 1e3 * ms[1] / iters);
         }
@@ -154,24 +154,24 @@ int main(int argc, char** argv) {
         int* d_id = nullptr;
         float* d_p = nullptr;
         int32_t* d_map = nullptr;
-        ck(cudaMalloc(&scratch, k::q6k_head_top1_scratch_bytes()), "scratch");
-        ck(cudaMemset(scratch, 0, k::q6k_head_top1_scratch_bytes()), "scratch0");
-        ck(cudaMalloc(&d_id, 64), "id"); ck(cudaMalloc(&d_p, 64), "p");
+        ck(hipMalloc(&scratch, k::q6k_head_top1_scratch_bytes()), "scratch");
+        ck(hipMemset(scratch, 0, k::q6k_head_top1_scratch_bytes()), "scratch0");
+        ck(hipMalloc(&d_id, 64), "id"); ck(hipMalloc(&d_p, 64), "p");
         const int rr = std::min(rows, 106299);
         std::vector<int32_t> map((size_t) rr);
         for (int i = 0; i < rr; ++i) map[(size_t) i] = (i % 5 == 2 || i >= rr - 2048) ? -1 : 3 * i + 7;
-        ck(cudaMalloc(&d_map, map.size() * 4), "map");
-        ck(cudaMemcpy(d_map, map.data(), map.size() * 4, cudaMemcpyHostToDevice), "map up");
+        ck(hipMalloc(&d_map, map.size() * 4), "map");
+        ck(hipMemcpy(d_map, map.data(), map.size() * 4, hipMemcpyHostToDevice), "map up");
         int bad = 0;
         double max_rel = 0;
         for (int col = 0; col < MT; ++col) {
             const void* xc = (const char*) xq + (size_t) col * k::native_q8_1_bytes(n_in, 1);
             k::native_mmvq(14, w, xc, y0, n_in, rr, 1, s);
             k::q6k_head_top1(w, xc, y1, n_in, rr, d_map, d_id, d_p, scratch, s);
-            ck(cudaStreamSynchronize(s), "sync");
+            ck(hipStreamSynchronize(s), "sync");
             std::vector<float> a((size_t) rr), b((size_t) rr);
-            ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "la");
-            ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "lb");
+            ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "la");
+            ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "lb");
             int best = -1;
             for (int i = 0; i < rr; ++i) {
                 if (map[(size_t) i] < 0) { bad += !(std::isinf(b[(size_t) i]) && b[(size_t) i] < 0); continue; }
@@ -183,31 +183,31 @@ int main(int argc, char** argv) {
                 if (map[(size_t) i] >= 0) sum += std::exp((double) a[(size_t) i] - (double) a[(size_t) best]);
             int id;
             float p;
-            ck(cudaMemcpy(&id, d_id, 4, cudaMemcpyDeviceToHost), "id");
-            ck(cudaMemcpy(&p, d_p, 4, cudaMemcpyDeviceToHost), "p");
+            ck(hipMemcpy(&id, d_id, 4, hipMemcpyDeviceToHost), "id");
+            ck(hipMemcpy(&p, d_p, 4, hipMemcpyDeviceToHost), "p");
             bad += id != map[(size_t) best];
             max_rel = std::max(max_rel, std::fabs((double) p - 1.0 / sum) * sum);
             // the mask after the plain head
             k::q6k_head_mmvq(w, xc, y1, n_in, rr, 1, s);
             k::q5k_head_mask_unmapped(y1, d_map, rr, s);
-            ck(cudaStreamSynchronize(s), "sync");
-            ck(cudaMemcpy(b.data(), y1, b.size() * 4, cudaMemcpyDeviceToHost), "lb2");
+            ck(hipStreamSynchronize(s), "sync");
+            ck(hipMemcpy(b.data(), y1, b.size() * 4, hipMemcpyDeviceToHost), "lb2");
             for (int i = 0; i < rr; ++i)
                 bad += map[(size_t) i] < 0 ? !(std::isinf(b[(size_t) i]) && b[(size_t) i] < 0)
                                            : std::memcmp(&a[(size_t) i], &b[(size_t) i], 4) != 0;
         }
         float t_map = 0, t_plain = 0;
         for (int rep = 0; rep < 2; ++rep) {
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, d_map, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_map, e0, e1);
-            cudaEventRecord(e0, s);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&t_map, e0, e1);
+            hipEventRecord(e0, s);
             for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, nullptr, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_plain, e0, e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&t_plain, e0, e1);
         }
         std::printf("top1 with holes, rows %d: %s (%d bad), probability max rel diff %.2e | with map %.1f us, without %.1f us\n",
                     rr, bad ? "FAIL" : "bitwise", bad, max_rel, 1e3 * t_map / iters, 1e3 * t_plain / iters);
@@ -220,9 +220,9 @@ int main(int argc, char** argv) {
         const int rr = std::min(rows, 40525);
         const int64_t cap = rr + 100;
         k::native_mmvq(14, w, xq, y0, n_in, rr, 1, s);
-        ck(cudaStreamSynchronize(s), "sync");
+        ck(hipStreamSynchronize(s), "sync");
         std::vector<float> l0((size_t) rr);
-        ck(cudaMemcpy(l0.data(), y0, l0.size() * 4, cudaMemcpyDeviceToHost), "l0");
+        ck(hipMemcpy(l0.data(), y0, l0.size() * 4, hipMemcpyDeviceToHost), "l0");
         double m1 = 0, m2 = 0;
         for (float v : l0) { m1 += v; m2 += (double) v * v; }
         const double sd = std::sqrt(m2 / rr - (m1 / rr) * (m1 / rr));
@@ -260,29 +260,29 @@ int main(int argc, char** argv) {
             }
         };
         void* w2 = nullptr;
-        ck(cudaMalloc(&w2, hw2.size()), "w2");
-        ck(cudaMemcpy(w2, hw2.data(), hw2.size(), cudaMemcpyHostToDevice), "w2 up");
+        ck(hipMalloc(&w2, hw2.size()), "w2");
+        ck(hipMemcpy(w2, hw2.data(), hw2.size(), hipMemcpyHostToDevice), "w2 up");
         void *proxy = nullptr, *scratch = nullptr, *escratch = nullptr;
         int *d_id = nullptr, *d_map_i = nullptr;
         float* d_p = nullptr;
-        ck(cudaMalloc(&proxy, k::q5k_proxy_bytes(cap)), "proxy");
-        ck(cudaMemset(proxy, 0, k::q5k_proxy_bytes(cap)), "proxy0");
-        ck(cudaMalloc(&scratch, k::q5k_proxy_scratch_bytes(cap)), "pscratch");
-        ck(cudaMalloc(&escratch, k::q6k_head_top1_scratch_bytes()), "escratch");
-        ck(cudaMemset(escratch, 0, k::q6k_head_top1_scratch_bytes()), "escratch0");
-        ck(cudaMalloc(&d_id, 64), "id"); ck(cudaMalloc(&d_p, 64), "p");
+        ck(hipMalloc(&proxy, k::q5k_proxy_bytes(cap)), "proxy");
+        ck(hipMemset(proxy, 0, k::q5k_proxy_bytes(cap)), "proxy0");
+        ck(hipMalloc(&scratch, k::q5k_proxy_scratch_bytes(cap)), "pscratch");
+        ck(hipMalloc(&escratch, k::q6k_head_top1_scratch_bytes()), "escratch");
+        ck(hipMemset(escratch, 0, k::q6k_head_top1_scratch_bytes()), "escratch0");
+        ck(hipMalloc(&d_id, 64), "id"); ck(hipMalloc(&d_p, 64), "p");
         std::vector<int32_t> map((size_t) rr);
         for (int i = 0; i < rr; ++i) map[(size_t) i] = (i % 7 == 3 || i >= rr - 300) ? -1 : 5 * i + 1;
-        ck(cudaMalloc(&d_map_i, map.size() * 4), "map");
-        ck(cudaMemcpy(d_map_i, map.data(), map.size() * 4, cudaMemcpyHostToDevice), "map up");
+        ck(hipMalloc(&d_map_i, map.size() * 4), "map");
+        ck(hipMemcpy(d_map_i, map.data(), map.size() * 4, hipMemcpyHostToDevice), "map up");
         k::q6k_proxy_pack(w2, 0, rr, proxy, cap, s);
         const int trials = 400;
         int miss = 0;
         double max_p_rel = 0, sum_p_rel = 0;
         float* x1 = nullptr;
         void* xq1 = nullptr;
-        ck(cudaMalloc(&x1, (size_t) n_in * 4), "x1");
-        ck(cudaMalloc(&xq1, k::native_q8_1_bytes(n_in, 1)), "xq1");
+        ck(hipMalloc(&x1, (size_t) n_in * 4), "x1");
+        ck(hipMalloc(&xq1, k::native_q8_1_bytes(n_in, 1)), "xq1");
         std::vector<float> dq;
         for (int tr = 0; tr < trials; ++tr) {
             // noise plus two planted rows (the pick and a runner-up a few units behind), as a head's logits have
@@ -297,13 +297,13 @@ int main(int argc, char** argv) {
                 const double alpha = (pl == 0 ? 20.0 : 16.0 + (double) (rng() % 4)) / nn;
                 for (int i = 0; i < n_in; ++i) xh[(size_t) i] += (float) (alpha * dq[(size_t) i]);
             }
-            ck(cudaMemcpy(x1, xh.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "x1 up");
+            ck(hipMemcpy(x1, xh.data(), (size_t) n_in * 4, hipMemcpyHostToDevice), "x1 up");
             k::native_quantize_q8_1(x1, xq1, n_in, 1, s);
             k::native_mmvq(14, w2, xq1, y0, n_in, rr, 1, s);
             if (!k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s)) { std::printf("proxy refused\n"); fail = 1; break; }
-            ck(cudaStreamSynchronize(s), "sync");
+            ck(hipStreamSynchronize(s), "sync");
             std::vector<float> a((size_t) rr);
-            ck(cudaMemcpy(a.data(), y0, a.size() * 4, cudaMemcpyDeviceToHost), "a");
+            ck(hipMemcpy(a.data(), y0, a.size() * 4, hipMemcpyDeviceToHost), "a");
             int best = -1;
             for (int i = 0; i < rr; ++i)
                 if (map[(size_t) i] >= 0 && (best < 0 || a[(size_t) i] > a[(size_t) best])) best = i;
@@ -312,8 +312,8 @@ int main(int argc, char** argv) {
                 if (map[(size_t) i] >= 0) sum += std::exp((double) a[(size_t) i] - (double) a[(size_t) best]);
             int id;
             float p;
-            ck(cudaMemcpy(&id, d_id, 4, cudaMemcpyDeviceToHost), "id");
-            ck(cudaMemcpy(&p, d_p, 4, cudaMemcpyDeviceToHost), "p");
+            ck(hipMemcpy(&id, d_id, 4, hipMemcpyDeviceToHost), "id");
+            ck(hipMemcpy(&p, d_p, 4, hipMemcpyDeviceToHost), "p");
             const bool hit = id == map[(size_t) best];
             miss += !hit;
             if (hit) {   // the probability of the same token
@@ -326,33 +326,33 @@ int main(int argc, char** argv) {
         float t_px = 0, t_ex = 0, t_pl = 0;
         int *r_id = nullptr;
         float* r_p = nullptr;
-        ck(cudaMalloc(&r_id, 64), "rid"); ck(cudaMalloc(&r_p, 64), "rp");
+        ck(hipMalloc(&r_id, 64), "rid"); ck(hipMalloc(&r_p, 64), "rp");
         void* flush = nullptr;
-        ck(cudaMalloc(&flush, 512u << 20), "flush");
+        ck(hipMalloc(&flush, 512u << 20), "flush");
         for (int rep = 0; rep < 2; ++rep) {
-            ck(cudaStreamSynchronize(s), "sync");
+            ck(hipStreamSynchronize(s), "sync");
             float tot[3] = {0, 0, 0};
             for (int it = 0; it < 40; ++it)
                 for (int v = 0; v < 3; ++v) {
-                    ck(cudaMemsetAsync(flush, it, 512u << 20, s), "flush");
-                    cudaEventRecord(e0, s);
+                    ck(hipMemsetAsync(flush, it, 512u << 20, s), "flush");
+                    hipEventRecord(e0, s);
                     if (v == 0) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
                     else if (v == 1) k::q6k_head_top1(w2, xq1, y1, n_in, rr, d_map_i, d_id, d_p, escratch, s);
                     else {
                         k::native_mmvq(14, w2, xq1, y1, n_in, rr, 1, s);
                         k::sample_greedy_top_prob(y1, 1, rr, d_map_i, r_id, r_p, s);
                     }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
+                    hipEventRecord(e1, s);
+                    hipEventSynchronize(e1);
                     float ms;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     tot[v] += ms;
                 }
             t_px = tot[0] / 40;
             t_ex = tot[1] / 40;
             t_pl = tot[2] / 40;
         }
-        cudaFree(flush);
+        hipFree(flush);
         std::printf("proxy top1 rows %d: %d of %d picks differ from the exact argmax; probability rel diff max %.2e mean %.2e | "
                     "cold: two-stage %.1f us, fused exact %.1f us, head + top-prob %.1f us\n",
                     rr, miss, trials, max_p_rel, sum_p_rel / trials, 1e3 * t_px, 1e3 * t_ex, 1e3 * t_pl);
@@ -366,7 +366,7 @@ int main(int argc, char** argv) {
             if (kind > 0) {
                 std::vector<float> xh(n_in);
                 for (auto& v : xh) v = kind == 1 ? 0.0f : 0.02f * nd(rng);
-                ck(cudaMemcpy(x1, xh.data(), (size_t) n_in * 4, cudaMemcpyHostToDevice), "x1 up");
+                ck(hipMemcpy(x1, xh.data(), (size_t) n_in * 4, hipMemcpyHostToDevice), "x1 up");
                 k::native_quantize_q8_1(x1, xq1, n_in, 1, s);
                 int id0 = 0;
                 float p0 = 0.0f;
@@ -374,8 +374,8 @@ int main(int argc, char** argv) {
                     k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
                     int id;
                     float p;
-                    ck(cudaMemcpy(&id, d_id, 4, cudaMemcpyDeviceToHost), "id");
-                    ck(cudaMemcpy(&p, d_p, 4, cudaMemcpyDeviceToHost), "p");
+                    ck(hipMemcpy(&id, d_id, 4, hipMemcpyDeviceToHost), "id");
+                    ck(hipMemcpy(&p, d_p, 4, hipMemcpyDeviceToHost), "p");
                     if (c == 0) { id0 = id; p0 = p; }
                     else rep_bad += id != id0 || std::memcmp(&p, &p0, 4) != 0;
                 }
@@ -387,11 +387,11 @@ int main(int argc, char** argv) {
                 }
             }
             for (int i = 0; i < 5; ++i) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int i = 0; i < 100; ++i) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_warm[kind], e0, e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
+            hipEventElapsedTime(&t_warm[kind], e0, e1);
         }
         std::printf("proxy top1 repeatability, more than 64 rows near the best: %d of 198 calls differ from the first; zero "
                     "input %s | warm: planted %.1f us, zero %.1f us, narrow %.1f us\n", rep_bad,
@@ -412,33 +412,33 @@ int main(int argc, char** argv) {
         float *ya = nullptr, *yb = nullptr, *pr = nullptr;
         int* ids = nullptr;
         const size_t rb = (size_t) bpr * blk;
-        ck(cudaMalloc(&d_map, map.size() * 4), "map");
-        ck(cudaMemcpy(d_map, map.data(), map.size() * 4, cudaMemcpyHostToDevice), "map up");
-        ck(cudaMalloc(&wg, (size_t) nsub * rb), "wg");
-        ck(cudaMalloc(&pa, k::q5k_proxy_bytes(cap)), "pa");
-        ck(cudaMalloc(&pb, k::q5k_proxy_bytes(cap)), "pb");
-        ck(cudaMemset(pa, 0, k::q5k_proxy_bytes(cap)), "pa0");
-        ck(cudaMemset(pb, 0, k::q5k_proxy_bytes(cap)), "pb0");
-        ck(cudaMalloc(&scratch, k::q5k_proxy_scratch_bytes(cap)), "scratch");
-        ck(cudaMalloc(&xqm, k::native_q8_1_bytes(n_in, MT)), "xqm");
-        ck(cudaMalloc(&ya, (size_t) MT * nsub * 4), "ya");
-        ck(cudaMalloc(&yb, (size_t) MT * nsub * 4), "yb");
-        ck(cudaMalloc(&ids, 4 * 4), "ids");
-        ck(cudaMalloc(&pr, 4 * 4), "pr");
+        ck(hipMalloc(&d_map, map.size() * 4), "map");
+        ck(hipMemcpy(d_map, map.data(), map.size() * 4, hipMemcpyHostToDevice), "map up");
+        ck(hipMalloc(&wg, (size_t) nsub * rb), "wg");
+        ck(hipMalloc(&pa, k::q5k_proxy_bytes(cap)), "pa");
+        ck(hipMalloc(&pb, k::q5k_proxy_bytes(cap)), "pb");
+        ck(hipMemset(pa, 0, k::q5k_proxy_bytes(cap)), "pa0");
+        ck(hipMemset(pb, 0, k::q5k_proxy_bytes(cap)), "pb0");
+        ck(hipMalloc(&scratch, k::q5k_proxy_scratch_bytes(cap)), "scratch");
+        ck(hipMalloc(&xqm, k::native_q8_1_bytes(n_in, MT)), "xqm");
+        ck(hipMalloc(&ya, (size_t) MT * nsub * 4), "ya");
+        ck(hipMalloc(&yb, (size_t) MT * nsub * 4), "yb");
+        ck(hipMalloc(&ids, 4 * 4), "ids");
+        ck(hipMalloc(&pr, 4 * 4), "pr");
         k::gather_rows((const uint8_t*) w, (int64_t) rb, d_map, nsub, (uint8_t*) wg, s);
         k::q6k_proxy_pack(wg, 0, nsub, pa, cap, s);
         k::q6k_proxy_pack(w, 0, nsub, pb, cap, s, d_map);
-        ck(cudaStreamSynchronize(s), "pack");
+        ck(hipStreamSynchronize(s), "pack");
         std::vector<uint8_t> ha(k::q5k_proxy_bytes(cap)), hb(ha.size());
-        ck(cudaMemcpy(ha.data(), pa, ha.size(), cudaMemcpyDeviceToHost), "pa");
-        ck(cudaMemcpy(hb.data(), pb, hb.size(), cudaMemcpyDeviceToHost), "pb");
+        ck(hipMemcpy(ha.data(), pa, ha.size(), hipMemcpyDeviceToHost), "pa");
+        ck(hipMemcpy(hb.data(), pb, hb.size(), hipMemcpyDeviceToHost), "pb");
         const bool pack_eq = std::memcmp(ha.data(), hb.data(), ha.size()) == 0;
         int top_bad = 0, one_bad = 0, multi_bad = 0;
         std::vector<float> a((size_t) MT * nsub), b(a.size());
         for (int tr = 0; tr < 24; ++tr) {
             std::vector<float> xh((size_t) MT * n_in);
             for (auto& v : xh) v = nd(rng);
-            ck(cudaMemcpy(x, xh.data(), xh.size() * 4, cudaMemcpyHostToDevice), "x up");
+            ck(hipMemcpy(x, xh.data(), xh.size() * 4, hipMemcpyHostToDevice), "x up");
             k::native_quantize_q8_1(x, xqm, n_in, MT, s);
             // the two-stage argmax on the copy's base rows
             const int nb = nsub * 2 / 5;
@@ -446,14 +446,14 @@ int main(int argc, char** argv) {
             k::q6k_proxy_top1(pb, w, xqm, nb, cap, d_map, ids + 1, pr + 1, scratch, s, true);
             int hid[2];
             float hp[2];
-            ck(cudaMemcpy(hid, ids, 8, cudaMemcpyDeviceToHost), "ids");
-            ck(cudaMemcpy(hp, pr, 8, cudaMemcpyDeviceToHost), "pr");
+            ck(hipMemcpy(hid, ids, 8, hipMemcpyDeviceToHost), "ids");
+            ck(hipMemcpy(hp, pr, 8, hipMemcpyDeviceToHost), "pr");
             top_bad += hid[0] != hid[1] || std::memcmp(&hp[0], &hp[1], 4) != 0;
             // one column over every subset row
             k::native_mmvq(14, wg, xqm, ya, n_in, nsub, 1, s);
             k::native_q6_k_mmvq_rows(w, d_map, xqm, yb, n_in, nsub, s);
-            ck(cudaMemcpy(a.data(), ya, (size_t) nsub * 4, cudaMemcpyDeviceToHost), "ya");
-            ck(cudaMemcpy(b.data(), yb, (size_t) nsub * 4, cudaMemcpyDeviceToHost), "yb");
+            ck(hipMemcpy(a.data(), ya, (size_t) nsub * 4, hipMemcpyDeviceToHost), "ya");
+            ck(hipMemcpy(b.data(), yb, (size_t) nsub * 4, hipMemcpyDeviceToHost), "yb");
             one_bad += std::memcmp(a.data(), b.data(), (size_t) nsub * 4) != 0;
             // 2..8 columns: the copy's head over T columns against the row map one column at a time
             const int T = 2 + tr % 7;
@@ -461,8 +461,8 @@ int main(int argc, char** argv) {
             for (int t = 0; t < T; ++t)
                 k::native_q6_k_mmvq_rows(w, d_map, (const char*) xqm + (size_t) t * k::native_q8_1_bytes(n_in, 1),
                                          yb + (size_t) t * nsub, n_in, nsub, s);
-            ck(cudaMemcpy(a.data(), ya, (size_t) T * nsub * 4, cudaMemcpyDeviceToHost), "ya");
-            ck(cudaMemcpy(b.data(), yb, (size_t) T * nsub * 4, cudaMemcpyDeviceToHost), "yb");
+            ck(hipMemcpy(a.data(), ya, (size_t) T * nsub * 4, hipMemcpyDeviceToHost), "ya");
+            ck(hipMemcpy(b.data(), yb, (size_t) T * nsub * 4, hipMemcpyDeviceToHost), "yb");
             multi_bad += std::memcmp(a.data(), b.data(), (size_t) T * nsub * 4) != 0;
         }
         // the layout of a draft vocabulary: base rows in ascending id order, then added rows in ascending id order
@@ -471,8 +471,8 @@ int main(int argc, char** argv) {
         std::sort(map2.begin(), map2.begin() + nb2);
         std::sort(map2.begin() + nb2, map2.end());
         int32_t* d_map2 = nullptr;
-        ck(cudaMalloc(&d_map2, map2.size() * 4), "map2");
-        ck(cudaMemcpy(d_map2, map2.data(), map2.size() * 4, cudaMemcpyHostToDevice), "map2 up");
+        ck(hipMalloc(&d_map2, map2.size() * 4), "map2");
+        ck(hipMemcpy(d_map2, map2.data(), map2.size() * 4, hipMemcpyHostToDevice), "map2 up");
         // one column, hot: the copy against the row map (shuffled, and in a draft vocabulary's order)
         float t_v[3] = {0, 0, 0};
         auto one = [&](int v) {
@@ -481,12 +481,12 @@ int main(int argc, char** argv) {
         };
         for (int v = 0; v < 3; ++v) {
             for (int i = 0; i < 5; ++i) one(v);
-            cudaEventRecord(e0, s);
+            hipEventRecord(e0, s);
             for (int i = 0; i < iters; ++i) one(v);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            hipEventRecord(e1, s);
+            hipEventSynchronize(e1);
             float ms;
-            cudaEventElapsedTime(&ms, e0, e1);
+            hipEventElapsedTime(&ms, e0, e1);
             t_v[v] = 1e3f * ms / iters;
         }
         const double gb = (double) nsub * rb / 1e3;
@@ -497,7 +497,7 @@ int main(int argc, char** argv) {
                     gb / t_v[1], nb2, nsub - nb2, t_v[2], gb / t_v[2]);
         if (!pack_eq || top_bad || one_bad || multi_bad) fail = 1;
         for (void* p : {(void*) d_map, (void*) d_map2, wg, pa, pb, scratch, xqm, (void*) ya, (void*) yb, (void*) ids, (void*) pr})
-            cudaFree(p);
+            hipFree(p);
     }
     std::printf("%s\n", fail ? "q6k_head_parity: FAIL" : "q6k_head_parity: OK (bitwise)");
     return fail;

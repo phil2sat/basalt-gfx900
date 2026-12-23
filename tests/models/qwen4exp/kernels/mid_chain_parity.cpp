@@ -21,7 +21,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <array>
@@ -46,7 +46,7 @@ constexpr int N = 2560, HC = 4, D = N * HC, LR = 320, NE = 512, KT = 10, S = 128
 constexpr int C = 2 * HK * S + HV * S, ZV = HV * S, NQ = 10240, NZ = 6144, NO_IN = 6144, TM = K::kMidChainMaxT;
 constexpr size_t XQ_BYTES = (size_t) TM * (ZV / 32) * 36;   // holds the read's rows and the recurrence's output rows
 
-#define CK(x) do { cudaError_t e_ = (x); if (e_) { std::printf("CUDA %s @%d\n", cudaGetErrorString(e_), __LINE__); std::exit(1); } } while (0)
+#define CK(x) do { hipError_t e_ = (x); if (e_) { std::printf("CUDA %s @%d\n", hipGetErrorString(e_), __LINE__); std::exit(1); } } while (0)
 
 uint16_t bf16(float x) { uint32_t u; std::memcpy(&u, &x, 4); return (uint16_t) ((u + 0x7fff + ((u >> 16) & 1)) >> 16); }
 uint16_t sane_half(std::mt19937& r) { const uint32_t v = r(); return (uint16_t) (((v >> 31) << 15) | ((5u + (v >> 10) % 5u) << 10) | (v & 0x3ffu)); }
@@ -57,8 +57,8 @@ float half_to_float(uint16_t h) {
 }
 template <typename V> V* upload(const std::vector<V>& h) {
     V* d;
-    CK(cudaMalloc(&d, h.size() * sizeof(V) + 64));
-    CK(cudaMemcpy(d, h.data(), h.size() * sizeof(V), cudaMemcpyHostToDevice));
+    CK(hipMalloc(&d, h.size() * sizeof(V) + 64));
+    CK(hipMemcpy(d, h.data(), h.size() * sizeof(V), hipMemcpyHostToDevice));
     return d;
 }
 std::vector<float> randn(size_t n, float sd, std::mt19937& r) {
@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
     b.yrec = zf((size_t) TM * ZV); b.bo2 = zf((size_t) TM * N); b.logits = zf((size_t) TM * NE); b.wts = zf((size_t) TM * KT);
     b.xq1 = upload(std::vector<uint8_t>(XQ_BYTES)); b.xq2 = upload(std::vector<uint8_t>((size_t) TM * (N / 32) * 36));
     b.yq = upload(std::vector<uint8_t>(XQ_BYTES));
-    CK(cudaMalloc(&b.ids, (size_t) TM * KT * 4));
+    CK(hipMalloc(&b.ids, (size_t) TM * KT * 4));
 
     Hc hc{};
     for (int o = 0; o < 2; ++o) {
@@ -206,16 +206,16 @@ int main(int argc, char** argv) {
         return a;
     };
     auto reset = [&] {
-        CK(cudaMemcpy(b.R, b.R0, (size_t) TM * D * 4, cudaMemcpyDeviceToDevice));
-        CK(cudaMemcpy(b.injB, b.injB0, (size_t) TM * HC * 4, cudaMemcpyDeviceToDevice));
-        CK(cudaMemcpy(b.bo2, b.boM, (size_t) TM * N * 4, cudaMemcpyDeviceToDevice));
-        CK(cudaMemset(b.mixed1, 0xff, (size_t) TM * N * 4));
-        CK(cudaMemset(b.xq1, 0, XQ_BYTES));
-        CK(cudaMemset(b.yq, 0, XQ_BYTES));
+        CK(hipMemcpy(b.R, b.R0, (size_t) TM * D * 4, hipMemcpyDeviceToDevice));
+        CK(hipMemcpy(b.injB, b.injB0, (size_t) TM * HC * 4, hipMemcpyDeviceToDevice));
+        CK(hipMemcpy(b.bo2, b.boM, (size_t) TM * N * 4, hipMemcpyDeviceToDevice));
+        CK(hipMemset(b.mixed1, 0xff, (size_t) TM * N * 4));
+        CK(hipMemset(b.xq1, 0, XQ_BYTES));
+        CK(hipMemset(b.yq, 0, XQ_BYTES));
     };
     int mid_ord = 0;
     // the chain around the middle, in a PDL scope: read 0, the middle (the three kernels, or mid_chain), read 1 + router
-    auto run = [&](const Layer& w, int T, bool alias, bool mid, cudaStream_t s) {
+    auto run = [&](const Layer& w, int T, bool alias, bool mid, hipStream_t s) {
         K::PdlScope ps(true, false);
         K::DecRecArgs ra = w.rec;
         ra.yq = alias ? (void*) b.xq1 : (void*) b.yq;
@@ -241,19 +241,19 @@ int main(int argc, char** argv) {
     // the q8_1 rows of the recurrence's output (apart, or in the read's buffer), then the read's rows themselves when apart
     auto snap = [&](int T, bool alias) {
         std::vector<std::vector<uint8_t>> v;
-        for (const Out& o : outs) { std::vector<uint8_t> h(o.per_row * T); CK(cudaMemcpy(h.data(), o.p, h.size(), cudaMemcpyDeviceToHost)); v.push_back(h); }
+        for (const Out& o : outs) { std::vector<uint8_t> h(o.per_row * T); CK(hipMemcpy(h.data(), o.p, h.size(), hipMemcpyDeviceToHost)); v.push_back(h); }
         std::vector<uint8_t> yq((size_t) T * (ZV / 32) * 36), xq((size_t) T * (N / 32) * 36);
-        CK(cudaMemcpy(yq.data(), alias ? b.xq1 : b.yq, yq.size(), cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(xq.data(), b.xq1, xq.size(), cudaMemcpyDeviceToHost));
+        CK(hipMemcpy(yq.data(), alias ? b.xq1 : b.yq, yq.size(), hipMemcpyDeviceToHost));
+        CK(hipMemcpy(xq.data(), b.xq1, xq.size(), hipMemcpyDeviceToHost));
         v.push_back(yq);
         v.push_back(alias ? std::vector<uint8_t>() : xq);
         return v;
     };
-    cudaStream_t s;
-    CK(cudaStreamCreate(&s));
+    hipStream_t s;
+    CK(hipStreamCreate(&s));
     int dev = 0, sms = 0;
-    CK(cudaGetDevice(&dev));
-    CK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+    CK(hipGetDevice(&dev));
+    CK(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev));
     const bool big = sms >= 160;   // the output projection has its one-tile kernel
     int bad = 0;
     auto ref_names_n = [](size_t n) { return n + 1; };
@@ -266,15 +266,15 @@ int main(int argc, char** argv) {
             for (size_t k = 0; k < a.size(); ++k) for (size_t j = 0; j < a[k].size(); ++j) d += a[k][j] != b2[k][j];
             return d;
         };
-        reset(); run(w, T, true, true, s); CK(cudaStreamSynchronize(s));
+        reset(); run(w, T, true, true, s); CK(hipStreamSynchronize(s));
         const auto ref = snap(T, true);
         int *h_go = nullptr, *h_started = nullptr, *d_go = nullptr, *d_started = nullptr;
-        CK(cudaHostAlloc((void**) &h_go, 64, cudaHostAllocMapped));
-        CK(cudaHostAlloc((void**) &h_started, 64, cudaHostAllocMapped));
-        CK(cudaHostGetDevicePointer((void**) &d_go, h_go, 0));
-        CK(cudaHostGetDevicePointer((void**) &d_started, h_started, 0));
-        cudaStream_t sb;
-        CK(cudaStreamCreateWithFlags(&sb, cudaStreamNonBlocking));
+        CK(hipHostMalloc((void**) &h_go, 64, hipHostMallocMapped));
+        CK(hipHostMalloc((void**) &h_started, 64, hipHostMallocMapped));
+        CK(hipHostGetDevicePointer((void**) &d_go, h_go, 0));
+        CK(hipHostGetDevicePointer((void**) &d_started, h_started, 0));
+        hipStream_t sb;
+        CK(hipStreamCreateWithFlags(&sb, hipStreamNonBlocking));
         *(volatile int*) h_go = 0;
         *(volatile int*) h_started = 0;
         reset();
@@ -287,32 +287,32 @@ int main(int argc, char** argv) {
         run(w, T, true, true, s);
         bool early = false;
         while (ms_since() < hold_ms)
-            if (cudaStreamQuery(s) == cudaSuccess) { early = true; break; }
+            if (hipStreamQuery(s) == hipSuccess) { early = true; break; }
         *(volatile int*) h_go = 1;
-        const cudaError_t e = cudaStreamSynchronize(s);
+        const hipError_t e = hipStreamSynchronize(s);
         const double ended = ms_since();
-        CK(cudaStreamSynchronize(sb));
+        CK(hipStreamSynchronize(sb));
         const unsigned long long code = K::wait_abort_code();
         const bool expect_abort = (unsigned long long) hold_ms * 1000000ull > (unsigned long long) MKB_NS;
         std::printf("hold 1 of %d SMs for %d ms (wait bound %.0f ms): k_mid %s, ended %.1f ms after its launch (%s), abort word %s\n",
                     sms, hold_ms, MKB_NS / 1e6, early ? "ended with the SM held" : "stuck until the release", ended,
-                    cudaGetErrorString(e), code != 0 ? K::wait_abort_text(code).c_str() : "clear");
+                    hipGetErrorString(e), code != 0 ? K::wait_abort_text(code).c_str() : "clear");
         // past the bound the resident CTAs give up and leave, and the last one runs on an SM they free
         bad += early && (!expect_abort || ended * 1e6 < (double) MKB_NS) ? 1 : 0;
-        bad += e != cudaSuccess ? 1 : 0;
+        bad += e != hipSuccess ? 1 : 0;
         if (!expect_abort) {
-            const size_t d = e == cudaSuccess ? differing(ref, snap(T, true)) : 0;
+            const size_t d = e == hipSuccess ? differing(ref, snap(T, true)) : 0;
             std::printf("  held below the bound: %zu bytes differ from the free launch\n", d);
             bad += (int) d + (code != 0 ? 1 : 0);
         } else {
             bad += (code >> 56 & 0x7fu) == K::kWaitMidChain ? 0 : 1;
             K::wait_abort_clear();
             reset(); run(w, T, true, true, s);
-            const cudaError_t e2 = cudaStreamSynchronize(s);
-            const size_t d = e2 == cudaSuccess ? differing(ref, snap(T, true)) : 0;
+            const hipError_t e2 = hipStreamSynchronize(s);
+            const size_t d = e2 == hipSuccess ? differing(ref, snap(T, true)) : 0;
             std::printf("  held past the bound: the next launch %s, %zu bytes differ from the free launch, abort word %s\n",
-                        cudaGetErrorString(e2), d, K::wait_abort_code() != 0 ? "set" : "clear");
-            bad += (int) d + (e2 != cudaSuccess ? 1 : 0) + (K::wait_abort_code() != 0 ? 1 : 0);
+                        hipGetErrorString(e2), d, K::wait_abort_code() != 0 ? "set" : "clear");
+            bad += (int) d + (e2 != hipSuccess ? 1 : 0) + (K::wait_abort_code() != 0 ? 1 : 0);
         }
         std::printf(bad == 0 ? "mid_chain_parity --hold: as expected\n" : "mid_chain_parity --hold: %d unexpected\n", bad);
         return bad != 0;
@@ -358,10 +358,10 @@ int main(int argc, char** argv) {
                 reset();
                 if (unf) run(w, T, alias, false, s);
                 else { grid = 0; run(w, T, alias, true, s); grid = gr; }
-                CK(cudaStreamSynchronize(s));
+                CK(hipStreamSynchronize(s));
                 const auto ref = snap(T, alias);
                 for (int it = 0; it < iters; ++it) {
-                    reset(); run(w, T, alias, true, s); CK(cudaStreamSynchronize(s));
+                    reset(); run(w, T, alias, true, s); CK(hipStreamSynchronize(s));
                     const auto g = snap(T, alias);
                     for (size_t k = 0; k < ref.size(); ++k) { if (!use[k]) continue; for (size_t j = 0; j < ref[k].size(); ++j) { const size_t d = ref[k][j] != g[k][j]; tot += d; perk[k] += d; } }
                     if (it == 0) got[T] = g;
@@ -388,11 +388,11 @@ int main(int argc, char** argv) {
         const Layer& w = layers[li];
         const bool q8 = w.tq == 8;
         const int sbb = q8 ? 272 : 210;
-        reset(); run(w, T, true, true, s); CK(cudaStreamSynchronize(s));
+        reset(); run(w, T, true, true, s); CK(hipStreamSynchronize(s));
         std::vector<uint8_t> xq((size_t) T * (N / 32) * 36);
-        CK(cudaMemcpy(xq.data(), b.xq1, 0, cudaMemcpyDeviceToHost));   // (rows are overwritten by the recurrence's output: rebuild below)
-        reset(); K::hc_fused_read(hcargs(0, T), s); CK(cudaStreamSynchronize(s));
-        CK(cudaMemcpy(xq.data(), b.xq1, xq.size(), cudaMemcpyDeviceToHost));
+        CK(hipMemcpy(xq.data(), b.xq1, 0, hipMemcpyDeviceToHost));   // (rows are overwritten by the recurrence's output: rebuild below)
+        reset(); K::hc_fused_read(hcargs(0, T), s); CK(hipStreamSynchronize(s));
+        CK(hipMemcpy(xq.data(), b.xq1, xq.size(), hipMemcpyDeviceToHost));
         auto deqx = [&](const std::vector<uint8_t>& q, int nin, int t, std::vector<double>& x) {
             x.assign(nin, 0.0);
             for (int k = 0; k < nin / 32; ++k) {
@@ -411,13 +411,13 @@ int main(int argc, char** argv) {
                 y[r] = a;
             }
         };
-        reset(); run(w, T, false, true, s); CK(cudaStreamSynchronize(s));   // yq apart: the CPU out projection reads it
+        reset(); run(w, T, false, true, s); CK(hipStreamSynchronize(s));   // yq apart: the CPU out projection reads it
         std::vector<float> qkv((size_t) T * C), z((size_t) T * ZV), bo((size_t) T * N);
         std::vector<uint8_t> yq((size_t) T * (ZV / 32) * 36);
-        CK(cudaMemcpy(qkv.data(), b.qkv, qkv.size() * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(z.data(), b.z, z.size() * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(bo.data(), b.bo2, bo.size() * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(yq.data(), b.yq, yq.size(), cudaMemcpyDeviceToHost));
+        CK(hipMemcpy(qkv.data(), b.qkv, qkv.size() * 4, hipMemcpyDeviceToHost));
+        CK(hipMemcpy(z.data(), b.z, z.size() * 4, hipMemcpyDeviceToHost));
+        CK(hipMemcpy(bo.data(), b.bo2, bo.size() * 4, hipMemcpyDeviceToHost));
+        CK(hipMemcpy(yq.data(), b.yq, yq.size(), hipMemcpyDeviceToHost));
         double e_q = 0, e_z = 0, e_o = 0, n_q = 0, n_z = 0, n_o = 0;
         for (int t = 0; t < T; ++t) {
             std::vector<double> y;
@@ -444,11 +444,11 @@ int main(int argc, char** argv) {
             std::printf("%s triple, T=%d:\n", tt == 8 ? "Q8_0" : "Q6_K", T);
             const double bytes = (double) NQ * 10 * sb_bytes(tt) + (double) NZ * 10 * sb_bytes(tt) + 2560.0 * (NO_IN / 256) * sb_bytes(tt);
             const double state_bytes = (double) S * HV * S * 4 + (double) C * 3 * 4;
-            cudaEvent_t e0, e1;
-            CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1));
+            hipEvent_t e0, e1;
+            CK(hipEventCreate(&e0)); CK(hipEventCreate(&e1));
             enum Mode { kNone, kOld, kMid, kOldPair, kMidPair };
             const char* names[] = {"the two reads alone", "today's 3 kernels", "mid_chain", "today's pair alone", "mid_chain's pair alone"};
-            auto layer_seq = [&](const Layer& w, Mode m, int idx, cudaStream_t st) {
+            auto layer_seq = [&](const Layer& w, Mode m, int idx, hipStream_t st) {
                 K::PdlScope ps(true, false);
                 K::hc_fused_read(hcargs(0, T), st);
                 if (m == kOld) {
@@ -471,22 +471,22 @@ int main(int argc, char** argv) {
                 double us[5] = {};
                 for (int m = 0; m < 5; ++m) {
                     reset();
-                    cudaGraph_t g; cudaGraphExec_t ge;
-                    CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+                    hipGraph_t g; hipGraphExec_t ge;
+                    CK(hipStreamBeginCapture(s, hipStreamCaptureModeGlobal));
                     for (int i = 0; i < NCOLD; ++i) layer_seq(set[i], (Mode) m, i, s);
-                    CK(cudaStreamEndCapture(s, &g));
-                    CK(cudaGraphInstantiate(&ge, g, 0));
-                    for (int i = 0; i < 3; ++i) CK(cudaGraphLaunch(ge, s));
-                    CK(cudaStreamSynchronize(s));
+                    CK(hipStreamEndCapture(s, &g));
+                    CK(hipGraphInstantiate(&ge, g, 0));
+                    for (int i = 0; i < 3; ++i) CK(hipGraphLaunch(ge, s));
+                    CK(hipStreamSynchronize(s));
                     const int reps = 20;
-                    CK(cudaEventRecord(e0, s));
-                    for (int i = 0; i < reps; ++i) CK(cudaGraphLaunch(ge, s));
-                    CK(cudaEventRecord(e1, s));
-                    CK(cudaEventSynchronize(e1));
+                    CK(hipEventRecord(e0, s));
+                    for (int i = 0; i < reps; ++i) CK(hipGraphLaunch(ge, s));
+                    CK(hipEventRecord(e1, s));
+                    CK(hipEventSynchronize(e1));
                     float ms = 0;
-                    CK(cudaEventElapsedTime(&ms, e0, e1));
+                    CK(hipEventElapsedTime(&ms, e0, e1));
                     us[m] = 1e3 * ms / reps / NCOLD;
-                    CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
+                    CK(hipGraphExecDestroy(ge)); CK(hipGraphDestroy(g));
                 }
                 std::printf("T=%d %s (graph of %d layers, PDL, per layer incl. the two reads):\n", T, cold_run ? "cold" : "hot ", NCOLD);
                 for (int m = 0; m < 5; ++m)
@@ -509,7 +509,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < NL; ++i) cold.push_back(make_layer(14, 14, 14, false));
         unsigned long long* sd;
         const size_t cnt = (size_t) NL * kMidStampCtas * kMidStampPts;
-        CK(cudaMalloc(&sd, cnt * 8));
+        CK(hipMalloc(&sd, cnt * 8));
         // the stamp points (the kernel's enum)
         const int E_WAIT = 1, E_PAIR_REL = 9, E_PZ_REL = 11, E_PAIR_END = 13, E_REQ0 = 14, E_REQ1 = 15, E_OFULL = 16, E_RPAIR = 17,
                   E_RSTATE = 18, E_RTOK = 19, E_RPZ = 20, E_RREC = 21, E_OREC = 22, E_ODONE = 23;
@@ -518,9 +518,9 @@ int main(int argc, char** argv) {
         auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
         for (int Tl = 1; Tl <= TM; ++Tl) {
             reset();
-            CK(cudaMemset(sd, 0, cnt * 8));
-            cudaGraph_t g; cudaGraphExec_t ge;
-            CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+            CK(hipMemset(sd, 0, cnt * 8));
+            hipGraph_t g; hipGraphExec_t ge;
+            CK(hipStreamBeginCapture(s, hipStreamCaptureModeGlobal));
             for (int i = 0; i < NL; ++i) {
                 K::PdlScope ps(true, false);
                 K::hc_fused_read(hcargs(0, Tl), s);
@@ -530,13 +530,13 @@ int main(int argc, char** argv) {
                 K::mid_chain(a, s);
                 K::hc_fused_read(hcargs(1, Tl), s);
             }
-            CK(cudaStreamEndCapture(s, &g));
-            CK(cudaGraphInstantiate(&ge, g, 0));
-            for (int i = 0; i < 4; ++i) CK(cudaGraphLaunch(ge, s));
-            CK(cudaStreamSynchronize(s));
+            CK(hipStreamEndCapture(s, &g));
+            CK(hipGraphInstantiate(&ge, g, 0));
+            for (int i = 0; i < 4; ++i) CK(hipGraphLaunch(ge, s));
+            CK(hipStreamSynchronize(s));
             std::vector<unsigned long long> st(cnt);
-            CK(cudaMemcpy(st.data(), sd, cnt * 8, cudaMemcpyDeviceToHost));
-            CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
+            CK(hipMemcpy(st.data(), sd, cnt * 8, hipMemcpyDeviceToHost));
+            CK(hipGraphExecDestroy(ge)); CK(hipGraphDestroy(g));
             std::vector<double> pe_f, pe_m, pe_l, cpair, cpz, crec, r1, r2, r3, qreq0, qreq1, qrec, qfull, qdone, kend;
             for (int l = 0; l < NL; ++l) {
                 auto at = [&](int cta, int pt) { return (double) st[((size_t) l * kMidStampCtas + cta) * kMidStampPts + pt]; };
@@ -563,7 +563,7 @@ int main(int argc, char** argv) {
             std::printf("  %d  %5.1f/%5.1f/%5.1f   %5.1f  %5.1f  %5.1f  |      %5.1f      %5.1f     %5.1f          |        %5.1f %5.1f   %5.1f      %5.1f %5.1f | %5.1f\n", Tl,
                         med(pe_f), med(pe_m), med(pe_l), med(cpair), med(cpz), med(crec), med(r1), med(r2), med(r3), med(qreq0), med(qreq1), med(qrec), med(qfull), med(qdone), med(kend));
         }
-        CK(cudaFree(sd));
+        CK(hipFree(sd));
     }
     std::printf(bad == 0 ? "mid_chain_parity: bitwise\n" : "mid_chain_parity: %d differing\n", bad);
     return bad != 0;

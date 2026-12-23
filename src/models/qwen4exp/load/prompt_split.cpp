@@ -269,7 +269,7 @@ int prompt_split(Context& context) {
         uint8_t* w_at = (uint8_t*) ((uintptr_t) (base + pc.bytes() - st.image_bytes) & ~(uintptr_t) 255);
         const int64_t k = serve_loans::cache_slots_for(pc, (uint64_t) (base + pc.bytes() - w_at));
         bool ok = k > 0 && k < pc.slots() / 2 &&
-                  basalt::core::host_alloc((void**) &st.image, st.image_bytes, cudaHostAllocPortable) == cudaSuccess &&
+                  basalt::core::host_alloc((void**) &st.image, st.image_bytes, hipHostMallocPortable) == hipSuccess &&
                   st.wt.load(pack_files, w_at, st.pool, err, &st.skip, true, &images[j]);
         if (ok) {
             basalt::core::NativeDense::set_layer_range((int) st.lo, (int) st.hi);
@@ -286,12 +286,12 @@ int prompt_split(Context& context) {
                 context.after->push_back([&st, w_at, &hc8_names](std::string& e) { return hc8_widen_into(st, w_at, hc8_names, e); });
             continue;
         }
-        (void) cudaGetLastError();
+        (void) hipGetLastError();
         basalt::core::log_prompt_split_off("basalt generate", "CUDA" + std::to_string(st.dev) + "'s weights: " +
                                                                    (err.empty() ? std::string("no memory") : err), true);
         err.clear();
         for (auto& x : pstages)
-            if (x->image != nullptr) cudaFreeHost(x->image);
+            if (x->image != nullptr) hipHostFree(x->image);
         pstages.clear();
         split_stages = 0;
     }

@@ -15,7 +15,7 @@
 #include "basalt/kernels/sampler.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -28,8 +28,8 @@
 namespace k = basalt::kernels;
 
 namespace {
-void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) { std::fprintf(stderr, "%s: %s\n", w, hipGetErrorString(e)); std::exit(2); }
 }
 constexpr int n_in = 3072, bpr = n_in / 32, blk = 34;
 constexpr size_t rb = (size_t) bpr * blk;   // bytes per row
@@ -65,7 +65,7 @@ struct Head {
     void* scratch = nullptr;
 };
 
-Head make_head(int rows, std::mt19937& rng, cudaStream_t s) {
+Head make_head(int rows, std::mt19937& rng, hipStream_t s) {
     std::normal_distribution<float> nd(0.f, 1.f);
     Head h;
     h.rows = rows;
@@ -78,19 +78,19 @@ Head make_head(int rows, std::mt19937& rng, cudaStream_t s) {
         const __half d = __float2half(std::fabs(nd(rng)) * 2e-4f + 1e-5f);
         std::memcpy(&h.hw[b * blk], &d, 2);
     }
-    ck(cudaMalloc(&h.w, h.hw.size()), "w");
-    ck(cudaMemcpy(h.w, h.hw.data(), h.hw.size(), cudaMemcpyHostToDevice), "w up");
-    ck(cudaMalloc(&h.screen, k::q80_screen_bytes(n_in, rows)), "screen");
-    ck(cudaMalloc(&h.scratch, k::q80_screen_scratch_bytes(rows)), "scratch");
+    ck(hipMalloc(&h.w, h.hw.size()), "w");
+    ck(hipMemcpy(h.w, h.hw.data(), h.hw.size(), hipMemcpyHostToDevice), "w up");
+    ck(hipMalloc(&h.screen, k::q80_screen_bytes(n_in, rows)), "screen");
+    ck(hipMalloc(&h.scratch, k::q80_screen_scratch_bytes(rows)), "scratch");
     k::q80_screen_pack(h.w, n_in, rows, h.screen, s);
-    ck(cudaStreamSynchronize(s), "pack");
+    ck(hipStreamSynchronize(s), "pack");
     return h;
 }
 
 void free_head(Head& h) {
-    cudaFree(h.w);
-    cudaFree(h.screen);
-    cudaFree(h.scratch);
+    hipFree(h.w);
+    hipFree(h.screen);
+    hipFree(h.scratch);
 }
 
 struct Bufs {
@@ -102,7 +102,7 @@ struct Bufs {
 };
 
 // The replaced path (native_mmvq's logits, the greedy sampler's pick) and the screen, on the activation in b.x.
-void run_both(const Head& h, Bufs& b, cudaStream_t s) {
+void run_both(const Head& h, Bufs& b, hipStream_t s) {
     k::native_quantize_q8_1(b.x, b.xq, n_in, 1, s);
     k::native_mmvq(8, h.w, b.xq, b.y, n_in, h.rows, 1, s);
     k::SamplerParams sp;
@@ -136,15 +136,15 @@ int main(int argc, char** argv) {
     if (!k::q80_screen_supported(n_in)) { std::printf("no screen at %d\n", n_in); return 1; }
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
-    cudaStream_t s;
-    ck(cudaStreamCreate(&s), "stream");
+    hipStream_t s;
+    ck(hipStreamCreate(&s), "stream");
     Head h = make_head(rows, rng, s);
     Bufs b;
-    ck(cudaMalloc(&b.x, (size_t) n_in * 4), "x");
-    ck(cudaMalloc(&b.xq, k::native_q8_1_bytes(n_in, 1)), "xq");
-    ck(cudaMalloc(&b.y, (size_t) rows * 4), "y");
-    ck(cudaMalloc(&b.id, 16), "id");
-    ck(cudaMalloc(&b.lg, 16), "lg");
+    ck(hipMalloc(&b.x, (size_t) n_in * 4), "x");
+    ck(hipMalloc(&b.xq, k::native_q8_1_bytes(n_in, 1)), "xq");
+    ck(hipMalloc(&b.y, (size_t) rows * 4), "y");
+    ck(hipMalloc(&b.id, 16), "id");
+    ck(hipMalloc(&b.lg, 16), "lg");
     int fail = 0;
     std::vector<float> hxf((size_t) n_in), a((size_t) rows), dq;
     std::vector<uint8_t> hxq(k::native_q8_1_bytes(n_in, 1));
@@ -152,9 +152,9 @@ int main(int argc, char** argv) {
 
     // the head's spread on random input, to scale the planted rows
     for (auto& v : hxf) v = nd(rng);
-    ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+    ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
     run_both(h, b, s);
-    ck(cudaMemcpy(a.data(), b.y, a.size() * 4, cudaMemcpyDeviceToHost), "a");
+    ck(hipMemcpy(a.data(), b.y, a.size() * 4, hipMemcpyDeviceToHost), "a");
     double m1 = 0, m2 = 0;
     for (float v : a) { m1 += v; m2 += (double) v * v; }
     const double sd = std::sqrt(m2 / rows - (m1 / rows) * (m1 / rows));
@@ -167,15 +167,15 @@ int main(int argc, char** argv) {
         for (int tr = 0; tr < trials; ++tr) {
             const int r0 = (int) (rng() % (unsigned) rows), r1 = (int) (rng() % (unsigned) rows);
             plant(h, {r0, r1}, {0.0, (double) (rng() % 5) + 0.5 * (rng() % 2)}, xs, 0.8f, rng, hxf);
-            ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+            ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
             run_both(h, b, s);
-            ck(cudaStreamSynchronize(s), "sync");
+            ck(hipStreamSynchronize(s), "sync");
             int32_t id[3];
             float lg;
-            ck(cudaMemcpy(id, b.id, 12, cudaMemcpyDeviceToHost), "id");
-            ck(cudaMemcpy(&lg, b.lg, 4, cudaMemcpyDeviceToHost), "lg");
-            ck(cudaMemcpy(a.data(), b.y, a.size() * 4, cudaMemcpyDeviceToHost), "a");
-            ck(cudaMemcpy(hxq.data(), b.xq, hxq.size(), cudaMemcpyDeviceToHost), "xq");
+            ck(hipMemcpy(id, b.id, 12, hipMemcpyDeviceToHost), "id");
+            ck(hipMemcpy(&lg, b.lg, 4, hipMemcpyDeviceToHost), "lg");
+            ck(hipMemcpy(a.data(), b.y, a.size() * 4, hipMemcpyDeviceToHost), "a");
+            ck(hipMemcpy(hxq.data(), b.xq, hxq.size(), hipMemcpyDeviceToHost), "xq");
             miss += id[0] != id[2];
             again += id[0] != id[1];
             bits += std::memcmp(&lg, &a[(size_t) id[0]], 4) != 0;
@@ -207,13 +207,13 @@ int main(int argc, char** argv) {
     {
         const int lo = 1000, hi = rows - 77;
         std::memcpy(&h.hw[(size_t) lo * rb], &h.hw[(size_t) hi * rb], rb);
-        ck(cudaMemcpy((uint8_t*) h.w + (size_t) lo * rb, &h.hw[(size_t) hi * rb], rb, cudaMemcpyHostToDevice), "tie row");
+        ck(hipMemcpy((uint8_t*) h.w + (size_t) lo * rb, &h.hw[(size_t) hi * rb], rb, hipMemcpyHostToDevice), "tie row");
         k::q80_screen_pack(h.w, n_in, rows, h.screen, s);
         plant(h, {hi}, {0.0}, xs, 0.5f, rng, hxf);
-        ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+        ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
         run_both(h, b, s);
         int32_t id[3];
-        ck(cudaMemcpy(id, b.id, 12, cudaMemcpyDeviceToHost), "id");
+        ck(hipMemcpy(id, b.id, 12, hipMemcpyDeviceToHost), "id");
         const bool ok = id[0] == lo && id[2] == lo;
         std::printf("tie between rows %d and %d: screen %d, replaced path %d: %s\n", lo, hi, id[0], id[2], ok ? "ok" : "FAIL");
         if (!ok) fail = 1;
@@ -224,14 +224,14 @@ int main(int argc, char** argv) {
         const int n3 = std::max(1, trials / 10);
         for (int tr = 0; tr < n3; ++tr) {
             for (auto& v : hxf) v = nd(rng);
-            ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+            ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
             run_both(h, b, s);
-            ck(cudaStreamSynchronize(s), "sync");
+            ck(hipStreamSynchronize(s), "sync");
             int32_t id[3];
             float lg;
-            ck(cudaMemcpy(id, b.id, 12, cudaMemcpyDeviceToHost), "id");
-            ck(cudaMemcpy(&lg, b.lg, 4, cudaMemcpyDeviceToHost), "lg");
-            ck(cudaMemcpy(a.data(), b.y, a.size() * 4, cudaMemcpyDeviceToHost), "a");
+            ck(hipMemcpy(id, b.id, 12, hipMemcpyDeviceToHost), "id");
+            ck(hipMemcpy(&lg, b.lg, 4, hipMemcpyDeviceToHost), "lg");
+            ck(hipMemcpy(a.data(), b.y, a.size() * 4, hipMemcpyDeviceToHost), "a");
             miss += id[0] != id[2];
             again += id[0] != id[1];
             bits += std::memcmp(&lg, &a[(size_t) id[0]], 4) != 0;
@@ -247,13 +247,13 @@ int main(int argc, char** argv) {
         for (int tr = 0; tr < 40; ++tr) {
             const int r0 = 4096 + (int) (rng() % 17u);   // the last tile's rows
             plant(t, {r0}, {0.0}, xs, 0.8f, rng, hxf);
-            ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+            ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
             run_both(t, b, s);
             int32_t id[3];
             float lg;
-            ck(cudaMemcpy(id, b.id, 12, cudaMemcpyDeviceToHost), "id");
-            ck(cudaMemcpy(&lg, b.lg, 4, cudaMemcpyDeviceToHost), "lg");
-            ck(cudaMemcpy(a.data(), b.y, (size_t) t.rows * 4, cudaMemcpyDeviceToHost), "a");
+            ck(hipMemcpy(id, b.id, 12, hipMemcpyDeviceToHost), "id");
+            ck(hipMemcpy(&lg, b.lg, 4, hipMemcpyDeviceToHost), "lg");
+            ck(hipMemcpy(a.data(), b.y, (size_t) t.rows * 4, hipMemcpyDeviceToHost), "a");
             miss += id[0] != id[2];
             past += id[0] >= t.rows;
             bits += id[0] < t.rows && std::memcmp(&lg, &a[(size_t) id[0]], 4) != 0;
@@ -267,19 +267,19 @@ int main(int argc, char** argv) {
     // best: the overflow path) and on a planted one (a few rows near the best)
     {
         size_t free_b = 0, total_b = 0;
-        cudaMemGetInfo(&free_b, &total_b);
+        hipMemGetInfo(&free_b, &total_b);
         const size_t flush_bytes =
             free_b >= (600u << 20) ? (size_t) (512u << 20) :
             free_b >= (192u << 20) ? (size_t) (128u << 20) : 0;
         void* flush = nullptr;
-        if (flush_bytes == 0 || cudaMalloc(&flush, flush_bytes) != cudaSuccess) {
-            cudaGetLastError();
+        if (flush_bytes == 0 || hipMalloc(&flush, flush_bytes) != hipSuccess) {
+            hipGetLastError();
             flush = nullptr;
             std::printf("cold microbench skipped (insufficient free VRAM for L2 flush buffer)\n");
         } else {
-            cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            hipEvent_t e0, e1;
+            hipEventCreate(&e0);
+            hipEventCreate(&e1);
             k::SamplerParams sp;
             sp.greedy = true;
             sp.temperature = 0.f;
@@ -287,23 +287,23 @@ int main(int argc, char** argv) {
             for (int planted = 0; planted < 2; ++planted) {
                 if (planted) plant(h, {(int) (rng() % (unsigned) rows)}, {0.0}, xs, 0.8f, rng, hxf);
                 else for (auto& v : hxf) v = nd(rng);
-                ck(cudaMemcpy(b.x, hxf.data(), hxf.size() * 4, cudaMemcpyHostToDevice), "x up");
+                ck(hipMemcpy(b.x, hxf.data(), hxf.size() * 4, hipMemcpyHostToDevice), "x up");
                 k::native_quantize_q8_1(b.x, b.xq, n_in, 1, s);
                 float tot[2] = {0, 0};
                 const int reps = 60;
                 for (int it = 0; it < reps + 4; ++it)
                     for (int v = 0; v < 2; ++v) {
-                        ck(cudaMemsetAsync(flush, it, flush_bytes, s), "flush");
-                        cudaEventRecord(e0, s);
+                        ck(hipMemsetAsync(flush, it, flush_bytes, s), "flush");
+                        hipEventRecord(e0, s);
                         if (v == 0) k::q80_screen_top1(h.screen, h.w, b.xq, n_in, rows, h.scratch, b.id, s);
                         else {
                             k::native_mmvq(8, h.w, b.xq, b.y, n_in, rows, 1, s);
                             k::sample_tokens(b.y, 1, rows, nullptr, 0, sp, b.id + 2, s);
                         }
-                        cudaEventRecord(e1, s);
-                        cudaEventSynchronize(e1);
+                        hipEventRecord(e1, s);
+                        hipEventSynchronize(e1);
                         float ms;
-                        cudaEventElapsedTime(&ms, e0, e1);
+                        hipEventElapsedTime(&ms, e0, e1);
                         if (it >= 4) tot[v] += ms;
                     }
                 const double u0 = 1e3 * tot[0] / reps, u1 = 1e3 * tot[1] / reps;
@@ -311,10 +311,10 @@ int main(int argc, char** argv) {
                             "sampler %.1f us (%.1f MB, %.0f GB/s) | %.2fx\n",
                             rows, n_in, planted ? "planted" : "flat", u0, mb_sc, mb_sc * 1e3 / u0, u1, mb_hd, mb_hd * 1e3 / u1, u1 / u0);
             }
-            cudaFree(flush);
+            hipFree(flush);
         }
     }
-    ck(cudaGetLastError(), "end");
+    ck(hipGetLastError(), "end");
     free_head(h);
     std::printf("%s\n", fail ? "q80_screen_parity: FAIL" : "q80_screen_parity: OK");
     return fail;

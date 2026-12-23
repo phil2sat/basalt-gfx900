@@ -11,7 +11,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/peer_experts.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -37,9 +37,9 @@ void check(bool ok, const char* what) {
         ++g_fail;
     }
 }
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        std::printf("FAIL: %s: %s\n", what, cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) {
+        std::printf("FAIL: %s: %s\n", what, hipGetErrorString(e));
         ++g_fail;
     }
 }
@@ -88,7 +88,7 @@ std::vector<uint8_t> nvfp4_rows(int64_t rows, int64_t n, float sd, std::mt19937&
 template <class T>
 T* dalloc(size_t n) {
     void* p = nullptr;
-    ck(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+    ck(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
     return (T*) p;
 }
 
@@ -97,7 +97,7 @@ const char* nm(int t) {
          : t == GGML_TYPE_NVFP4 ? "NVFP4" : "?";
 }
 
-void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaStream_t s) {
+void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, hipStream_t s) {
     std::mt19937 rng(700 + gu * 7 + d);
     const kg::NativeExpertLayout L = kg::native_expert_layout(gu, d, H, FF);
     std::vector<std::vector<uint8_t>> blob;
@@ -119,9 +119,9 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
     // the main card: every expert over the activation in h_x
     const size_t slot = (L.bytes + 255) & ~(size_t) 255;
     auto* blobs = dalloc<uint8_t>(slot * NB);
-    for (int b = 0; b < NB; ++b) ck(cudaMemcpy(blobs + slot * b, blob[(size_t) b].data(), L.bytes, cudaMemcpyHostToDevice), "blob");
+    for (int b = 0; b < NB; ++b) ck(hipMemcpy(blobs + slot * b, blob[(size_t) b].data(), L.bytes, hipMemcpyHostToDevice), "blob");
     auto* dx = dalloc<float>(H);
-    ck(cudaMemcpy(dx, h_x, H * sizeof(float), cudaMemcpyHostToDevice), "x");
+    ck(hipMemcpy(dx, h_x, H * sizeof(float), hipMemcpyHostToDevice), "x");
     auto* xq = dalloc<uint8_t>(kg::native_q8_1_bytes(H, 1));
     kg::quantize_q8_1_rows(dx, 1, H, xq, s);
     std::vector<unsigned long long> gptr;
@@ -139,17 +139,17 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
     auto* ddst = dalloc<int32_t>(NB);
     auto* dtok = dalloc<int32_t>(NB);
     const int32_t ng = NB;
-    ck(cudaMemcpy(dptr, gptr.data(), NB * 8, cudaMemcpyHostToDevice), "ptr");
-    ck(cudaMemcpy(dstart, start.data(), (NB + 1) * 4, cudaMemcpyHostToDevice), "start");
-    ck(cudaMemcpy(dng, &ng, 4, cudaMemcpyHostToDevice), "ng");
-    ck(cudaMemcpy(ddst, dst.data(), NB * 4, cudaMemcpyHostToDevice), "dst");
-    ck(cudaMemcpy(dtok, tk.data(), NB * 4, cudaMemcpyHostToDevice), "tok");
+    ck(hipMemcpy(dptr, gptr.data(), NB * 8, hipMemcpyHostToDevice), "ptr");
+    ck(hipMemcpy(dstart, start.data(), (NB + 1) * 4, hipMemcpyHostToDevice), "start");
+    ck(hipMemcpy(dng, &ng, 4, hipMemcpyHostToDevice), "ng");
+    ck(hipMemcpy(ddst, dst.data(), NB * 4, hipMemcpyHostToDevice), "dst");
+    ck(hipMemcpy(dtok, tk.data(), NB * 4, hipMemcpyHostToDevice), "tok");
     auto* scr = dalloc<uint8_t>(kg::native_expert_scratch_bytes(NB, FF));
     auto* dout = dalloc<float>((size_t) NB * H);
     kg::native_expert_grouped_clamped(L, kLimit, dptr, dstart, dng, ddst, dtok, NB, NB, xq, scr, dout, s);
-    ck(cudaStreamSynchronize(s), "main");
+    ck(hipStreamSynchronize(s), "main");
     std::vector<float> main_rows((size_t) NB * H);
-    ck(cudaMemcpy(main_rows.data(), dout, main_rows.size() * sizeof(float), cudaMemcpyDeviceToHost), "rows");
+    ck(hipMemcpy(main_rows.data(), dout, main_rows.size() * sizeof(float), hipMemcpyDeviceToHost), "rows");
 
     // the second card: shares of every size, landing in rows other than their order
     basalt::core::PeerExperts peer;
@@ -165,14 +165,14 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
         return;
     }
     uint8_t* stage = nullptr;
-    ck(cudaHostAlloc((void**) &stage, L.bytes, cudaHostAllocPortable), "stage");
+    ck(hipHostMalloc((void**) &stage, L.bytes, hipHostMallocPortable), "stage");
     uint8_t* pinned = nullptr;   // every blob in pinned memory, as the RAM tier holds them: the fetches' sources
-    ck(cudaHostAlloc((void**) &pinned, slot * NB, cudaHostAllocPortable), "pinned blobs");
+    ck(hipHostMalloc((void**) &pinned, slot * NB, hipHostMallocPortable), "pinned blobs");
     for (int b = 0; b < NB; ++b) std::memcpy(pinned + slot * b, blob[(size_t) b].data(), L.bytes);
     for (int b = 0; b < NB; ++b) {
         peer.admit(0, b, b);
         std::memcpy(stage, blob[(size_t) b].data(), L.bytes);
-        check(cudaMemcpy(peer.slot_ptr(b), stage, L.bytes, cudaMemcpyHostToDevice) == cudaSuccess, "fill");
+        check(hipMemcpy(peer.slot_ptr(b), stage, L.bytes, hipMemcpyHostToDevice) == hipSuccess, "fill");
     }
     kg::NativeExpertLayout Lp = L;
     Lp.swiglu_limit = kLimit;
@@ -254,8 +254,8 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
     // slot 0 gets its own blob back the same way
     {
         uint8_t *out = nullptr, *back = nullptr;
-        ck(cudaHostAlloc((void**) &out, L.bytes, cudaHostAllocPortable), "out");
-        ck(cudaHostAlloc((void**) &back, L.bytes, cudaHostAllocPortable), "back");
+        ck(hipHostMalloc((void**) &out, L.bytes, hipHostMallocPortable), "out");
+        ck(hipHostMalloc((void**) &back, L.bytes, hipHostMallocPortable), "back");
         constexpr uint64_t kPiece = 1ull << 20;
         const auto exchange = [&](uint8_t* to, const uint8_t* from) {
             for (uint64_t off = 0; off < L.bytes; off += kPiece) peer.slot_out(0, to, off, std::min<uint64_t>(kPiece, L.bytes - off));
@@ -268,13 +268,13 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
         ok = ok && exchange(back, stage) && !std::memcmp(back, blob[1].data(), L.bytes);
         check(ok, "an exchange's bytes out or in");
         std::printf("%-7s/%-7s exchange in pieces, landed by its mark: %s\n", nm(gu), nm(d), ok ? "ok" : "WRONG");
-        cudaFreeHost(out);
-        cudaFreeHost(back);
+        hipHostFree(out);
+        hipHostFree(back);
     }
 
     if (bench) {
         uint8_t* out = nullptr;
-        ck(cudaHostAlloc((void**) &out, L.bytes, cudaHostAllocPortable), "out");
+        ck(hipHostMalloc((void**) &out, L.bytes, hipHostMallocPortable), "out");
         for (const bool copying : {false, true})
             for (int n : {1, 2, 3, 4, 6})
                 for (int64_t gy : {(int64_t) n, (int64_t) 3}) {
@@ -324,12 +324,12 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
                         nm(gu), nm(d), nf, med, us[us.size() * 9 / 10], (double) nf * (double) L.bytes / 1e6,
                         (double) nf * (double) L.bytes / (med * 1e3));
         }
-        cudaFreeHost(out);
+        hipHostFree(out);
     }
-    cudaFreeHost(stage);
-    cudaFreeHost(pinned);
+    hipHostFree(stage);
+    hipHostFree(pinned);
     for (void* p : {(void*) blobs, (void*) dx, (void*) xq, (void*) dptr, (void*) dstart, (void*) dng, (void*) ddst, (void*) dtok, (void*) scr, (void*) dout})
-        cudaFree(p);
+        hipFree(p);
 }
 
 }  // namespace
@@ -337,7 +337,7 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && !std::strcmp(argv[1], "--bench");
     int n = 0;
-    ck(cudaGetDeviceCount(&n), "devices");
+    ck(hipGetDeviceCount(&n), "devices");
     if (n < 2) {
         std::printf("ds41_peer_parity: one card, nothing to compare\n");
         return 0;
@@ -345,23 +345,23 @@ int main(int argc, char** argv) {
     float* h_x = nullptr;
     float* h_rows = nullptr;
     // three rows: the main card's activation, another, and the first again (a window's rows)
-    ck(cudaHostAlloc((void**) &h_x, 3 * H * sizeof(float), cudaHostAllocPortable | cudaHostAllocMapped), "x");
-    ck(cudaHostAlloc((void**) &h_rows, 8 * H * sizeof(float), cudaHostAllocPortable | cudaHostAllocMapped), "rows");
+    ck(hipHostMalloc((void**) &h_x, 3 * H * sizeof(float), hipHostMallocPortable | hipHostMallocMapped), "x");
+    ck(hipHostMalloc((void**) &h_rows, 8 * H * sizeof(float), hipHostMallocPortable | hipHostMallocMapped), "rows");
     std::mt19937 rng(9);
     std::normal_distribution<float> nd(0.f, 1.f);
     for (int i = 0; i < 2 * H; ++i) h_x[i] = nd(rng);
     std::memcpy(h_x + 2 * H, h_x, H * sizeof(float));
-    cudaStream_t s;
-    ck(cudaStreamCreate(&s), "stream");
+    hipStream_t s;
+    ck(hipStreamCreate(&s), "stream");
     // the format pairs a GSQ-RCO pack mixes, and NVFP4
     const int pairs[][2] = {{GGML_TYPE_IQ1_M, GGML_TYPE_IQ1_M},   {GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS}, {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ1_M},
                             {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XXS}, {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS}, {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ1_M},
                             {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XXS},  {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XS},
                             {GGML_TYPE_NVFP4, GGML_TYPE_NVFP4}};
     for (const auto& p : pairs) one_pair(p[0], p[1], bench, h_x, h_rows, s);
-    cudaStreamDestroy(s);
-    cudaFreeHost(h_x);
-    cudaFreeHost(h_rows);
+    hipStreamDestroy(s);
+    hipHostFree(h_x);
+    hipHostFree(h_rows);
     std::printf(g_fail ? "ds41_peer_parity: FAILED\n" : "ds41_peer_parity: ok\n");
     return g_fail ? 1 : 0;
 }

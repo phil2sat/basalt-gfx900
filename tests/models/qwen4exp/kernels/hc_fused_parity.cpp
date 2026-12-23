@@ -19,7 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 
 #include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -92,35 +92,35 @@ int main(int argc, char** argv) {
         int32_t* ids;
     };
     auto alloc_out = [&](Out& o) {
-        cudaMalloc((void**) &o.R, (size_t) TM * D * 4);
-        cudaMalloc((void**) &o.xn, (size_t) TM * D * 4);
-        cudaMalloc((void**) &o.lo, (size_t) TM * LR * 4);
-        cudaMalloc((void**) &o.rs, (size_t) TM * HC * 4);
-        cudaMalloc((void**) &o.io, (size_t) TM * HC * 4);
-        cudaMalloc((void**) &o.mix, (size_t) TM * N * 4);
-        cudaMalloc((void**) &o.logits, (size_t) TM * NE * 4);
-        cudaMalloc((void**) &o.w, (size_t) TM * KT * 4);
-        cudaMalloc((void**) &o.ids, (size_t) TM * KT * 4);
+        hipMalloc((void**) &o.R, (size_t) TM * D * 4);
+        hipMalloc((void**) &o.xn, (size_t) TM * D * 4);
+        hipMalloc((void**) &o.lo, (size_t) TM * LR * 4);
+        hipMalloc((void**) &o.rs, (size_t) TM * HC * 4);
+        hipMalloc((void**) &o.io, (size_t) TM * HC * 4);
+        hipMalloc((void**) &o.mix, (size_t) TM * N * 4);
+        hipMalloc((void**) &o.logits, (size_t) TM * NE * 4);
+        hipMalloc((void**) &o.w, (size_t) TM * KT * 4);
+        hipMalloc((void**) &o.ids, (size_t) TM * KT * 4);
     };
     Out o[2];
     alloc_out(o[0]);
     alloc_out(o[1]);
     float *dbo, *dinj, *dwn;
     uint16_t *dwd, *dwu, *dwi, *dwr;
-    cudaMalloc((void**) &dbo, bo.size() * 4);
-    cudaMalloc((void**) &dinj, inj.size() * 4);
-    cudaMalloc((void**) &dwn, wn.size() * 4);
-    cudaMalloc((void**) &dwd, wd.size() * 2);
-    cudaMalloc((void**) &dwu, wu.size() * 2);
-    cudaMalloc((void**) &dwi, wi.size() * 2);
-    cudaMalloc((void**) &dwr, wr.size() * 2);
-    cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice);
+    hipMalloc((void**) &dbo, bo.size() * 4);
+    hipMalloc((void**) &dinj, inj.size() * 4);
+    hipMalloc((void**) &dwn, wn.size() * 4);
+    hipMalloc((void**) &dwd, wd.size() * 2);
+    hipMalloc((void**) &dwu, wu.size() * 2);
+    hipMalloc((void**) &dwi, wi.size() * 2);
+    hipMalloc((void**) &dwr, wr.size() * 2);
+    hipMemcpy(dbo, bo.data(), bo.size() * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dinj, inj.data(), inj.size() * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dwn, wn.data(), wn.size() * 4, hipMemcpyHostToDevice);
+    hipMemcpy(dwd, wd.data(), wd.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwu, wu.data(), wu.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwi, wi.data(), wi.size() * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dwr, wr.data(), wr.size() * 2, hipMemcpyHostToDevice);
     const bool q8 = K::hc8_enabled();
     if (q8) {
         K::hc8_prepare(dwd, LR, D);
@@ -129,24 +129,24 @@ int main(int argc, char** argv) {
     }
     const size_t evict_bytes = (size_t) 192 << 20;
     void* devict = nullptr;
-    if (cudaMalloc(&devict, evict_bytes) != cudaSuccess) {
+    if (hipMalloc(&devict, evict_bytes) != hipSuccess) {
         std::printf("hc_fused_parity: no room for the L2 eviction buffer\n");
         return 1;
     }
     float* dRbak = nullptr;   // R and bo rewritten after the eviction: in the decode they come from the previous kernel
-    cudaMalloc((void**) &dRbak, R.size() * 4);
-    cudaMemcpy(dRbak, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-    cudaStream_t s;
-    cudaStreamCreate(&s);
+    hipMalloc((void**) &dRbak, R.size() * 4);
+    hipMemcpy(dRbak, R.data(), R.size() * 4, hipMemcpyHostToDevice);
+    hipStream_t s;
+    hipStreamCreate(&s);
     // w_norm too: the previous read prefetches it (HcFusedArgs::pf) in the decode
     float* dwnbak = nullptr;
-    cudaMalloc((void**) &dwnbak, wn.size() * 4);
-    cudaMemcpy(dwnbak, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
+    hipMalloc((void**) &dwnbak, wn.size() * 4);
+    hipMemcpy(dwnbak, wn.data(), wn.size() * 4, hipMemcpyHostToDevice);
     auto evict = [&](int f, int i) {
-        cudaMemsetAsync(devict, i & 0xff, evict_bytes, s);
-        cudaMemcpyAsync(o[f].R, dRbak, R.size() * 4, cudaMemcpyDeviceToDevice, s);
-        cudaMemcpyAsync(dbo, dRbak, bo.size() * 4, cudaMemcpyDeviceToDevice, s);
-        cudaMemcpyAsync(dwn, dwnbak, wn.size() * 4, cudaMemcpyDeviceToDevice, s);
+        hipMemsetAsync(devict, i & 0xff, evict_bytes, s);
+        hipMemcpyAsync(o[f].R, dRbak, R.size() * 4, hipMemcpyDeviceToDevice, s);
+        hipMemcpyAsync(dbo, dRbak, bo.size() * 4, hipMemcpyDeviceToDevice, s);
+        hipMemcpyAsync(dwn, dwnbak, wn.size() * 4, hipMemcpyDeviceToDevice, s);
     };
     struct WSet {
         uint16_t *wd, *wu, *wi, *wr;
@@ -157,16 +157,16 @@ int main(int argc, char** argv) {
         WSet w{};
         if (rotpad > 0) {   // address space between the sets: every read starts on pages its predecessors did not touch
             void* pad = nullptr;
-            cudaMalloc(&pad, (size_t) rotpad << 20);
+            hipMalloc(&pad, (size_t) rotpad << 20);
         }
-        cudaMalloc((void**) &w.wd, wd.size() * 2);
-        cudaMalloc((void**) &w.wu, wu.size() * 2);
-        cudaMalloc((void**) &w.wi, wi.size() * 2);
-        cudaMalloc((void**) &w.wr, wr.size() * 2);
-        cudaMemcpy(w.wd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice);
+        hipMalloc((void**) &w.wd, wd.size() * 2);
+        hipMalloc((void**) &w.wu, wu.size() * 2);
+        hipMalloc((void**) &w.wi, wi.size() * 2);
+        hipMalloc((void**) &w.wr, wr.size() * 2);
+        hipMemcpy(w.wd, wd.data(), wd.size() * 2, hipMemcpyHostToDevice);
+        hipMemcpy(w.wu, wu.data(), wu.size() * 2, hipMemcpyHostToDevice);
+        hipMemcpy(w.wi, wi.data(), wi.size() * 2, hipMemcpyHostToDevice);
+        hipMemcpy(w.wr, wr.data(), wr.size() * 2, hipMemcpyHostToDevice);
         if (q8) {
             K::hc8_prepare(w.wd, LR, D);
             K::hc8_prepare(w.wu, D, LR);
@@ -174,9 +174,9 @@ int main(int argc, char** argv) {
         }
         ws.push_back(w);
     }
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
 
     // f = 0: the reference kernels; f = 1: the fused read
     auto run = [&](int f, int T, bool apply, bool inject, bool router) {
@@ -209,27 +209,27 @@ int main(int argc, char** argv) {
     };
     auto reset = [&](int f) {
         Out& x = o[f];
-        cudaMemcpy(x.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemset(x.lo, 0xff, (size_t) TM * LR * 4);
-        cudaMemset(x.rs, 0xff, (size_t) TM * HC * 4);
-        cudaMemset(x.io, 0xff, (size_t) TM * HC * 4);
-        cudaMemset(x.mix, 0xff, (size_t) TM * N * 4);
-        cudaMemset(x.logits, 0xff, (size_t) TM * NE * 4);
-        cudaMemset(x.w, 0xff, (size_t) TM * KT * 4);
-        cudaMemset(x.ids, 0xff, (size_t) TM * KT * 4);
+        hipMemcpy(x.R, R.data(), R.size() * 4, hipMemcpyHostToDevice);
+        hipMemset(x.lo, 0xff, (size_t) TM * LR * 4);
+        hipMemset(x.rs, 0xff, (size_t) TM * HC * 4);
+        hipMemset(x.io, 0xff, (size_t) TM * HC * 4);
+        hipMemset(x.mix, 0xff, (size_t) TM * N * 4);
+        hipMemset(x.logits, 0xff, (size_t) TM * NE * 4);
+        hipMemset(x.w, 0xff, (size_t) TM * KT * 4);
+        hipMemset(x.ids, 0xff, (size_t) TM * KT * 4);
     };
     auto fetch = [&](int f, int T) {
         Out& x = o[f];
         std::vector<float> v((size_t) T * (D + LR + HC + HC + N + NE + KT + KT));
         float* p = v.data();
-        cudaMemcpy(p, x.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost); p += (size_t) T * D;
-        cudaMemcpy(p, x.lo, (size_t) T * LR * 4, cudaMemcpyDeviceToHost); p += (size_t) T * LR;
-        cudaMemcpy(p, x.rs, (size_t) T * HC * 4, cudaMemcpyDeviceToHost); p += (size_t) T * HC;
-        cudaMemcpy(p, x.io, (size_t) T * HC * 4, cudaMemcpyDeviceToHost); p += (size_t) T * HC;
-        cudaMemcpy(p, x.mix, (size_t) T * N * 4, cudaMemcpyDeviceToHost); p += (size_t) T * N;
-        cudaMemcpy(p, x.logits, (size_t) T * NE * 4, cudaMemcpyDeviceToHost); p += (size_t) T * NE;
-        cudaMemcpy(p, x.w, (size_t) T * KT * 4, cudaMemcpyDeviceToHost); p += (size_t) T * KT;
-        cudaMemcpy(p, x.ids, (size_t) T * KT * 4, cudaMemcpyDeviceToHost);
+        hipMemcpy(p, x.R, (size_t) T * D * 4, hipMemcpyDeviceToHost); p += (size_t) T * D;
+        hipMemcpy(p, x.lo, (size_t) T * LR * 4, hipMemcpyDeviceToHost); p += (size_t) T * LR;
+        hipMemcpy(p, x.rs, (size_t) T * HC * 4, hipMemcpyDeviceToHost); p += (size_t) T * HC;
+        hipMemcpy(p, x.io, (size_t) T * HC * 4, hipMemcpyDeviceToHost); p += (size_t) T * HC;
+        hipMemcpy(p, x.mix, (size_t) T * N * 4, hipMemcpyDeviceToHost); p += (size_t) T * N;
+        hipMemcpy(p, x.logits, (size_t) T * NE * 4, hipMemcpyDeviceToHost); p += (size_t) T * NE;
+        hipMemcpy(p, x.w, (size_t) T * KT * 4, hipMemcpyDeviceToHost); p += (size_t) T * KT;
+        hipMemcpy(p, x.ids, (size_t) T * KT * 4, hipMemcpyDeviceToHost);
         return v;
     };
     static const char* const part_name[8] = {"R", "lo", "rs", "inject", "mixed", "logits", "weights", "ids"};
@@ -256,8 +256,8 @@ int main(int argc, char** argv) {
                 for (int f = 0; f < 2; ++f) {
                     reset(f);
                     run(f, T, apply, inject, router);
-                    if (cudaStreamSynchronize(s) != cudaSuccess) {
-                        std::printf("kernel failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+                    if (hipStreamSynchronize(s) != hipSuccess) {
+                        std::printf("kernel failed: %s\n", hipGetErrorString(hipGetLastError()));
                         return 1;
                     }
                     v[f] = fetch(f, T);
@@ -265,10 +265,10 @@ int main(int argc, char** argv) {
                 // repeated launches (the counters must come back to zero) give the same bits
                 reset(1);
                 for (int i = 0; i < 3; ++i) {
-                    cudaMemcpyAsync(o[1].R, R.data(), (size_t) T * D * 4, cudaMemcpyHostToDevice, s);
+                    hipMemcpyAsync(o[1].R, R.data(), (size_t) T * D * 4, hipMemcpyHostToDevice, s);
                     run(1, T, apply, inject, router);
                 }
-                cudaStreamSynchronize(s);
+                hipStreamSynchronize(s);
                 const std::vector<float> v2 = fetch(1, T);
                 {
                     double mx[8] = {0}, ref[8] = {0}, sum[8] = {0};
@@ -342,14 +342,14 @@ int main(int argc, char** argv) {
             std::memcpy(&injr[(size_t) j * HC], &inj[(size_t) k * HC], (size_t) HC * 4);
         }
         reset(1);
-        cudaMemcpy(o[1].R, Rr.data(), Rr.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dbo, bor.data(), bor.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dinj, injr.data(), injr.size() * 4, cudaMemcpyHostToDevice);
+        hipMemcpy(o[1].R, Rr.data(), Rr.size() * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dbo, bor.data(), bor.size() * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dinj, injr.data(), injr.size() * 4, hipMemcpyHostToDevice);
         run(1, TH, true, true, true);
-        cudaStreamSynchronize(s);
+        hipStreamSynchronize(s);
         const std::vector<float> vr = fetch(1, TH);
-        cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
+        hipMemcpy(dbo, bo.data(), bo.size() * 4, hipMemcpyHostToDevice);
+        hipMemcpy(dinj, inj.data(), inj.size() * 4, hipMemcpyHostToDevice);
         int badc = 0;
         size_t off = 0;
         for (int pt = 0; pt < 8; ++pt) {
@@ -371,9 +371,9 @@ int main(int argc, char** argv) {
         void* dxq = nullptr;
         void* dxq0 = nullptr;
         unsigned* dpc = nullptr;
-        cudaMalloc(&dxq, qb);
-        cudaMalloc(&dxq0, qb);
-        cudaMalloc((void**) &dpc, 12);
+        hipMalloc(&dxq, qb);
+        hipMalloc(&dxq0, qb);
+        hipMalloc((void**) &dpc, 12);
         // hc_q8_1_store on the CPU: the butterfly sum of the 32 values, d = amax / 127, q = round(x / d)
         auto q8_ref = [&](const float* x, uint8_t* blk) {
             float v[32], amax = 0.f;
@@ -401,8 +401,8 @@ int main(int argc, char** argv) {
             unsigned cnt[3] = {0, 0, 0};
             for (int counted = 0; counted < 2; ++counted) {
                 void* const xqd = counted ? dxq : dxq0;
-                cudaMemset(dpc, 0, 12);
-                cudaMemset(xqd, 0xee, qb);
+                hipMemset(dpc, 0, 12);
+                hipMemset(xqd, 0xee, qb);
                 reset(1);
                 Out& x = o[1];
                 K::HcFusedArgs a;
@@ -415,17 +415,17 @@ int main(int argc, char** argv) {
                     K::PdlScope ps(true);
                     K::hc_fused_read(a, s);
                 }
-                if (cudaStreamSynchronize(s) != cudaSuccess) {
-                    std::printf("counting read failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+                if (hipStreamSynchronize(s) != hipSuccess) {
+                    std::printf("counting read failed: %s\n", hipGetErrorString(hipGetLastError()));
                     return 1;
                 }
                 v[counted] = fetch(1, T);
                 q[counted].resize((size_t) T * (N / 32) * 36);
-                cudaMemcpy(q[counted].data(), xqd, q[counted].size(), cudaMemcpyDeviceToHost);
-                cudaMemcpy(cnt, dpc, 12, cudaMemcpyDeviceToHost);
+                hipMemcpy(q[counted].data(), xqd, q[counted].size(), hipMemcpyDeviceToHost);
+                hipMemcpy(cnt, dpc, 12, hipMemcpyDeviceToHost);
             }
             std::vector<float> mix((size_t) T * N);
-            cudaMemcpy(mix.data(), o[1].mix, mix.size() * 4, cudaMemcpyDeviceToHost);
+            hipMemcpy(mix.data(), o[1].mix, mix.size() * 4, hipMemcpyDeviceToHost);
             std::vector<uint8_t> qr(q[1].size());
             for (int b = 0; b < T * N / 32; ++b) q8_ref(mix.data() + (size_t) b * 32, qr.data() + (size_t) b * 36);
             const bool bad = std::memcmp(v[0].data(), v[1].data(), v[0].size() * 4) != 0 ||
@@ -440,9 +440,9 @@ int main(int argc, char** argv) {
         std::printf("hc_fused_parity: %d window sizes where a counting read's outputs, xq or counts differ (must be 0)\n",
                     pbad);
         failures += pbad ? 1 : 0;
-        cudaFree(dxq);
-        cudaFree(dxq0);
-        cudaFree(dpc);
+        hipFree(dxq);
+        hipFree(dxq0);
+        hipFree(dpc);
     }
 
     // a read that also gives the shared expert its gate and q8_1 rows: every other output is the plain read's, xq_sh is
@@ -473,33 +473,33 @@ int main(int argc, char** argv) {
         uint16_t* dwgi = nullptr;
         float *dgs = nullptr, *dga = nullptr, *dupb = nullptr, *dgl = nullptr, *dold = nullptr, *dnew = nullptr;
         const size_t qb = K::native_q8_1_bytes(N, TM);
-        cudaMalloc(&dwg, wg.size());
-        cudaMalloc(&dwu8, wu8.size());
-        cudaMalloc(&dwdn, wdn.size());
-        cudaMalloc((void**) &dwgi, (size_t) N * 2);
-        cudaMalloc(&dxq, qb);
-        cudaMalloc(&dxqs, qb);
-        cudaMalloc(&dxqn, qb);
-        cudaMalloc((void**) &dgs, TM * 4);
-        cudaMalloc((void**) &dga, (size_t) TM * FF * 4);
-        cudaMalloc((void**) &dupb, (size_t) TM * FF * 4);
-        cudaMalloc((void**) &dgl, (TM + 4) * 4);
-        cudaMalloc((void**) &dold, (size_t) TM * N * 4);
-        cudaMalloc((void**) &dnew, (size_t) TM * N * 4);
-        cudaMemcpy(dwg, wg.data(), wg.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwu8, wu8.data(), wu8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwdn, wdn.data(), wdn.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwgi, wgi.data(), (size_t) N * 2, cudaMemcpyHostToDevice);
-        cudaStream_t s2;
-        cudaStreamCreateWithFlags(&s2, cudaStreamNonBlocking);
-        cudaEvent_t evf, evj;
-        cudaEventCreateWithFlags(&evf, cudaEventDisableTiming);
-        cudaEventCreateWithFlags(&evj, cudaEventDisableTiming);
+        hipMalloc(&dwg, wg.size());
+        hipMalloc(&dwu8, wu8.size());
+        hipMalloc(&dwdn, wdn.size());
+        hipMalloc((void**) &dwgi, (size_t) N * 2);
+        hipMalloc(&dxq, qb);
+        hipMalloc(&dxqs, qb);
+        hipMalloc(&dxqn, qb);
+        hipMalloc((void**) &dgs, TM * 4);
+        hipMalloc((void**) &dga, (size_t) TM * FF * 4);
+        hipMalloc((void**) &dupb, (size_t) TM * FF * 4);
+        hipMalloc((void**) &dgl, (TM + 4) * 4);
+        hipMalloc((void**) &dold, (size_t) TM * N * 4);
+        hipMalloc((void**) &dnew, (size_t) TM * N * 4);
+        hipMemcpy(dwg, wg.data(), wg.size(), hipMemcpyHostToDevice);
+        hipMemcpy(dwu8, wu8.data(), wu8.size(), hipMemcpyHostToDevice);
+        hipMemcpy(dwdn, wdn.data(), wdn.size(), hipMemcpyHostToDevice);
+        hipMemcpy(dwgi, wgi.data(), (size_t) N * 2, hipMemcpyHostToDevice);
+        hipStream_t s2;
+        hipStreamCreateWithFlags(&s2, hipStreamNonBlocking);
+        hipEvent_t evf, evj;
+        hipEventCreateWithFlags(&evf, hipEventDisableTiming);
+        hipEventCreateWithFlags(&evj, hipEventDisableTiming);
         int sbad = 0;
         for (int T = t_lo; T <= t_hi; ++T) {
             reset(1);
-            cudaMemset(dxqs, 0xee, qb);
-            cudaMemset(dgs, 0xee, TM * 4);
+            hipMemset(dxqs, 0xee, qb);
+            hipMemset(dgs, 0xee, TM * 4);
             Out& x = o[1];
             K::HcFusedArgs a;
             a.T = T; a.R = x.R; a.R_out = x.R; a.apply = true; a.bo_prev = dbo; a.inj_prev = dinj;
@@ -511,18 +511,18 @@ int main(int argc, char** argv) {
                 K::PdlScope ps(true);
                 K::hc_fused_read(a, s);
             }
-            if (cudaStreamSynchronize(s) != cudaSuccess) {
-                std::printf("shared read failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+            if (hipStreamSynchronize(s) != hipSuccess) {
+                std::printf("shared read failed: %s\n", hipGetErrorString(hipGetLastError()));
                 return 1;
             }
             const std::vector<float> v = fetch(1, T);
             bool bad = !by_t[T].empty() && std::memcmp(v.data(), by_t[T].data(), v.size() * 4) != 0;
             // xq_sh against native_quantize_q8_1 of the read's mixed
             K::native_quantize_q8_1(x.mix, dxqn, N, T, s);
-            cudaStreamSynchronize(s);
+            hipStreamSynchronize(s);
             std::vector<uint8_t> qs(K::native_q8_1_bytes(N, T)), qn(qs.size());
-            cudaMemcpy(qs.data(), dxqs, qs.size(), cudaMemcpyDeviceToHost);
-            cudaMemcpy(qn.data(), dxqn, qn.size(), cudaMemcpyDeviceToHost);
+            hipMemcpy(qs.data(), dxqs, qs.size(), hipMemcpyDeviceToHost);
+            hipMemcpy(qn.data(), dxqn, qn.size(), hipMemcpyDeviceToHost);
             const bool qbad = std::memcmp(qs.data(), qn.data(), qs.size()) != 0;
             // the shared expert both ways
             K::NativeSharedWeights nw;
@@ -530,17 +530,17 @@ int main(int argc, char** argv) {
             nw.q8_1 = dxqn;
             K::shared_expert_multi(T, x.mix, nw, dwgi, dga, dupb, dgl, dold, N, FF, s);
             nw.q8_1 = dxqs;
-            cudaEventRecord(evf, s);
-            cudaStreamWaitEvent(s2, evf, 0);
+            hipEventRecord(evf, s);
+            hipStreamWaitEvent(s2, evf, 0);
             K::shared_expert_multi_rows(T, nw, dga, dupb, dnew, N, FF, s, s2, evj);
-            if (cudaStreamSynchronize(s) != cudaSuccess) {
-                std::printf("shared expert failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+            if (hipStreamSynchronize(s) != hipSuccess) {
+                std::printf("shared expert failed: %s\n", hipGetErrorString(hipGetLastError()));
                 return 1;
             }
             std::vector<float> yo((size_t) T * N), yn((size_t) T * N), gt(T);
-            cudaMemcpy(yo.data(), dold, yo.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(yn.data(), dnew, yn.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(gt.data(), dgs, (size_t) T * 4, cudaMemcpyDeviceToHost);
+            hipMemcpy(yo.data(), dold, yo.size() * 4, hipMemcpyDeviceToHost);
+            hipMemcpy(yn.data(), dnew, yn.size() * 4, hipMemcpyDeviceToHost);
+            hipMemcpy(gt.data(), dgs, (size_t) T * 4, hipMemcpyDeviceToHost);
             int ybad = 0, nonfin = 0;
             for (int t = 0; t < T; ++t)
                 for (int i = 0; i < N; ++i) {
@@ -559,12 +559,12 @@ int main(int argc, char** argv) {
         std::printf("hc_fused_parity: %d window sizes where the shared expert's gate, rows or the read's outputs differ "
                     "(must be 0)\n", sbad);
         failures += sbad ? 1 : 0;
-        cudaEventDestroy(evf);
-        cudaEventDestroy(evj);
-        cudaStreamDestroy(s2);
+        hipEventDestroy(evf);
+        hipEventDestroy(evj);
+        hipStreamDestroy(s2);
         for (void* p : {dwg, dwu8, dwdn, dxq, dxqs, dxqn, (void*) dwgi, (void*) dgs, (void*) dga, (void*) dupb, (void*) dgl,
                         (void*) dold, (void*) dnew})
-            cudaFree(p);
+            hipFree(p);
     }
 
     // --stress N: N reads of random window widths and token orders, 16 at a time with no host wait between them
@@ -592,11 +592,11 @@ int main(int argc, char** argv) {
                     std::memcpy(&r[(size_t) t * D], &R[(size_t) ((seed + 3 * t) % TM) * D], (size_t) D * 4);
                 const Out saved = o[1];
                 o[1] = so[i];
-                cudaMemcpyAsync(o[1].R, r.data(), r.size() * 4, cudaMemcpyHostToDevice, s);
+                hipMemcpyAsync(o[1].R, r.data(), r.size() * 4, hipMemcpyHostToDevice, s);
                 run(1, T, true, true, true);
                 o[1] = saved;
             }
-            cudaStreamSynchronize(s);
+            hipStreamSynchronize(s);
             for (int i = 0; i < NS; ++i) {
                 const int T = key[i] / 8 + 1;
                 const Out saved = o[1];
@@ -624,32 +624,32 @@ int main(int argc, char** argv) {
             double hot[2], cold[2];
             for (int f = 0; f < 2; ++f) {
                 for (int i = 0; i < 10; ++i) run(f, T, true, true, router);
-                cudaEventRecord(e0, s);
+                hipEventRecord(e0, s);
                 for (int i = 0; i < iters; ++i) run(f, T, true, true, router);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                hipEventRecord(e1, s);
+                hipEventSynchronize(e1);
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                hipEventElapsedTime(&ms, e0, e1);
                 hot[f] = 1e3 * ms / iters;
                 double tot = 0;
                 const int ci = iters / 4 > 10 ? iters / 4 : 10;
                 for (int i = 0; i < ci; ++i) {
                     evict(f, i);
-                    cudaEventRecord(e0, s);
+                    hipEventRecord(e0, s);
                     run(f, T, true, true, router);
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventRecord(e1, s);
+                    hipEventSynchronize(e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     tot += ms;
                 }
                 cold[f] = 1e3 * tot / ci;
                 if (f == 1 && rot) {   // back to back over the weight sets: each read's matrices are out of L2
                     for (int i = 0; i < 2 * rot; ++i) { wcur = i % rot; run(1, T, true, true, router); }
-                    cudaEventRecord(e0, s);
+                    hipEventRecord(e0, s);
                     for (int i = 0; i < iters; ++i) { wcur = i % rot; run(1, T, true, true, router); }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    hipEventRecord(e1, s);
+                    hipEventSynchronize(e1);
+                    hipEventElapsedTime(&ms, e0, e1);
                     wcur = -1;
                     std::printf("T %d %-12s | rotating over %d weight sets: fused %6.1f us (%5.0f GB/s)\n", T,
                                 router ? "read+router" : "read", rot, 1e3 * ms / iters, bytes_f / (1e3 * ms / iters) / 1e3);
@@ -665,9 +665,9 @@ int main(int argc, char** argv) {
     // per-phase times of single reads (globaltimer, relative to the first CTA's start)
     {
         int sms = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0);
+        hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, 0);
         unsigned long long* ddbg = nullptr;
-        cudaMalloc((void**) &ddbg, (size_t) sms * 16 * 8);
+        hipMalloc((void**) &ddbg, (size_t) sms * 16 * 8);
         std::vector<unsigned long long> h((size_t) sms * 16);
         static const char* const ph[15] = {"start", "dep-wait", "input", "role-done", "rtr-in", "rtr-done", "top10", "exit",
                                            "ticket", "up-lo", "norm-wr/w-in", "norm-sig/dn-in", "t10-smax", "t10-cand", "t10-rank"};
@@ -683,13 +683,13 @@ int main(int argc, char** argv) {
                     if (rot) wcur = (rep * 3) % rot;
                     for (int i = 0; i < 3; ++i) { run(1, T, true, true, rt != 0); if (rot) wcur = (wcur + 1) % rot; }
                     if (cold && !rot) evict(1, 1);
-                    cudaMemsetAsync(ddbg, 0, (size_t) sms * 128, s);
+                    hipMemsetAsync(ddbg, 0, (size_t) sms * 128, s);
                     K::hc_fused_set_debug(ddbg);
                     run(1, T, true, true, rt != 0);
                     K::hc_fused_set_debug(nullptr);
                     wcur = -1;
-                    cudaStreamSynchronize(s);
-                    cudaMemcpy(h.data(), ddbg, h.size() * 8, cudaMemcpyDeviceToHost);
+                    hipStreamSynchronize(s);
+                    hipMemcpy(h.data(), ddbg, h.size() * 8, hipMemcpyDeviceToHost);
                     unsigned long long t0 = ~0ull;
                     for (int b = 0; b < sms; ++b) if (h[b * 16] && h[b * 16] < t0) t0 = h[b * 16];
                     for (int grp = 0; grp < 3; ++grp)
@@ -730,17 +730,17 @@ int main(int argc, char** argv) {
     {
         int* h_go = nullptr;
         int* h_started = nullptr;
-        cudaHostAlloc((void**) &h_go, 64, cudaHostAllocMapped);
-        cudaHostAlloc((void**) &h_started, 64, cudaHostAllocMapped);
+        hipHostMalloc((void**) &h_go, 64, hipHostMallocMapped);
+        hipHostMalloc((void**) &h_started, 64, hipHostMallocMapped);
         int *d_go, *d_started;
-        cudaHostGetDevicePointer((void**) &d_go, h_go, 0);
-        cudaHostGetDevicePointer((void**) &d_started, h_started, 0);
-        cudaStream_t sb;
-        cudaStreamCreateWithFlags(&sb, cudaStreamNonBlocking);
+        hipHostGetDevicePointer((void**) &d_go, h_go, 0);
+        hipHostGetDevicePointer((void**) &d_started, h_started, 0);
+        hipStream_t sb;
+        hipStreamCreateWithFlags(&sb, hipStreamNonBlocking);
         const std::string bs = block_list;
         int dev_sms = 0, dev_id = 0;
-        cudaGetDevice(&dev_id);
-        cudaDeviceGetAttribute(&dev_sms, cudaDevAttrMultiProcessorCount, dev_id);
+        hipGetDevice(&dev_id);
+        hipDeviceGetAttribute(&dev_sms, hipDeviceAttributeMultiprocessorCount, dev_id);
         size_t p0 = 0;
         int stuck = 0;
         while (p0 < bs.size()) {
@@ -761,10 +761,10 @@ int main(int argc, char** argv) {
             run(1, T, true, true, true);
             bool done = false;
             while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3))
-                if (cudaStreamQuery(s) == cudaSuccess) { done = true; break; }
+                if (hipStreamQuery(s) == hipSuccess) { done = true; break; }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             *(volatile int*) h_go = 1;
-            cudaDeviceSynchronize();
+            hipDeviceSynchronize();
             stuck += done ? 0 : 1;
             std::printf("co-residency T %d, %d SMs held: %s (%.2f ms)\n", T, held, done ? "finished" : "STUCK until released", ms);
         }

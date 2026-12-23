@@ -178,7 +178,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
         ck(hipMemcpyAsync(out.conv, d_conv, hc_dim * sizeof(float), hipMemcpyDeviceToDevice, st), "conv");
 
     ck(hipGetLastError(), "launch");
-    // **NO `cudaStreamSynchronize` HERE.**  It was there to make the function self-contained for the parity
+    // **NO `hipStreamSynchronize` HERE.**  It was there to make the function self-contained for the parity
     // test, and inside a capture it is an error - a caller that wants the result immediately synchronises
     // itself, and the engine's caller does not want that at all.
 }

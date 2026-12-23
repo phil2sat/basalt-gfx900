@@ -3,7 +3,7 @@
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -29,9 +29,9 @@ constexpr int kBStage = kBR * kBRowStride;       // 18432 B
 constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 70656 B (< 99 KiB)
 
 void ck(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill mxfp8: %s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill mxfp8: %s: %s", what, hipGetErrorString(e));
         std::exit(1);
     }
 }
@@ -375,7 +375,7 @@ void plan_blocks(const int32_t* bounds, int n, int32_t* blk_off, void* stream) {
     }
     int p2 = 1;
     while (p2 < n) p2 <<= 1;
-    plan_blocks_kernel<<<1, p2, 0, (cudaStream_t) stream>>>(bounds, n, blk_off);
+    plan_blocks_kernel<<<1, p2, 0, (hipStream_t) stream>>>(bounds, n, blk_off);
     ck("plan_blocks");
 }
 
@@ -389,7 +389,7 @@ void quantize_tokens(const float* x, int64_t rows, int64_t cols, int64_t ld, voi
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
-    quantize_mxfp8_kernel<float><<<grid, threads, 0, (cudaStream_t) stream>>>(
+    quantize_mxfp8_kernel<float><<<grid, threads, 0, (hipStream_t) stream>>>(
         x, rows, cols, ld, codes, codes + scale_off(rows, cols));
     ck("quantize_tokens");
 }
@@ -404,7 +404,7 @@ void quantize_f16(const uint16_t* x, int64_t rows, int64_t cols, int64_t ld, voi
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
-    quantize_mxfp8_kernel<uint16_t><<<grid, threads, 0, (cudaStream_t) stream>>>(
+    quantize_mxfp8_kernel<uint16_t><<<grid, threads, 0, (hipStream_t) stream>>>(
         x, rows, cols, ld, codes, codes + scale_off(rows, cols));
     ck("quantize_f16");
 }
@@ -418,10 +418,10 @@ void run(const Product& p, void* stream) {
     }
     static std::atomic<bool> raised[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    hipGetDevice(&dev);
     if (!raised[dev].load(std::memory_order_acquire)) {
         auto opt = [](auto fn) {
-            if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes) != cudaSuccess) {
+            if (hipFuncSetAttribute(reinterpret_cast<const void*>(fn), hipFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes) != hipSuccess) {
                 basalt::log::error("basalt", "prefill mxfp8: shared-memory opt-in failed");
                 std::exit(1);
             }
@@ -451,7 +451,7 @@ void run(const Product& p, void* stream) {
     a.gate_softcap = p.gate_softcap;
     a.up_softcap = p.up_softcap;
     const dim3 grid((unsigned) (p.w_rows / kBR), (unsigned) p.blocks);
-    cudaStream_t s = (cudaStream_t) stream;
+    hipStream_t s = (hipStream_t) stream;
     if (p.ids && p.swiglu)       gemm_kernel<true, true><<<grid, kThreads, kSmemBytes, s>>>(a);
     else if (!p.ids && p.swiglu) gemm_kernel<false, true><<<grid, kThreads, kSmemBytes, s>>>(a);
     else if (p.ids && !p.swiglu) gemm_kernel<true, false><<<grid, kThreads, kSmemBytes, s>>>(a);

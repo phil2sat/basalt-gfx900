@@ -7,7 +7,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,14 +23,14 @@ namespace {
 namespace mmq = basalt::prefill::mmq;
 namespace kg = basalt::kernels;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+void ck(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
 }
 
 struct Dev {
     void* p = nullptr;
-    explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    explicit Dev(size_t n) { ck(hipMalloc(&p, std::max<size_t>(n, 16)), "hipMalloc"); }
+    ~Dev() { hipFree(p); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
 };
@@ -79,9 +79,9 @@ Result run_case(ggml_type t, int64_t w_rows, int64_t w_cols, const std::vector<i
 
     Dev dw(w.size()), dx(x.size() * 4), dxq(mmq::q8_bytes(rows, w_cols)), dids((size_t) rows * 4),
         db(bounds.size() * 4), dy((size_t) rows * (size_t) w_rows * 4);
-    ck(cudaMemcpy(dw.p, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
-    ck(cudaMemcpy(dx.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
-    ck(cudaMemcpy(db.p, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice), "bounds");
+    ck(hipMemcpy(dw.p, w.data(), w.size(), hipMemcpyHostToDevice), "w");
+    ck(hipMemcpy(dx.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
+    ck(hipMemcpy(db.p, bounds.data(), bounds.size() * 4, hipMemcpyHostToDevice), "bounds");
     mmq::iota((int32_t*) dids.p, rows, nullptr);
     mmq::quantize((const float*) dx.p, nullptr, dxq.p, (int) t, w_cols, w_cols, rows, nullptr);
 
@@ -101,21 +101,21 @@ Result run_case(ggml_type t, int64_t w_rows, int64_t w_cols, const std::vector<i
     pr.ld_dst = w_rows;
     mmq::Context ctx;
     ctx.run(pr, nullptr);
-    ck(cudaDeviceSynchronize(), "run");
+    ck(hipDeviceSynchronize(), "run");
 
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    hipEvent_t e0, e1;
+    hipEventCreate(&e0);
+    hipEventCreate(&e1);
     const int reps = 20;
-    cudaEventRecord(e0);
+    hipEventRecord(e0);
     for (int i = 0; i < reps; ++i) ctx.run(pr, nullptr);
-    cudaEventRecord(e1);
-    cudaEventSynchronize(e1);
+    hipEventRecord(e1);
+    hipEventSynchronize(e1);
     float ms = 0;
-    cudaEventElapsedTime(&ms, e0, e1);
+    hipEventElapsedTime(&ms, e0, e1);
 
     std::vector<float> y((size_t) rows * (size_t) w_rows);
-    ck(cudaMemcpy(y.data(), dy.p, y.size() * 4, cudaMemcpyDeviceToHost), "y");
+    ck(hipMemcpy(y.data(), dy.p, y.size() * 4, hipMemcpyDeviceToHost), "y");
     const auto* tr = ggml_get_type_traits(t);
     const size_t row_bytes = ggml_row_size(t, w_cols);
     std::vector<float> wf((size_t) w_cols);
@@ -156,17 +156,17 @@ bool mmq_checks(ggml_type t, int64_t w_rows, int64_t w_cols, std::mt19937& rng) 
     for (float& v : x) v = nd(rng);
     Dev dw(w.size()), dx(x.size() * 4), dxq(mmq::q8_bytes(rows, w_cols)), dids((size_t) rows * 4), db(3 * 4),
         dy((size_t) rows * (size_t) w_rows * 4);
-    ck(cudaMemcpy(dw.p, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
-    ck(cudaMemcpy(dx.p, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+    ck(hipMemcpy(dw.p, w.data(), w.size(), hipMemcpyHostToDevice), "w");
+    ck(hipMemcpy(dx.p, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
     mmq::iota((int32_t*) dids.p, rows, nullptr);
     mmq::Context ctx;
     auto launch = [&](const uint8_t* wp, int n, const std::vector<int32_t>& bounds, const std::vector<int32_t>& xrows, int32_t dst0) {
         std::vector<int32_t> dst;
         for (size_t i = 0; i < xrows.size(); ++i) dst.push_back(dst0 + (int32_t) i);
         Dev dxr(xrows.size() * 4), ddst(dst.size() * 4);
-        ck(cudaMemcpy(dxr.p, xrows.data(), xrows.size() * 4, cudaMemcpyHostToDevice), "rows");
-        ck(cudaMemcpy(ddst.p, dst.data(), dst.size() * 4, cudaMemcpyHostToDevice), "dst");
-        ck(cudaMemcpy(db.p, bounds.data(), bounds.size() * 4, cudaMemcpyHostToDevice), "bounds");
+        ck(hipMemcpy(dxr.p, xrows.data(), xrows.size() * 4, hipMemcpyHostToDevice), "rows");
+        ck(hipMemcpy(ddst.p, dst.data(), dst.size() * 4, hipMemcpyHostToDevice), "dst");
+        ck(hipMemcpy(db.p, bounds.data(), bounds.size() * 4, hipMemcpyHostToDevice), "bounds");
         mmq::quantize((const float*) dx.p, (const int32_t*) dxr.p, dxq.p, (int) t, w_cols, w_cols, (int64_t) xrows.size(), nullptr);
         mmq::Product pr;
         pr.w = wp;
@@ -183,13 +183,13 @@ bool mmq_checks(ggml_type t, int64_t w_rows, int64_t w_cols, std::mt19937& rng) 
         pr.dst = (float*) dy.p;
         pr.ld_dst = w_rows;
         ctx.run(pr, nullptr);
-        ck(cudaDeviceSynchronize(), "run");
+        ck(hipDeviceSynchronize(), "run");
     };
     std::vector<int32_t> all(rows);
     for (int i = 0; i < rows; ++i) all[(size_t) i] = i;
     auto read = [&]() {
         std::vector<float> y((size_t) rows * (size_t) w_rows);
-        ck(cudaMemcpy(y.data(), dy.p, y.size() * 4, cudaMemcpyDeviceToHost), "y");
+        ck(hipMemcpy(y.data(), dy.p, y.size() * 4, hipMemcpyDeviceToHost), "y");
         return y;
     };
     launch((const uint8_t*) dw.p, 2, {0, counts[0], rows}, all, 0);
@@ -220,22 +220,22 @@ bool mmq_checks(ggml_type t, int64_t w_rows, int64_t w_cols, std::mt19937& rng) 
 
     // the matvec the prompt path ran before, one column at a time on the same activations
     Dev dq1(kg::native_q8_1_bytes((int) w_cols, 1)), dv((size_t) w_rows * 4);
-    cudaStream_t st = nullptr;
-    ck(cudaStreamCreate(&st), "stream");
+    hipStream_t st = nullptr;
+    ck(hipStreamCreate(&st), "stream");
     double num = 0, den = 0;
     for (int r = 0; r < rows; ++r) {
         kg::native_quantize_q8_1((const float*) dx.p + (size_t) r * (size_t) w_cols, dq1.p, (int) w_cols, 1, st);
         kg::native_mmvq((int) t, (const uint8_t*) dw.p + (r < counts[0] ? 0 : per_exp), dq1.p, (float*) dv.p, (int) w_cols, (int) w_rows, 1, st);
-        ck(cudaStreamSynchronize(st), "matvec");
+        ck(hipStreamSynchronize(st), "matvec");
         std::vector<float> v((size_t) w_rows);
-        ck(cudaMemcpy(v.data(), dv.p, v.size() * 4, cudaMemcpyDeviceToHost), "v");
+        ck(hipMemcpy(v.data(), dv.p, v.size() * 4, hipMemcpyDeviceToHost), "v");
         for (int64_t o = 0; o < w_rows; ++o) {
             const double d = (double) together[(size_t) r * (size_t) w_rows + (size_t) o] - (double) v[(size_t) o];
             num += d * d;
             den += (double) v[(size_t) o] * (double) v[(size_t) o];
         }
     }
-    cudaStreamDestroy(st);
+    hipStreamDestroy(st);
     const double rel = std::sqrt(num / den);
     const bool pass = alone_rel < 1e-5 && rev_rel < 1e-5 && rel < 2e-2;
     std::printf("%s %lld x %lld: launch-independent %s (rel RMS %.2e), row order %s (%.2e), against the dp4a matvec rel RMS %.2e  %s\n", ggml_type_name(t), (long long) w_rows,
@@ -247,7 +247,7 @@ bool mmq_checks(ggml_type t, int64_t w_rows, int64_t w_cols, std::mt19937& rng) 
 
 int main() {
     int dev = 0;
-    if (cudaGetDeviceCount(&dev) != cudaSuccess || dev == 0) return 77;
+    if (hipGetDeviceCount(&dev) != hipSuccess || dev == 0) return 77;
     if (!mmq::built() || !mmq::supported(GGML_TYPE_IQ1_S) || !mmq::supported(GGML_TYPE_IQ1_M) || !mmq::supported(GGML_TYPE_IQ2_XXS)) {
         std::printf("MMQ does not cover IQ1_S / IQ1_M / IQ2_XXS in this build\n");
         return 1;

@@ -58,7 +58,7 @@ def start_last_line(log: str | None, offset: int) -> str:
 class LoadBars:
     """The load's progress bar: one row, "loading model weights", over every byte the engine placed (a card, a second
     card, RAM) against the total it announced, labelled on a terminal with where the engine places now and that
-    destination's own part so far: each card's share in turn ("loading model weights: cuda0 3.1/12.5", then "cuda1"
+    destination's own part so far: each card's share in turn ("loading model weights: hip0 3.1/12.5", then "hip1"
     ...), then "ram", the label padded to the longest so the bar stays put; the n-gram table lock is its own row,
     outside the total. finish() collapses the bars into one result line that splits the total by destination, as the
     engine's plan does (`basalt load: share`). Off a terminal the rows print as text once per heartbeat, only while
@@ -87,7 +87,7 @@ class LoadBars:
         self.gpus = list(gpus or [])                   # CUDA ordinal -> nvidia-smi number
         self.tty = self.out.isatty()
         self.total = 0                                 # announced total bytes (0: none)
-        self.into = ""                                 # where the engine places now: `cuda<N>`, `ram` or none
+        self.into = ""                                 # where the engine places now: `hip<N>`, `ram` or none
         self.into_pad = 0                              # the longest stage: the label's width
         self.shares: dict[str, dict] = {}              # destination -> {done, total, reported}: the plan's split
         self.rows: dict[str, dict] = {}                # target -> {have, plan, start, moves, phase, moved, cadence}
@@ -100,9 +100,9 @@ class LoadBars:
         self.kv: list[tuple[str, int, int, str, int]] = []  # (target, bytes, tokens, kind, max bytes): allocated only
 
     def key(self, target: str) -> str:
-        """The device's name as a key in a console line (no spaces): `cuda<N>` as nvidia-smi numbers it."""
-        if target.startswith("cuda") and target[4:].isdigit() and int(target[4:]) < len(self.gpus):
-            return f"cuda{self.gpus[int(target[4:])]}"
+        """The device's name as a key in a console line (no spaces): `hip<N>` as the system numbers it."""
+        if target.startswith("hip") and target[3:].isdigit() and int(target[3:]) < len(self.gpus):
+            return f"hip{self.gpus[int(target[3:])]}"
         return target
 
     @staticmethod
@@ -141,7 +141,7 @@ class LoadBars:
                 self._draw()
 
     def split(self, done: int) -> str:
-        """The plan's split of `done` bytes by destination: `cuda0=12.5GiB ram=64.3GiB`, each part rounded to a
+        """The plan's split of `done` bytes by destination: `hip0=12.5GiB ram=64.3GiB`, each part rounded to a
         tenth so the parts add up to the total as printed; "" when the engine announced none."""
         parts = [(t, sh["total"]) for t, sh in self.shares.items()]
         if not parts:
@@ -454,7 +454,7 @@ def load_planning(line: str) -> bool:
     return line.split() == ["basalt", "load:", "planning"]
 
 
-_STAGE = re.compile(r"ram|cuda\d+")
+_STAGE = re.compile(r"ram|hip\d+")
 
 
 def load_stages(line: str):
@@ -475,7 +475,7 @@ def load_share(line: str):
 
 
 def load_into(line: str):
-    """Where the engine places now from a `basalt load: into <target>` line (`cuda<N>` or `ram`), else None."""
+    """Where the engine places now from a `basalt load: into <target>` line (`hip<N>` or `ram`), else None."""
     parts = line.split()
     if len(parts) == 4 and parts[:3] == ["basalt", "load:", "into"] and _STAGE.fullmatch(parts[3]):
         return parts[3]

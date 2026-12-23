@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
@@ -148,15 +148,15 @@ struct GpuStage {
     basalt::core::NativeDense dense;
     basalt::core::NativeHead head;
     basalt::core::SessionState ss;
-    cudaStream_t stream = nullptr;
+    hipStream_t stream = nullptr;
     basalt::core::ExpertCache cache;
     std::vector<std::pair<int32_t, int32_t>> profile;   ///< its layers' share of the profile, hottest first
     int32_t* d_res = nullptr;                            ///< the residency table on its device
     basalt::core::Verifier ver;
     basalt::core::Verifier ver_b;                        ///< the second chain's verifier (pipelined windows)
     basalt::prefill::Prefill sp;
-    cudaStream_t adapt_stream = nullptr;
-    cudaEvent_t adapt_ev = nullptr;
+    hipStream_t adapt_stream = nullptr;
+    hipEvent_t adapt_ev = nullptr;
     bool adapt_live = false;                             ///< swaps of this request are in flight on it
     int32_t* mrope = nullptr;                            ///< --vision: the image-position table on its device
 };
@@ -180,7 +180,7 @@ struct PromptStage {
     uint64_t arena_bytes = 0, image_bytes = 0;
     basalt::core::SessionState ss;        ///< carved per prompt in the lent slots
     basalt::prefill::Prefill sp;
-    cudaStream_t stream = nullptr;
+    hipStream_t stream = nullptr;
     basalt::core::StagedCopy state_in, state_back;   ///< its layers' state from the main session and back to it
     std::vector<int32_t> res;             ///< its layers' experts in the tier's slots (n_layers x n_expert, -1 elsewhere)
     std::vector<std::pair<int32_t, int32_t>> lent;

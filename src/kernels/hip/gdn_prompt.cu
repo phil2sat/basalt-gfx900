@@ -10,7 +10,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
-#include <cuda_runtime.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cstdint>
@@ -556,9 +556,9 @@ __global__ void gdn_conv_hist_kernel(float* __restrict__ hist, const In* __restr
 }
 
 void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, cudaGetErrorString(e));
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(e));
         std::abort();
     }
 }
@@ -570,17 +570,17 @@ bool gdn_prompt_supported(int state, int k_heads, int v_heads, int conv_taps) {
 }
 
 void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate, float* beta, int64_t T, void* stream) {
-    if (T > 0) gdn_gates_kernel<<<(unsigned) ((T * HV + 255) / 256), 256, 0, (cudaStream_t) stream>>>(ab, dt, ssm_a, gate, beta, T);
+    if (T > 0) gdn_gates_kernel<<<(unsigned) ((T * HV + 255) / 256), 256, 0, (hipStream_t) stream>>>(ab, dt, ssm_a, gate, beta, T);
     check("gdn_gates");
 }
 
 template <class In> void conv_impl(float* history, const In* qkv, const float* conv_w, In* h, int64_t T, void* stream) {
     if (T <= CONV_TILE) {
-        gdn_conv_kernel<In><<<C / 128, 128, 0, (cudaStream_t) stream>>>(history, qkv, conv_w, h, T);
+        gdn_conv_kernel<In><<<C / 128, 128, 0, (hipStream_t) stream>>>(history, qkv, conv_w, h, T);
     } else {
         gdn_conv_tiled_kernel<In><<<dim3(C / 128, (unsigned) ((T + CONV_TILE - 1) / CONV_TILE)), 128, 0,
-                                    (cudaStream_t) stream>>>(history, qkv, conv_w, h, T);
-        gdn_conv_hist_kernel<In><<<C / 128, 128, 0, (cudaStream_t) stream>>>(history, qkv, T);
+                                    (hipStream_t) stream>>>(history, qkv, conv_w, h, T);
+        gdn_conv_hist_kernel<In><<<C / 128, 128, 0, (hipStream_t) stream>>>(history, qkv, T);
     }
     check("gdn_conv");
 }
@@ -597,7 +597,7 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
                     GdnGate act, float* yn, uint8_t* y8, float* y8_scale, uint16_t* yn16 = nullptr,
                     float* rowmax = nullptr) {
     if (T > 0) {
-        const cudaStream_t s = (cudaStream_t) stream;
+        const hipStream_t s = (hipStream_t) stream;
         const int chunks = (int) ((T + CK - 1) / CK);
         QkChunk* qk = static_cast<QkChunk*>(work);
         Control* ctl = reinterpret_cast<Control*>(qk + (int64_t) HK * chunks);
@@ -605,11 +605,11 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
         // the shared-memory opt-in is per device (a layer split runs this on several, from different threads)
         static std::atomic<bool> attr[64];   // per In instance
         int dev = 0;
-        cudaGetDevice(&dev);
+        hipGetDevice(&dev);
         if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "gdn_recurrence: device %d out of range", dev); std::abort(); }
         if (!attr[dev].load(std::memory_order_acquire)) {
-            if (cudaFuncSetAttribute(gdn_chunk_kernel<In>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                     (int) sizeof(ChunkShared<In>)) != cudaSuccess) {
+            if (hipFuncSetAttribute(reinterpret_cast<const void*>(gdn_chunk_kernel<In>), hipFuncAttributeMaxDynamicSharedMemorySize,
+                                     (int) sizeof(ChunkShared<In>)) != hipSuccess) {
                 basalt::log::error("basalt", "gdn_recurrence: shared-memory opt-in failed");
                 std::abort();
             }

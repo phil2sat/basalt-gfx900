@@ -27,7 +27,7 @@ struct Bump {
 };
 
 inline bool mapped(size_t bytes, void** h, void** d) {
-    const unsigned flags = hipHostAllocMapped | (peer_portable() ? hipHostAllocPortable : 0);
+    const unsigned flags = hipHostMallocMapped | (peer_portable() ? hipHostMallocPortable : 0);
     if (hipHostAlloc(h, bytes, flags) != hipSuccess) return false;
     std::memset(*h, 0, bytes);
     if (hipHostGetDevicePointer(d, *h, 0) == hipSuccess) return true;
