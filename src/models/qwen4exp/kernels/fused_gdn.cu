@@ -119,7 +119,9 @@ __global__ void __launch_bounds__(256) gdn_ab_kernel(const float* __restrict__ x
         acc = fmaf(__uint_as_float(wv.z << 16), xb.x, acc); acc = fmaf(__uint_as_float(wv.z & 0xffff0000u), xb.y, acc);
         acc = fmaf(__uint_as_float(wv.w << 16), xb.z, acc); acc = fmaf(__uint_as_float(wv.w & 0xffff0000u), xb.w, acc);
     }
-    for (int o = kGdnWave / 2; o > 0; o >>= 1)\n        acc += __shfl_xor_sync(kGdnMask, acc, o, kGdnWave);
+#pragma unroll
+    for (int o = kGdnWave / 2; o > 0; o >>= 1)
+        acc += __shfl_xor_sync(kGdnMask, acc, o, kGdnWave);
     if (lane != 0) return;
     if (is_beta) {
         beta[r] = 1.0f / (1.0f + __expf(-acc));
