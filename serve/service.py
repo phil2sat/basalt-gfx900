@@ -1541,6 +1541,9 @@ class Service:
             sampling = {**self.sampling_defaults, **req_values}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
+        written = 0                                    # tokens the server wrote itself (a closed thinking's
+                                                       # tag, a forced call's opening): not the engine's tokens,
+                                                       # so they stay out of generated/completion_tokens
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
         answered = False                               # any content or tool event emitted (for block-structured dialects)
@@ -1979,6 +1982,7 @@ class Service:
                                 break                   # no room for the call: "length"
                         for t in extra:
                             n += 1
+                            written += 1
                             raw_ids.append(t)
                             thinking_n += parser.state == "reasoning"
                             state0 = parser.state
@@ -1988,7 +1992,7 @@ class Service:
                             if lp_channels is not None:       # written by the server: no entry of its own
                                 for item in lp_channels.token(None, state0, parser.state, evs):
                                     yield "logprobs", item
-                            self._note(n, evs, st, rate)
+                            self._note(n - written, evs, st, rate)
                             for ev in evs:
                                 yield "event", ev
                         if live is not None:
@@ -2044,7 +2048,7 @@ class Service:
                             ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
                             seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
                             self.requests_done += 1
-                            for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
+                            for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n - written),
                                              ("prompt_ms", last.get("prompt_ms") or 0.0),
                                              ("decode_ms", last.get("decode_ms") or 0.0)):
                                 self.totals[key] += add
@@ -2059,7 +2063,7 @@ class Service:
                                 finish=finish,
                                 ttft_s=(ft - arrived) if ft else None,
                                 duration_s=now_done - arrived,
-                                decode_ms=last.get("decode_ms"), output_tokens=n,
+                                decode_ms=last.get("decode_ms"), output_tokens=n - written,
                                 drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"),
                             )
                             windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
@@ -2079,12 +2083,12 @@ class Service:
                             self._note_best(self.history[-1])
                             fresh = getattr(self.engine, "last", None)
                             if fresh is not None and fresh is not before:      # a DONE line arrived for this request
-                                timings = request_timings(seen, n, last)
+                                timings = request_timings(seen, n - written, last)
                                 self.last_timings = dict(timings, at=int(time.time())) if timings else None
                             self.last_request_at = time.time()
                             now = time.time()
                             rate = n / max(1e-6, now - ft) if ft else 0.0
-                            print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
+                            print(done_line(self._slot_of(st), seen, n - written, finish, cancel.is_set(), timings, ttft, rate,
                                             dl, hit_rate, pcie_share, ssd_share, st.get("passes") or 1),
                                   flush=True)
                             if finish == "length" and parser.state == "reasoning":
@@ -2120,7 +2124,7 @@ class Service:
         if stops is not None and stops.hit is None and stops.held:
             yield "event", Event("content", stops.flush())     # the held tail was not a stop string
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
-        done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
+        done = {"finish": finish, "completion_tokens": n - written, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
