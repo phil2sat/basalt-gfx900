@@ -1107,28 +1107,29 @@ class Service:
         text = reasoning if (isinstance(reasoning, str) and reasoning and not content) else content
         return text if text else None
 
-    def _continue_lead(self, messages, tools, kwargs):
-        """(cont, thinking_open): the text of a final assistant message this request continues, for the prompt (the
-        `<think>` of its own dropped when the template's generation prompt opened the thinking) and whether that
-        generation prompt opened the thinking -- the text then continues inside it.  None: no continuation."""
-        cont = self.continue_text(messages)
-        if cont is None:
-            return None
-        head = messages[:-1]
+    def _lead_gen(self, head, tools, kwargs):
+        """(history, generation prompt) rendered for the messages before a continued one, with a thinking opening the
+        prompt would add dropped: a prefilled partial turn takes its place, as llama.cpp's continue_final_message
+        puts the message right after the speaker header."""
         history = self._render(head, tools, kwargs, False)
         with_gen = self._render(head, tools, kwargs, True)
         gen = with_gen[len(history):] if with_gen.startswith(history) else ""
-        # the template's generation prompt may have opened the thinking itself (`<think>`, or `<think>\n` with the
-        # newline of its header): a prefill that starts with its own `<think>` (as written, or marked as literal text
-        # by mark_think_literals) would open it a second time
-        opens = gen.endswith("<think>") or gen.endswith("<think>\n")
-        if opens:
-            sep = "\n" if gen.endswith("<think>\n") else ""
-            mark = self.literals.get("<think>")
-            for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
-                if cont.startswith(tag):
-                    cont = cont[len(tag):]
-                    break
+        for tag in ("<think>\n", "<think>"):
+            if gen.endswith(tag):
+                return history, gen[:-len(tag)]
+        return history, gen
+
+    def _continue_lead(self, messages, tools, kwargs):
+        """(cont, thinking_open): the text of a final assistant message this request continues, and whether that text
+        itself opens the thinking (the client wrote the tag it prefills).  A prefill without it - a client's own
+        "start reply with" such as '<THINK> Denk Prozess: 1. ' - continues as content: the model writes its answer
+        there, not inside a thinking the prompt forced open.  None: no continuation."""
+        cont = self.continue_text(messages)
+        if cont is None:
+            return None
+        mark = self.literals.get("<think>")
+        opens = any(cont.startswith(t) for t in
+                    [x for x in ("<think>\n", "<think>", mark + "\n" if mark else None, mark) if x])
         return cont, opens
 
     def prefill_lead(self, messages, tools, kwargs):
@@ -1144,8 +1145,11 @@ class Service:
         if lead is None or not lead[0]:
             return None
         text, opens = lead
-        if opens and text.startswith("\n"):
-            text = text[1:]          # the newline after the `<think>` the generation prompt opened (in the prompt it stays)
+        if opens:
+            for tag in ("<think>\n", "<think>"):
+                if text.startswith(tag):
+                    text = text[len(tag):]
+                    break
         return text, ("reasoning" if opens else "content")
 
     def render_prompt(self, messages, tools, kwargs, add_generation_prompt=True, continue_final=True) -> str:
@@ -1161,10 +1165,7 @@ class Service:
         lead = self._continue_lead(messages, tools, kwargs) if (continue_final and add_generation_prompt) else None
         if lead is None:
             return self._render(messages, tools, kwargs, add_generation_prompt)
-        head = messages[:-1]
-        history = self._render(head, tools, kwargs, False)
-        with_gen = self._render(head, tools, kwargs, True)
-        gen = with_gen[len(history):] if with_gen.startswith(history) else ""
+        history, gen = self._lead_gen(messages[:-1], tools, kwargs)
         return history + gen + lead[0]
 
     def _render(self, messages, tools, kwargs, add_generation_prompt=True) -> str:
