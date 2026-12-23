@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
         hipEventDestroy(e0); hipEventDestroy(e1);
     };
     const int ni = argc > 1 ? atoi(argv[1]) : 2048, no = argc > 2 ? atoi(argv[2]) : 2048;
-    run(ni, no, 1, "single");
+    const int nc = argc > 3 ? atoi(argv[3]) : 1;
+    run(ni, no, nc, "single");
     return 0;
 }

@@ -1536,11 +1536,15 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
     // measured slower: the preloaded words cost occupancy where the activation loads bind)
     if constexpr (std::is_same_v<F, SmallTraits<Q80Block, 8>> && NCOLS <= 3) {
         if (n_in / F::DIV >= F::BPI) {
-            // WARPS rows a block (SmallK = true), as at one column: the one-row form (SmallK = false) spends four
-            // warps on a single row and needs 4x the blocks - 512 x 2048 at 2 columns measured 52 us against 5.2 us
-            // at one column.
+            // WARPS rows a block (SmallK = true), as at one column; where that grid lands on the 512-block cliff
+            // (8 blocks a CU: 54 us at 2048 rows against 28.6 us) one row a block instead.
             const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
-            launch_pdl(native_small_q80_kernel<true, false, NCOLS>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+            if (blocks >= 480u && blocks <= 540u)
+                launch_pdl(native_small_q80_kernel<false, false, NCOLS>, dim3(unsigned(n_out)), threads, 0, s, w, x, y,
+                           n_in, n_out);
+            else
+                launch_pdl(native_small_q80_kernel<true, false, NCOLS>, dim3(blocks), threads, 0, s, w, x, y, n_in,
+                           n_out);
             return;
         }
     }
@@ -1631,8 +1635,19 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto s = reinterpret_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
     if constexpr (std::is_same_v<Weight, Q80Block>) {
-        const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
-        launch_pdl(native_small_q80_kernel<true>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+        // One row a block (n_out blocks) above 1024 rows, WARPS rows a block below: the grid's cost peaks hard at
+        // 512 blocks (8 a CU on 64), 54 us against 18 us at 2048 rows, whichever kernel form lands there.
+        // Measured (tools/mmvq_bench.cpp, n_in 2048, ncols 1):
+        //   n_out  512: WARPS 8.28 us  one row 36.70 us (512 blocks)      n_out 1024: 11.44 /  9.67
+        //   n_out 2048: WARPS 53.93 us one row 18.09 us                   n_out 2560: 36.22 / 17.77
+        //   n_out 4096: WARPS 36.21 us one row 25.89 us
+        if (n_out >= 1024) {
+            launch_pdl(native_small_q80_kernel<false, false, 1>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in,
+                       n_out);
+        } else {
+            const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
+            launch_pdl(native_small_q80_kernel<true>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+        }
         launch_check();
         return;
     }
