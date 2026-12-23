@@ -81,7 +81,7 @@ block_scores_seg_kernel(QsaSegTable tab, const float* __restrict__ q_idx,
     if (skip_identity && n_kv <= st[kStepWidth]) return;
 
     const QsaSeg& row = tab.rows[qi];
-    if (row.slot < 0 || row.slot >= tab.n_seg) return;
+    if (row.slot < 0) return;
     const QsaSegSlot& slot = tab.slots[row.slot];
     const int wave = threadIdx.x / kQsaWave, lane = threadIdx.x % kQsaWave;
     const int64_t b = (int64_t) blockIdx.x * SCORE_WAVES + wave;
