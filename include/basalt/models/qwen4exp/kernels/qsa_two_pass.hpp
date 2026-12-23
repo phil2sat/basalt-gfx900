@@ -1,5 +1,5 @@
 // include/basalt/models/qwen4exp/kernels/qsa_two_pass.hpp - the prompt path's QSA block scores in two precisions with
-// the same selection.  Header-only and host/device: the CUDA scorer (qsa_select.cu) and the GPU-free test
+// the same selection.  Header-only and host/device: the HIP scorer (qsa_select.cu) and the GPU-free test
 // (tests/models/qwen4exp/kernels/qsa_two_pass_test.cpp) read the same constants.
 //
 // qsa_block_scores_tc scores every block in 3xTF32: per indexer head h and pooled key k, with qh = tf32(q),
@@ -24,7 +24,7 @@
 //     eps_b = kl * P + kh * Q + kAbs,   P = (1 + kG3) a s,   Q = ((1 + kG3) c + (kG1 + kG3) a) s,   s = kSlack
 //   kAbs (2^-100) covers flushed subnormals (inputs, products, accumulators); kSlack the second-order terms.
 //   All norms are upper bounds (double, rounded up), eps is rounded up and the interval [S1 - eps, S1 + eps] is
-//   rounded outwards (CUDA __f*_rd / __f*_ru), so the interval is an enclosure of S3 under the stated MMA model.
+//   rounded outwards (HIP __f*_rd / __f*_ru), so the interval is an enclosure of S3 under the stated MMA model.
 //
 // THE CUT-OFF RULE (per query): T = the width-th largest S3 cell key, the threshold qsa_block_topk computes.  With
 // T1 = the width-th largest S1 and E = the largest eps over the candidate blocks, T lies in [T1 - E, T1 + E]: the
@@ -34,9 +34,10 @@
 #pragma once
 
 #include <cstdint>
+#include <hip/hip_runtime.h>
 #include <cstring>
 
-#if defined(__CUDACC__)
+#if defined(____HIPCC__)
 #define BASALT_TP_HD __host__ __device__
 #else
 #define BASALT_TP_HD

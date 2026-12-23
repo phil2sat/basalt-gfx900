@@ -42,7 +42,7 @@ __device__ __forceinline__ float warp_max(float value) {
     for (int mask = 32; mask; mask >>= 1) value = fmaxf(value, __shfl_xor_sync(0xffffffffffffffffull, value, mask, 64));
     return value;
 }
-// The warp's largest / smallest unsigned word.  The CUDA sm_80 `__reduce_{max,min}_sync` intrinsics have no HIP
+// The warp's largest / smallest unsigned word.  The HIP gfx900 `__reduce_{max,min}_sync` intrinsics have no HIP
 // equivalent; this is the same reduction by shuffles, and the same bits - an integer maximum is associative and has no
 // NaN to order, so the shape of the tree cannot change the answer.
 __device__ __forceinline__ uint32_t warp_max_u32(uint32_t value) {
@@ -275,7 +275,7 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
     }
 }
 // The residency-biased router: the weights are `route`'s, the selection ranks the resident experts' probabilities times
-// `boost`. One warp a token.  `logits` (the router kernel's output) is not __restrict__: nvcc may hoist a restrict
+// `boost`. One warp a token.  `logits` (the router kernel's output) is not __restrict__: hipcc may hoist a restrict
 // const pointer's loads (ld.global.nc) above pdl_wait.
 __launch_bounds__(64, 1)
 __global__ void route_prior(const float* logits, ResidentTabs held, float boost, int32_t* __restrict__ ids,

@@ -50,7 +50,7 @@ struct Context {
     uint64_t* pool_bytes = nullptr;
     uint64_t* model_bytes = nullptr;
     uint64_t* expert_total_bytes = nullptr;
-    uint64_t* cuda0_fixed_bytes = nullptr;
+    uint64_t* rocm0_fixed_bytes = nullptr;
     void ** arena = nullptr;
     basalt::core::WeightTable* wt = nullptr;
     int32_t ** d_mrope = nullptr;
@@ -71,7 +71,7 @@ struct Context {
     const int64_t* kv_floor = nullptr;
     std::vector<std::vector<SlotSession>>* bslot_ss = nullptr;
     std::vector<int64_t>* slot_cap = nullptr;
-    uint64_t* slot_kv_cuda0 = nullptr;
+    uint64_t* slot_kv_rocm0 = nullptr;
     bool* slot0_is_solo = nullptr;
     basalt::core::MtpDrafter* mtp = nullptr;
     const bool* mtp_on = nullptr;

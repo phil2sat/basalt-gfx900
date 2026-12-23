@@ -2,7 +2,7 @@
 //
 // T tokens at a time, row-major with the token as the slow index.  The geometry is the GDN of the Qwen hybrid models:
 // state size 128, 16 key heads, 48 value heads, 4 conv taps (gdn_prompt_supported checks a model's).  The recurrence
-// runs in 16-token chunks on the tensor cores; see src/kernels/cuda/gdn_prompt.cu.
+// runs in 16-token chunks on the tensor cores; see src/kernels/hip/gdn_prompt.cu.
 #pragma once
 
 #include "basalt/kernels/gdn_window.hpp"

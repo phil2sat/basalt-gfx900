@@ -28,10 +28,10 @@ std::string share_text(double v) {
     return b;
 }
 
-// "RTX 5060 Ti (nvidia-smi 1)"
+// "RTX 5060 Ti (rocm-smi 1)"
 std::string card_name(const GpuCards::Card& c) {
     return (c.info.name.empty() ? std::string("GPU") : c.info.name) +
-           (c.info.smi >= 0 ? " (nvidia-smi " + std::to_string(c.info.smi) + ")" : std::string());
+           (c.info.smi >= 0 ? " (rocm-smi " + std::to_string(c.info.smi) + ")" : std::string());
 }
 
 // the mode's name as the settings spell it (gpu_select.cpp's, which this library does not link)

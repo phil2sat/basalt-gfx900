@@ -99,7 +99,7 @@ struct LoadRequest {
     int vram_reserve_mib = 0;         ///< VRAM the main card leaves free beyond what the model needs (0: none)
     int spec = 0;                     ///< rows a decode window may hold (0 or 1: one)
     bool draft = false;               ///< run the drafter the pack carries, if any
-    int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
+    int drafter_device = -1;          ///< diagnostic: the HIP device it runs on (-1: the main card)
     std::string profile_dir;          ///< the engine's data/profiles, where a model finds the files its name keys
     int draft_experts = 32;           ///< the drafter's routed experts each stage keeps (0: all)
     bool diag_tier_frozen = false;    ///< diagnostic: the VRAM tier keeps what it holds, no bus copy and no promotion
@@ -182,7 +182,7 @@ public:
     virtual Result resample_row(int row, const float* bias, int32_t& token) { (void) row; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.
     virtual int max_window() const { return 1; }
-    /// True when the last decode_window ran uncaptured or instantiated a new CUDA graph.
+    /// True when the last decode_window ran uncaptured or instantiated a new HIP graph.
     virtual bool window_cold() const { return false; }
     virtual int prompt_fold_window() const { return 1; }
     /// The most rows a decode window starting at `pos` may hold, so that it ends at a position where the session changes
@@ -259,7 +259,7 @@ public:
     /// read from the file.
     struct ExpertCounts { int64_t hits = 0, lookups = 0, offloaded = 0, files = 0; };
     virtual ExpertCounts expert_counts() const { return {}; }
-    /// The experts each GPU holds now (CUDA ordinal, slots, their VRAM bytes); empty without routed experts.
+    /// The experts each GPU holds now (HIP ordinal, slots, their VRAM bytes); empty without routed experts.
     struct CardExperts { int device = 0; int64_t slots = 0; uint64_t bytes = 0; };
     virtual std::vector<CardExperts> experts_by_card() const { return {}; }
     /// The VRAM the session's KV cache takes on its card now; -1 when the session does not say.

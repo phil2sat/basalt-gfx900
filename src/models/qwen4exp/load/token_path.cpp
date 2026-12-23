@@ -277,7 +277,7 @@ int token_path(Context& context) {
             if (hipMalloc((void**) &st->d_res, host_res.size() * sizeof(int32_t)) != hipSuccess ||
                 res_put(st->d_res) !=
                     hipSuccess) {
-                basalt::log::error("basalt generate", "layer split: CUDA%d residency table failed", st->dev);
+                basalt::log::error("basalt generate", "layer split: HIP%d residency table failed", st->dev);
                 return 1;
             }
         }

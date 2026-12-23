@@ -47,7 +47,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
     bp::apply_gpus(visible, choice.cards);
     int seen = 0;
     if (hipGetDeviceCount(&seen) != hipSuccess || seen < (int) choice.cards.size()) {
-        basalt::log::error("basalt", "gpu %s: CUDA sees %d of the %zu GPUs chosen", o.gpu.empty() ? "0" : o.gpu.c_str(),
+        basalt::log::error("basalt", "gpu %s: HIP sees %d of the %zu GPUs chosen", o.gpu.empty() ? "0" : o.gpu.c_str(),
                            seen, choice.cards.size());
         return 2;
     }
@@ -72,7 +72,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
     int drv = 0, rt = 0;
     (void) hipDriverGetVersion(&drv);
     (void) hipRuntimeGetVersion(&rt);
-    basalt::log::info("basalt", "system: %s, CUDA driver %d.%d / runtime %d.%d",
+    basalt::log::info("basalt", "system: %s, HIP driver %d.%d / runtime %d.%d",
                       basalt::platform::host_os_name().c_str(),
                       drv / 1000, (drv % 1000) / 10, rt / 1000, (rt % 1000) / 10);
     basalt::log::info("basalt", "%s", basalt::model::gpu_start_line(gc).c_str());

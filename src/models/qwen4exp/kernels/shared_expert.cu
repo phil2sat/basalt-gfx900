@@ -16,7 +16,7 @@
 // The result is ADDED to the routed output - not router-weighted, not renormalised against it.
 //
 // The canonical projections use their explicit Q8_0/Q8_K activation images. The scalar gate reads the original F32
-// input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1
+// input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select HIP Q8_1
 // MMVQ and FP32 SwiGLU.
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -62,7 +62,7 @@ __global__ void swiglu_kernel(const float* __restrict__ gate, const float* __res
 __global__ void native_swiglu_kernel(const float* gate, const float* up, float* out, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    // Pinned CUDA unary.cuh op_silu, then unary_gated_op_kernel's multiply.
+    // Pinned HIP unary.cuh op_silu, then unary_gated_op_kernel's multiply.
     // Explicit intrinsics reproduce its --use_fast_math operations without
     // changing compilation of the canonical arithmetic in this file.
     out[i] = __fdividef(gate[i], 1.0f + __expf(-gate[i])) * up[i];

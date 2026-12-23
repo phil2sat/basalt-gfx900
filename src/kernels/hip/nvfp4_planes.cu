@@ -1,4 +1,4 @@
-// src/kernels/cuda/nvfp4_planes.cu - see include/basalt/kernels/nvfp4_planes.hpp.
+// src/kernels/hip/nvfp4_planes.cu - see include/basalt/kernels/nvfp4_planes.hpp.
 #include "basalt/kernels/nvfp4_planes.hpp"
 
 #include <hip/hip_fp16.h>

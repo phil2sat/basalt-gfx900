@@ -1,6 +1,7 @@
 #pragma once
 
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // Internal decode-MoE fragment. Include through dec_moe.cuh to preserve dependencies and ordering.
 namespace basalt::kernels {
 namespace {
@@ -43,14 +44,14 @@ __device__ void dm_abort(const DmWatch& w, const DmShared* sm, uint32_t reason, 
                          uint32_t want) {
     if (atomicCAS(w.abort, 0u, 1u) != 0u) return;
     __threadfence_system();
-    *(volatile uint32_t*) w.done_m = 0xffffffffu;   // CUDA0's waits on this window pass
+    *(volatile uint32_t*) w.done_m = 0xffffffffu;   // ROCM0's waits on this window pass
     if (w.mdone_m != nullptr) *(volatile uint32_t*) w.mdone_m = 0xffffffffu;
     __threadfence_system();
     if (w.diag_m == nullptr) return;
     uint32_t h0 = 0, h1 = 0;
     for (int i = 0; sm != nullptr && i < w.n; ++i) {
         h0 = h0 * 16777619u ^ (uint32_t) sm->ids[i] ^ (uint32_t) sm->kind[i] << 20;
-        h1 = h1 * 16777619u ^ (uint32_t) __ldcg(w.hdr_ids + i) ^ (uint32_t) __ldcg(w.hdr_ids + kDmCap + i) << 20;
+        h1 = h1 * 16777619u ^ (uint32_t) load_cg(w.hdr_ids + i) ^ (uint32_t) load_cg(w.hdr_ids + kDmCap + i) << 20;
     }
     volatile uint32_t* d = w.diag_m;
     d[1] = w.ring; d[2] = (uint32_t) w.layer; d[3] = (uint32_t) w.n_tok; d[4] = blockIdx.x; d[5] = phase;
@@ -72,7 +73,7 @@ __device__ __forceinline__ bool dm_wait_ge(const DmWatch& w, const DmShared* sm,
     unsigned int v, spins = 0;
     unsigned long long t0 = 0;
     while ((v = *(const volatile unsigned int*) word) < want) {
-        __nanosleep(20);
+        sleep_short(20);
         if ((++spins & 255u) != 0u) continue;
         if (*(volatile unsigned int*) w.abort != 0u) return false;
         if (blockIdx.x == 0 && *w.seq_m == 0xffffffffu) { dm_abort(w, sm, 3u, phase, g, v, want); return false; }
@@ -137,7 +138,7 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
         if (g != g_staged) {
             if (tid == 0) {
                 if (watch == nullptr) {
-                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) __nanosleep(20);
+                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) sleep_short(20);
                     __threadfence();
                 } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb, 1u, g, true)) {
                     sm.stop = 1;   // the window is aborted: its rows are not needed
@@ -267,7 +268,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     const bool on = n_tok > 0 && ne <= kDmPredExperts && a.k <= 32 && n_tok * a.k <= kDmCap;
     if (tid == 0) {
         if (on && ring_arrivals != 0u)   // the router pass waits until every block has left the ring
-            while (dm_ld(a.arrive) < ring_arrivals && dm_ld(go) < next && dm_ld(a.arrive + 2) == 0u) __nanosleep(100);
+            while (dm_ld(a.arrive) < ring_arrivals && dm_ld(go) < next && dm_ld(a.arrive + 2) == 0u) sleep_short(100);
         s_go = dm_ld(go) >= next;
     }
     __syncthreads();
@@ -280,10 +281,10 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
         float* sd = (float*) (sx + (size_t) pt * a.n_embd);
         for (int i = tid; i < pt * nblk; i += kDmThreads) {
             const int* xb = (const int*) (xq + i);   // tokens' rows back to back, nblk blocks each
-            sd[i] = __half2float(__ushort_as_half((unsigned short) (__ldcg(xb) & 0xffff)));
+            sd[i] = __half2float(__ushort_as_half((unsigned short) (load_cg(xb) & 0xffff)));
             int* d = (int*) (sx + (size_t) i * 32);
 #pragma unroll
-            for (int j = 0; j < 8; ++j) d[j] = __ldcg(xb + 1 + j);
+            for (int j = 0; j < 8; ++j) d[j] = load_cg(xb + 1 + j);
         }
         __syncthreads();
         const int8_t* rq = a.rq + (size_t) l1 * ne * a.n_embd;
@@ -295,8 +296,8 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
             for (int t = 0; t < kDmWarmTok; ++t) acc[t] = 0.0f;
             const int4* wr = (const int4*) (rq + (size_t) e * a.n_embd);
             for (int c = lane; c < nc; c += 32) {
-                const int4 w = __ldcs(wr + c);
-                const float sw = __ldcs(rs + (size_t) e * nblk + c / 2);
+                const int4 w = load_cs(wr + c);
+                const float sw = load_cs(rs + (size_t) e * nblk + c / 2);
 #pragma unroll
                 for (int t = 0; t < kDmWarmTok; ++t) {
                     if (t < pt) {
@@ -333,7 +334,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
 #pragma unroll
             for (int i = 0; i < kDmPredExperts / 32; ++i) {
                 const int e = lane + i * 32;
-                v[i] = e < ne ? __ldcg(logits + warp * kDmPredExperts + e) : -INFINITY;
+                v[i] = e < ne ? load_cg(logits + warp * kDmPredExperts + e) : -INFINITY;
             }
             for (int r = 0; r < k; ++r) {
                 float best = v[0];
@@ -383,7 +384,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     if (tid == 0) {
         unsigned int spins = 0;
         while (dm_ld(a.arrive + kDmWarmRing) < next && dm_ld(go) < next) {
-            __nanosleep(64);
+            sleep_short(64);
             if ((++spins & 63u) == 0u && dm_ld(a.arrive + 2) != 0u) break;
         }
         __threadfence();
@@ -397,7 +398,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     unsigned int x = 0;
     for (unsigned int u = (unsigned int) gw * 32u + (unsigned int) lane; u < total; u += (unsigned int) nw * 32u) {
         const unsigned int j = u / per;
-        const uint4 q = __ldcg((const uint4*) __ldcg(list + j) + (u - j * per));
+        const uint4 q = load_cg((const uint4*) load_cg(list + j) + (u - j * per));
         x ^= q.x ^ q.w;
         if (dm_ld(go) >= next) break;
     }

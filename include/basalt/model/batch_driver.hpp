@@ -151,7 +151,7 @@ public:
                 sh.graphs.insert(std::move(key), std::move(fresh));
             }
         }
-        if (const hipError_t e = hipGetLastError(); e != hipSuccess) return {Status::Error, who + ": CUDA: " + hipGetErrorString(e)};
+        if (const hipError_t e = hipGetLastError(); e != hipSuccess) return {Status::Error, who + ": HIP: " + hipGetErrorString(e)};
         // each session its rows back, then its draws, all queued; one sync, then the picks
         std::vector<const int32_t*> picks((size_t) n, nullptr);
         for (int i = 0; i < n; ++i) {

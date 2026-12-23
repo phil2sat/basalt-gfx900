@@ -5,7 +5,7 @@
 // `arm_stage_timing` is the exception: it only names the stages so a normal `--no-capture` run reports them.
 //
 // The header names the engine's types without including their headers: this is program-layer code, and the core
-// headers pull CUDA in.  The one translation unit that needs the definitions includes them.
+// headers pull HIP in.  The one translation unit that needs the definitions includes them.
 #pragma once
 
 #include "basalt/models/qwen4exp/shared_names.hpp"

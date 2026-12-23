@@ -5,8 +5,9 @@
 #pragma once
 
 #include <cstdint>
+#include <hip/hip_runtime.h>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 #define ROUTE_LOSSY_HD __host__ __device__
 #else
 #define ROUTE_LOSSY_HD

@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             std::printf("usage: basalt-device [--selftest] [--list-devices] [--link-rates]\n"
                         "  --list-devices  every GPU the runtime enumerates, numbered as\n"
-                        "                  CUDA_VISIBLE_DEVICES numbers them, and whether this binary can run it\n"
+                        "                  HIP_VISIBLE_DEVICES numbers them, and whether this binary can run it\n"
                         "  --link-rates    per GPU, one line \"pcie_h2d BUS_ID GB_PER_S\": pinned host-to-device copy speed\n");
             return 0;
         } else {
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
 
     // Every card the runtime enumerates, without the arch check `device_info` applies.  Format:
     //   device N: <name>
-    //     compute capability 12.0, 31.4 GiB
+    //     architecture 12.0, 31.4 GiB
     if (list_devices) {
         const int count = basalt::core::device_count();
         if (count == 0) std::printf("(no GPU device)\n");
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
     try {
         const basalt::core::DeviceInfo d = basalt::core::device_info(0);
         std::printf("device %d: %s\n", d.ordinal, d.name.c_str());
-        std::printf("  compute capability  %d.%d   (sm_%d%d)\n", d.cc_major, d.cc_minor, d.cc_major, d.cc_minor);
+        std::printf("  architecture        %s\n", d.arch.c_str());
         std::printf("  multiprocessors     %d\n", d.multi_processor_count);
         std::printf("  VRAM total / free   %s / %s\n", human(d.total_bytes).c_str(), human(d.free_bytes).c_str());
         std::printf("  driver / runtime    %d / %d\n", d.driver_version, d.runtime_version);
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
                 arena.alloc(bytes * 2);
                 basalt::log::error("basalt", "selftest: over-allocation did NOT throw");
                 return 1;
-            } catch (const basalt::core::CudaError&) {
+            } catch (const basalt::core::HipError&) {
                 std::printf("selftest: over-allocation refused as required\n");
             }
             std::printf("basalt-device selftest OK\n");

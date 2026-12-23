@@ -6,9 +6,9 @@
 //   gpu-mode    peer, split or tensor: what the cards do together. Required with two or more cards, refused with one;
 //   gpu-share   one positive number per card, in the order of gpu: their relative shares. Refused with one card.
 // Nothing is picked for the user: a setting the run cannot honour is refused with the reason (design/multi-gpu.md).
-// Cards are numbered as nvidia-smi numbers them; under CUDA_VISIBLE_DEVICES the numbers count within that list. The
-// choice is made before any CUDA call and narrows CUDA_VISIBLE_DEVICES to the chosen cards, main first, so the engine
-// always runs on device 0 with the rest after it. The decisions are pure functions over a card table.
+// Cards are numbered as rocm-smi numbers them; under HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES the numbers count within
+// that list. The choice is made before any HIP call and narrows HIP_VISIBLE_DEVICES to the chosen cards, main first, so
+// the engine always runs on device 0 with the rest after it. The decisions are pure functions over a card table.
 #pragma once
 
 #include <cstdint>
@@ -19,13 +19,12 @@ namespace basalt::program {
 
 /// One card this process can see.
 struct GpuCard {
-    std::string token;              ///< its CUDA_VISIBLE_DEVICES spelling: an nvidia-smi number or a UUID
-    int smi = -1;                   ///< its nvidia-smi number; -1 when unknown
+    std::string token;              ///< its visibility-variable spelling: a rocm-smi number
+    int smi = -1;                   ///< its rocm-smi number; -1 when unknown
     std::string name;               ///< Device name; empty when unknown
-    int cc_major = 0, cc_minor = 0; ///< NVIDIA compute capability; 0 when unknown
     double mem_gbps = 0;            ///< peak memory bandwidth; 0 when unknown
     uint64_t vram = 0;              ///< bytes; 0 when unknown
-    std::string hip_arch;             ///< HIP gcnArchName without feature suffixes; empty on CUDA / when unknown
+    std::string hip_arch;           ///< gcnArchName without feature suffixes; empty when unknown
 };
 
 /// What the cards do together: One is a single card (no gpu-mode).
@@ -47,12 +46,13 @@ bool parse_gpu_spec(const std::string& text, GpuSpec& out, std::string& err);
 /// Parses "" (One) or "peer", "split" or "tensor"; false with `err` for anything else.
 bool parse_gpu_mode(const std::string& text, GpuMode& out, std::string& err);
 
-/// Whether the card can be the main card: this build's target GPU architecture, or unknown (nothing to check against).
+/// Whether the card can be the main card: the one architecture this build targets (gfx900), or unknown (nothing to
+/// check against).
 bool gpu_main_supported(const GpuCard& c);
-/// Whether the card can be a second card: as the main card, or NVIDIA sm_89 in a build with -DPEER_ADA=ON.
+/// Whether the card can be a second card: the same architecture as the main card.
 bool gpu_peer_supported(const GpuCard& c);
 
-/// "GPU 1 (RTX 5060 Ti)": the visible number the user types, and the name when known.
+/// "GPU 1 (Radeon Vega Frontier Edition)": the visible number the user types, and the name when known.
 std::string gpu_label(const std::vector<GpuCard>& visible, int index);
 
 /// The cards a run uses, as indices into the visible table, main first, and the lines to print once.
@@ -66,27 +66,26 @@ struct GpuChoice {
 };
 
 /// The choice for the three settings over the visible cards (`mode` One and `share_text` "" when unset). `known` is false
-/// when the visible cards could not be listed (no management library and no CUDA_VISIBLE_DEVICES): numbers are then taken
-/// as given and `all` is an error.
+/// when the visible cards could not be listed (the runtime would not enumerate them and no visibility variable is set):
+/// numbers are then taken as given and `all` is an error.
 GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& share_text, const std::vector<GpuCard>& visible,
                       bool known = true);
 
 /// What a model runs: the most cards each mode takes, 0 = the model does not run it.
 struct GpuModes {
     int peer = 0, split = 0, tensor = 0;
-    bool peer_ada = false;          ///< its peers' kernels are among those a -DPEER_ADA=ON build compiles for sm_89
 };
 
 /// Empty when `model` runs the choice's mode on that many cards of `visible`; else the refusal naming the model and the
-/// modes it runs, or the peer card its peer kernels are not built for.
+/// modes it runs, or the card its peer kernels are not built for.
 std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, const GpuModes& modes,
                             const std::vector<GpuCard>& visible = {});
 
-/// The visible cards: the backend visibility variable when set, else every card the backend runtime or management
-/// interface lists, with the available device properties. `known` false: neither source was available.
+/// The visible cards: HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES when set, else every card the runtime enumerates, with
+/// its properties. `known` false: the runtime listed none and no variable was set.
 std::vector<GpuCard> visible_gpus(bool& known);
 
-/// Narrows this process's CUDA view to `cards` of `visible`, main first; children inherit it. Call before any CUDA call.
+/// Narrows this process's HIP view to `cards` of `visible`, main first; children inherit it. Call before any HIP call.
 void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& cards);
 
 /// The `gpu` value that means "every visible card, in order": what a launcher passes the engine once it narrowed the view.

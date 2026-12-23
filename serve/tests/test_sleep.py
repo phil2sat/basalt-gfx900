@@ -136,7 +136,7 @@ class IdleSleep(unittest.TestCase):
         with mock.patch("serve.service.vram.process_mib", return_value=None), \
                 mock.patch.object(self.svc, "used_vram_mib", return_value=40000), \
                 mock.patch("serve.service.available_ram_mib", return_value=44000):
-            self.assertEqual(self.svc.sleep(), "no ram")                 # NVML cannot see the pid: not taken for 0 MiB
+            self.assertEqual(self.svc.sleep(), "no ram")                 # rocm-smi cannot see the pid: not taken for 0 MiB
         self.assertEqual(self.engine.sleeps, 0)
 
     def test_the_ram_check_counts_the_engines_own_memory(self):

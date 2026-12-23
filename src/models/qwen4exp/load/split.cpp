@@ -14,7 +14,7 @@ namespace basalt::models::qwen4exp::engine_local {
 // hyper-connection copies) and session; and what every card holds whatever its layers. Each card's expert cache fills what
 // is left, so the cut divides these bytes.
 basalt::model::SplitSpec LayerSplit::split_spec(const basalt::model::GpuCards& c) const {
-    constexpr uint64_t kMainOtherBytes = 100ull << 20;   // what CUDA0 holds beside its dense weights before the experts: buffers and tables
+    constexpr uint64_t kMainOtherBytes = 100ull << 20;   // what ROCM0 holds beside its dense weights before the experts: buffers and tables
     const basalt::core::ModelGeometry& g = *in_.g;
     basalt::model::SplitSpec spec;
     std::vector<uint64_t> pool_l, nat_l;

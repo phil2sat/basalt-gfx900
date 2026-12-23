@@ -20,7 +20,7 @@ struct Options : CommonOptions {
     std::string dump_routing;
     bool no_capture = false;          // run the layers directly instead of replaying graphs
     bool no_pool = false;             // skip the CPU expert pool: the GPU-only floor
-    /// Per-stage CUDA-event timings inside the layer halves.  `--no-capture` only: an event recorded inside a
+    /// Per-stage HIP-event timings inside the layer halves.  `--no-capture` only: an event recorded inside a
     /// stream capture is silently dropped, so the captured path cannot carry this.
     bool stage_timing = false;
     /// Launch the 48 captured `pre` graphs back to back with no host work between them and report the pure GPU
@@ -50,7 +50,7 @@ struct Options : CommonOptions {
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;
     bool stats = false;
-    /// Opt-in: the expert cache in physical segments (CUDA virtual memory management), so the serve loop's
+    /// Opt-in: the expert cache in physical segments (HIP virtual memory management), so the serve loop's
     /// `VRAM <reserve_mib>` command can give part of it back to other programs and take it again.  Off: one hipMalloc.
     bool vram_elastic = false;
     int64_t vram_segment_mib = 512;

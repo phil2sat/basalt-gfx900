@@ -3,7 +3,7 @@
 //     penalties -> top_k -> top_p -> min_p -> temperature -> pick
 //
 // llama.cpp's default chain: ONE penalties stage, first, and temperature AFTER the truncation filters;
-// top_p cuts before min_p.  `src/kernels/cuda/sampler.cu` has the details and `sampler_parity` pins them.
+// top_p cuts before min_p.  `src/kernels/hip/sampler.cu` has the details and `sampler_parity` pins them.
 #pragma once
 
 #include <algorithm>
@@ -51,7 +51,7 @@ struct SamplerParams {
 
 // logits (n_tokens, n_vocab) -> one sampled token id per row in `out`.
 //
-// **`logits` AND `out` ARE DEVICE POINTERS.**  This is a CUDA kernel launch, not a host function, and nothing
+// **`logits` AND `out` ARE DEVICE POINTERS.**  This is a HIP kernel launch, not a host function, and nothing
 // in the parameter names or the types says so - `const float* logits` reads exactly like a host buffer.
 // Passing host memory for `logits` faults inside the kernel with an ILLEGAL MEMORY ACCESS that is
 // reported by whatever synchronising call happens NEXT, which will be somewhere else entirely and will name a

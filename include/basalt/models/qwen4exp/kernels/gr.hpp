@@ -12,7 +12,7 @@
 // difference between them fitting in VRAM beside the expert cache and not fitting at all.
 //
 // The projections are the BF16 MMVF: BF16 weights multiply FP32 activations, as the single-token BF16 MMVF of the
-// reference CUDA backend does.  The CPU oracle and some batched CUDA paths instead round activations to BF16.
+// reference HIP backend does.  The CPU oracle and some batched HIP paths instead round activations to BF16.
 // Activation precision is therefore fixed by the oracle backend and batch geometry, not inferred from weights.
 #pragma once
 

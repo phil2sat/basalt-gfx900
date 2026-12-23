@@ -667,7 +667,7 @@ class GpusInPlay(unittest.TestCase):
         self.assertEqual(gpus_in_play({"gpu": "1,0"}), [1, 0])
 
     def test_the_plan_numbers_win(self):
-        # a card the environment named by UUID: the engine's plan carries its nvidia-smi number
+        # a card the environment named by UUID: the engine's plan carries its rocm-smi number
         self.assertEqual(gpus_in_play({"gpu": "GPU-ab,1", "gpu_smi": [2, 1]}), [2, 1])
 
     def test_defaults(self):

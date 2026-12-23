@@ -30,7 +30,7 @@ void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint1
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
               int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
 /// The up product gated = lo16 [T, hc_lr] . w_up [hc*n_embd, hc_lr]^T (BF16 in, FP32 accumulate) and gr_mix_r in one
-/// kernel: the gate rows stay in registers.  The m16n8k16 chain it is written on is NVIDIA tensor-core code, so a HIP
+/// kernel: the gate rows stay in registers.  The m16n8k16 chain it is written on is tensor-core code, so a HIP
 /// build returns false (nothing run) and the caller's product plus gr_mix_r does the work.  Any output may be null.
 constexpr int64_t kUpMixMinT = 33;
 bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,

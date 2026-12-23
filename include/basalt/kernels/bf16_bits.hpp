@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hip/hip_runtime.h>
 #include <cstring>
 
 #if defined(__HIPCC__)

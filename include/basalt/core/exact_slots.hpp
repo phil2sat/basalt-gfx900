@@ -1,4 +1,4 @@
-// include/basalt/core/exact_slots.hpp - the sizing rules for an exact `--expert-cache N`, free of CUDA so a CPU test
+// include/basalt/core/exact_slots.hpp - the sizing rules for an exact `--expert-cache N`, free of HIP so a CPU test
 // can drive them. An exact count is honoured or the start is refused; it is never trimmed to what fits.
 #pragma once
 

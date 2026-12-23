@@ -10,6 +10,7 @@
 #include <climits>
 #include <cstdint>
 #include "basalt/log.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #define MMQ_ITER_K             256
 #define MMQ_NWARPS               8
@@ -449,7 +450,7 @@ static __global__ void mul_mat_q(
 
     // Skip unused template specializations for faster compilation:
     if (ggml_mmq_get_config(type, J, fallback).type == GGML_TYPE_COUNT) {
-        __trap();
+        basalt::kernels::trap_device();
         return;
     }
 

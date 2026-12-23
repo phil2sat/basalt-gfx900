@@ -1,10 +1,10 @@
 // include/basalt/models/qwen4exp/kernels/dec_moe.hpp - the verify window's MoE tail without host handshakes (DEC_MOE=1).
 //
-// Per layer: one route kernel on CUDA0 sorts the routed entries into its three tiers from device residency tables
-// (CUDA0's VRAM tier, the peer card, the CPU pool), builds CUDA0's grouped plan, quantizes the FFN input, publishes
+// Per layer: one route kernel on ROCM0 sorts the routed entries into its three tiers from device residency tables
+// (ROCM0's VRAM tier, the peer card, the CPU pool), builds ROCM0's grouped plan, quantizes the FFN input, publishes
 // what the other tiers need to mapped host memory and rings both. The peer card runs one persistent kernel per
 // window that polls those rings, computes its entries and writes their rows back to mapped memory; the CPU pool is
-// served by the host loop as before. CUDA0 computes its own entries right away and waits on a tier only when the
+// served by the host loop as before. ROCM0 computes its own entries right away and waits on a tier only when the
 // layer has entries there; the combine reads every row from where its tier left it.
 //
 // Every row is computed by the same arithmetic as the grouped kernels it replaces (native_expert_grouped), so a
@@ -27,19 +27,19 @@ constexpr int kDmMaxX = 2;           ///< peer cards past the first, each with i
 struct DmRing {
     int32_t n_tok = 0, layer = 0, n_vram = 0, n_peer = 0, n_cpu = 0, pad[3] = {};
     int32_t ids[kDmCap] = {};
-    int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
+    int32_t kind[kDmCap] = {};       ///< 0: ROCM0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
                                      ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0
 };
 
-/// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
+/// ROCM0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
 struct DmPlan {
     int32_t counts[4];               ///< [0] VRAM groups, [1] VRAM entries, [2] every peer's entries, [3] CPU entries
     int32_t start[kDmCap + 1];
     int32_t dst[kDmCap];
     int32_t tok[kDmCap];
-    int32_t kind[kDmCap];            ///< 0 CUDA0's VRAM tier, 1 the staged share, 2 + the peers, -1 the CPU pool
+    int32_t kind[kDmCap];            ///< 0 ROCM0's VRAM tier, 1 the staged share, 2 + the peers, -1 the CPU pool
     unsigned long long ptr[kDmCap];
-    /// the staged share (kind 1): CPU misses CUDA0 copies from host RAM into staging and computes; its own lists
+    /// the staged share (kind 1): CPU misses ROCM0 copies from host RAM into staging and computes; its own lists
     int32_t scounts[2];              ///< [0] groups, [1] entries
     int32_t sstart[kDmCap + 1];
     int32_t sdst[kDmCap];
@@ -54,7 +54,7 @@ struct DmRouteArgs {
     const int32_t* ids = nullptr;    ///< device: n_tok * k routed experts
     const float* x = nullptr;        ///< device: n_tok * n_embd FFN input
     int n_tok = 0, k = 0, n_embd = 0, n_expert = 0, layer = 0;
-    const int32_t* res0 = nullptr;   ///< this layer's CUDA0 residency row (slot or -1)
+    const int32_t* res0 = nullptr;   ///< this layer's ROCM0 residency row (slot or -1)
     const int32_t* res1 = nullptr;   ///< this layer's peer residency row (slot or -1); null: no peer
     const uint8_t* cache_base = nullptr;
     const unsigned long long* slot_off = nullptr;   ///< per-slot offsets (null: slot * blob)
@@ -70,7 +70,7 @@ struct DmRouteArgs {
     uint32_t ring = 0;
     unsigned int* ctr = nullptr;     ///< device: arrival counter, monotonic across launches
     unsigned int ctr_base = 0;       ///< arrivals before this launch (ring - 1) * blocks
-    /// 0: all of the below; 1: only CUDA0's plan and the device q8_1 rows (no mapped writes, no doorbells); 2: only
+    /// 0: all of the below; 1: only ROCM0's plan and the device q8_1 rows (no mapped writes, no doorbells); 2: only
     /// the ring (header, mapped rows through `xq_pub`, doorbells), e.g. on a side stream beside a mode-1 launch
     int mode = 0;
     void* xq_pub = nullptr;          ///< device scratch like xq (mode 2)
@@ -106,14 +106,14 @@ void dec_moe_stage(const DmRouteArgs& a, uint8_t* staging, int64_t stride, int64
 /// Bytes a staging slot needs for blobs of `blob_bytes`: whole 128-byte lines from an address 16-byte aligned.
 inline int64_t dec_moe_stage_stride(int64_t blob_bytes) { return (blob_bytes + 127 + 127) / 128 * 128; }
 
-/// DEC_GLUE & 1: CUDA0's grouped gate/up, SwiGLU and down launches (native_expert_grouped's DEC_GU2=2
+/// DEC_GLUE & 1: ROCM0's grouped gate/up, SwiGLU and down launches (native_expert_grouped's DEC_GU2=2
 /// chain, the same bits) with the route's VRAM plan built inside the gate/up launch: every block groups the entries
 /// itself (dm_route_kernel's grouping) from `ids` and `ptab`, block (0, 0) also writes the plan's VRAM part for the
 /// later launches before it lets them start.  The q8_1 rows come from the hc read (HcFusedArgs::xq); the tiers'
 /// kinds from a mode-2 route launch with `kinds`.  A programmatic dependent of the hc read.
 struct DmGlueArgs {
     const int32_t* ids = nullptr;                ///< device: n_tok * k routed experts
-    const unsigned long long* ptab = nullptr;    ///< device: this layer's [n_expert] CUDA0 blob address or 0
+    const unsigned long long* ptab = nullptr;    ///< device: this layer's [n_expert] ROCM0 blob address or 0
     int n_tok = 0, k = 0, n_expert = 0;
     DmPlan* plan = nullptr;
     const void* xq = nullptr;                    ///< device: n_tok q8_1 rows
@@ -149,7 +149,7 @@ struct DmPeerArgs {
     const DmRing* rings_m = nullptr;             ///< mapped: ring s at rings_m[s]
     const uint8_t* xq_m = nullptr;               ///< mapped: ring s's q8_1 rows at xq_m + s * xq_stride
     size_t xq_stride = 0;
-    const volatile uint32_t* seq_m = nullptr;    ///< mapped: low 16 bits the last ring CUDA0 published, bits 16-23 its
+    const volatile uint32_t* seq_m = nullptr;    ///< mapped: low 16 bits the last ring ROCM0 published, bits 16-23 its
                                                  ///< tokens, bit 28 set when it has peer entries, bit 29 when its q8_1
                                                  ///< rows were published anyway (the warm-up's input); UINT32_MAX: stop
     uint32_t* done_m = nullptr;                  ///< mapped: the last ring whose rows have landed
@@ -169,7 +169,7 @@ struct DmPeerArgs {
     const int8_t* rq = nullptr;
     const float* rs = nullptr;
     /// The GDN mixer split by key head (null mix: off).  Ring s first serves a mixer doorbell when mix[s] is set:
-    /// CUDA0 raises mseq_m to ring | tokens << 16 (| 1 << 30 when the peer computes its heads) after the layer's q8_1
+    /// ROCM0 raises mseq_m to ring | tokens << 16 (| 1 << 30 when the peer computes its heads) after the layer's q8_1
     /// rows reach mxq_m + s * xq_stride (dec_moe_mix_publish); block 0 copies them to mxq and the peer raises mdone_m
     /// to the ring when its share has landed.
     const uint8_t* mix = nullptr;                ///< peer device: [steps]
@@ -181,19 +181,19 @@ struct DmPeerArgs {
     const DmMixLayer* mixl = nullptr;            ///< peer device: [steps] (the layer's slice; rec.x is the rows' copy)
     float* part_m = nullptr;                     ///< mapped: the out projection's partial, token t at t * n_embd
 };
-/// CUDA0: the mixer doorbell of `ring` (DmPeerArgs::mix): n_tok q8_1 rows of n_embd from xq to xq_m, then seq_m.
+/// ROCM0: the mixer doorbell of `ring` (DmPeerArgs::mix): n_tok q8_1 rows of n_embd from xq to xq_m, then seq_m.
 /// `work`: the peer computes its heads (bit 30).
 void dec_moe_mix_publish(const void* xq, const float* x, int n_tok, int n_embd, uint8_t* xq_m, float* x_m, uint32_t* seq_m,
                          uint32_t ring, bool work, void* stream);
-/// CUDA0: out[i] += part_m[i] for i < count once done_m >= ring (the peer's share added after CUDA0's own).
+/// ROCM0: out[i] += part_m[i] for i < count once done_m >= ring (the peer's share added after ROCM0's own).
 void dec_moe_mix_combine(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count,
                          void* stream);
-/// CUDA0: spins until done_m >= ring (the peer's mixer share of that ring has landed or the window was released).
+/// ROCM0: spins until done_m >= ring (the peer's mixer share of that ring has landed or the window was released).
 void dec_moe_mix_wait(const volatile uint32_t* done_m, uint32_t ring, void* stream);
 /// Router rows the warm-up's predictor covers.
 constexpr int kDmPredExperts = 512;
 /// A down wait inside a ring that does not end within this long aborts the window (so does a corrupt ring, or the host's
-/// release while a ring runs): the kernel writes its record to diag_m, raises done_m past every ring (CUDA0's waits
+/// release while a ring runs): the kernel writes its record to diag_m, raises done_m past every ring (ROCM0's waits
 /// pass) and exits.
 constexpr unsigned long long kDmWaitLimitNs = 200ull * 1000 * 1000;
 constexpr int kDmDiagWords = 16;
@@ -225,12 +225,12 @@ bool dec_moe_zero_words(unsigned int* p, int n, void* stream);
 /// loads it through the copy engine and would wait behind any refill copies queued by then.
 bool dec_moe_table_load(void* stream);
 
-/// DM_WAIT_STATS: per layer, the times of the doorbell, CUDA0's own work done and each tier landed (CUDA0's
+/// DM_WAIT_STATS: per layer, the times of the doorbell, ROCM0's own work done and each tier landed (ROCM0's
 /// clock), summed per peer-entry count and per layer.  Words: [0, 4) the layer's times; kDmStatBucket + 8 b + j for
-/// layers with min(peer entries, 15) == b: j 0 layers, 1 the tiers landed after CUDA0's work, 2 ns waited, 3 ns from
-/// the doorbell to the peer's rows, 4 ns from the doorbell to CUDA0's work done, 5 with CPU entries, 6 / 7 ns the peer /
-/// the CPU pool landed after CUDA0's work; kDmStatLayer + kDmStatPerLayer l + j for layer l: j 0 peer entries, 1
-/// layers, 2 ns waited, 3 / 4 ns the CPU pool / the peer landed after CUDA0's work, 5 ns from the doorbell to CUDA0's
+/// layers with min(peer entries, 15) == b: j 0 layers, 1 the tiers landed after ROCM0's work, 2 ns waited, 3 ns from
+/// the doorbell to the peer's rows, 4 ns from the doorbell to ROCM0's work done, 5 with CPU entries, 6 / 7 ns the peer /
+/// the CPU pool landed after ROCM0's work; kDmStatLayer + kDmStatPerLayer l + j for layer l: j 0 peer entries, 1
+/// layers, 2 ns waited, 3 / 4 ns the CPU pool / the peer landed after ROCM0's work, 5 ns from the doorbell to ROCM0's
 /// work done, 6 ns from the doorbell to the peer's rows, 7 layers with peer entries; then per CPU-entry count.
 constexpr int kDmStatBucket = 8, kDmStatLayer = kDmStatBucket + 16 * 8, kDmStatLayers = 64, kDmStatPerLayer = 8;
 constexpr int kDmStatCpu = kDmStatLayer + kDmStatPerLayer * kDmStatLayers;   ///< + 2 min(CPU entries, 7): layers, ns to landed
@@ -238,14 +238,14 @@ constexpr int kDmStatWords = kDmStatCpu + 16;
 /// One line per peer-entry count and two per-layer lines from the counters (host copy).
 std::string dec_moe_stats_text(const unsigned long long* w, double windows);
 
-/// CUDA0's spin until the tiers this layer uses have landed (the combine waits by itself; this one is for profiles).
+/// ROCM0's spin until the tiers this layer uses have landed (the combine waits by itself; this one is for profiles).
 /// `trigger`: the next launch (a programmatic dependent) may start while this one waits.  `skip_peer`: the peer's
 /// rows are polled by the combine (its tag_done), so only the CPU pool's word is waited for.
 void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m,
                   uint32_t ring, void* stream, unsigned long long* stats = nullptr, int layer = 0, bool trigger = false,
                   bool skip_peer = false);
 
-/// CUDA0's VRAM share of the plan in one launch (gate/up, SwiGLU, down; native_expert_grouped's rows bit for bit):
+/// ROCM0's VRAM share of the plan in one launch (gate/up, SwiGLU, down; native_expert_grouped's rows bit for bit):
 /// entry e's row into row plan->dst[e] of `out`.  `sync`: kDmCap + 1 zeroed device words, left zeroed.
 size_t dec_moe_vram_scratch_bytes(int n_ff);
 /// kind 0: one launch (co-resident blocks, group counters); 1: the same with the weight rows through bulk copies into
@@ -261,7 +261,7 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
                             float* out, void* stream, bool gu2 = false);
 
-/// The layer's FFN output: entry i's row from its tier (CUDA0's `parts`, the peer's or the CPU pool's mapped rows,
+/// The layer's FFN output: entry i's row from its tier (ROCM0's `parts`, the peer's or the CPU pool's mapped rows,
 /// entry i at row i of each), summed with the router weights in native_moe_combine_multi's order, plus `shared`.
 /// With peer_done_m, every block first waits for the tiers the plan uses (peer_done_m / host_flag_m >= ring); null:
 /// dec_moe_wait ran before it.  Built with native_moe.cu's math.  `dep` (DEC_GLUE & 4, null words): a

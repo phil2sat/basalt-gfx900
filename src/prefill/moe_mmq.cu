@@ -1,6 +1,7 @@
 // src/prefill/moe_mmq.cu - see include/basalt/prefill/moe_mmq.hpp.  the GCN5 MMQ implementation (MIT) lives in
 // src/prefill/mmq/; mmq_host.cu supplies the host symbols it references.
 #include "basalt/prefill/moe_mmq.hpp"
+#include <hip/hip_runtime.h>
 
 #include "mmq/mmq.cuh"
 #include "mmq/quantize.cuh"

@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "basalt/log.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -257,12 +258,12 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
     {
         float thr[NC];
 #pragma unroll
-        for (int j = 0; j < NC; ++j) thr[j] = __ldcg(&vs->thr[j]);
+        for (int j = 0; j < NC; ++j) thr[j] = load_cg(&vs->thr[j]);
         for (int i = tid; i < r1 - r0; i += blockDim.x) {
             uint32_t m = 0u;
 #pragma unroll
             for (int j = 0; j < NC; ++j)
-                if (!(__ldcg(y + (size_t) j * n_out + r0 + i) < thr[j])) m |= 1u << j;   // NaN: scored
+                if (!(load_cg(y + (size_t) j * n_out + r0 + i) < thr[j])) m |= 1u << j;   // NaN: scored
             if (m != 0u) list[atomicAdd(&cnt, 1)] = (uint32_t) i | m << 16;
         }
     }
@@ -299,9 +300,9 @@ __device__ __forceinline__ void screen_load(const uint8_t* __restrict__ row, int
     for (int i = 0; i < 2; ++i) {
         const int b = lane + 64 * i;
         if (b < kBlocks) {
-            r.nib[i] = __ldcs(reinterpret_cast<const uint4*>(row + q80p::kNib) + b);
-            r.top[i] = __ldcs(reinterpret_cast<const uint2*>(row + q80p::kTop) + b);
-            r.d[i] = __half2float(__ldcs(reinterpret_cast<const half*>(row + q80p::kScales) + b));
+            r.nib[i] = load_cs(reinterpret_cast<const uint4*>(row + q80p::kNib) + b);
+            r.top[i] = load_cs(reinterpret_cast<const uint2*>(row + q80p::kTop) + b);
+            r.d[i] = __half2float(load_cs(reinterpret_cast<const half*>(row + q80p::kScales) + b));
         }
     }
 }
@@ -439,7 +440,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
     for (int c = wave; c < NC; c += WPB) {
         unsigned v[VHIST / 64], tot[VHIST / 64];   // lane l of row i: bin 64 i + l
 #pragma unroll
-        for (int i = 0; i < VHIST / 64; ++i) v[i] = __ldcg(&vs->hist[c][i * 64 + lane]);
+        for (int i = 0; i < VHIST / 64; ++i) v[i] = load_cg(&vs->hist[c][i * 64 + lane]);
 #pragma unroll
         for (int i = 0; i < VHIST / 64; ++i) {
             unsigned sum = v[i];
@@ -477,7 +478,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         if (tid == 0) {
             __threadfence();
             volatile unsigned* l = pub;
-            for (int c = 0; c < NC; ++c) l[kLinkPub + 1 + c] = __float_as_uint(__ldcg(&vs->thr[c]));
+            for (int c = 0; c < NC; ++c) l[kLinkPub + 1 + c] = __float_as_uint(load_cg(&vs->thr[c]));
             __threadfence_system();
             l[kLinkPub] = l[kLinkSeq];
             __threadfence_system();
@@ -492,9 +493,9 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
             if (l[kLinkPub] == want) {
                 __threadfence_system();
                 const uint4* p = reinterpret_cast<const uint4*>(sub + kLinkPub);   // words 32..43
-                const uint4 a = __ldcv(p), b = __ldcv(p + 1), c3 = __ldcv(p + 2);
+                const uint4 a = load_cv(p), b = load_cv(p + 1), c3 = load_cv(p + 2);
                 const unsigned t[8] = {a.y, a.z, a.w, b.x, b.y, b.z, b.w, c3.x};
-                for (int c = 0; c < NC; ++c) vs->thr[c] = fmaxf(__ldcg(&vs->thr[c]), __uint_as_float(t[c]));
+                for (int c = 0; c < NC; ++c) vs->thr[c] = fmaxf(load_cg(&vs->thr[c]), __uint_as_float(t[c]));
                 break;
             }
             if ((i & 63u) == 0u) {
@@ -502,7 +503,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kPubWaitNs) break;   // its own thresholds: complete, only wider
             }
-            __nanosleep(64);
+            sleep_short(64);
         }
     }
 }
@@ -546,7 +547,7 @@ __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n1
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) break;
             }
-            __nanosleep(32);
+            sleep_short(32);
         }
         __threadfence_system();
         ok = got;
@@ -554,7 +555,7 @@ __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n1
     }
     __syncthreads();
     if (!ok) return;
-    for (int i = threadIdx.x; i < n16; i += blockDim.x) x[i] = __ldcv(in + i);
+    for (int i = threadIdx.x; i < n16; i += blockDim.x) x[i] = load_cv(in + i);
     if (threadIdx.x == 0) *k = *(const volatile int*) ((const uint8_t*) in + ko);
 }
 
@@ -567,13 +568,13 @@ __global__ void __launch_bounds__(256) q80p_list_kernel(const float* __restrict_
     __shared__ float thr[NC];
     __shared__ bool last;
     const int keep = __ldg(k);
-    if (threadIdx.x < NC) thr[threadIdx.x] = __ldcg(&vs->thr[threadIdx.x]);
+    if (threadIdx.x < NC) thr[threadIdx.x] = load_cg(&vs->thr[threadIdx.x]);
     __syncthreads();
     if (keep != 0) {
         uint2* pairs = reinterpret_cast<uint2*>(list + kListHead);
         for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NC * n_out; i += gridDim.x * blockDim.x) {
             const int j = i / n_out;
-            const float v = __ldcg(y + i);
+            const float v = load_cg(y + i);
             if (!(v < thr[j])) {   // NaN: listed, as the exact pass scores it
                 const unsigned p = atomicAdd(&vs->lcnt[j], 1u);
                 pairs[(size_t) j * n_out + p] = make_uint2((unsigned) (i - j * n_out), __float_as_uint(v));
@@ -587,7 +588,7 @@ __global__ void __launch_bounds__(256) q80p_list_kernel(const float* __restrict_
     if (!last) return;
     __threadfence();
     if (threadIdx.x < 8) {
-        const unsigned c = keep != 0 && threadIdx.x < NC ? __ldcg(&vs->lcnt[threadIdx.x]) : 0u;
+        const unsigned c = keep != 0 && threadIdx.x < NC ? load_cg(&vs->lcnt[threadIdx.x]) : 0u;
         *(volatile unsigned*) (list + threadIdx.x) = c;
         *(volatile unsigned*) (list + 8 + threadIdx.x) = threadIdx.x < NC ? __float_as_uint(thr[threadIdx.x]) : 0u;
         vs->lcnt[threadIdx.x] = 0u;
@@ -625,7 +626,7 @@ __global__ void __launch_bounds__(512) q80p_merge_kernel(float* __restrict__ y, 
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) { d = kLinkFail; break; }
             }
-            __nanosleep(32);
+            sleep_short(32);
         }
         ok = (d & kLinkFail) == 0u;
         if (!ok) l[kLinkErr] = want;
@@ -634,12 +635,12 @@ __global__ void __launch_bounds__(512) q80p_merge_kernel(float* __restrict__ y, 
     __syncthreads();
     if (!ok || j >= ncols) return;
     const uint2* pairs = reinterpret_cast<const uint2*>(list + kListHead) + (size_t) j * list_rows;
-    const unsigned n0 = lane == 0 ? __ldcv(list + j) : 0u;
-    const uint2 e0 = lane < list_rows ? __ldcv(pairs + lane) : make_uint2(0u, 0u);
+    const unsigned n0 = lane == 0 ? load_cv(list + j) : 0u;
+    const uint2 e0 = lane < list_rows ? load_cv(pairs + lane) : make_uint2(0u, 0u);
     const unsigned n = __shfl_sync(kWaveMask, n0, 0, WARP);
     if ((unsigned) lane < n) y[(size_t) j * n_out + first + (int) e0.x] = __uint_as_float(e0.y);
     for (unsigned i = WARP + lane; i < n; i += WARP) {
-        const uint2 e = __ldcv(pairs + i);
+        const uint2 e = load_cv(pairs + i);
         y[(size_t) j * n_out + first + (int) e.x] = __uint_as_float(e.y);
     }
 }

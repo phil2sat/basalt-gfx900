@@ -31,7 +31,7 @@ int fail(const std::string& text) {
 int arm_stage_timing(const Options& o) {
     if (o.stage_timing) {
         if (!o.no_capture) {
-            basalt::log::error("basalt generate", "--stage-timing records CUDA events inside the layer path, "
+            basalt::log::error("basalt generate", "--stage-timing records HIP events inside the layer path, "
                                  "and an event record inside a stream capture is silently dropped. Pass "
                                  "--no-capture as well.");
             return 2;

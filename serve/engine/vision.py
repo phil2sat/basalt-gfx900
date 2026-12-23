@@ -47,7 +47,7 @@ def _unlink_quietly(path: Path) -> None:
 
 def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, share=None) -> dict:
     """The engine's choice for the gpu, gpu-mode and gpu-share settings (`basalt --gpu-plan`) for a model with its flags: the
-    cards, main first, as "devices" (their CUDA_VISIBLE_DEVICES spelling) and "cards", the "mode" and the "shares", plus the
+    cards, main first, as "devices" (their HIP_VISIBLE_DEVICES spelling) and "cards", the "mode" and the "shares", plus the
     lines to print once. The engine parses the flags by the model's own rules first and loads nothing. ValueError with the
     engine's reason."""
     text, mode_text, share_text = gpu_text(value), gpu_text(mode), gpu_text(share)
@@ -605,7 +605,7 @@ def check_gpu(value, mode=None, share=None) -> None:
 
 
 def gpu_list(cfg: dict) -> list:
-    """The cards the engine runs on, main first, as CUDA_VISIBLE_DEVICES names them (nvidia-smi numbers, or a UUID
+    """The cards the engine runs on, main first, as HIP_VISIBLE_DEVICES names them (rocm-smi numbers, or a UUID
     where the environment gave one); [] when none was chosen (the mock engine)."""
     g = gpu_text(cfg.get("gpu"))
     if g in ("", "all"):
@@ -614,7 +614,7 @@ def gpu_list(cfg: dict) -> list:
 
 
 def gpus_in_play(cfg: dict, args: list[str] | None = None) -> list[int]:
-    """The nvidia-smi numbers of the GPUs the engine uses, its main card first; [0] if none."""
+    """The rocm-smi numbers of the GPUs the engine uses, its main card first; [0] if none."""
     smi = [i for i in cfg.get("gpu_smi") or [] if isinstance(i, int) and i >= 0]
     if smi:
         return smi
@@ -629,14 +629,14 @@ def engine_args(cfg: dict) -> list[str]:
 def child_env(cfg: dict) -> dict:
     """The engine environment: only the --gpu cards are visible."""
     env = dict(os.environ)
-    if gpu_list(cfg):                              # number cards as nvidia-smi does
+    if gpu_list(cfg):                              # number cards as rocm-smi does
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # CUDA's default order differs
-        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in gpu_list(cfg))
+        env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in gpu_list(cfg))
     return env
 
 
 VISION_MODES = ("off", "dynamic", "cpu")
-VISION_USAGE = "vision: use one of " + ", ".join(VISION_MODES) + " or a GPU number, as nvidia-smi numbers them"
+VISION_USAGE = "vision: use one of " + ", ".join(VISION_MODES) + " or a GPU number, as rocm-smi numbers them"
 
 
 def vision_mode(value) -> str:
@@ -666,19 +666,19 @@ def vision_env(env: dict, mode) -> dict:
         return env
     env = dict(env)
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-    env["CUDA_VISIBLE_DEVICES"] = str(card)
+    env["HIP_VISIBLE_DEVICES"] = str(card)
     return env
 
 
 def gpu_card_name(index: int) -> str | None:
-    """A card's name from one nvidia-smi query; None if unavailable."""
+    """A card's name from one rocm-smi query; None if unavailable."""
     try:
-        out = subprocess.run(["nvidia-smi", "-i", str(index), "--query-gpu=name", "--format=csv,noheader"],
+        out = subprocess.run(["rocm-smi", "-i", str(index), "--query-gpu=name", "--format=csv,noheader"],
                              capture_output=True, text=True, timeout=5)
         name = out.stdout.strip().splitlines()[0].strip() if out.returncode == 0 and out.stdout.strip() else ""
     except (OSError, subprocess.SubprocessError):
         return None
-    return name.removeprefix("NVIDIA GeForce ").removeprefix("NVIDIA ") or None
+    return name.removeprefix("AMD GeForce ").removeprefix("AMD ") or None
 
 
 def vision_item(vision: dict | None, cfg: dict) -> str | None:

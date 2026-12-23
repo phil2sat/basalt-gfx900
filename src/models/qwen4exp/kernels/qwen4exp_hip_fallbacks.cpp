@@ -1,4 +1,4 @@
-// GFX900 fallbacks for Qwen4Exp optimizations that require NVIDIA tensor cores, TMA or warp-32 clusters.
+// GFX900 fallbacks for Qwen4Exp optimizations that require tensor cores, TMA or warp-32 clusters.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
@@ -141,7 +141,7 @@ const void* dm_peer_fn_q0_m1() { return nullptr; }
 const void* dm_peer_fn_q1_m0() { return nullptr; }
 const void* dm_peer_fn_q1_m1() { return nullptr; }
 
-// The persistent PK-MoE kernel uses NVIDIA PTX cache, atomic and scheduling primitives.
+// The persistent PK-MoE kernel uses PTX cache, atomic and scheduling primitives.
 bool pk_moe_ok(const NativeExpertLayout&) { return false; }
 size_t pk_moe_scratch_bytes(int) { return 0; }
 void pk_moe_experts(const NativeExpertLayout&, const PkMoeArgs&, void*, void*) { unsupported("pk_moe_experts"); }

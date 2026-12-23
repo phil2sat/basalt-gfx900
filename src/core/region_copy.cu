@@ -1,6 +1,8 @@
 // src/core/region_copy.cu - see include/basalt/core/region_copy.hpp.
 #include "basalt/core/region_copy.hpp"
 
+#include <hip/hip_runtime.h>
+
 #include <algorithm>
 
 namespace basalt::core {

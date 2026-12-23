@@ -84,7 +84,7 @@ class LoadBars:
     def __init__(self, out=None, gpus=None):
         self.out = out or sys.stdout
         self.lock = threading.RLock()                  # the narrator and a thread printing a server line share the screen
-        self.gpus = list(gpus or [])                   # CUDA ordinal -> nvidia-smi number
+        self.gpus = list(gpus or [])                   # CUDA ordinal -> rocm-smi number
         self.tty = self.out.isatty()
         self.total = 0                                 # announced total bytes (0: none)
         self.into = ""                                 # where the engine places now: `hip<N>`, `ram` or none

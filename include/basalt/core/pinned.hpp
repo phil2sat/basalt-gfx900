@@ -16,7 +16,7 @@
 
 namespace basalt::core {
 
-enum class PageBacking { LargePages, NormalPages, PinnedByCuda };
+enum class PageBacking { LargePages, NormalPages, PinnedByHip };
 
 
 struct PinnedArena {
@@ -24,7 +24,7 @@ struct PinnedArena {
     uint64_t capacity = 0;
     PageBacking backing = PageBacking::NormalPages;
     std::string note;              // why the backing is what it is, for the startup print
-    uint64_t locked_bytes = 0;     // resident via the working-set lock when CUDA could not pin it
+    uint64_t locked_bytes = 0;     // resident via the working-set lock when HIP could not pin it
     /// when the whole arena cannot be registered, it is registered in `slice`-byte pieces from the start; this is the
     /// pinned prefix (a copy that stays inside one slice can then DMA straight from the arena).
     uint64_t registered_bytes = 0;

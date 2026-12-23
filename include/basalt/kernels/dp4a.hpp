@@ -7,7 +7,7 @@
 
 namespace basalt::kernels {
 
-// GFX900 has no V_DOT4 byte-dot instruction. Keep the CUDA DP4A arithmetic contract with
+// GFX900 has no V_DOT4 byte-dot instruction. Keep the HIP DP4A arithmetic contract with
 // explicit byte extraction so the compiler emits only instructions supported by gfx900.
 __device__ __forceinline__ int dp4a(int a, int b, int accumulator) {
     const uint32_t ua = static_cast<uint32_t>(a);

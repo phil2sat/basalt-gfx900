@@ -199,7 +199,7 @@ int Runtime::run_requests() {
         const Flow flow = dispatch();
         if (flow == Flow::error) {
             if (basalt::core::gpu_left_running().load()) {   // the teardown would wait for the stuck window forever
-                basalt::log::error("basalt serve", "the GPU did not finish a released window: ending without the CUDA teardown");
+                basalt::log::error("basalt serve", "the GPU did not finish a released window: ending without the HIP teardown");
                 std::fflush(stdout);
                 std::_Exit(1);
             }
@@ -224,7 +224,7 @@ bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey
 
 int Runtime::shutdown() {
     if (basalt::core::gpu_left_running().load()) {   // the teardown would wait for unconfirmed GPU work forever
-        basalt::log::error("basalt serve", "the GPU did not confirm earlier work: ending without the CUDA teardown");
+        basalt::log::error("basalt serve", "the GPU did not confirm earlier work: ending without the HIP teardown");
         std::fflush(stdout);
         std::_Exit(1);
     }

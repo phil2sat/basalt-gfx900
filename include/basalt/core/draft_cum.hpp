@@ -9,10 +9,11 @@
 #pragma once
 
 #include "basalt/core/diag.hpp"
+#include <hip/hip_runtime.h>
 
 #include <cmath>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 #define DRAFT_CUM_HD __host__ __device__
 #else
 #define DRAFT_CUM_HD

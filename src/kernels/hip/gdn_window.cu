@@ -1,4 +1,4 @@
-// src/kernels/cuda/gdn_window.cu - see include/basalt/kernels/gdn_window.hpp: the recurrence stage.
+// src/kernels/hip/gdn_window.cu - see include/basalt/kernels/gdn_window.hpp: the recurrence stage.
 //
 // Built with the flags of verify_kernels.cu, whose kernels it fuses: gdn_conv_l2_multi (conv1d + SiLU + q/k L2
 // norm), gdn_ab_multi (alpha/beta gates), gdn_step_norm_multi (the recurrence and the gated RMS norm).  The q8_1 of
@@ -14,9 +14,9 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 
-#include <cooperative_groups.h>
-#include <cuda_fp16.h>
-#include <cuda_bf16.h>
+#include <hip/hip_cooperative_groups.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_bf16.h>
 #include <hip/hip_runtime.h>
 
 #include <cstdio>
@@ -123,8 +123,8 @@ __device__ __forceinline__ void ab_pair(const DecRecArgs& a, const uint4 (&w_sm)
         v = fmaf(__uint_as_float(z.w << 16), xb.z, v); v = fmaf(__uint_as_float(z.w & 0xffff0000u), xb.w, v);
     }
     for (int o = 16; o > 0; o >>= 1) {
-        u += __shfl_xor_sync(0xffffffffu, u, o);
-        v += __shfl_xor_sync(0xffffffffu, v, o);
+        u += __shfl_xor_sync(0xffffffffull, u, o);
+        v += __shfl_xor_sync(0xffffffffull, v, o);
     }
     beta = 1.0f / (1.0f + __expf(-v));
     const float g = u + dt;
@@ -158,12 +158,12 @@ __device__ __forceinline__ void norm_q8(const DecRecArgs& a, int t, int head, in
     const float act = a.gate_act == GdnGate::Silu ? z / (1.0f + __expf(-z)) : 1.0f / (1.0f + __expf(-z));
     const float yv = oc * scale * gam * act;
     if (a.y) a.y[(size_t) t * value_dim + head * S + col] = yv;
-    if (a.y16) a.y16[(size_t) t * value_dim + head * S + col] = __bfloat16_as_ushort(__float2bfloat16_rn(yv));
+    if (a.y16) a.y16[(size_t) t * value_dim + head * S + col] = __bfloat16_as_ushort(__float2bfloat16(yv));
     float amax = fabsf(yv), sum = yv;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o, 32));
-        sum += __shfl_xor_sync(0xffffffffu, sum, o, 32);
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffull, amax, o, 32));
+        sum += __shfl_xor_sync(0xffffffffull, sum, o, 32);
     }
     const float d = q8_1_finite(div_approx_ftz(amax, 127.0f));
     Q81* blk = reinterpret_cast<Q81*>(a.yq) + (size_t) t * (value_dim / 32) + head * (S / 32) + rank;
@@ -174,7 +174,7 @@ __device__ __forceinline__ void norm_q8(const DecRecArgs& a, int t, int head, in
 // sum of squares over the warp's 32 values, the recurrence's butterfly
 __device__ __forceinline__ float sq32(float v) {
     float q = v * v;
-    for (int o = 16; o > 0; o >>= 1) q += __shfl_xor_sync(0xffffffffu, q, o);
+    for (int o = 16; o > 0; o >>= 1) q += __shfl_xor_sync(0xffffffffull, q, o);
     return q;
 }
 
@@ -185,7 +185,7 @@ __device__ __forceinline__ void rec_sync() {
     else __syncthreads();
 }
 
-// Below sm_90 (a peer-tier build for an older card) the cluster machinery does not exist: only the SPLIT
+// Below gfx900 (a peer-tier build for an older card) the cluster machinery does not exist: only the SPLIT
 // instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.
 #define DM_REC_NO_CLUSTERS 0
 using DmRecClusterPtr = cg::cluster_group*;
@@ -229,9 +229,9 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
         }
         asm volatile("cp.async.commit_group;" ::: "memory");
     }
-    [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below sm_90 does not compile
+    [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below gfx900 does not compile
     stamp(a, 1);
-    if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights (a no-op below sm_90)
+    if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights (a no-op below gfx900)
     // alpha and beta read only the hc output and constants, both complete before this kernel can launch (its
     // predecessor passed its own wait on the hc read), so they are computed while the projections still run
     if constexpr (!GIN) {
@@ -299,8 +299,8 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
         yk[t] = conv_silu<MAXT>(hk, wk, xk, t);
         float sq = yq[t] * yq[t], sk = yk[t] * yk[t];
         for (int o = 16; o > 0; o >>= 1) {
-            sq += __shfl_xor_sync(0xffffffffu, sq, o);
-            sk += __shfl_xor_sync(0xffffffffu, sk, o);
+            sq += __shfl_xor_sync(0xffffffffull, sq, o);
+            sk += __shfl_xor_sync(0xffffffffull, sk, o);
         }
         if (lane == 0) { sm.part[0][t][rg] = sq; sm.part[1][t][rg] = sk; }
         if (rg == 1) {
@@ -395,7 +395,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
 #pragma unroll
             for (int t0 = 0; t0 < MAXT; t0 += 8) {   // eight tokens a pass: lane 4 i + r sends token t0 + i to rank r
                 const int t = t0 + lane / 4, r = lane % 4;
-                const float v = __shfl_sync(0xffffffffu, wsum_t, t & 31);
+                const float v = __shfl_sync(0xffffffffull, wsum_t, t & 31);
                 if (t < T) *cluster->map_shared_rank(&sm.wsum[t][rank], r) = v;
             }
         }

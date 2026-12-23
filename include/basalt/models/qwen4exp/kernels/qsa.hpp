@@ -25,7 +25,7 @@
 // ============================================================================================
 // **THIS WHOLE API IS NOT YET CAPTURABLE, AND IT IS NOT OBVIOUS WHICH PARTS ARE NOT.**
 //
-// A CUDA graph bakes kernel ARGUMENTS in at capture time.  Any argument that CHANGES PER TOKEN is therefore
+// A HIP graph bakes kernel ARGUMENTS in at capture time.  Any argument that CHANGES PER TOKEN is therefore
 // frozen at its first-token value on replay - silently, because the graph still runs, still produces finite
 // output, and still looks correct.  Auditing this header for that property finds FIVE entry
 // points, not one:
@@ -134,7 +134,7 @@ inline int64_t qsa_selection_width(int64_t n_kv, const QsaShapes& s) {
 
 /// THE PER-TOKEN VALUES EVERY QSA KERNEL NEEDS, IN DEVICE MEMORY.
 ///
-/// This exists so the QSA layer can be a CUDA graph.  A graph bakes kernel ARGUMENTS in at capture time, so any
+/// This exists so the QSA layer can be a HIP graph.  A graph bakes kernel ARGUMENTS in at capture time, so any
 /// per-token argument is frozen at its first-token value on replay - silently, because the graph still runs and
 /// still produces finite output.  Every entry point reads it from here rather than taking a host scalar, which
 /// keeps every argument list constant across tokens.
@@ -203,7 +203,7 @@ void kv_gather(const uint16_t* k_pool, const uint16_t* v_pool, const int32_t* pa
 /// points take: `rope_neox_apply` indexes its cos/sin table and its position array on the device, so a host
 /// scalar passed as `pos` is an illegal access rather than a convenience.  `block_pos` exists for exactly that
 /// reason - the rotation position is derived from the host's `pos`, so it has to be handed to the device
-/// through memory, which is also the only form a CUDA graph can replay.
+/// through memory, which is also the only form a HIP graph can replay.
 ///
 /// The spare slot MOVES: it is at row `n_bid`, and `n_bid` grows by one on every block completion.  It is also
 /// constant in value, because it is derived from cell 0's raw key and `rope_neox(., 0)` is the identity - which
@@ -225,7 +225,7 @@ struct QsaIndexerBuffers {
 /// block's LAST cell keeps every shape and every magnitude.
 ///
 /// **`pos_dev` IS A DEVICE POINTER AND THIS FUNCTION IS CAPTURABLE.**  A host `int64_t pos` would be baked in at capture time
-/// (a CUDA graph freezes kernel ARGUMENTS), so a captured call would replay the FIRST token's position forever: `slot = pos % idx_block` would never advance, no block would ever
+/// (a HIP graph freezes kernel ARGUMENTS), so a captured call would replay the FIRST token's position forever: `slot = pos % idx_block` would never advance, no block would ever
 /// complete, the indexer would keep pooling cells 0-3, and the selection would stay pinned to the first block.
 /// Not a crash and not a small error - a plausible attention output over the wrong cells.  Worse than a stale
 /// POINTER, which this project's pitfalls list already warns about, because a stale pointer tends to fault while
@@ -310,7 +310,7 @@ void qsa_gate_apply(const float* attn, const float* q_full, const QsaShapes& s, 
 // ================= THE CAPTURABLE ENTRY POINTS =================
 //
 // These take the per-token counts from `step` AND size every launch from a CONSTANT capacity, which is the two
-// things a CUDA graph requires.  The host-scalar entry points above are thin wrappers over these: they fill a
+// things a HIP graph requires.  The host-scalar entry points above are thin wrappers over these: they fill a
 // module-level step buffer and pass this token's counts as the capacities, so they behave exactly as before and
 // stay convenient for a direct launch or a test.
 //

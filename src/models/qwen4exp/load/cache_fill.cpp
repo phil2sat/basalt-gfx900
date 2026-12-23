@@ -14,7 +14,7 @@ int cache_fill(Context& context) {
     auto& stage_room = context.stage_room;
     auto& model_bytes = *context.model_bytes;
     auto& expert_total_bytes = *context.expert_total_bytes;
-    auto& cuda0_fixed_bytes = *context.cuda0_fixed_bytes;
+    auto& rocm0_fixed_bytes = *context.rocm0_fixed_bytes;
     auto& wt = *context.wt;
     auto& stages = *context.stages;
     auto& n_vocab = *context.n_vocab;
@@ -80,7 +80,7 @@ int cache_fill(Context& context) {
                     cache_bytes_now += basalt::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first);
             }
             cache_bytes_now = std::min(cache_bytes_now, expert_total_bytes);
-            const uint64_t vram = cuda0_fixed_bytes + cache_bytes_now;
+            const uint64_t vram = rocm0_fixed_bytes + cache_bytes_now;
             uint64_t outside = expert_total_bytes - cache_bytes_now;   // the experts no cache on the primary holds
             uint64_t ram = basalt::core::ram_tier_room(
                 *free_ram, std::max(o.resident_headroom, basalt::core::plan_reserve(basalt::platform::ram_reserve())), o.resident_pin);
@@ -158,7 +158,7 @@ int cache_fill(Context& context) {
         {
             size_t fb = 0, tb = 0;
             (void) basalt::core::gpu_mem_info(&fb, &tb);
-            basalt::log::info("basalt generate", "layer split, CUDA%d: %.2f GiB free of %.2f, room for experts %.2f GiB",
+            basalt::log::info("basalt generate", "layer split, HIP%d: %.2f GiB free of %.2f, room for experts %.2f GiB",
                          st.dev, (double) fb / 1073741824.0, (double) tb / 1073741824.0, (double) room / 1073741824.0);
         }
         std::vector<int64_t> sized;
@@ -171,7 +171,7 @@ int cache_fill(Context& context) {
         }
         if (sized.empty() ||
             !st.cache.open_sized(sized, g.n_layers, g.n_expert, err)) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d expert cache: %s", st.dev,
+            basalt::log::error("basalt generate", "layer split, HIP%d expert cache: %s", st.dev,
                          sized.empty() ? "no room" : err.c_str());
             return 1;
         }
@@ -188,11 +188,11 @@ int cache_fill(Context& context) {
         }
         if (!basalt::core::plan_cache_slots(*context.reads, *srcp, st.cache, st.dev, stage_pairs.data(), stage_slots.data(),
                                             (int64_t) stage_pairs.size(), err)) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d profile fill failed: %s", st.dev, err.c_str());
+            basalt::log::error("basalt generate", "layer split, HIP%d profile fill failed: %s", st.dev, err.c_str());
             return 1;
         }
         if (filled == 0) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d expert cache: nothing filled", st.dev);
+            basalt::log::error("basalt generate", "layer split, HIP%d expert cache: nothing filled", st.dev);
             return 1;
         }
         context.after->push_back([&st, srcp](std::string& e) {
@@ -201,16 +201,16 @@ int cache_fill(Context& context) {
                                      srcp->blob(st.profile[0].first, st.profile[0].second), e,
                                      (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(st.profile[0].first)))
                 return true;
-            e = "layer split, CUDA" + std::to_string(st.dev) + " expert cache: " + e;
+            e = "layer split, HIP" + std::to_string(st.dev) + " expert cache: " + e;
             return false;
         });
-        basalt::log::info("basalt generate", "layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
+        basalt::log::info("basalt generate", "layer split: HIP%d runs layers %lld-%lld, expert cache %lld slots "
                              "(%.2f GiB), %lld of its %zu profiled pairs; slot 0 verified",
                      st.dev, (long long) st.lb, (long long) (st.le - 1), (long long) st.cache.slots(), st.cache.gib(),
                      (long long) filled, st.profile.size());
     }
     if (multi_gpu)
-        basalt::log::info("basalt generate", "layer split: CUDA0 runs layers 0-%lld", (long long) (split_at[0] - 1));
+        basalt::log::info("basalt generate", "layer split: ROCM0 runs layers 0-%lld", (long long) (split_at[0] - 1));
     // the experts the stages' caches hold are on a GPU, so the RAM copy leaves them out
     for (const auto& stp : stages)
         for (const auto& pr : stp->profile)

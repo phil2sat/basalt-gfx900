@@ -6,6 +6,7 @@
 // 16h + j, 16h + 4 + j, 16h + 8 + j, 16h + 12 + j from its low bits up).
 #pragma once
 
+#include "basalt/kernels/hip_ops.hpp"
 #include <hip/hip_fp16.h>
 #include <cstdint>
 
@@ -45,7 +46,7 @@ __device__ __forceinline__ Quarter load_quarter(const uint8_t* __restrict__ row,
     const half* d = reinterpret_cast<const half*>(row + kScales) + kb;
     Quarter q;
     if constexpr (Stream) {
-        q.nib = __ldcs(n); q.top = __ldcs(t); q.low = __ldcs(l); q.d = __half2float(__ldcs(d));
+        q.nib = load_cs(n); q.top = load_cs(t); q.low = load_cs(l); q.d = __half2float(load_cs(d));
     } else {
         q.nib = __ldg(n); q.top = __ldg(t); q.low = __ldg(l); q.d = __half2float(__ldg(d));
     }

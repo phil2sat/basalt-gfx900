@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/kernels/hip_ops.hpp"
 // Grouped expert stage functions at 2304 x 1152 that stream the weights through shared memory. NVFP4 gate/up (type 40) sums
 // exact int32 sub-block dots on mma.m16n8k16.s32.s8.s8.s32 in row_dot_sub8's tree order (v1's bits at every row count).
 // MXFP8 (type 46) and NVFP4 down sum each 32-value block on two mma.m16n8k16.f32.f16.f16.f32 from zero on exact f16 forms
@@ -149,7 +150,7 @@ __device__ __forceinline__ void expert_stream_stage(int block, int blocks, int t
                                                    float* __restrict__ out1) {
     (void) block; (void) blocks; (void) tid; (void) smem; (void) grp_ptr; (void) grp_start; (void) n_groups; (void) ent;
     (void) xq; (void) L; (void) out0; (void) out1;
-    __trap();
+    trap_device();
 }
 
 }  // namespace

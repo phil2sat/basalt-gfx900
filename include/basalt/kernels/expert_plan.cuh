@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hip/hip_runtime.h>
 
 namespace basalt::kernels {
 

@@ -3,7 +3,7 @@
 // WHY THIS IS NOT `__float2half`.  `__float2half` has been seen producing 0x2600 for a value whose correct
 // fp16 encoding is 0x26DB, and 0x3C01 for a value that is exactly 1.0 - i.e. wrong bits, not a rounding
 // difference.  The cause was never isolated (it is either `__float2half` itself or `__half_as_ushort`), so
-// `src/kernels/cuda/quantize_act.cu` replaced it with the version below, which then came out byte-exact over
+// `src/kernels/hip/quantize_act.cu` replaced it with the version below, which then came out byte-exact over
 // all 20,480 blocks of the fixture.  `shared_expert.cu` carries the same function privately for the same
 // reason.  Three copies of a converter whose failure mode is silent wrong bits is two copies too many, so the
 // copy lives here and the kernel and its TEST both include it - with the test checking it against vectors
@@ -23,6 +23,7 @@
 #pragma once
 
 #include "basalt/kernels/bf16_bits.hpp"
+#include <hip/hip_runtime.h>
 
 #include <cstdint>
 #include <cstring>

@@ -22,7 +22,7 @@ class Levels(unittest.TestCase):
     def test_engine_markers(self):
         self.assertEqual(self.read("basalt generate: ready", "basalt generate: warning: low", "basalt serve: error: x",
                                    "basalt: error: CUDA out of memory", "basalt batch adapt: window 3: 2 swaps",
-                                   "basalt-bench: warning: NVML is unavailable"),
+                                   "basalt-bench: warning: rocm-smi is unavailable"),
                          ["info", "warn", "err", "err", "info", "warn"])
 
     def test_a_stamp_before_the_line_changes_nothing(self):

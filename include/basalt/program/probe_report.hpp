@@ -30,7 +30,7 @@ struct ProbeRates {
 /// Parses the `PROBE ...` lines. False when no GPU line is found.
 bool parse_probe_rates(const std::vector<std::string>& lines, ProbeRates& out);
 
-/// "NVIDIA GeForce RTX 5060 Ti" -> "5060 Ti".
+/// "GeForce RTX 5060 Ti" -> "5060 Ti".
 std::string short_gpu_name(const std::string& name);
 
 /// "256k" for multiples of 1024, else the number.

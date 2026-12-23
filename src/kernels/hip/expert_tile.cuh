@@ -1,5 +1,5 @@
 #pragma once
-// src/kernels/cuda/expert_tile.cuh - grouped expert products (NVFP4 / MXFP8 weights) on tensor cores, the weights as the
+// src/kernels/hip/expert_tile.cuh - grouped expert products (NVFP4 / MXFP8 weights) on tensor cores, the weights as the
 // MMA's M side. Device code only: a model's translation unit instantiates the kernels with its own finish (see
 // down_kernel) and must target the a-variant of the architecture (the E2M1 codes convert with cvt.rn.f16x2.e2m1x2).
 //
@@ -22,10 +22,11 @@
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
@@ -63,7 +64,7 @@ __device__ __forceinline__ uint64_t evict_first_policy() {
     asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
     return p;
 }
-// (the 8-byte copy takes no L2 cache hint: the hinted form traps on sm_120)
+// (the 8-byte copy takes no L2 cache hint: the hinted form traps on gfx900)
 __device__ __forceinline__ void cp_async8(void* dst, const void* src, uint64_t pol) {
     (void) pol;
     asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
@@ -120,7 +121,7 @@ __device__ __forceinline__ uint32_t hmul2_u(uint32_t a, uint32_t b) {
 // an f16 pair (exact E4M3 values) times a power of two, as a bf16 pair (exact)
 __device__ __forceinline__ uint32_t f16x2_scaled_bf16x2(uint32_t h, float s) {
     const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h));
-    const __nv_bfloat162 b = __floats2bfloat162_rn(f.x * s, f.y * s);
+    const __hip_bfloat162 b = __hip_bfloat162{__float2bfloat16(f.x * s), __float2bfloat16(f.y * s)};
     return *reinterpret_cast<const uint32_t*>(&b);
 }
 
@@ -205,7 +206,7 @@ __device__ __forceinline__ void find_tile(const Plan& P, int tile, int* s_t) {
         int inc = nt;
 #pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
-            const int v = __shfl_up_sync(0xffffffffu, inc, o);
+            const int v = __shfl_up_sync(0xffffffffull, inc, o);
             if (lane >= o) inc += v;
         }
         const int ex = before + inc - nt;
@@ -215,7 +216,7 @@ __device__ __forceinline__ void find_tile(const Plan& P, int tile, int* s_t) {
             s_t[1] = e0 + u * TT;
             s_t[2] = min(TT, cnt - u * TT);
         }
-        before += __shfl_sync(0xffffffffu, inc, 31);
+        before += __shfl_sync(0xffffffffull, inc, 31);
     }
 }
 
@@ -328,7 +329,7 @@ template<int TY, int K, class C>
 __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
     (void) P; (void) L; (void) X; (void) H;
-    __trap();
+    trap_device();
 }
 
 /// What down_kernel's finish reads beside the plan. F provides, on the device:
@@ -352,7 +353,7 @@ template<int TY, int K, class C, class F>
 __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
     (void) P; (void) L; (void) H; (void) out; (void) f; (void) fin;
-    __trap();
+    trap_device();
 }
 
 /// Tiles a call of `pairs` entries over at most `groups` groups can have.

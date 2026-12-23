@@ -566,7 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vision", nargs="?", const="", default="off", type=vision_setting, metavar="MODE|GPU",
                     help="image input: off (default), dynamic (inside the engine: it borrows expert-cache slots "
                          "on the main GPU while it reads an image, no standing VRAM), cpu (no VRAM, slow) or a "
-                         "GPU number, as nvidia-smi numbers them: the encoder sidecar, always on that card")
+                         "GPU number, as rocm-smi numbers them: the encoder sidecar, always on that card")
     ap.add_argument("--image-url-host", action="append", default=[], metavar="HOST[:PORT]", type=image_url_host,
                     help="let requests from other machines name http(s) image URLs on exactly this host (repeatable; "
                          "without a port, 80 and 443). A name must resolve to public addresses; an IP address is "
@@ -585,7 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the mock engine's answer (default: a short greeting); given more than once, requests get "
                          "them in turn and the last one repeats")
     ap.add_argument("--port", type=int, default=8080, help="the TCP port to listen on (default 8080)")
-    ap.add_argument("--gpu", help="the GPUs to use, as nvidia-smi numbers them: a number (0), a list whose first is the main "
+    ap.add_argument("--gpu", help="the GPUs to use, as rocm-smi numbers them: a number (0), a list whose first is the main "
                                   "card (0,1), or all (default: GPU 0 alone)")
     ap.add_argument("--gpu-mode", help="what the GPUs do together, required with two or more: peer (the main card runs every "
                                        "layer, the others help), split (the layers are divided) or tensor")

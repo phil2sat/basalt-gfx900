@@ -46,7 +46,7 @@ std::string pack_quant_label(const std::string& pack_name);
 /// A JSON string literal, quoted the way json.dumps(ensure_ascii=False) does.
 std::string json_quote(const std::string& s);
 
-/// The CUDA ordinals an engine computes on, primary first and each once: card 0, then `peer_device` (when >= 1), every
+/// The HIP ordinals an engine computes on, primary first and each once: card 0, then `peer_device` (when >= 1), every
 /// expert-tier card and every layer-split stage card, in that order.
 std::vector<int> engine_gpu_order(int peer_device, const std::vector<int>& peer_devices, const std::vector<int>& split_devices);
 

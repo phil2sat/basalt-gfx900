@@ -1,4 +1,4 @@
-// src/kernels/cuda/logprobs.cu - a pick's log probability and its row's likeliest tokens (see the header).
+// src/kernels/hip/logprobs.cu - a pick's log probability and its row's likeliest tokens (see the header).
 #include "basalt/kernels/logprobs.hpp"
 
 #include <hip/hip_runtime.h>

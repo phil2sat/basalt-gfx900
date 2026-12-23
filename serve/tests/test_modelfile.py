@@ -239,18 +239,18 @@ class Cli(Tmp):
 
         def plan(engine_bin, path, value, words, mode=None, share=None):        # the engine's own choice for --gpu 0
             return {"devices": [0], "cards": [{"smi": 0}], "notes": [], "warning": None}
-        def name(index):                                 # nvidia-smi knows card 9 (an older card), not card 8
+        def name(index):                                 # rocm-smi knows card 9 (an older card), not card 8
             return None if index == 8 else "GeForce RTX 3070"
         with mock.patch("serve.server.model_plan", side_effect=plan), \
                 mock.patch("serve.server.gpu_card_name", side_effect=name):
-            e = self.run_main(*base, "--vision", "9")   # a non-Blackwell card gets through to the Server
+            e = self.run_main(*base, "--vision", "9")   # a non-gfx900 card gets through to the Server
         self.assertIsInstance(e, RuntimeError)
         with mock.patch("serve.server.model_plan", side_effect=plan), \
                 mock.patch("serve.server.gpu_card_name", side_effect=name), \
                 mock.patch("sys.stderr", io.StringIO()) as err:
             e = self.run_main(*base, "--vision", "8")   # only a card that is not there fails at startup
         self.assertEqual(getattr(e, "code", None), 2)
-        self.assertIn("vision: GPU 8 is not found by nvidia-smi", err.getvalue())
+        self.assertIn("vision: GPU 8 is not found by rocm-smi", err.getvalue())
 
 
 if __name__ == "__main__":

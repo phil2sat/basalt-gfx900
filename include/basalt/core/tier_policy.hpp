@@ -1,4 +1,4 @@
-// include/basalt/core/tier_policy.hpp - the admission and placement rules of the expert tiers, free of CUDA so a
+// include/basalt/core/tier_policy.hpp - the admission and placement rules of the expert tiers, free of HIP so a
 // CPU test can drive them with synthetic id streams.
 #pragma once
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "basalt/kernels/dp4a.hpp"
+#include <hip/hip_runtime.h>
 
 namespace basalt::kernels {
 

@@ -237,13 +237,13 @@ public:
     static bool prepare_hc8(const WeightTable& wt, const ModelGeometry& g, LoadPlan& reads, std::string& err);
     /// The device 0 bytes the GDN mixer split by key head loads after the expert cache is sized (device 0's packed rows and
     /// columns of its key heads), for device 0 on dev0 and the peer on dev1; 0 when the split is not taken.
-    static int64_t gs_cuda0_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1);
+    static int64_t gs_rocm0_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1);
     /// The peer bytes the split loads after the peer's expert tier is filled (its key heads' rows, columns, gates,
     /// state slices and the mixer's rows); 0 when the split is not taken.
     static int64_t gs_peer_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1);
     /// Prices the GDN mixer split at start and keeps it only when its modelled decode saving beats its cost: the
     /// `displaced` expert bytes its peer reserve pushes off the peer.  Windows of up to max_t tokens.  Call before
-    /// gs_cuda0_bytes / gs_peer_bytes; true when the split is taken.
+    /// gs_rocm0_bytes / gs_peer_bytes; true when the split is taken.
     static bool gs_decide(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1, int max_t, int64_t displaced);
     /// The peer bytes the head split by vocabulary loads after the peer's expert tier is filled, for a head of
     /// `row_bytes` per row and native `type`, windows of up to max_t tokens; 0 when the split is not taken.

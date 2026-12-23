@@ -1,7 +1,7 @@
 // Arithmetic adapted from gated_delta_net.cu at pinned llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d. Only state addressing differs:
 // each native wave owns two (head,column) pairs and retains two rows per lane.
-// Compile with --use_fast_math to match the pinned CUDA implementation.
+// Compile with --use_fast_math to match the pinned HIP implementation.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors

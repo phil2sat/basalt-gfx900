@@ -20,6 +20,7 @@
 #pragma once
 
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+#include <hip/hip_runtime.h>
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
@@ -28,7 +29,7 @@
 
 #include <cstdint>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 #define QSA_SEG_HD __host__ __device__
 #else
 #define QSA_SEG_HD

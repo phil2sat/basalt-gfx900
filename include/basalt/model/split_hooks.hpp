@@ -28,7 +28,7 @@ public:
     std::string split_report(size_t card) const;
     /// The cut (empty until split_open).
     const SplitCut& split_placement() const { return cut_; }
-    /// Per card, the CUDA device that runs its layers (the main card's for every part under --diag-gpu-same).
+    /// Per card, the HIP device that runs its layers (the main card's for every part under --diag-gpu-same).
     const std::vector<int>& split_devices() const { return devices_; }
 
 protected:

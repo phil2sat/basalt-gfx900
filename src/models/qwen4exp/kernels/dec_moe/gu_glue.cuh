@@ -1,9 +1,10 @@
 #pragma once
+#include "basalt/kernels/hip_ops.hpp"
 // Internal decode-MoE fragment. Include through dec_moe.cuh to preserve dependencies and ordering.
 namespace basalt::kernels {
 namespace {
 // native_gu2_kernel's rows with the VRAM plan built in the block (dm_route_kernel's kinds and dm_group for the VRAM
-// tier: an entry is CUDA0's when its id is valid, not repeated within its token and ptab holds its blob).  The blocks
+// tier: an entry is ROCM0's when its id is valid, not repeated within its token and ptab holds its blob).  The blocks
 // are co-resident and loop over the (row block, group) items, so each plans once.  Two blocks an SM: the row loop
 // keeps its full register budget.
 //
@@ -52,7 +53,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     pdl_wait();
     if (tid == 0) dm_landed_wait(a, lw_need, lw_have);   // before the plan: no launch after this one reads a blob early
     // the table entry is read at once; the marking and the barrier hide its latency
-    const int32_t e0 = tid < n ? __ldcg(a.ids + tid) : -1;
+    const int32_t e0 = tid < n ? load_cg(a.ids + tid) : -1;
     const bool inr = e0 >= 0 && e0 < a.n_expert;
     const unsigned long long praw = inr ? a.ptab[e0] : 0ull;
     if (tid < n) s_ids[tid] = e0;

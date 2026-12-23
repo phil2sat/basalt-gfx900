@@ -69,7 +69,7 @@ std::string short_gpu_name(const std::string& name) {
     std::istringstream is(name);
     std::string w, out;
     while (is >> w) {
-        if (w == "NVIDIA" || w == "GeForce" || w == "RTX") continue;
+        if (w == "AMD" || w == "Radeon" || w == "Inc.") continue;
         out += (out.empty() ? "" : " ") + w;
     }
     return out.empty() ? name : out;

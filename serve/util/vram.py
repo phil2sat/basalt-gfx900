@@ -1,4 +1,4 @@
-"""Who holds the GPUs' memory: per-process figures from NVML, for the sleep and wake checks and their messages."""
+"""Who holds the GPUs' memory: per-process figures from rocm-smi, for the sleep and wake checks and their messages."""
 from __future__ import annotations
 
 import ctypes
@@ -22,11 +22,11 @@ def _command(pid: int) -> str:
         return f"pid {pid}"
 
 
-_NOT_AVAILABLE = 2**64 - 1      # NVML's answer for a process whose memory it cannot read (Windows, containers)
+_NOT_AVAILABLE = 2**64 - 1      # rocm-smi's answer for a process whose memory it cannot read (Windows, containers)
 
 
 def processes(index: int) -> list[tuple[int, int | None]]:
-    """(pid, bytes of memory or None when NVML cannot read it) of the compute processes on GPU `index`; [] when NVML
+    """(pid, bytes of memory or None when rocm-smi cannot read it) of the compute processes on GPU `index`; [] when rocm-smi
     cannot say."""
     nv = _Nvml(index)
     if not nv.ok():
@@ -45,7 +45,7 @@ def processes(index: int) -> list[tuple[int, int | None]]:
 
 
 def gpu_count() -> int:
-    """The GPUs NVML has, by trying indices (the reader has no count call of its own)."""
+    """The GPUs rocm-smi has, by trying indices (the reader has no count call of its own)."""
     n = 0
     while n < 16 and _Nvml(n).ok():
         n += 1
@@ -53,7 +53,7 @@ def gpu_count() -> int:
 
 
 def process_by_gpu(pid: int, gpus: list[int] | None = None) -> dict[int, int] | None:
-    """The memory process `pid` holds on each GPU, in MiB ({gpu: MiB}, the GPUs it is on); None when NVML does not list
+    """The memory process `pid` holds on each GPU, in MiB ({gpu: MiB}, the GPUs it is on); None when rocm-smi does not list
     the process anywhere or cannot read its memory (a container, Windows): the caller must not take that for zero."""
     gpus = list(range(gpu_count())) if gpus is None else gpus
     out: dict[int, int] = {}

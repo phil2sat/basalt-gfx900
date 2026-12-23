@@ -22,12 +22,12 @@ Result ModelAdapter::start(const LoadRequest& req, Started& out) const {
     if (!loader.prepare({-1}, err)) return {Status::Error, std::string(arch()) + ": " + err};
     core::LoadPlan reads;
     std::vector<std::unique_ptr<ModelSession>> sessions;
-    // destroyed before the model and the sessions: a start that left GPU work unconfirmed ends here, before their CUDA
+    // destroyed before the model and the sessions: a start that left GPU work unconfirmed ends here, before their HIP
     // teardown waits for that work
     struct GpuLeftRunningExit {
         ~GpuLeftRunningExit() {
             if (!core::gpu_left_running().load()) return;
-            basalt::log::error("basalt start", "the GPU did not confirm the start's work: ending without the CUDA teardown");
+            basalt::log::error("basalt start", "the GPU did not confirm the start's work: ending without the HIP teardown");
             std::fflush(stdout);
             std::_Exit(1);
         }

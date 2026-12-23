@@ -302,7 +302,7 @@ class ProcessEngine:
         if "loading" not in self.__dict__:               # restart() holds these across its __init__ calls
             self.loading, self.load_status = False, {}
         self.asleep = False              # its GPU state suspended by the driver (sleep/wake)
-        self.parked = None               # the VRAM that state held on each card ({gpu: MiB}) from NVML at the sleep; None: unknown
+        self.parked = None               # the VRAM that state held on each card ({gpu: MiB}) from rocm-smi at the sleep; None: unknown
         self.restore_s = 0.0             # the driver's part of the last wake
         self.max_context = int(flag_value(args, "--max-context") or 0)   # the engine's own at READY
         self.can_stop = False            # READY <ctx> stop
@@ -329,7 +329,7 @@ class ProcessEngine:
         log_start = os.path.getsize(log) if log else 0  # where this start's log lines begin
         self.log_start = log_start
         if log:
-            visible = (env or os.environ).get("CUDA_VISIBLE_DEVICES", "")
+            visible = (env or os.environ).get("HIP_VISIBLE_DEVICES", "")
             gpus = [int(x) for x in visible.split(",") if x.strip().isdigit()]
             narrator = threading.Thread(target=narrate_start, args=(log, os.path.getsize(log), loading),
                                         kwargs={"gpus": gpus, "on_progress": self._note_load}, daemon=True)

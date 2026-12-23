@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 using gdn_dev::CommitPre;
@@ -296,7 +297,7 @@ __device__ __forceinline__ void spin_until_eq(const GdnCommitLayers& a, const ui
     if (threadIdx.x == 0 && threadIdx.y == 0) {
         const unsigned long long t0 = globaltimer();
         while (ld_acquire(p) != want) {
-            __nanosleep(64);
+            sleep_short(64);
             const unsigned long long el = timer_elapsed_ns(t0, globaltimer(), a.wall_clock_rate_khz);
             if (el > kWaitPollNs &&
                 wait_give_up(abort, el, kFinisherBoundNs, wait_abort_code_of(kWaitCommitFinisher, (unsigned) what, 0u, blockIdx.x)))
@@ -400,7 +401,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
     if (e == s_f) return;
     const int set = (int) (e & 1u);
     spin_until_eq(a, ctl_word(ctl, set, 2), e, abort, 1);
-    const int n = min(__ldcg(a.n_keep), kVerifyMaxT);
+    const int n = min(load_cg(a.n_keep), kVerifyMaxT);
     commit_drain(a, n, conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
     const int total = (a.h_v * (S / 32) + conv_blocks) * a.n_layers;
     spin_until_eq(a, ctl_word(ctl, set, 1), (uint32_t) total, abort, 2);
@@ -425,10 +426,10 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
-    const int n = min(__ldcg(a.n_keep), kVerifyMaxT);
+    const int n = min(load_cg(a.n_keep), kVerifyMaxT);
     for (;;) {
         if (lead) {
-            const int c = (int) min(__ldcg(claim), (uint32_t) total);
+            const int c = (int) min(load_cg(claim), (uint32_t) total);
             const bool more = c < must || (stop != nullptr && ld_acquire(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
@@ -447,13 +448,13 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    // The NVIDIA-only bulk-prefetch path is not available on GFX900 HIP.
+    // The GFX900-only bulk-prefetch path is not available on GFX900 HIP.
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
         bool off = false;
         for (int i = threadIdx.x; i < pf.n_ids; i += kVerifyWave) {
-            const int id = __ldcg(pf.ids + i);
-            off |= id >= 0 && id < pf.n_expert && __ldcg(pf.ptab + id) == 0ull;
+            const int id = load_cg(pf.ids + i);
+            off |= id >= 0 && id < pf.n_expert && load_cg(pf.ptab + id) == 0ull;
         }
         off = __any_sync(kVerifyMask, off);
         if (threadIdx.x == 0) s_i = off ? 1 : 0;
@@ -463,7 +464,7 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
     // the combine marks its wait: the ring with bit 31 (the CPU pool) or bit 30 (only the peers' rows)
     auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u); };
     uint32_t v;
-    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) __nanosleep(256);
+    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) sleep_short(256);
     if (!tier_wait(v)) return;
 
 }

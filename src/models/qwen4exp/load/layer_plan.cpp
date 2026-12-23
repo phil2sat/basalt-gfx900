@@ -45,7 +45,7 @@ int layer_plan(Context& context) {
         const basalt::core::OnDevice on(dev);
         size_t fb = 0, tb = 0;
         if (const hipError_t e = basalt::core::gpu_mem_info(&fb, &tb); e != hipSuccess)
-            basalt::log::warn("basalt generate", "layer split: CUDA%d free memory: %s", dev < 0 ? 0 : dev,
+            basalt::log::warn("basalt generate", "layer split: HIP%d free memory: %s", dev < 0 ? 0 : dev,
                          hipGetErrorString(e));
         const int64_t reserve = ((int64_t) o.vram_reserve_mib + split_pf_mib + (later ? kWindowMib + (pipe_want ? kPairMibLater : 0) : 0) +
                                  extra_mib) << 20;
@@ -75,7 +75,7 @@ int layer_plan(Context& context) {
         for (const int64_t k : split_at) ks += (ks.empty() ? "" : ",") + std::to_string(k);
         for (size_t i = 0; i < ns; ++i) needs += (i ? ", " : "") + basalt::model::gib(cut.need[i]);
         basalt::log::info("basalt generate", "layer split: K=%s %s; dense weights and sessions %s, the rest expert cache", ks.c_str(),
-                          o.gpus.diag_same ? "at --diag-gpu-cut, every stage on CUDA0" : "by the shares", needs.c_str());
+                          o.gpus.diag_same ? "at --diag-gpu-cut, every stage on ROCM0" : "by the shares", needs.c_str());
     }
     // Layer split: every GPU holds only the dense weights of ITS layers (the PLE tensors stay everywhere), the cut being
     // known before any weight is placed.  The VRAM a full copy would take goes back to the expert cache.
@@ -91,12 +91,12 @@ int layer_plan(Context& context) {
     if (stage_trim) {
         add_foreign(0, split_at[0], skip);
         basalt::core::NativeDense::set_layer_range(0, (int) split_at[0]);
-        basalt::log::info("basalt generate", "layer split: CUDA0 loads the dense weights of layers 0-%lld only",
+        basalt::log::info("basalt generate", "layer split: ROCM0 loads the dense weights of layers 0-%lld only",
                      (long long) split_at[0] - 1);
     }
     // One GPU: the hyper-connection down/up matrices are held only as 8-bit copies - the arena leaves their bf16 form
     // out and they are staged, copied and dropped right after the load.  A split keeps their bf16 form on every card, and
-    // so does its reference with both stages on CUDA0 (--diag-gpu-same), so that the two read a prompt alike.
+    // so does its reference with both stages on ROCM0 (--diag-gpu-same), so that the two read a prompt alike.
     std::set<std::string> hc8_names;
     if (basalt::kernels::hc8_only() && !multi_gpu && !*context.split_same) {
         for_each_index_name(pack_files.index, [&](const std::string& n) {

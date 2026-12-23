@@ -353,7 +353,7 @@ __device__ __forceinline__ void rows2(const uint8_t* rowA, int row_bytes, int r,
             if (c < n) {
                 float d, f;
                 F::apply(w2, xc[c] + k2, d, f);
-                const float dB = __shfl_down_sync(0xffffffffu, d, 16), fB = __shfl_down_sync(0xffffffffu, f, 16);
+                const float dB = __shfl_down_sync(0xffffffffull, d, 16), fB = __shfl_down_sync(0xffffffffull, f, 16);
                 if (lane < 16) {
                     sA[c] = __fmaf_rn(d, f, sA[c]);
                     sB[c] = __fmaf_rn(dB, fB, sB[c]);
@@ -436,7 +436,7 @@ native_gu2_kernel(const unsigned long long* __restrict__ grp_ptr,
                   NativeExpertLayout L,
                   float* __restrict__ gate,
                   float* __restrict__ up) {
-    pdl_launch_dependents();   // the down kernel may start (it waits for this grid; a no-op on a build below sm_90)
+    pdl_launch_dependents();   // the down kernel may start (it waits for this grid; a no-op on a build below gfx900)
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     __shared__ alignas(16) uint32_t s_grid_buf[gu2::Fmt2<TG>::kGridWords];
@@ -464,7 +464,7 @@ __host__ __device__ inline bool gu2_usable(const NativeExpertLayout& L, int kc =
 // letting the next one launch as soon as all its blocks have started: a down block prefetches its weight rows into
 // L2 before it waits for the SwiGLU pass, so the down weights stream while the gate/up rows are still being read.
 // Before its wait a kernel reads only the plan (written before the gate/up kernel) and the weights.
-__device__ __forceinline__ void pdl_trigger() { pdl_launch_dependents(); }   // a no-op on a build below sm_90
+__device__ __forceinline__ void pdl_trigger() { pdl_launch_dependents(); }   // a no-op on a build below gfx900
 
 __device__ __forceinline__ void prefetch_l2(const uint8_t* p, int bytes, int tid) {
     (void) p;

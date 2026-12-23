@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// the qwen4exp graph; ggml/src/ggml-cuda/{set-rows.cu,norm.cu,rope.cu}.
+// the qwen4exp graph; ggml/src/ggml/{set-rows.cu,norm.cu,rope.cu}.
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
 // Permission is hereby granted, free of charge, to any person obtaining a copy

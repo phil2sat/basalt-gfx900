@@ -158,7 +158,7 @@ public:
         (void) total; (void) homes; (void) routed;
         return false;
     }
-    /// Per card (CUDA ordinal): the experts it holds and the VRAM their slots take, the KV cache's VRAM (-1: not known), and
+    /// Per card (HIP ordinal): the experts it holds and the VRAM their slots take, the KV cache's VRAM (-1: not known), and
     /// the host-to-device bandwidth as the start measured it (0: not measured). Sent as
     /// `INFO cards=<bus id>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->;...` whenever it changes.
     struct CardFacts {

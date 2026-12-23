@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml-cuda/{norm.cu,common.cuh}. Scope: contiguous weighted F32 RMSNorm.
+// ggml/src/ggml/{norm.cu,common.cuh}. Scope: contiguous weighted F32 RMSNorm.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors

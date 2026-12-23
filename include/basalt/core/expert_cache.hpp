@@ -90,7 +90,7 @@ public:
     double gib() const { return (double) bytes() / 1073741824.0; }
 
     /// **HOT VRAM RESIZE, OPT-IN (--vram-elastic).**  With a segment size set before `open`/`open_sized`, the arena is
-    /// one reserved address range backed by physical segments of that size (CUDA virtual memory management) instead of
+    /// one reserved address range backed by physical segments of that size (HIP virtual memory management) instead of
     /// one hipMalloc, so `shrink` can give the tail's VRAM back to the driver - for another program - and `grow` can
     /// take it again, while every slot keeps its address (the captured graphs, the verify plan's pointers and the
     /// prompt path's loan all hold addresses into it).  0 (the default): one hipMalloc.  The slots past `slots()`

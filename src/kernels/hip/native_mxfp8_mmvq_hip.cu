@@ -1,4 +1,4 @@
-// src/kernels/cuda/native_mxfp8_mmvq_hip.cu - software MXFP8 MMVQ for GFX900 wave64 devices.
+// src/kernels/hip/native_mxfp8_mmvq_hip.cu - software MXFP8 MMVQ for GFX900 wave64 devices.
 //
 // The source weights stay in GGML block_mxfp8 form:
 //   4 UE8M0 sub-block scales, followed by 128 E4M3 values (132 bytes per 128 values).

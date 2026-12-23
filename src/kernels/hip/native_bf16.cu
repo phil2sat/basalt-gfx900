@@ -11,7 +11,7 @@ namespace basalt::kernels {
 namespace {
 
 // The FP32-activation MMVF implementation below is adapted from llama.cpp
-// 3cf03257f219afbe7334045ff7c6a06ac68c627d, ggml/src/ggml-cuda/{mmvf.cu,common.cuh}.
+// 3cf03257f219afbe7334045ff7c6a06ac68c627d, ggml/src/ggml/{mmvf.cu,common.cuh}.
 // Scope: ordinary contiguous BF16 matrix, one FP32 activation vector, no fusion/ids/channels.
 //
 // MIT License
@@ -54,7 +54,7 @@ __global__ void bf16_f32_mmvf_kernel(const float* __restrict__ x, const uint16_t
     for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
         const uint32_t weight = weights2[pair];
         const float2 input = inputs2[pair];
-        // Match the two ordered multiply-adds in ggml_cuda_mad, not a pair sum followed by one add.
+        // Match the two ordered multiply-adds in ggml's mad helper, not a pair sum followed by one add.
         acc = __fmaf_rn(f32_from_bf16((uint16_t) weight), input.x, acc);
         acc = __fmaf_rn(f32_from_bf16((uint16_t) (weight >> 16)), input.y, acc);
     }

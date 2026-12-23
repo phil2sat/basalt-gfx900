@@ -1,4 +1,4 @@
-// src/kernels/cuda/philox.cuh - Philox 4x32-10, the counter-based generator behind every random draw on the GPU.
+// src/kernels/hip/philox.cuh - Philox 4x32-10, the counter-based generator behind every random draw on the GPU.
 //
 // Counter-based matters because it makes the stream a function of (seed, position) rather than of how many draws came
 // before - so a batch can be sampled in any order and a run is reproducible.  `purpose` keys a stream of its own for

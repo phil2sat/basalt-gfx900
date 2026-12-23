@@ -1,4 +1,4 @@
-// src/vision/encoder_cuda.cu - see basalt/vision/encoder_hip.hpp.
+// src/vision/encoder_hip.cu - see basalt/vision/encoder_hip.hpp.
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/vision/encoder_hip.hpp"

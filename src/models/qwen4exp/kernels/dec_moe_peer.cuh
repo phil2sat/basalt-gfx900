@@ -1,4 +1,5 @@
 // src/models/qwen4exp/kernels/dec_moe_peer.cuh - the peer window kernel, on dec_moe.cuh's device code.  One TU a variant (dec_moe_peer_*.cu): this kernel is by far the slowest to compile.
+#include "basalt/kernels/hip_ops.hpp"
 #pragma once
 
 namespace basalt::kernels {
@@ -10,7 +11,7 @@ union DmPeerShared {
     RecSmem<10> r;
 };
 
-// The peer window.  Per ring: block 0 waits for CUDA0's doorbell and copies the ring's header and q8_1 rows to the
+// The peer window.  Per ring: block 0 waits for ROCM0's doorbell and copies the ring's header and q8_1 rows to the
 // device (only block 0 reads host memory); a grid barrier; every block groups the peer's entries (the same lists) and
 // runs its work items with the rows written straight to mapped memory; the last block to finish raises `done`.
 // Every wait inside a ring is bounded: a down wait past kDmWaitLimitNs, a corrupt ring or the host's release aborts
@@ -79,10 +80,10 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
                     if (MIX && ((v >> 30) & 1u)) {   // the q8_1 rows and the fp32 rows (the gates' input)
                         const uint4* xs = (const uint4*) (a.mxq_m + (size_t) s * a.xq_stride);
                         const int n16 = nt * (a.n_embd / 32) * (int) sizeof(block_q8_1) / 16;
-                        for (int i = tid; i < n16; i += kDmThreads) ((uint4*) a.mxq)[i] = __ldcv(xs + i);
+                        for (int i = tid; i < n16; i += kDmThreads) ((uint4*) a.mxq)[i] = load_cv(xs + i);
                         const uint4* fs = (const uint4*) (a.mx_m + (size_t) s * (a.xq_stride / sizeof(block_q8_1) * 32));
                         float* xd = (float*) a.mixl[s].rec.x;
-                        for (int i = tid; i < nt * a.n_embd / 4; i += kDmThreads) ((uint4*) xd)[i] = __ldcv(fs + i);
+                        for (int i = tid; i < nt * a.n_embd / 4; i += kDmThreads) ((uint4*) xd)[i] = load_cv(fs + i);
                     }
                     if (tid == 0) hdr->n_tok = (v >> 30) & 1u ? nt : 0;
                 }
@@ -164,7 +165,7 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
 #pragma unroll
                     for (int r = 0; r < kLd; ++r) {
                         const int i = i0 + r * kDmThreads;
-                        if (i < n16) t[r] = __ldcv(i < h16 ? src + i : xs + (i - h16));
+                        if (i < n16) t[r] = load_cv(i < h16 ? src + i : xs + (i - h16));
                     }
 #pragma unroll
                     for (int r = 0; r < kLd; ++r) {

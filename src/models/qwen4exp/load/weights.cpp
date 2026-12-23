@@ -19,7 +19,7 @@ int weights(Context& context) {
 
     // ---- the model's bytes from the model file's tables: the dense weights, the 8-bit copies, the draft layer, the head
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
-    uint64_t model_bytes = 0, expert_total_bytes = 0, cuda0_fixed_bytes = 0;   // the latter: all but the cache fill
+    uint64_t model_bytes = 0, expert_total_bytes = 0, rocm0_fixed_bytes = 0;   // the latter: all but the cache fill
     for (int64_t l = 0; l < g.n_layers; ++l)
         expert_total_bytes += (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l);
     // The default expert mode copies every expert into RAM and keeps it there, so a machine that cannot hold them
@@ -48,10 +48,10 @@ int weights(Context& context) {
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;
-        cuda0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes +
+        rocm0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes +
                             basalt::core::Verifier::hc8_plan_bytes(
                                 [&](const std::string& n) { return index_names.count(n) > 0; }, g);
-        model_bytes = cuda0_fixed_bytes + expert_total_bytes;
+        model_bytes = rocm0_fixed_bytes + expert_total_bytes;
     } else {
         basalt::log::warn("basalt generate", "the model's size not computed: %s", err.c_str());
     }
@@ -65,7 +65,7 @@ int weights(Context& context) {
         basalt::log::error("basalt generate", "hipMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
                              "MiB VRAM free on this GPU. The arena is allocated first, before the KV and expert "
                              "caches: another program (or an engine that is still exiting) holds the rest - "
-                             "nvidia-smi / rocm-smi lists them",
+                             "rocm-smi / rocm-smi lists them",
                      (unsigned long long) pool_bytes, hipGetErrorString(ce), (unsigned long long) (free_b >> 20),
                      (unsigned long long) (total_b >> 20));
         return 1;
@@ -124,7 +124,7 @@ int weights(Context& context) {
     // needs the unfused layout of R.
     basalt::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
     // The vision path: every rope kernel reads a cell's (t, h, w) from this table (basalt/kernels/mrope.hpp).  It is
-    // the identity until an image request, and it is set here, before any CUDA graph captures a rope kernel.
+    // the identity until an image request, and it is set here, before any HIP graph captures a rope kernel.
     int32_t* d_mrope = nullptr;
     std::vector<int32_t> mrope_host;
     if (o.vision) {
@@ -156,7 +156,7 @@ int weights(Context& context) {
     }
 
     basalt::core::SessionState ss;
-    void* sbuf = nullptr;   // allocated after the layer-split search, sized to CUDA0's own layer range (the carve)
+    void* sbuf = nullptr;   // allocated after the layer-split search, sized to ROCM0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every
     // session call - `session_capture`, `session_replay`, `session_token` and `session_loop` - is handed that stream,
     // because a launch through stream 0 carries a large fixed per-launch cost.
@@ -177,7 +177,7 @@ int weights(Context& context) {
 
     context.model_bytes = &model_bytes;
     context.expert_total_bytes = &expert_total_bytes;
-    context.cuda0_fixed_bytes = &cuda0_fixed_bytes;
+    context.rocm0_fixed_bytes = &rocm0_fixed_bytes;
     context.arena = &arena;
     context.wt = &wt;
     context.d_mrope = &d_mrope;

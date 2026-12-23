@@ -1,4 +1,4 @@
-// src/kernels/cuda/sampler.cu - the sampler chain, in llama.cpp's order.
+// src/kernels/hip/sampler.cu - the sampler chain, in llama.cpp's order.
 //
 //     penalties -> top_k -> top_p -> min_p -> temperature -> pick
 //
@@ -26,6 +26,7 @@
 // the same distribution in vocabulary order; its draws need not reproduce the sorted path's token sequence.
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include "philox.cuh"
 
 #include <hip/hip_runtime.h>
@@ -271,7 +272,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
     }
 #else
     (void) logits; (void) n_vocab; (void) out;
-    __trap();
+    trap_device();
 #endif
 }
 
@@ -352,7 +353,7 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
     }
 #else
     (void) logits; (void) n_vocab; (void) map; (void) out; (void) probs;
-    __trap();
+    trap_device();
 #endif
 }
 
@@ -549,7 +550,7 @@ sampler_one_block_kernel(const float* __restrict__ logits, int n_vocab, const in
     };
 
     const int k = sampled_k(p.top_k, n_vocab);
-    if (k > kSelMax) __trap();   // a longer list is the wide path's (sample_tokens_impl)
+    if (k > kSelMax) trap_device();   // a longer list is the wide path's (sample_tokens_impl)
     __shared__ int sel_ids[kSelMax];
     __shared__ float sel_logit[kSelMax];
     __shared__ double ex[kSelMax];
@@ -845,7 +846,7 @@ sampler_fused_kernel(const float* __restrict__ logits, int n_vocab, const int* _
     __threadfence();
     // the whole block stages the row's lists, so the L2 reads overlap instead of queueing on one warp
     const int2* src = cand + (size_t) t * n_blocks * k;
-    for (int e = threadIdx.x; e < n_blocks * k; e += blockDim.x) lists[e] = __ldcg(src + e);
+    for (int e = threadIdx.x; e < n_blocks * k; e += blockDim.x) lists[e] = load_cg(src + e);
     __syncthreads();
     if (warp != 0) return;
     warp_merge_lists(lists, n_blocks, k, k, n_vocab, [&](int r, float v, int id) {
@@ -1104,7 +1105,7 @@ sampler_sort_kernel(const float* __restrict__ logits, int n_vocab, const int* __
     __threadfence();
     const int2* src = cand + (size_t) t * n_blocks * kSortSpan;
     for (int e = threadIdx.x; e < kSplitMaxBlocks * kSortSpan; e += blockDim.x) {
-        const int2 x = e < n_blocks * kSortSpan ? __ldcg(src + e) : make_int2(n_vocab, (int) 0xff800000u);
+        const int2 x = e < n_blocks * kSortSpan ? load_cg(src + e) : make_int2(n_vocab, (int) 0xff800000u);
         lists[e] = Cand{__int_as_float(x.y), x.x};
     }
     __syncthreads();

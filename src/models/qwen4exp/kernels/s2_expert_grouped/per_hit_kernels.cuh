@@ -224,7 +224,7 @@ __device__ __forceinline__ int load_x_chunk(const uint8_t* __restrict__ xb, int 
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
         // natural word j: x[4j .. 4j+3]; a 64-bit shift (sh is 0, 8, 16 or 24) rather than __funnelshift_r, so the same
-        // source needs no CUDA-only intrinsic.
+        // source needs no HIP-only intrinsic.
         n[j] = (unsigned) ((((unsigned long long) v[j + 1] << 32) | v[j]) >> sh);
         hx = DP4A(0x01010101, (int) n[j], hx);
     }

@@ -47,7 +47,7 @@ void usage() {
                  "  --serve              stay resident and take requests on stdin (the server's mode)\n"
                  "  --exp NAME=VALUE[,...]  diagnostics; concur9_logit_hash=1 prints a hash of each accepted row's\n"
                  "                       logits on stderr\n"
-                 "  --gpu A,B,..|all     the GPUs to use, as nvidia-smi numbers them (within CUDA_VISIBLE_DEVICES when\n"
+                 "  --gpu A,B,..|all     the GPUs to use, as rocm-smi numbers them (within HIP_VISIBLE_DEVICES when\n"
                  "                       set): exactly these, the first the main card; all = every visible card, in order.\n"
                  "                       Default: GPU 0 alone\n"
                  "  --gpu-mode MODE      what two or more GPUs do together, required with them: peer (the main card runs\n"

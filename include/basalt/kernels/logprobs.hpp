@@ -13,9 +13,10 @@
 #pragma once
 
 #include <cstddef>
+#include <hip/hip_runtime.h>
 #include <cstdint>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 #define LOGPROBS_HD __host__ __device__
 #else
 #define LOGPROBS_HD

@@ -99,7 +99,7 @@ bool QfnRuntime::vram_command(const std::string& cmd, std::string& e, bool for_s
     }
     if ((!o.vram_elastic && !for_sleep) || !xcache.segmented()) {
         e = for_sleep ? "SLEEP needs a segmented expert cache (an elastic KV cache or --vram-elastic)"
-                      : "VRAM needs an engine started with --vram-elastic (one NVIDIA GPU, --serve)";
+                      : "VRAM needs an engine started with --vram-elastic (one GPU, --serve)";
         return false;
     }
     if (peer.valid() && !for_sleep) { e = "VRAM: not with a peer card (gpu-mode peer)"; return false; }

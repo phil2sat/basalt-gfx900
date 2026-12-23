@@ -52,7 +52,7 @@ private:
 };
 
 /// Launches one empty kernel on the current device. False with HIP's own text when this binary holds no code for
-/// the card it runs on: the way a build made for another compute capability reports itself at startup.
+/// the card it runs on: the way a build made for another architecture reports itself at startup.
 bool probe_device(std::string& err);
 
 }  // namespace basalt::vision

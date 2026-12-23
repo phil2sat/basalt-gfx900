@@ -10,7 +10,7 @@
 //     ffn_gate_inp.weight                               handled inside `router_top10`
 //
 // The original entry points take BF16 activation bits for the historical CPU-derived contract. The explicit
-// FP32 entry point below follows the pinned CUDA single-token MMVF contract.
+// FP32 entry point below follows the pinned HIP single-token MMVF contract.
 // for why activation precision depends on backend and batch geometry rather than weight type alone.
 #pragma once
 
@@ -35,13 +35,13 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
 void bf16_gemv_split(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int64_t n_out,
                      int threads_per_row, void* stream);
 
-/// Single-token, contiguous 2D BF16-weight/F32-activation MMVF from the pinned llama.cpp CUDA path.
+/// Single-token, contiguous 2D BF16-weight/F32-activation MMVF from the pinned llama.cpp HIP path.
 /// Preserves pair accumulation, adaptive block size and warp-XOR reduction order. This is a separate
 /// opt-in entry point; the legacy BF16-activation kernels above retain their behavior.
 /// `w[o*n_in+i]` is BF16 bits; x/y are F32. n_in must be positive and even, n_out positive, both <= INT_MAX.
 /// x must be 8-byte aligned, w 4-byte aligned, and y 4-byte aligned. Throws on invalid geometry/pointers.
 /// The device buffers must not overlap; allocation bounds remain the caller's responsibility.
-/// No allocations or synchronization, including when stream is null (the CUDA default stream).
+/// No allocations or synchronization, including when stream is null (the HIP default stream).
 void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
                          int64_t n_in, int64_t n_out, void* stream);
 /// `ncols` columns at once: x is [ncols][n_in], y is [ncols][n_out]; each column bitwise equal to a

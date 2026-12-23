@@ -26,8 +26,9 @@
 #pragma once
 
 #include <cmath>
+#include <hip/hip_runtime.h>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 #define ROPE_SCALING_HD __host__ __device__
 #else
 #define ROPE_SCALING_HD
@@ -119,7 +120,7 @@ private:
 
 /// The ramp between extrapolation (1) and interpolation (0).
 ///
-/// ggml/src/ggml-cuda/rope.cu `rope_yarn_ramp`: `1 - clamp(y, 0, 1)` with
+/// ggml/src/ggml/rope.cu `rope_yarn_ramp`: `1 - clamp(y, 0, 1)` with
 /// `y = (i0 / 2 - low) / max(0.001, high - low)`.  ggml passes the even dim index `i0`; this takes
 /// the pair index (ggml's `i0/2`) so the engine's pair-indexed kernels don't re-derive the mapping.  The
 /// 0.001 floor on the denominator is ggml's, kept verbatim: `corr_dims` can produce low == high.
@@ -138,7 +139,7 @@ ROPE_SCALING_HD inline float rope_yarn_ramp(float low, float high, int pair) {
 ROPE_SCALING_HD inline void rope_scaled_angle(float theta_extrap, float freq_scale, float corr_low,
                                                      float corr_high, float ext_factor, float mscale_in,
                                                      int pair, float& cos_out, float& sin_out) {
-    // The interpolation, always applied; the correction mixed in on top (ggml-cuda/rope.cu rope_yarn).
+    // The interpolation, always applied; the correction mixed in on top (ggml/rope.cu rope_yarn).
     float theta = freq_scale * theta_extrap;
     float mscale = mscale_in;
     if (ext_factor != 0.0f) {

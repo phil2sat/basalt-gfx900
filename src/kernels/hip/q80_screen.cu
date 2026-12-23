@@ -1,4 +1,4 @@
-// src/kernels/cuda/q80_screen.cu - see include/basalt/kernels/q80_screen.hpp.
+// src/kernels/hip/q80_screen.cu - see include/basalt/kernels/q80_screen.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose one-column Q8_0 arithmetic the exact rows repeat.
 #include "basalt/kernels/q80_screen.hpp"

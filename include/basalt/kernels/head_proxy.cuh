@@ -7,6 +7,7 @@
 
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -136,8 +137,8 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     __syncthreads();
     float acc = 0.0f;
     for (int j = 0; j < NW; ++j) {
-        const uint4 wj = __ldcs(wq + base + (size_t) j * kTileRows);
-        const uint32_t sj = __ldcs(sc + base + (size_t) j * kTileRows);
+        const uint4 wj = load_cs(wq + base + (size_t) j * kTileRows);
+        const uint32_t sj = load_cs(sc + base + (size_t) j * kTileRows);
         const int w4 = wave * NW + j;
         const uint32_t ww[4] = {wj.x, wj.y, wj.z, wj.w};
 #pragma unroll
@@ -213,7 +214,7 @@ __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const fl
         __syncthreads();
         const unsigned long long want = f.want;
         for (int i = tid; i < nc; i += kFinalThreads) {
-            const float2 candidate = __ldcg(&cand[i]);
+            const float2 candidate = load_cg(&cand[i]);
             if (!(candidate.x > ninf && candidate.x >= m - kDelta)) continue;
             const unsigned long long key = cand_key(candidate);
             if ((key & mask) == want) atomicAdd(&f.hist[(int) ((key >> shift) & 255u)], 1);
@@ -256,7 +257,7 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
     const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
     const int nc = n_tiles * kPer;
     float m = __int_as_float(0xff800000);
-    for (int i = tid; i < nc; i += kFinalThreads) m = fmaxf(m, __ldcg(&cand[i].x));
+    for (int i = tid; i < nc; i += kFinalThreads) m = fmaxf(m, load_cg(&cand[i].x));
 #pragma unroll
     for (int offset = kWaveSize / 2; offset; offset >>= 1)
         m = fmaxf(m, __shfl_xor_sync(kWaveMask, m, offset, kWaveSize));
@@ -274,7 +275,7 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         return 0;
     }
     for (int i = tid; i < nc; i += kFinalThreads) {
-        const float2 candidate = __ldcg(&cand[i]);
+        const float2 candidate = load_cg(&cand[i]);
         if (candidate.x > ninf && candidate.x >= m - kDelta) {
             const int p = atomicAdd(&f.cnt, 1);
             if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
@@ -287,7 +288,7 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         if (tid == 0) f.cnt = 0;
         __syncthreads();
         for (int i = tid; i < nc; i += kFinalThreads) {
-            const float2 candidate = __ldcg(&cand[i]);
+            const float2 candidate = load_cg(&cand[i]);
             if (candidate.x > ninf && candidate.x >= m - kDelta && cand_key(candidate) >= kth) {
                 const int p = atomicAdd(&f.cnt, 1);
                 if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
@@ -347,7 +348,7 @@ __device__ __forceinline__ void pick(const Final& f, int n, int n_tiles, const i
     }
     float sum = 0.0f;
     for (int t = lane; t < n_tiles; t += kWaveSize) {
-        const float2 partial = __ldcg(&part[t]);
+        const float2 partial = load_cg(&part[t]);
         if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
     }
     for (int item = lane; item < n; item += kWaveSize)
@@ -400,7 +401,7 @@ __device__ __forceinline__ void pick_block(Final& f, int n, int n_tiles, const i
     const int best_id = f.cnt;
     float sum = 0.0f;
     for (int tile = tid; tile < n_tiles; tile += kFinalThreads) {
-        const float2 partial = __ldcg(&part[tile]);
+        const float2 partial = load_cg(&part[tile]);
         if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
     }
     for (int item = tid; item < n; item += kFinalThreads)

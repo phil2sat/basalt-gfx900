@@ -74,7 +74,7 @@ inline uint64_t pin_tracking_bytes(uint64_t pinned) { return pinned / 36; }
 /// whether the context was made before the registration or after it.
 inline uint64_t pin_mapping_bytes(uint64_t pinned) { return pinned / 512; }
 
-/// Host memory an engine takes after its RAM tier has read the free RAM: the CUDA runtime's own host memory for the graphs it
+/// Host memory an engine takes after its RAM tier has read the free RAM: the HIP runtime's own host memory for the graphs it
 /// captures, the first request's buffers, the second card's context.  The tier's plan leaves it free beside the reserve; the
 /// serving RAM guard still holds the reserve alone, so the settled free RAM is above the guard and not on it.  0.2.1 left
 /// 2 GiB for it (kLateHostBytes); 0.3.1 removed that and a 64 GB box started at or below its guard (#339).

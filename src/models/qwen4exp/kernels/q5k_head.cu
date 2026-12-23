@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -325,9 +326,9 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
     g.init();
     for (int i = threadIdx.x; i < (int) gridDim.x; i += blockDim.x) {
         Top o;
-        o.m = __ldcg(part + 3 * i);
-        o.idx = __float_as_int(__ldcg(part + 3 * i + 1));
-        o.s = __ldcg(part + 3 * i + 2);
+        o.m = load_cg(part + 3 * i);
+        o.idx = __float_as_int(load_cg(part + 3 * i + 1));
+        o.s = load_cg(part + 3 * i + 2);
         g.merge(o);
     }
     for (int off = WARP / 2; off > 0; off >>= 1) {

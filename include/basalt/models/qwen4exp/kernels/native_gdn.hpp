@@ -4,7 +4,7 @@
 namespace basalt::kernels {
 
 
-// Pinned CUDA gated_delta_net recurrence for one token, S=128 and h_v % h_k=0.
+// Pinned HIP gated_delta_net recurrence for one token, S=128 and h_v % h_k=0.
 // q/k are normalized F32 inputs; q MUST NOT be pre-scaled by 1/sqrt(S).
 // Scaling is applied to the completed readout, as in the pinned fused operator.
 // State retains the engine's layout: state[(i*h_v+h)*S+j]. The caller owns it and

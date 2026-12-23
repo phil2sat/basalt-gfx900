@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/kernels/hip_ops.hpp"
 // Internal decode-MoE fragment. Include through dec_moe.cuh to preserve dependencies and ordering.
 namespace basalt::kernels {
 namespace {
@@ -12,7 +13,7 @@ __device__ __forceinline__ void dm_prefetch_l2(const T* ptr) {
     (void) ptr;
 }
 
-// DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] CUDA0's work done, S[2] the peer landed, S[3] every
+// DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] ROCM0's work done, S[2] the peer landed, S[3] every
 // tier landed, S[4] the CPU pool landed) into the counters; one thread, after every time is stored
 __device__ void dm_stat_record(unsigned long long* S, const DmPlan* plan, int layer) {
     const int np = plan->counts[2], nc = plan->counts[3];
@@ -185,8 +186,8 @@ __device__ void dm_stage_split(const DmRouteArgs& a, const int32_t* s_ids, int32
     __syncthreads();
 }
 
-// The tier of expert e from CUDA0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
-// peer) and the further peers' rows: CUDA0, the peer, a further peer (3 + q) or the CPU pool (-1).
+// The tier of expert e from ROCM0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
+// peer) and the further peers' rows: ROCM0, the peer, a further peer (3 + q) or the CPU pool (-1).
 __device__ __forceinline__ int dm_tier_rows(const DmRouteArgs& a, const int32_t* res0, const int32_t* res1, int32_t e) {
     if (res0[e] >= 0) return 0;
     if (res1 != nullptr && res1[e] >= 0) return 2;
@@ -229,7 +230,7 @@ __device__ void dm_poll_tiers(const DmPlan* plan, const volatile uint32_t* peer_
     while (!pd || !cd) {
         if (!pd && *peer_done >= ring) { pd = true; S[2] = dm_clock(); }
         if (!cd && *host_flag >= ring) { cd = true; S[4] = dm_clock(); }
-        if (!pd || !cd) __nanosleep(32);
+        if (!pd || !cd) sleep_short(32);
     }
     __threadfence_system();
     S[3] = dm_clock();

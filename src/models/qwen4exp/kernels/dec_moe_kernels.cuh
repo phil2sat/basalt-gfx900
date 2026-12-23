@@ -1,10 +1,11 @@
 // src/models/qwen4exp/kernels/dec_moe_kernels.cuh - the decode MoE tail's route, stage, wait and test kernels (one TU: dec_moe.cu), on dec_moe.cuh's device code.
+#include "basalt/kernels/hip_ops.hpp"
 #pragma once
 
 namespace basalt::kernels {
 namespace {
 
-// Block 0 plans CUDA0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
+// Block 0 plans ROCM0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
 // each) into the device q8_1 rows and, for the tiers that need them, into mapped memory.  The last block to finish
 // rings both doorbells.  Mode 1 keeps only the plan and the device rows, mode 2 only the ring (DmRouteArgs::mode).
 __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
@@ -176,7 +177,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
     __shared__ int32_t s_ng, s_ne;
     __shared__ unsigned long long s_src[kDmStageMax];
     const int tid = threadIdx.x, n = a.n_tok * a.k;
-    if (tid < n) s_ids[tid] = __ldcg(a.ids + tid);
+    if (tid < n) s_ids[tid] = load_cg(a.ids + tid);
     __syncthreads();
     if (tid < n) {
         const int32_t e = s_ids[tid];
@@ -213,11 +214,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
         for (; i + (kDmStageUnroll - 1) * step < chunks; i += kDmStageUnroll * step) {
             uint4 v[kDmStageUnroll];
 #pragma unroll
-            for (int u = 0; u < kDmStageUnroll; ++u) v[u] = __ldcv(s + i + u * step);
+            for (int u = 0; u < kDmStageUnroll; ++u) v[u] = load_cv(s + i + u * step);
 #pragma unroll
             for (int u = 0; u < kDmStageUnroll; ++u) d[i + u * step] = v[u];
         }
-        for (; i < chunks; i += step) d[i] = __ldcv(s + i);
+        for (; i < chunks; i += step) d[i] = load_cv(s + i);
     }
 }
 

@@ -1,4 +1,4 @@
-// include/basalt/kernels/hip_wmma.cuh - RDNA4 (gfx1201) wave32 WMMA drop-in helpers matching NVIDIA m16n8 MMA/ldmatrix fragments.
+// include/basalt/kernels/hip_wmma.cuh - RDNA4 (gfx1201) wave32 WMMA drop-in helpers matching m16n8 MMA/ldmatrix fragments.
 #pragma once
 
 #if defined(__HIP_PLATFORM_AMD__) && (defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__))
@@ -14,7 +14,7 @@ using f16x8_t = _Float16 __attribute__((ext_vector_type(8)));
 using bf16x8_t = short __attribute__((ext_vector_type(8)));
 using f32x8_t = float __attribute__((ext_vector_type(8)));
 
-// Unpack transposed C^T (16x16 in wC with duplicated 8-col B) into NVIDIA m16n8 C layout:
+// Unpack transposed C^T (16x16 in wC with duplicated 8-col B) into m16n8 C layout:
 // d[0]=(g,2t), d[1]=(g,2t+1), d[2]=(g+8,2t), d[3]=(g+8,2t+1), where g = lane>>2, t = lane&3.
 template <typename T, typename VecT>
 __device__ __forceinline__ void accumulate_transposed_c(T d[4], const VecT& wC, int lane) {

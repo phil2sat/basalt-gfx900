@@ -16,7 +16,7 @@ namespace {
 
 void check(hipError_t e, const char* what) {
     if (e != hipSuccess) {
-        throw CudaError(std::string(what) + ": " + hipGetErrorString(e), (int) e);
+        throw HipError(std::string(what) + ": " + hipGetErrorString(e), (int) e);
     }
 }
 
@@ -228,10 +228,10 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(hipGetDeviceCount(&count), "hipGetDeviceCount");
     if (count == 0) {
-        throw CudaError("no HIP device is present; this build needs an AMD GPU of architecture " + hip_arch_name(), -1);
+        throw HipError("no HIP device is present; this build needs an AMD GPU of architecture " + hip_arch_name(), -1);
     }
     if (ordinal < 0 || ordinal >= count) {
-        throw CudaError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
+        throw HipError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
                             std::to_string(count) + ")",
                         -1);
     }
@@ -242,8 +242,7 @@ DeviceInfo device_info(int ordinal) {
     hipDeviceProp_t p{};
     check(hipGetDeviceProperties(&p, ordinal), "hipGetDeviceProperties");
     d.name = p.name;
-    d.cc_major = 0;
-    d.cc_minor = 0;
+    d.arch = p.gcnArchName;
     d.multi_processor_count = p.multiProcessorCount;
 
     size_t free_b = 0, total_b = 0;
@@ -255,21 +254,19 @@ DeviceInfo device_info(int ordinal) {
     check(hipRuntimeGetVersion(&d.runtime_version), "hipRuntimeGetVersion");
 
     // The binary holds code for one GPU architecture only; reject a mismatch before the first kernel launch.
-#if defined(BASALT_HIP)
     const std::string actual_hip_arch = hip_arch_base(p.gcnArchName);
     if (!hip_arch_is_ours(actual_hip_arch)) {
-        throw CudaError("device " + d.name + " reports HIP arch " + actual_hip_arch +
+        throw HipError("device " + d.name + " reports HIP arch " + actual_hip_arch +
                             "; this HIP build needs " + hip_arch_name(),
                         -1);
     }
-#endif
 
     return d;
 }
 
 DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
     : capacity_(bytes), ordinal_(ordinal), poison_(poison) {
-    if (bytes == 0) throw CudaError("DeviceArena of 0 bytes", -1);
+    if (bytes == 0) throw HipError("DeviceArena of 0 bytes", -1);
     check(hipSetDevice(ordinal), "hipSetDevice");
     // One allocation for the whole region.  hipMalloc of a large block is the thing that can fail late, so it
     // happens once, here, before anything depends on it.
@@ -297,7 +294,7 @@ DeviceArena::~DeviceArena() {
 void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {
     if (bytes == 0) return nullptr;
     if (align == 0 || (align & (align - 1)) != 0) {
-        throw CudaError("DeviceArena::alloc alignment must be a power of two", -1);
+        throw HipError("DeviceArena::alloc alignment must be a power of two", -1);
     }
     const uint64_t start = (used_ + align - 1) & ~(align - 1);
     if (start + bytes > capacity_) {
@@ -307,7 +304,7 @@ void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {
                       "region - the memory plan did not close",
                       (unsigned long long) bytes, (unsigned long long) start, (unsigned long long) align,
                       (unsigned long long) capacity_);
-        throw CudaError(msg, -1);
+        throw HipError(msg, -1);
     }
     used_ = start + bytes;
     return (char*) base_ + start;

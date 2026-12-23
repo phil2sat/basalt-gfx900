@@ -2,7 +2,9 @@
 //
 // Each step reuses the code the microbenches use: the startup PCIe probe's burst timing and avx_bench's cold-expert
 // pool loop and its idle read.  A model's own peer path is measured through its ProbePeerPath.
+#include "basalt/core/device.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/hip_arch.hpp"
 #include "basalt/program/probe_rates.hpp"
 
 #include "basalt/kernels/cpu/cpu_quota.hpp"
@@ -49,67 +51,12 @@ struct Event {
     }
 };
 
-// ------------------------------------------------------------------------------------------------ NVML
-
-class Nvml {
-public:
-    Nvml() {
-        lib_ = platform::DynLib::open_nvml();
-        if (!lib_) return;
-        init_ = lib_.sym<int (*)()>("nvmlInit_v2");
-        shut_ = lib_.sym<int (*)()>("nvmlShutdown");
-        by_bus_ = lib_.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
-        gen_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkGeneration");
-        wid_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
-        maxgen_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
-        maxwid_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkWidth");
-        plim_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetPowerManagementLimit");
-        clk_ = lib_.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetClockInfo");
-        ok_ = init_ != nullptr && by_bus_ != nullptr && init_() == 0;
-    }
-    ~Nvml() { if (ok_ && shut_ != nullptr) shut_(); }
-    Nvml(const Nvml&) = delete;
-    Nvml& operator=(const Nvml&) = delete;
-
-    struct Info {
-        int gen = -1, width = -1, max_gen = -1, max_width = -1, sm_mhz = -1;
-        double power_w = -1;
-    };
-    Info info(int dev) const {
-        Info r;
-        char bus[64] = {};
-        void* h = nullptr;
-        if (!ok_ || hipDeviceGetPCIBusId(bus, sizeof bus, dev) != hipSuccess || by_bus_(bus, &h) != 0) return r;
-        unsigned v = 0;
-        if (gen_ && gen_(h, &v) == 0) r.gen = (int) v;
-        if (wid_ && wid_(h, &v) == 0) r.width = (int) v;
-        if (maxgen_ && maxgen_(h, &v) == 0) r.max_gen = (int) v;
-        if (maxwid_ && maxwid_(h, &v) == 0) r.max_width = (int) v;
-        if (plim_ && plim_(h, &v) == 0) r.power_w = v / 1000.0;
-        if (clk_ && clk_(h, 1, &v) == 0) r.sm_mhz = (int) v;
-        return r;
-    }
-
-private:
-    platform::DynLib lib_;
-    bool ok_ = false;
-    int (*init_)() = nullptr;
-    int (*shut_)() = nullptr;
-    int (*by_bus_)(const char*, void**) = nullptr;
-    int (*gen_)(void*, unsigned*) = nullptr;
-    int (*wid_)(void*, unsigned*) = nullptr;
-    int (*maxgen_)(void*, unsigned*) = nullptr;
-    int (*maxwid_)(void*, unsigned*) = nullptr;
-    int (*plim_)(void*, unsigned*) = nullptr;
-    int (*clk_)(void*, int, unsigned*) = nullptr;
-};
-
 // ------------------------------------------------------------------------------------------------ steps
 
 struct Probe {
     const ProbeEnv& env;
     std::FILE* out;
-    std::vector<int> devs;   // CUDA0 and the peer card
+    std::vector<int> devs;   // ROCM0 and the peer card
     bool have_layout = false;
     C::NativeFmt fmt;
     std::vector<const uint8_t*> blobs;   // distinct RAM-resident blobs of the layers that share layer 0's format
@@ -126,7 +73,6 @@ struct Probe {
 
 // 1: facts
 void step_facts(Probe& P) {
-    Nvml nvml;
     for (int d : P.devs) {
         hipDeviceProp_t pr;
         if (hipGetDeviceProperties(&pr, d) != hipSuccess) { (void) hipGetLastError(); continue; }
@@ -138,11 +84,9 @@ void step_facts(Probe& P) {
         int mclk = 0, bus = 0;
         (void) hipDeviceGetAttribute(&mclk, hipDeviceAttributeMemoryClockRate, d);
         (void) hipDeviceGetAttribute(&bus, hipDeviceAttributeMemoryBusWidth, d);
-        const Nvml::Info n = nvml.info(d);
-        P.line("gpu", "dev=%d name=\"%s\" sm=%d cc=%d.%d vram_total_mib=%zu vram_free_mib=%zu mem_peak_gbps=%.0f "
-                      "link_gen=%d link_width=%d link_max_gen=%d link_max_width=%d power_limit_w=%.0f sm_mhz=%d",
-               d, pr.name, pr.multiProcessorCount, pr.major, pr.minor, tot >> 20, fr >> 20,
-               2.0 * (double) mclk * 1e3 * (bus / 8.0) / 1e9, n.gen, n.width, n.max_gen, n.max_width, n.power_w, n.sm_mhz);
+        P.line("gpu", "dev=%d name=\"%s\" arch=\"%s\" cu=%d vram_total_mib=%zu vram_free_mib=%zu mem_peak_gbps=%.0f",
+               d, pr.name, basalt::core::hip_arch_base(pr.gcnArchName).c_str(), pr.multiProcessorCount, tot >> 20, fr >> 20,
+               2.0 * (double) mclk * 1e3 * (bus / 8.0) / 1e9);
     }
     const C::ExpertPool& pool = *P.env.pool;
     P.line("host", "ram_total_mib=%llu ram_avail_mib=%llu threads=%u pool_workers=%d active_workers=%d "

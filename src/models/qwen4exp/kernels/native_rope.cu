@@ -1,4 +1,4 @@
-// Numerical contract: pinned ggml/src/ggml-cuda/rope.cu, rope_multi/rope_yarn.
+// Numerical contract: pinned ggml/src/ggml/rope.cu, rope_multi/rope_yarn.
 // Text positions are equal across the four IMRoPE sections, so section routing
 // reduces to the one position associated with each contiguous row.
 // MIT License

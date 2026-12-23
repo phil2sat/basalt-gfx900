@@ -71,9 +71,9 @@ void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, con
                         int64_t n_hits, int64_t blob_bytes, const uint8_t* x_q8_0, void* scratch, float* out,
                         void* stream, const float* x_scales = nullptr);
 
-/// Experimental CPU-order implementation. Eight CUDA lanes reproduce the CPU VNNI accumulator lanes,
+/// Experimental CPU-order implementation. Eight HIP lanes reproduce the CPU VNNI accumulator lanes,
 /// fused multiply-add order, separate correction, and final horizontal reduction. The input must use
-/// the CPU quantization contract and fp32 scales. SiLU uses accurate CUDA expf, which can differ from
+/// the CPU quantization contract and fp32 scales. SiLU uses accurate HIP expf, which can differ from
 /// the CPU math library by last bits. End-to-end correctness must be checked against the reference oracle.
 /// Validate both intermediate quantization and final outputs.
 /// Optional gate_up_trace receives [all gates | all ups] before SiLU, for parity diagnostics only.

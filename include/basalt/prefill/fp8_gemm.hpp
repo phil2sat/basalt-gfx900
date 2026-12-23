@@ -1,6 +1,6 @@
 // include/basalt/prefill/fp8_gemm.hpp - a prompt chunk's products against FP8 E4M3 weights on the FP8 tensor cores
 // (W8A8): the activations are rounded to E4M3 once per row with an FP32 scale per row (amax / 448), the weights keep
-// their stored codes with one FP32 scale per matrix (NVIDIA's FP8 checkpoints: weight_scale), and every product
+// their stored codes with one FP32 scale per matrix (GFX900's FP8 checkpoints: weight_scale), and every product
 // accumulates in fp32 (mma m16n8k32 e4m3) with both scales applied once at the end.
 #pragma once
 

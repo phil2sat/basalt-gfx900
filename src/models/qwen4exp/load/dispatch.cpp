@@ -127,7 +127,7 @@ int dispatch(Context& context) {
             return std::string(b);
         };
         if (o.gpus.mode == basalt::program::GpuMode::Split) {
-            // each card's expert cache beside its layers (both stages share CUDA0's under --diag-gpu-same)
+            // each card's expert cache beside its layers (both stages share ROCM0's under --diag-gpu-same)
             context.split->part = [&](size_t c) {
                 if (c == 0) return experts(xcache.slots(), xcache.gib());
                 return multi_gpu && c - 1 < stages.size() ? experts(stages[c - 1]->cache.slots(), stages[c - 1]->cache.gib())

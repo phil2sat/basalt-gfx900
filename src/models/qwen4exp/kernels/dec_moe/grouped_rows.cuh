@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/kernels/hip_ops.hpp"
 // Internal decode-MoE fragment. Include through dec_moe.cuh to preserve dependencies and ordering.
 namespace basalt::kernels {
 namespace {
@@ -120,8 +121,8 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     if (counted) {   // xq and the ids are out once both counts are in
         if (tid == 0) {
-            while (dm_ld_acquire(a.ring.pub_ctr) < a.ring.pub_target) __nanosleep(32);
-            while (dm_ld_acquire(a.ring.pub_ctr + 1) == 0u) __nanosleep(32);
+            while (dm_ld_acquire(a.ring.pub_ctr) < a.ring.pub_target) sleep_short(32);
+            while (dm_ld_acquire(a.ring.pub_ctr + 1) == 0u) sleep_short(32);
             dm_landed_wait(a, lw_need, lw_have);   // before the plan: no launch after this one reads a blob early
         }
         __syncthreads();
@@ -130,7 +131,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
         pdl_wait();
         if (tid == 0) dm_landed_wait(a, lw_need, lw_have);
     }
-    const int32_t e0 = tid < n ? __ldcg(a.ids + tid) : -1;
+    const int32_t e0 = tid < n ? load_cg(a.ids + tid) : -1;
     const bool inr = e0 >= 0 && e0 < a.n_expert;
     const unsigned long long praw = inr ? a.ptab[e0] : 0ull;
     if (tid < n) s_ids[tid] = e0;
@@ -234,8 +235,8 @@ __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, con
     const int nv = (e1 - e0) * n_ff;
     const size_t base = (size_t) e0 * n_ff;
     for (int i = tid; i < nv; i += kDmThreads) {   // n_ff is a multiple of 32: whole warps
-        const float g = __ldcg(gate + base + i);   // written by other blocks of this launch
-        const float h = __fmul_rn(g / (1.0f + __expf(-g)), __ldcg(up + base + i));
+        const float g = load_cg(gate + base + i);   // written by other blocks of this launch
+        const float h = __fmul_rn(g / (1.0f + __expf(-g)), load_cg(up + base + i));
         q8_1_store(h, s_hq, i);
     }
 }

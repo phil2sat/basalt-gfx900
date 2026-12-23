@@ -93,7 +93,7 @@ public:
 protected:
     // ---- the hooks a model writes (docs/design/multi-gpu.md, "Peer")
 
-    /// Opens peer card `card`'s own buffers on CUDA device `device`, whatever it is dealt (its prompt share's staging).
+    /// Opens peer card `card`'s own buffers on HIP device `device`, whatever it is dealt (its prompt share's staging).
     virtual bool peer_card(size_t card, int device, std::string& err) = 0;
     /// The bytes peer card `card` has for what it is dealt, once every peer's own buffers are open.
     virtual uint64_t peer_room(size_t card) const = 0;

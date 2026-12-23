@@ -95,7 +95,7 @@ bool Verifier::gs_decide(const WeightTable& wt, const ModelGeometry& g, int dev0
     return take;
 }
 
-int64_t Verifier::gs_cuda0_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1) {
+int64_t Verifier::gs_rocm0_bytes(const WeightTable& wt, const ModelGeometry& g, int dev0, int dev1) {
     if (dev1 < 0 || dev1 == dev0) return 0;
     const int nk0 = gs_plan(g, dev0, dev1);
     if (nk0 == 0) return 0;

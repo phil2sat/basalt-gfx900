@@ -7,6 +7,7 @@
 #pragma once
 
 #include <string>
+#include <hip/hip_runtime.h>
 
 namespace basalt::kernels {
 
@@ -31,7 +32,7 @@ void wait_abort_clear();
 
 }  // namespace basalt::kernels
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(____HIPCC__) || defined(__HIPCC__)
 namespace basalt::kernels {
 
 __device__ __forceinline__ unsigned long long wait_abort_code_of(unsigned who, unsigned kind, unsigned line, unsigned block) {

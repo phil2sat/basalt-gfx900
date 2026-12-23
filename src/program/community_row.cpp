@@ -98,7 +98,7 @@ std::string pack_quant_label(const std::string& name) {
     };
     for (size_t before = 0; q.size() != before;) {   // repeatedly, in any order, until neither prefix matches
         before = q.size();
-        for (const char* pre : {"NVIDIA-", "UD-"}) strip(pre);
+        for (const char* pre : {"UD-"}) strip(pre);
     }
     // a quant label carries a digit (NVFP4, Q4_K_M, IQ1_M, BF16); a last word without one ("Mini") is part of the model's name
     const bool digit = std::any_of(q.begin(), q.end(), [](char c) { return std::isdigit((unsigned char) c) != 0; });

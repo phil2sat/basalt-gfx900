@@ -126,8 +126,8 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu,
         return 2;
     }
 
-    // The whole-model graph measurements replay every layer through CUDA0's session, which a layer split carves to
-    // CUDA0's own range - the answer would read another stage's state.  Refused here rather than at the call, so
+    // The whole-model graph measurements replay every layer through ROCM0's session, which a layer split carves to
+    // ROCM0's own range - the answer would read another stage's state.  Refused here rather than at the call, so
     // the reason is visible before the model is loaded.
     if (multi_gpu && (o.gpu_only_full || o.gpu_stages)) {
         basalt::log::error("basalt generate", "--gpu-only-full and --gpu-stages replay the whole model through one "

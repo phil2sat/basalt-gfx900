@@ -6,11 +6,11 @@
 namespace basalt::kernels {
 
 // Native GGUF Q2_0, Q4_0, Q5_0, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL
-// and IQ4_XS / CUDA Q8_1 adapters, pinned to llama.cpp
+// and IQ4_XS / HIP Q8_1 adapters, pinned to llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d, generic MMVQ.
 // All pointers are device pointers, at least 4-byte aligned, with no overlap.
-// All calls enqueue on the explicit non-null CUDA stream; no allocation or wait.
-// The translation unit must use --use_fast_math, as the pinned CUDA oracle does.
+// All calls enqueue on the explicit non-null HIP stream; no allocation or wait.
+// The translation unit must use --use_fast_math, as the pinned HIP oracle does.
 //
 // Shapes use GGUF order: n_in is the contiguous reduction dimension, n_out is
 // the weight row count, and ncols is the activation column/token count, 1..8

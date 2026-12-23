@@ -21,20 +21,20 @@ namespace basalt::core {
 struct DeviceInfo {
     int ordinal = -1;
     std::string name;
-    int cc_major = 0, cc_minor = 0;
+    std::string arch;              // gcnArchName as the runtime reports it (gfx900)
     uint64_t total_bytes = 0;      // as reported by hipMemGetInfo at query time
     uint64_t free_bytes = 0;
     int driver_version = 0, runtime_version = 0;
     int multi_processor_count = 0;
 };
 
-// How many devices the runtime enumerates, numbered as CUDA_VISIBLE_DEVICES numbers them; 0 when
+// How many devices the runtime enumerates, numbered as HIP_VISIBLE_DEVICES numbers them; 0 when
 // there is none (or no usable runtime).  `device_info` throws on a card this binary cannot run, so a caller that LISTS
 // every card (`basalt-device --list-devices`) counts them with this first.
 int device_count();
 
 // One line per device for `basalt-device --list-devices`, without the arch check that `device_info` applies:
-// "compute capability 12.0, 31.4 GiB", plus the device's name.  false when
+// "gfx900, 7.9 GiB", plus the device's name.  false when
 // the runtime cannot describe it.
 bool device_summary(int ordinal, std::string& name, std::string& detail);
 
@@ -70,18 +70,18 @@ double device_h2d_gbps(int ordinal);
 void plan_sms_device(int ordinal);
 int plan_sms(int ordinal = -1);
 
-// Throws when there is no CUDA device.  The engine targets one architecture and must say so rather than
+// Throws when there is no HIP device.  The engine targets one architecture and must say so rather than
 // run slowly on something else: `CMakeLists.txt` refuses to COMPILE for another architecture, and
 // this is the matching check at run time (a binary can be carried to a different machine).
 DeviceInfo device_info(int ordinal = 0);
 
-/// "" when this build has device code for the current device, else CUDA's error: a build for other GPUs would
+/// "" when this build has device code for the current device, else HIP's error: a build for other GPUs would
 /// otherwise fail at its first kernel launch, with nothing that names the cause.
 std::string device_code_error();
 
-class CudaError : public std::runtime_error {
+class HipError : public std::runtime_error {
 public:
-    CudaError(const std::string& what, int code) : std::runtime_error(what), code_(code) {}
+    HipError(const std::string& what, int code) : std::runtime_error(what), code_(code) {}
     int code() const { return code_; }
 
 private:

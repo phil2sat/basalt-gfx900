@@ -1,4 +1,4 @@
-// src/kernels/cuda/window_gemm.cuh - the decode window products' kernel for NVFP4, BF16 and Q8 matrices (see
+// src/kernels/hip/window_gemm.cuh - the decode window products' kernel for NVFP4, BF16 and Q8 matrices (see
 // include/basalt/kernels/window_gemm.hpp; FP8 runs window_gemm_sliced.cuh).  No kernel is instantiated here.
 //
 // A work item is RS rows of each of NM matrices (NM 2: a SwiGLU pair, gate rows in the first warps, up rows in the
@@ -20,9 +20,10 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/kernels/hip_wmma.cuh"
+#include "basalt/kernels/hip_ops.hpp"
 
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 namespace basalt::kernels::wgemm::detail {
@@ -101,7 +102,7 @@ __device__ __forceinline__ void mma(float (&d)[4], unsigned a0, unsigned a1, uns
 __device__ __forceinline__ unsigned s8x2_bf16(unsigned x) {
     const float f0 = __int_as_float(0x4B000000 | ((x ^ 0x80u) & 0xffu)) - 8388736.0f;
     const float f1 = __int_as_float(0x4B000000 | (((x >> 8) ^ 0x80u) & 0xffu)) - 8388736.0f;
-    return ::basalt::kernels::pack_bf16x2(__floats2bfloat162_rn(f0, f1));
+    return ::basalt::kernels::pack_bf16x2(__hip_bfloat162{__float2bfloat16(f0), __float2bfloat16(f1)});
 }
 __device__ __forceinline__ unsigned bf16x2_mul(unsigned a, unsigned b) {
     return ::basalt::kernels::bf16x2_mul(a, b);
@@ -284,8 +285,8 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
                         const uint4 w1 = *(const uint4*) (q1 + ((pc ^ swz<F, C::P>(r1l)) << 4));
                         const __half* ss = (const __half*) (sm + RS * C::CB);
                         const int jb = 2 * b + (c >> 1);
-                        const unsigned short s0 = __bfloat16_as_ushort(__float2bfloat16_rn(__half2float(ss[r0l * (CH / 32) + jb])));
-                        const unsigned short s1 = __bfloat16_as_ushort(__float2bfloat16_rn(__half2float(ss[r1l * (CH / 32) + jb])));
+                        const unsigned short s0 = __bfloat16_as_ushort(__float2bfloat16(__half2float(ss[r0l * (CH / 32) + jb])));
+                        const unsigned short s1 = __bfloat16_as_ushort(__float2bfloat16(__half2float(ss[r1l * (CH / 32) + jb])));
                         const unsigned sc0 = s0 | ((unsigned) s0 << 16), sc1 = s1 | ((unsigned) s1 << 16);
                         const unsigned u0[4] = {w0.x, w0.y, w0.z, w0.w}, u1[4] = {w1.x, w1.y, w1.z, w1.w};
 #pragma unroll
@@ -372,7 +373,7 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
                             for (int j = 0; j < 4; ++j) {
                                 const int col = t * 8 + 2 * c + (j & 1);
                                 const int64_t r = row0 + (rw * MW + mt) * 16 + g + 8 * (j >> 1);
-                                if (col < T && r < rows) acc[mt][t][j] += __ldcg(bk + (int64_t) col * a.part_rows + r);
+                                if (col < T && r < rows) acc[mt][t][j] += load_cg(bk + (int64_t) col * a.part_rows + r);
                             }
                 }
                 if (threadIdx.x == 0) gtick[tile] = 0;
@@ -408,7 +409,7 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
                             const float hv = gv / (1.0f + expf(-gv)) * uv;
                             const int64_t cg = c0 + col;
                             if (a.y[0]) a.y[0][cg * a.ld_y[0] + row0 + rl] = hv;
-                            if (a.act_out) a.act_out[cg * rows + row0 + rl] = __bfloat16_as_ushort(__float2bfloat16_rn(hv));
+                            if (a.act_out) a.act_out[cg * rows + row0 + rl] = __bfloat16_as_ushort(__float2bfloat16(hv));
                         }
             __syncthreads();   // xchg is free for the next item
         } else {
@@ -429,7 +430,7 @@ __global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads / MW), 1) wg
                         if (a.epi == (int) Epilogue::AddBf16) {
                             uint16_t* d16 = a.y16[mat] + cg * ld + r;
                             // the product rounded as Store leaves it (no fma into the add), then one add, one rounding
-                            *d16 = __bfloat16_as_ushort(__float2bfloat16_rn(
+                            *d16 = __bfloat16_as_ushort(__float2bfloat16(
                                 __fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(acc[mt][t][j], sc))));
                             continue;
                         }
@@ -634,8 +635,8 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
                            const f32x4_v (&act_lo)[kGrps][4], const f32x4_v (&act_hi)[kGrps][4]) {
         const uint32_t send0 = hi ? w_in[0] : w_in[1];
         const uint32_t send1 = hi ? w_in[2] : w_in[3];
-        const uint32_t recv0 = __shfl_xor_sync(0xffffffffu, send0, 16);
-        const uint32_t recv1 = __shfl_xor_sync(0xffffffffu, send1, 16);
+        const uint32_t recv0 = __shfl_xor_sync(0xffffffffull, send0, 16);
+        const uint32_t recv1 = __shfl_xor_sync(0xffffffffull, send1, 16);
 
         const auto sf01 = __builtin_amdgcn_cvt_pk_f32_fp8(s_in, false);
         const auto sf23 = __builtin_amdgcn_cvt_pk_f32_fp8(s_in, true);
@@ -769,7 +770,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
                     const float hc = fminf(fmaxf(hv, -65504.0f), 65504.0f);
                     act_out[(int64_t) col * rows + r] = __half_as_ushort(__float2half_rn(hc));
                 } else {
-                    act_out[(int64_t) col * rows + r] = __bfloat16_as_ushort(__float2bfloat16_rn(hv));
+                    act_out[(int64_t) col * rows + r] = __bfloat16_as_ushort(__float2bfloat16(hv));
                 }
             }
         }
@@ -828,7 +829,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
                     my_sq = yv * yv;
                 } else if (epi_v == (int) Epilogue::AddBf16) {
                     auto d16 = y16_g + (int64_t) col * ld + r;
-                    *d16 = __bfloat16_as_ushort(__float2bfloat16_rn(
+                    *d16 = __bfloat16_as_ushort(__float2bfloat16(
                         __fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(sum, sc))));
                 } else {
                     const float v = sum * sc;
@@ -849,7 +850,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
                     my_sq = yv * yv;
                 } else if (epi_v == (int) Epilogue::AddBf16) {
                     auto d16 = y16_g + (int64_t) col * ld + r;
-                    *d16 = __bfloat16_as_ushort(__float2bfloat16_rn(
+                    *d16 = __bfloat16_as_ushort(__float2bfloat16(
                         __fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(sum, sc))));
                 } else {
                     const float v = sum * sc;
@@ -864,7 +865,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
             // Each tile's 16 threads per column c0 form a contiguous half-warp -> 4-step shuffle sum-of-squares!
             float sq = my_sq;
 #pragma unroll
-            for (int o = 8; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
+            for (int o = 8; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffull, sq, o);
             if (r_l == 0 && c0 < T_i) {
                 wgemm_store_f32_agent(a.norm_ss + (int64_t) tile * 8 + c0, sq);
             }
@@ -890,7 +891,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
                 }
             }
 #pragma unroll
-            for (int o = 8; o > 0; o >>= 1) ss_tot += __shfl_xor_sync(0xffffffffu, ss_tot, o);
+            for (int o = 8; o > 0; o >>= 1) ss_tot += __shfl_xor_sync(0xffffffffull, ss_tot, o);
             if (r_l == 0 && c0 < T_i) {
                 s_red[0][0][c0] = rsqrtf(ss_tot / (float) rows + a.norm_eps);
             }
@@ -931,7 +932,7 @@ wgemm_nvfp4_rs16_k4_hip_kernel(const Args a) {
         const float sum = ((s_red[0][col][r_l] + s_red[1][col][r_l]) + s_red[2][col][r_l]) + s_red[3][col][r_l];
         if (epi_v == (int) Epilogue::AddBf16) {
             auto d16 = y16_g + (int64_t) col * ld + r;
-            *d16 = __bfloat16_as_ushort(__float2bfloat16_rn(
+            *d16 = __bfloat16_as_ushort(__float2bfloat16(
                 __fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(sum, sc))));
             continue;
         }

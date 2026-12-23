@@ -1,4 +1,4 @@
-// src/kernels/cuda/window_gemm_sliced.cuh - the decode window products against FP8 E4M3 matrices, K sliced across a
+// src/kernels/hip/window_gemm_sliced.cuh - the decode window products against FP8 E4M3 matrices, K sliced across a
 // block's warps (see include/basalt/kernels/window_gemm.hpp).  No kernel is instantiated here.
 //
 // A block owns 16 rows of one matrix over the whole K; its KW warps each take a fixed slice of every group of KW * 64 KB
@@ -154,7 +154,7 @@ __device__ __forceinline__ void sliced_stage(const Args& a, int tile, uint8_t* s
             uint16_t* d16 = a.y16[mi] + col * ld + row;
             // the product rounded as Store leaves it (no fma into the add), then one add, one rounding
             *d16 = __bfloat16_as_ushort(
-                __float2bfloat16_rn(__fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(sum, scr))));
+                __float2bfloat16(__fadd_rn(__bfloat162float(__ushort_as_bfloat16(*d16)), __fmul_rn(sum, scr))));
             continue;
         }
         float* dst = a.y[mi] + col * ld + row;

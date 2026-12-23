@@ -1,22 +1,17 @@
 // src/program/gpu_select.cpp - see gpu_select.hpp.
 #include "basalt/program/gpu_select.hpp"
 
-#include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/hip_arch.hpp"
 
 #include "basalt/log.hpp"
-#include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/process.hpp"
 
-#if defined(BASALT_HIP)
-#include <chrono>
 #include <hip/hip_runtime.h>
-#endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cmath>
 #include <cstring>
 
 namespace basalt::program {
@@ -49,14 +44,6 @@ bool all_digits(const std::string& s) {
     return true;
 }
 
-#if !defined(BASALT_HIP)
-std::string short_name(std::string n) {
-    for (const char* v : {"NVIDIA ", "GeForce "})
-        if (n.rfind(v, 0) == 0) n.erase(0, std::strlen(v));
-    return n;
-}
-#endif
-
 std::string json_str(const std::string& s) {
     std::string o = "\"";
     for (char c : s) {
@@ -67,16 +54,14 @@ std::string json_str(const std::string& s) {
     return o + "\"";
 }
 
-// The management library's view of every card, in nvidia-smi order.
-struct NvmlCards {
-    std::vector<GpuCard> cards;       // token = the nvidia-smi number
-    std::vector<std::string> uuids;
+// The runtime's view of every card, in the order rocm-smi lists them.
+struct CardTable {
+    std::vector<GpuCard> cards;       // token = the rocm-smi number
     bool ok = false;
 };
 
-NvmlCards read_nvml() {
-    NvmlCards out;
-#if defined(BASALT_HIP)
+CardTable read_cards() {
+    CardTable out;
     int n = 0;
     if (hipGetDeviceCount(&n) != hipSuccess || n < 0) {
         (void) hipGetLastError();
@@ -87,7 +72,6 @@ NvmlCards read_nvml() {
         GpuCard c;
         c.token = std::to_string(i);
         c.smi = i;
-        std::string id;
         if (hipGetDeviceProperties(&p, i) == hipSuccess) {
             c.name = p.name;
             c.vram = static_cast<uint64_t>(p.totalGlobalMem);
@@ -98,55 +82,9 @@ NvmlCards read_nvml() {
             }
         }
         out.cards.push_back(c);
-        out.uuids.push_back(id);
     }
     out.ok = true;
     return out;
-#else
-    const basalt::platform::DynLib lib = basalt::platform::DynLib::open_nvml();
-    if (!lib) return out;
-    struct MemInfo { unsigned long long total, free, used; };
-    const auto init = lib.sym<int (*)()>("nvmlInit_v2");
-    const auto shut = lib.sym<int (*)()>("nvmlShutdown");
-    const auto count = lib.sym<int (*)(unsigned*)>("nvmlDeviceGetCount_v2");
-    const auto handle = lib.sym<int (*)(unsigned, void**)>("nvmlDeviceGetHandleByIndex_v2");
-    const auto name = lib.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetName");
-    const auto uuid = lib.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetUUID");
-    const auto cc = lib.sym<int (*)(void*, int*, int*)>("nvmlDeviceGetCudaComputeCapability");
-    const auto mem = lib.sym<int (*)(void*, MemInfo*)>("nvmlDeviceGetMemoryInfo");
-    const auto bus = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMemoryBusWidth");
-    const auto clk = lib.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetMaxClockInfo");
-    if (!init || !count || !handle || init() != 0) return out;
-    unsigned n = 0;
-    if (count(&n) == 0) {
-        for (unsigned i = 0; i < n; ++i) {
-            GpuCard c;
-            c.token = std::to_string(i);
-            c.smi = (int) i;
-            std::string id;
-            void* h = nullptr;
-            if (handle(i, &h) == 0) {
-                char b[128] = {0};
-                if (name && name(h, b, sizeof b) == 0) c.name = short_name(b);
-                char u[96] = {0};
-                if (uuid && uuid(h, u, sizeof u) == 0) id = u;
-                int ma = 0, mi = 0;
-                if (cc && cc(h, &ma, &mi) == 0) { c.cc_major = ma; c.cc_minor = mi; }
-                MemInfo m{};
-                if (mem && mem(h, &m) == 0) c.vram = m.total;
-                unsigned width = 0, mhz = 0;
-                // the memory clock NVML reports is half the data rate (two transfers per clock)
-                if (bus && clk && bus(h, &width) == 0 && clk(h, 2 /* NVML_CLOCK_MEM */, &mhz) == 0)
-                    c.mem_gbps = (double) mhz * (double) width / 4000.0;
-            }
-            out.cards.push_back(c);
-            out.uuids.push_back(id);
-        }
-        out.ok = true;
-    }
-    if (shut) shut();
-    return out;
-#endif
 }
 
 }  // namespace
@@ -202,42 +140,21 @@ bool parse_shares(const std::string& text, size_t n, std::vector<double>& out) {
 }
 
 std::string arch_name(const GpuCard& c) {
-#if defined(BASALT_HIP)
-    if (!c.hip_arch.empty()) return c.hip_arch;
-#endif
-    return "sm_" + std::to_string(c.cc_major) + std::to_string(c.cc_minor);
+    return c.hip_arch.empty() ? std::string("an unknown architecture") : c.hip_arch;
 }
 
-std::string required_arch_name() {
-#if defined(BASALT_HIP)
-    return core::hip_arch_name();
-#else
-    return core::cuda_cc_name();
-#endif
-}
+std::string required_arch_name() { return core::hip_arch_name(); }
 
 }  // namespace
 
-// The main GPU runs the model's decode kernels for the architecture this binary targets.
-// CUDA peer kernels may additionally support sm_89 (Ada) in a -DPEER_ADA=ON build.
+// The main card runs the model's decode kernels for the architecture this binary targets.
 bool gpu_main_supported(const GpuCard& c) {
-#if defined(BASALT_HIP)
-    if (!c.hip_arch.empty()) return core::hip_arch_is_ours(c.hip_arch);
-#endif
-    return c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor);
+    if (c.hip_arch.empty()) return true;   // nothing to check against
+    return core::hip_arch_is_ours(c.hip_arch);
 }
 
-// A peer card must run the peer kernels compiled into this binary. HIP cards use their native gfx architecture.
-bool gpu_peer_supported(const GpuCard& c) {
-#if defined(BASALT_HIP)
-    if (!c.hip_arch.empty()) return core::hip_arch_is_ours(c.hip_arch);
-#endif
-#if defined(BASALT_PEER_ADA)
-    return c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor) || (c.cc_major == 8 && c.cc_minor == 9);
-#else
-    return c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor);
-#endif
-}
+// A peer card runs the very same kernels: the same architecture.
+bool gpu_peer_supported(const GpuCard& c) { return gpu_main_supported(c); }
 
 std::string gpu_label(const std::vector<GpuCard>& visible, int index) {
     std::string s = "GPU " + std::to_string(index);
@@ -253,7 +170,7 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
     const std::string shown = spec.kind == GpuSpec::Kind::Unset ? "0" : spec.text;
     // the cards
     if (spec.kind == GpuSpec::Kind::All) {
-        if (!known) { c.error = "gpu all: GPUs not listable (no NVML)"; return c; }
+        if (!known) { c.error = "gpu all: the runtime lists no GPU"; return c; }
         if (n == 0) { c.error = "gpu all: no GPU is visible"; return c; }
         for (int i = 0; i < n; ++i) c.cards.push_back(i);
     } else if (spec.kind == GpuSpec::Kind::Unset) {
@@ -313,18 +230,15 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
         for (double v : shares) sum += v;
         for (double v : shares) c.shares.push_back(v / sum);
     }
-    // The remaining cards must match the target architecture for split/tensor; CUDA peer may also use sm_89.
+    // The remaining cards must match the target architecture too.
     for (size_t idx = 1; known && idx < count; ++idx) {
         const GpuCard& g = visible[(size_t) c.cards[idx]];
         const std::string who = gpu_label(visible, c.cards[idx]);
-        const bool ada = g.cc_major == 8 && g.cc_minor == 9;
         if (mode == GpuMode::Peer) {
             if (!gpu_peer_supported(g))
-                return refuse("gpu-mode peer: " + who + " is " + arch_name(g) +
-                              (ada ? "; peer takes sm_89 in a -DPEER_ADA=ON build" : "; peer runs on " + required_arch_name() + " cards"));
+                return refuse("gpu-mode peer: " + who + " is " + arch_name(g) + "; peer runs on " + required_arch_name() + " cards");
         } else if (!gpu_main_supported(g)) {
-            return refuse("gpu-mode " + mode_text + ": " + who + " is " + arch_name(g) + "; split and tensor run on " + required_arch_name() + " cards" +
-                          (ada ? " (peer takes sm_89 in a -DPEER_ADA=ON build)" : ""));
+            return refuse("gpu-mode " + mode_text + ": " + who + " is " + arch_name(g) + "; split and tensor run on " + required_arch_name() + " cards");
         }
     }
     return c;
@@ -347,23 +261,17 @@ std::string check_gpu_modes(const GpuChoice& c, const std::string& model, const 
         return head + " takes at most " + std::to_string(most) + " cards" +
                (c.mode == GpuMode::Peer ? " (the main card and " + std::to_string(most - 1) + (most == 2 ? " peer)" : " peers)") : std::string()) +
                "; gpu names " + std::to_string(c.cards.size());
-    // A CUDA sm_89 peer runs only when this build includes the corresponding peer kernels.
-    for (size_t i = 1; c.mode == GpuMode::Peer && !m.peer_ada && i < c.cards.size(); ++i) {
-        const int k = c.cards[i];
-        if (k >= 0 && (size_t) k < visible.size() && visible[(size_t) k].cc_major == 8 && visible[(size_t) k].cc_minor == 9)
-            return "gpu-mode peer: " + gpu_label(visible, k) + " is " + arch_name(visible[(size_t) k]) + "; " + model + " runs peer on " + required_arch_name() + " cards";
-    }
+    (void) visible;
     return {};
 }
 
 std::vector<GpuCard> visible_gpus(bool& known) {
-    const NvmlCards nv = read_nvml();
-#if defined(BASALT_HIP)
+    const CardTable cards = read_cards();
     const char* env = std::getenv("HIP_VISIBLE_DEVICES");
     if (env == nullptr) env = std::getenv("ROCR_VISIBLE_DEVICES");
     if (env == nullptr) {
-        known = nv.ok;
-        return nv.cards;
+        known = cards.ok;
+        return cards.cards;
     }
     known = true;
     std::vector<GpuCard> out;
@@ -371,43 +279,13 @@ std::vector<GpuCard> visible_gpus(bool& known) {
     for (const std::string& w : split_commas(env)) {
         if (w.empty() || w == "-1") break;
         GpuCard c;
-        if (ord < nv.cards.size()) c = nv.cards[ord];
+        if (ord < cards.cards.size()) c = cards.cards[ord];
         c.smi = all_digits(w) ? std::atoi(w.c_str()) : static_cast<int>(ord);
         c.token = w;
         out.push_back(c);
         ++ord;
     }
     return out;
-#else
-    const char* env = std::getenv("CUDA_VISIBLE_DEVICES");
-    if (env == nullptr) {
-        known = nv.ok;
-        return nv.cards;
-    }
-    known = true;
-    std::vector<GpuCard> out;
-    // CUDA reads the list up to the first entry it cannot use; "-1" or an empty list hides every card
-    for (const std::string& w : split_commas(env)) {
-        if (w.empty() || w == "-1") break;
-        GpuCard c;
-        c.token = w;
-        if (all_digits(w)) {
-            const size_t i = (size_t) std::atoi(w.c_str());
-            if (i < nv.cards.size()) c = nv.cards[i];
-            else c.smi = (int) i;
-            c.token = w;
-        } else {
-            for (size_t i = 0; i < nv.uuids.size(); ++i)
-                if (!nv.uuids[i].empty() && nv.uuids[i].rfind(w, 0) == 0) {
-                    c = nv.cards[i];
-                    c.token = w;
-                    break;
-                }
-        }
-        out.push_back(c);
-    }
-    return out;
-#endif
 }
 
 void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& cards) {
@@ -416,13 +294,7 @@ void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& car
         if (!list.empty()) list += ',';
         list += (i >= 0 && (size_t) i < visible.size()) ? visible[(size_t) i].token : std::to_string(i);
     }
-#if defined(BASALT_HIP)
     basalt::platform::set_env("HIP_VISIBLE_DEVICES", list);
-#else
-    // numbers are nvidia-smi's, which is the PCI bus order; CUDA's own default order differs
-    basalt::platform::set_env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-    basalt::platform::set_env("CUDA_VISIBLE_DEVICES", list);
-#endif
 }
 
 // a card named only by its index

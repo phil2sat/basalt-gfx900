@@ -1,4 +1,4 @@
-// src/kernels/cuda/route_tail_skip.cu - see basalt/kernels/route_lossy.hpp.
+// src/kernels/hip/route_tail_skip.cu - see basalt/kernels/route_lossy.hpp.
 #include "basalt/kernels/route_lossy.hpp"
 
 #include "basalt/log.hpp"

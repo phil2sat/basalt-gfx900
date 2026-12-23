@@ -185,7 +185,7 @@ class ConsoleLines:
 
 
 def norm_bus(bus) -> str:
-    """A PCI address as domain:bus:device.function in plain hex, so NVML's and CUDA's spellings compare equal."""
+    """A PCI address as domain:bus:device.function in plain hex, so rocm-smi's and CUDA's spellings compare equal."""
     m = re.fullmatch(r"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9a-fA-F]+)\.([0-7])", str(bus or "").strip())
     return ":".join(f"{int(x, 16):x}" for x in m.groups()[:3]) + "." + m.group(4) if m else ""
 

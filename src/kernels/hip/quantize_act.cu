@@ -1,4 +1,4 @@
-// src/kernels/cuda/quantize_act.cu - quantize an activation the way ggml converts src1.
+// src/kernels/hip/quantize_act.cu - quantize an activation the way ggml converts src1.
 //
 // WHY THIS EXISTS AT ALL.  `ggml_mul_mat` converts the ACTIVATION (src1) to the weight's `vec_dot_type`
 // before the dot product.  The CPU expert path already honours it (it quantizes to int8 and uses
@@ -177,7 +177,7 @@ __global__ void quantize_q8_K_kernel(const float* __restrict__ x, uint8_t* __res
     const float iscale = -127.0f / max;          // -127, NOT -128; see the header
     for (int j = 0; j < QK_K; ++j) {
         // `__fmul_rn`, NOT `iscale * xb[j]`.  ggml computes the product, ROUNDS IT TO F32, and then adds
-        // 12582912.0f inside `nearest_int`.  Written as a plain expression, nvcc CONTRACTS the multiply into
+        // 12582912.0f inside `nearest_int`.  Written as a plain expression, hipcc CONTRACTS the multiply into
         // the add as an FMA - which is a more accurate product but not the same one, and it flips the result
         // wherever the true product sits just off a .5 boundary.  The first version of this kernel differed
         // from the reference in 1 element of 524,288 for exactly this reason, and `__fmul_rn` pins the

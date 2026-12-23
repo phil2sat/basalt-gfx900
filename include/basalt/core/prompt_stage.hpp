@@ -30,7 +30,7 @@ struct PromptStage {
 };
 
 /// The start's line of a split that is on, the same for every model:
-///   prompt split: layers 44-63 on CUDA1 (2.10 GiB on the card)[, 24-35 on CUDA2 (1.40 GiB in page-locked RAM) ...]
+///   prompt split: layers 44-63 on ROCM1 (2.10 GiB on the card)[, 24-35 on ROCM2 (1.40 GiB in page-locked RAM) ...]
 void log_prompt_split(const char* area, const std::vector<PromptStage>& stages);
 /// The start's line of a split that is off: `prompt split: off (<why>)`; `lost` (a failure took it away, not a decision):
 /// as a warning.

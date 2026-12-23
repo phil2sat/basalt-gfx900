@@ -22,7 +22,7 @@ int run(int argc, char** argv) {
     const basalt::model::ModelAdapter* adapter = nullptr;
     if (const auto code = cli::start(argc, argv, options, adapter)) return *code;
     basalt::program::CommonOptions& common = *options;
-    // ---- the GPUs: chosen before any CUDA call, which then sees only them, the main card as device 0
+    // ---- the GPUs: chosen before any HIP call, which then sees only them, the main card as device 0
     std::vector<basalt::program::GpuCard> chosen_cards;
     if (const auto code = cli::select_gpus(common, chosen_cards, adapter)) return *code;
     // ---- where every loader reads from: the sections of the .basalt file

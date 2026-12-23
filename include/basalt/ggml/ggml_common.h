@@ -3,8 +3,8 @@
 // llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp).
 // Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 //
-// Select the flavour before including: GGML_COMMON_DECL_{C,CPP,CUDA} for the layouts and
-// GGML_COMMON_IMPL_{C,CPP,CUDA} for the tables.
+// Select the flavour before including: GGML_COMMON_DECL_{C,CPP,HIP} for the layouts and
+// GGML_COMMON_IMPL_{C,CPP,HIP} for the tables.
 
 #ifndef GGML_COMMON_DECL
 
@@ -62,7 +62,7 @@ typedef __half2 ggml_half2;
 #define QK_K 256
 #define K_SCALE_SIZE 12
 
-#if defined(GGML_COMMON_DECL_CUDA) || defined(GGML_COMMON_DECL_HIP)
+#if defined(GGML_COMMON_DECL_HIP)
 // QR = QK / number of values before dequantization
 // QI = number of 32 bit integers before dequantization
 
@@ -127,10 +127,10 @@ typedef __half2 ggml_half2;
 #define QI3_S (QK_K / (4*QR3_S))
 #define QR3_S 4
 
-#endif // GGML_COMMON_DECL_CUDA
+#endif // GGML_COMMON_DECL_HIP
 
 // Marks the anonymous unions below as an accepted extension. It is a syntax marker only: the member layout is
-// what the size checks further down pin, and the compilers without the keyword (MSVC, and nvcc with an MSVC host
+// what the size checks further down pin, and the compilers without the keyword (MSVC, and hipcc with an MSVC host
 // front end) allow the same unions on their own.
 #if defined(__GNUC__) || defined(__clang__)
 #define GGML_EXTENSION __extension__
@@ -420,7 +420,7 @@ static_assert(sizeof(block_iq4_xs) == sizeof(ggml_half) + sizeof(uint16_t) + QK_
 #define GGML_TABLE_END() };
 
 #define GGML_COMMON_IMPL
-#elif defined(GGML_COMMON_IMPL_CUDA) || defined(GGML_COMMON_IMPL_HIP)
+#elif defined(GGML_COMMON_IMPL_HIP)
 #include <cstdint>
 
 #define GGML_TABLE_BEGIN(type, name, size) static const __device__ type name[size] = {

@@ -42,7 +42,7 @@ inline std::atomic<DiagFn>& release_gpu_fn() { static std::atomic<DiagFn> f{null
 inline void release_gpu_waits(std::FILE* f) {
     if (auto fn = release_gpu_fn().load()) fn(f);
 }
-/// Set when a release's GPU did not finish: the CUDA teardown of an ending engine would wait for that work forever,
+/// Set when a release's GPU did not finish: the HIP teardown of an ending engine would wait for that work forever,
 /// so an engine ending on an error leaves without it.
 inline std::atomic<bool>& gpu_left_running() { static std::atomic<bool> f{false}; return f; }
 /// Declared after the GPU's owners: a scope left (a return or an exception) with gpu_left_running() set ends the engine
@@ -50,7 +50,7 @@ inline std::atomic<bool>& gpu_left_running() { static std::atomic<bool> f{false}
 struct GpuLeftRunningExit {
     ~GpuLeftRunningExit() {
         if (!gpu_left_running().load()) return;
-        basalt::log::error("basalt", "the GPU did not finish its work: ending without the CUDA teardown");
+        basalt::log::error("basalt", "the GPU did not finish its work: ending without the HIP teardown");
         std::fflush(stdout);
         std::_Exit(1);
     }

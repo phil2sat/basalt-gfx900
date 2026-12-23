@@ -68,7 +68,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // layers, cut by the shares once the weights' sizes are known (layer_plan).
     const bool split_mode = o.gpus.mode == basalt::program::GpuMode::Split;
     // --diag-main-card-bits (the bitwise A/B against one card): a split card divides its kernels' work as the main card
-    // (CUDA0) does, so a stage on a smaller card computes its bits. Otherwise every card plans by its own SM count
+    // (ROCM0) does, so a stage on a smaller card computes its bits. Otherwise every card plans by its own SM count
     if (split_mode && basalt::core::diagnostics().main_card_bits) basalt::core::plan_sms_device(0);
     if (o.gpus.mode == basalt::program::GpuMode::Peer) {
         o.peer_devices = o.gpus.peers();
@@ -103,7 +103,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::error("basalt generate", "gpu-mode split runs Qwen3.8-Flash-Next with --serve");
             return 2;
         }
-        if (o.gpus.diag_same) {   // the split's reference: the same cut, the second stage on CUDA0 too, the second card untouched
+        if (o.gpus.diag_same) {   // the split's reference: the same cut, the second stage on ROCM0 too, the second card untouched
             if (o.gpus.diag_cut < 2) {
                 basalt::log::error("basalt generate", "--diag-gpu-same takes its cut from --diag-gpu-cut L, a layer from 2");
                 return 2;

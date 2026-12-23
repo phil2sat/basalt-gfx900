@@ -3,6 +3,7 @@
 // llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp),
 // ggml MMQ quantizer.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #include "quantize.cuh"
+#include <hip/hip_runtime.h>
 #include "basalt/kernels/q8_1_finite.hpp"
 #include <cstdint>
 
@@ -53,7 +54,7 @@ static __global__ void quantize_mmq_q8_1(
     // Exchange max. abs. value between vals_per_scale/4 threads.
 #pragma unroll
     for (int offset = vals_per_scale/8; offset > 0; offset >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, offset, WARP_SIZE));
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffull, amax, offset, WARP_SIZE));
     }
 
     float d = 0.0f;
@@ -79,7 +80,7 @@ static __global__ void quantize_mmq_q8_1(
         int isum = (int) q.x + (int) q.y + (int) q.z + (int) q.w;
 #pragma unroll
         for (int offset = vals_per_sum/8; offset > 0; offset >>= 1) {
-            isum += __shfl_xor_sync(0xFFFFFFFF, isum, offset, WARP_SIZE);
+            isum += __shfl_xor_sync(0xffffffffull, isum, offset, WARP_SIZE);
         }
         sum = d * (float) isum;
     }

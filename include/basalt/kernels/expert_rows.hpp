@@ -1,3 +1,4 @@
+#include <hip/hip_runtime.h>
 // include/basalt/kernels/expert_rows.hpp - activation row layout shared by the HIP tensor-core expert kernels.
 #pragma once
 

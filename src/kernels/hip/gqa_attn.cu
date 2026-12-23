@@ -1,12 +1,12 @@
-// src/kernels/cuda/gqa_attn.cu - see include/basalt/kernels/gqa_attn.hpp.
+// src/kernels/hip/gqa_attn.cu - see include/basalt/kernels/gqa_attn.hpp.
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/kv_fp4.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/hip_wmma.cuh"
 
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_fp8.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_fp8.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <type_traits>
 #include "basalt/log.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -34,7 +35,7 @@ void check(const char* what) {
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffull, v, o);
     return v;
 }
 
@@ -152,10 +153,10 @@ __device__ __forceinline__ void decode_merge_body(const float* part, int n_head,
     const float o = a / l;
     const int64_t i = ((int64_t) row * n_head + h) * HD + d;
     if (out) out[i] = o;
-    if (out_bf16) out_bf16[i] = __bfloat16_as_ushort(__float2bfloat16_rn(o));
+    if (out_bf16) out_bf16[i] = __bfloat16_as_ushort(__float2bfloat16(o));
     if (gated16) {
         const float g = gate_q[((int64_t) row * n_head + h) * 2 * HD + HD + d];
-        gated16[i] = __bfloat16_as_ushort(__float2bfloat16_rn(o / (1.0f + fast_exp2f_hip(-g * 1.4426950408889634f))));
+        gated16[i] = __bfloat16_as_ushort(__float2bfloat16(o / (1.0f + fast_exp2f_hip(-g * 1.4426950408889634f))));
     }
 }
 
@@ -262,7 +263,7 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
         const uint8_t* b = reinterpret_cast<const uint8_t*>(&u);
 #pragma unroll
         for (int e = 0; e < 4; ++e) {
-            __nv_fp8_e4m3 q0, q1;
+            __hip_fp8_e4m3 q0, q1;
             q0.__x = b[2 * e];
             q1.__x = b[2 * e + 1];
             h[e] = __floats2half2_rn((float) q0 * sc, (float) q1 * sc);
@@ -485,8 +486,8 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
                     }
 #pragma unroll
                 for (int o = 1; o <= 2; o <<= 1) {
-                    mxa = fmaxf(mxa, __shfl_xor_sync(0xffffffffu, mxa, o));
-                    mxb = fmaxf(mxb, __shfl_xor_sync(0xffffffffu, mxb, o));
+                    mxa = fmaxf(mxa, __shfl_xor_sync(0xffffffffull, mxa, o));
+                    mxb = fmaxf(mxb, __shfl_xor_sync(0xffffffffull, mxb, o));
                 }
                 const float mna = fmaxf(rmr[0], mxa), mnb = fmaxf(rmr[1], mxb);
 #pragma unroll
@@ -503,8 +504,8 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
                     for (int e = 0; e < 2; ++e) {
                         const float u0 = s[0][2 * hr + e] + s[2][2 * hr + e], u1 = s[1][2 * hr + e] + s[3][2 * hr + e];
                         w[e] = u0 + u1;
-                        w[e] += __shfl_xor_sync(0xffffffffu, w[e], 2);
-                        w[e] += __shfl_xor_sync(0xffffffffu, w[e], 1);
+                        w[e] += __shfl_xor_sync(0xffffffffull, w[e], 2);
+                        w[e] += __shfl_xor_sync(0xffffffffull, w[e], 1);
                     }
                     l[hr] = w[0] + w[1];
                 }
@@ -569,7 +570,7 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
                     mx = fmaxf(mx, pv[u]);
                 }
 #pragma unroll
-                for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+                for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffull, mx, o));
                 const float mold = rm[i], mnew = fmaxf(mold, mx);
                 __syncwarp();   // every lane has read rm[i] before lane 0 writes it
                 float l = 0.0f;
@@ -718,7 +719,7 @@ __device__ __forceinline__ void gqa_unpack_fp8_16_to_lds(
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&uval);
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
-        __nv_fp8_e4m3 q;
+        __hip_fp8_e4m3 q;
         q.__x = bytes[i];
         const float v = SCALE ? ((float) q * scale) : (float) q;
         s_dst[k_ld_row][k_ld_col * 16 + i] = static_cast<_Float16>(v);
@@ -1011,8 +1012,8 @@ __device__ __forceinline__ void decode_wmma_fast_hd128_body(
                     *gqa_as_gptr(out_all + base_i + d0 + 16 + m_lane) = v1;
                 }
                 if (out_bf16_all) {
-                    *gqa_as_gptr(out_bf16_all + base_i + d0 + m_lane) = __bfloat16_as_ushort(__float2bfloat16_rn(v0));
-                    *gqa_as_gptr(out_bf16_all + base_i + d0 + 16 + m_lane) = __bfloat16_as_ushort(__float2bfloat16_rn(v1));
+                    *gqa_as_gptr(out_bf16_all + base_i + d0 + m_lane) = __bfloat16_as_ushort(__float2bfloat16(v0));
+                    *gqa_as_gptr(out_bf16_all + base_i + d0 + 16 + m_lane) = __bfloat16_as_ushort(__float2bfloat16(v1));
                 }
             }
         }
@@ -1242,16 +1243,16 @@ __device__ __forceinline__ float h2f(uint16_t u) { return __half2float(__ushort_
 __device__ __forceinline__ float ex2(float x) { return exp2f(x); }
 __device__ __forceinline__ float warp_max(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffull, v, o));
     return v;
 }
 __device__ __forceinline__ float quad_max(float v) {
-    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 1));
-    return fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 2));
+    v = fmaxf(v, __shfl_xor_sync(0xffffffffull, v, 1));
+    return fmaxf(v, __shfl_xor_sync(0xffffffffull, v, 2));
 }
 __device__ __forceinline__ float quad_sum(float v) {
-    v += __shfl_xor_sync(0xffffffffu, v, 1);
-    return v + __shfl_xor_sync(0xffffffffu, v, 2);
+    v += __shfl_xor_sync(0xffffffffull, v, 1);
+    return v + __shfl_xor_sync(0xffffffffull, v, 2);
 }
 
 // ---------------------------------------------------------------- prompt, fp16 cache
@@ -1426,14 +1427,14 @@ template <int W> constexpr int i8_smem() { return W * 16 * HD + I8_STAGE; }   //
 
 // IO: the queries and the output rows in FP32 or BF16 (the prompt chunk's)
 __device__ __forceinline__ float io_ld(const float* p) { return *p; }
-__device__ __forceinline__ float io_ld(const __nv_bfloat16* p) { return __bfloat162float(*p); }
+__device__ __forceinline__ float io_ld(const __hip_bfloat16* p) { return __bfloat162float(*p); }
 __device__ __forceinline__ void io_st4(float* p, float4 v) { *reinterpret_cast<float4*>(p) = v; }
-__device__ __forceinline__ void io_st4(__nv_bfloat16* p, float4 v) {
-    const __nv_bfloat162 a = __floats2bfloat162_rn(v.x, v.y), b = __floats2bfloat162_rn(v.z, v.w);
+__device__ __forceinline__ void io_st4(__hip_bfloat16* p, float4 v) {
+    const __hip_bfloat162 a = __hip_bfloat162{__float2bfloat16(v.x), __float2bfloat16(v.y)}, b = __hip_bfloat162{__float2bfloat16(v.z), __float2bfloat16(v.w)};
     *reinterpret_cast<uint2*>(p) = make_uint2(*reinterpret_cast<const unsigned*>(&a), *reinterpret_cast<const unsigned*>(&b));
 }
 __device__ __forceinline__ void io_st1(float* p, float v) { *p = v; }
-__device__ __forceinline__ void io_st1(__nv_bfloat16* p, float v) { *p = __float2bfloat16_rn(v); }
+__device__ __forceinline__ void io_st1(__hip_bfloat16* p, float v) { *p = __float2bfloat16(v); }
 
 template <int W, bool Split, class IO = float>
 __global__ void __launch_bounds__(W * 32, 1) prompt_i8_kernel(const IO* __restrict__ q, int n_head, int n_kv, int pos0,
@@ -1637,8 +1638,8 @@ __global__ void __launch_bounds__(W * 32, 1) prompt_i8_kernel(const IO* __restri
                 prod[j][1] = __hmul2(*reinterpret_cast<const __half2*>(&pa[j][1]), lo);
                 prod[j][2] = __hmul2(*reinterpret_cast<const __half2*>(&pa[j][2]), hi);
                 prod[j][3] = __hmul2(*reinterpret_cast<const __half2*>(&pa[j][3]), hi);
-                mx0 = __hmax2(mx0, __hmax2(prod[j][0], prod[j][2]));
-                mx1 = __hmax2(mx1, __hmax2(prod[j][1], prod[j][3]));
+                mx0 = max_f16x2(mx0, max_f16x2(prod[j][0], prod[j][2]));
+                mx1 = max_f16x2(mx1, max_f16x2(prod[j][1], prod[j][3]));
             }
             const float rm0 = quad_max(fmaxf(__low2float(mx0), __high2float(mx0)));
             const float rm1 = quad_max(fmaxf(__low2float(mx1), __high2float(mx1)));
@@ -1821,8 +1822,8 @@ __global__ void __launch_bounds__(256) kv4_to_int8_kernel(KvInt8 f4, KvInt8 o, i
             x[j] = kv4_e2m1_value14((w >> (4 * (j & 7))) & 15u) * s;
             a = fmaxf(a, fabsf(x[j]));
         }
-        a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, 1));
-        a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, 2));
+        a = fmaxf(a, __shfl_xor_sync(0xffffffffull, a, 1));
+        a = fmaxf(a, __shfl_xor_sync(0xffffffffull, a, 2));
         const __half h = __float2half_rn(a / 127.0f);
         const float sc = __half2float(h);
         uint32_t q[4];
@@ -2026,8 +2027,8 @@ void gqa_prompt_attn_bf16(const uint16_t* q, int n_head, int n_kv, int64_t pos0,
         std::exit(1);
     }
     const hipStream_t st = (hipStream_t) stream;
-    const __nv_bfloat16* qb = reinterpret_cast<const __nv_bfloat16*>(q);
-    __nv_bfloat16* ob = reinterpret_cast<__nv_bfloat16*>(out);
+    const __hip_bfloat16* qb = reinterpret_cast<const __hip_bfloat16*>(q);
+    __hip_bfloat16* ob = reinterpret_cast<__hip_bfloat16*>(out);
     const I8Plan p = plan_prompt_i8(n_head, T, pos0 + T, split_scratch ? split_floats : 0);
     if (p.splits > 1) launch_prompt_i8<4, true>(qb, n_head, n_kv, (int) pos0, (int) T, ob, q8, p.splits, split_scratch, st, far_kv);
     else launch_prompt_i8<4, false>(qb, n_head, n_kv, (int) pos0, (int) T, ob, q8, 1, nullptr, st, far_kv);

@@ -5,12 +5,12 @@
 
 namespace basalt::kernels {
 
-// Pinned CUDA topk-moe contract for ONE token, n_expert experts, top k, softmax,
+// Pinned HIP topk-moe contract for ONE token, n_expert experts, top k, softmax,
 // no selection bias, lower normalization clamp 2^-14, and scale 1.
 // Reads n_expert finite F32 logits; writes k I32 IDs and k F32 weights. Equal
 // computed probabilities select the lower expert index. All spans must be
 // four-byte aligned and outputs disjoint from each other and the input.
-// Requires a nonnull ordered CUDA stream. No allocation or synchronization.
+// Requires a nonnull ordered HIP stream. No allocation or synchronization.
 // Built for 512 or 256 experts and 10 or 8 picks (native_router_supported); anything else throws.
 bool native_router_supported(int64_t n_expert, int64_t k);
 void native_router(const float* logits, int32_t* ids, float* weights, int n_expert, int k, void* stream);

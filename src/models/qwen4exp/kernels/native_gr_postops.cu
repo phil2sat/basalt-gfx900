@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml-cuda/{dsv4-hc.cu,scale.cu,unary.cu,unary.cuh}.
+// ggml/src/ggml/{dsv4-hc.cu,scale.cu,unary.cu,unary.cuh}.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors

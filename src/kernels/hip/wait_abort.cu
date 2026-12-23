@@ -1,4 +1,4 @@
-// src/kernels/cuda/wait_abort.cu - see include/basalt/kernels/wait_abort.hpp.
+// src/kernels/hip/wait_abort.cu - see include/basalt/kernels/wait_abort.hpp.
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
 

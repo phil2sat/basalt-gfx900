@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml-cuda/{quantize.cu,vecdotq.cuh,mmvq.cu,common.cuh}
+// ggml/src/ggml/{quantize.cu,vecdotq.cuh,mmvq.cu,common.cuh}
 // and ggml/src/ggml-common.h.
 //
 // MIT License
@@ -31,6 +31,7 @@
 #include "basalt/kernels/q8_1_finite.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -369,7 +370,7 @@ __global__ void native_q2_0_mmvq_kernel(const Q20Block* __restrict__ w,
 }
 
 // Q3_K's 110-byte stride gives alternate blocks only two-byte alignment.
-// Preserve the pinned helper's pair of 16-bit loads and little-endian combine on CUDA;
+// Preserve the pinned helper's pair of 16-bit loads and little-endian combine on HIP;
 // use native unaligned 32/64-bit loads on HIP (gfx1201).
 __device__ __forceinline__ int load_int_b2(const void* ptr, int i32) {
     int value;
@@ -745,7 +746,7 @@ __global__ void native_q6_k_mmvq_rows_kernel(const Q6KBlock* __restrict__ w, con
 
 // The four 32-element formats use native two-byte loads and VDR=2. The affine
 // Q4_0/Q5_0 correction consumes the original-input sum stored in Q8_1, exactly
-// as the pinned CUDA dot does; a signed-integer code substitution would differ.
+// as the pinned HIP dot does; a signed-integer code substitution would differ.
 __device__ __forceinline__ float small_q8_dot(const Q40Block* __restrict__ w,
                                              const Q81Block* __restrict__ x, int iqs) {
     int sumi = 0;
@@ -805,15 +806,15 @@ __device__ __forceinline__ float small_q8_dot(const Q80Block* __restrict__ w,
 template<bool Stream> __device__ __forceinline__ int q80_word(const int8_t* qs, int i32) {
     if constexpr (Stream) {
         const auto* x = reinterpret_cast<const unsigned short*>(qs);
-        int value = __ldcs(x + 2 * i32);
-        value |= __ldcs(x + 2 * i32 + 1) << 16;
+        int value = load_cs(x + 2 * i32);
+        value |= load_cs(x + 2 * i32 + 1) << 16;
         return value;
     } else {
         return load_int_b2(qs, i32);
     }
 }
 template<bool Stream> __device__ __forceinline__ float q80_scale(const Q80Block* b) {
-    if constexpr (Stream) return __half2float(__ldcs(&b->d));
+    if constexpr (Stream) return __half2float(load_cs(&b->d));
     else return b->d;
 }
 template<bool Stream> __device__ __forceinline__ float small_q8_dot_s(const Q80Block* __restrict__ w,

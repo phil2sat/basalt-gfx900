@@ -17,8 +17,8 @@ namespace basalt::model {
 /// The cards a load receives, main first.
 struct GpuCards {
     struct Card {
-        int device = 0;                 ///< the CUDA ordinal; the view is narrowed to the chosen cards, so the main card is 0
-        program::GpuCard info;          ///< name, compute capability, memory bandwidth
+        int device = 0;                 ///< the HIP ordinal; the view is narrowed to the chosen cards, so the main card is 0
+        program::GpuCard info;          ///< name, architecture, memory bandwidth
         int index = 0;                  ///< the number the user types for it in gpu
         std::string label;              ///< "GPU 1 (RTX 5060 Ti)", that number and the name
         uint64_t free = 0;              ///< bytes free at start, before any load
@@ -90,8 +90,8 @@ std::vector<int> stage_cuts(const GpuCards& c, int n_layers, int lo);
 
 // ---- the start lines
 
-/// Before the load: "gpus: peer; RTX 5090 (nvidia-smi 0) main, share 0.80; RTX 5060 Ti (nvidia-smi 1) peer, share 0.20
-/// (bandwidth)"; one card: "gpus: RTX 5090 (nvidia-smi 0)". Peer shows the Stages shares, split the Split shares.
+/// Before the load: "gpus: peer; RTX 5090 (rocm-smi 0) main, share 0.80; RTX 5060 Ti (rocm-smi 1) peer, share 0.20
+/// (bandwidth)"; one card: "gpus: RTX 5090 (rocm-smi 0)". Peer shows the Stages shares, split the Split shares.
 std::string gpu_start_line(const GpuCards& c);
 
 /// After the load, from each card's part as its model reports it: "gpus: RTX 5090 dense, KV, ...; RTX 5060 Ti ...".

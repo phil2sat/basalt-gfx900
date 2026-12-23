@@ -499,7 +499,7 @@ void gdn_recurrence_bf16(float* state, const uint16_t* h, const float* gate, con
                                   activation, nullptr, output_e4m3, output_e4m3_scale, output_bf16, rowmax);
 }
 
-// The optimized CUDA clustered GDN path is deliberately disabled on GFX900.
+// The optimized HIP clustered GDN path is deliberately disabled on GFX900.
 // WindowRecorder uses gdn_conv_l2_multi, gdn_ab_multi and gdn_step_norm_multi instead.
 bool dec_gdn_rec_supported(int n_embd) {
     (void)n_embd;

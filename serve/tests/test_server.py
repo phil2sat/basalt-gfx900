@@ -1188,15 +1188,15 @@ class SamplingChecked(unittest.TestCase):
 
 
 class GpuChoice(unittest.TestCase):
-    """--gpu reaches the engine as CUDA_VISIBLE_DEVICES, numbered like nvidia-smi."""
+    """--gpu reaches the engine as HIP_VISIBLE_DEVICES, numbered like rocm-smi."""
 
     def test_env(self):
         from serve.engine.vision import child_env
         env = child_env({"gpu": 1})
-        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "1")
+        self.assertEqual(env["HIP_VISIBLE_DEVICES"], "1")
         self.assertEqual(env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
         plain = child_env({})                     # no choice: the environment unchanged
-        self.assertEqual(plain.get("CUDA_VISIBLE_DEVICES"), os.environ.get("CUDA_VISIBLE_DEVICES"))
+        self.assertEqual(plain.get("HIP_VISIBLE_DEVICES"), os.environ.get("HIP_VISIBLE_DEVICES"))
         self.assertEqual(plain.get("CUDA_DEVICE_ORDER"), os.environ.get("CUDA_DEVICE_ORDER"))
 
     def test_vision_sidecar_args(self):
@@ -1261,10 +1261,10 @@ class GpuChoice(unittest.TestCase):
         from serve.engine.vision import child_env, vision_card, vision_env
         env = child_env({"gpu": "0,1"})
         pinned = vision_env(env, "2")                       # the sidecar's own card, in gpu's numbering
-        self.assertEqual(pinned["CUDA_VISIBLE_DEVICES"], "2")
+        self.assertEqual(pinned["HIP_VISIBLE_DEVICES"], "2")
         self.assertEqual(pinned["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
-        self.assertEqual(vision_env(env, 2)["CUDA_VISIBLE_DEVICES"], "2")   # a number as well as a string
-        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0,1")                # the engine's environment untouched
+        self.assertEqual(vision_env(env, 2)["HIP_VISIBLE_DEVICES"], "2")   # a number as well as a string
+        self.assertEqual(env["HIP_VISIBLE_DEVICES"], "0,1")                # the engine's environment untouched
         self.assertIs(vision_env(env, "cpu"), env)                          # the other modes inherit it
         self.assertIs(vision_env(env, "dynamic"), env)
         self.assertIsNone(vision_card("off"))
@@ -1840,7 +1840,7 @@ class LoadProgress(unittest.TestCase):
         self.assertIsNone(load_into("basalt load: into disk"))
         self.assertIsNone(load_into("basalt load: weights 1 2"))
         out = Tty()
-        bars = LoadBars(out, gpus=[2, 3])                               # CUDA ordinals 0, 1 are nvidia-smi 2, 3
+        bars = LoadBars(out, gpus=[2, 3])                               # CUDA ordinals 0, 1 are rocm-smi 2, 3
         bars.set_total(4 << 30)
         bars.set_stages(["cuda0", "cuda1", "ram"])
         bars.set_into("cuda0")                                          # each card's share in turn, first
@@ -1866,7 +1866,7 @@ class LoadProgress(unittest.TestCase):
         stages = load_stages("basalt load: stages cuda0 cuda1 cuda2 cuda3 ram")
         self.assertEqual(stages, ["cuda0", "cuda1", "cuda2", "cuda3", "ram"])
         self.assertIsNone(load_stages("basalt load: stages disk"))
-        bars = LoadBars(Tty(), gpus=[3, 10, 1, 0])                      # nvidia-smi numbers: cuda10 is the widest
+        bars = LoadBars(Tty(), gpus=[3, 10, 1, 0])                      # rocm-smi numbers: cuda10 is the widest
         bars.set_total(10 << 30)
         bars.set_stages(stages)
         seen = []
@@ -2940,7 +2940,7 @@ class SharingTheGpu(unittest.TestCase):
 
     def test_min_free_vram_unreadable_loads(self):
         self.svc.min_free_vram_mib = 8000
-        self.svc.free_vram_mib = lambda: None                       # no NVML: never refuse
+        self.svc.free_vram_mib = lambda: None                       # no rocm-smi: never refuse
         self.svc.unload()
         self.assertEqual(self.chat()[0], 200)
 

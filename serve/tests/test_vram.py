@@ -1,4 +1,4 @@
-"""Per-process GPU memory from NVML: an unlisted or unreadable process is unknown, never zero."""
+"""Per-process GPU memory from rocm-smi: an unlisted or unreadable process is unknown, never zero."""
 import unittest
 from unittest import mock
 
