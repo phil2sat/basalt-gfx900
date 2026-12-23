@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -69,6 +70,73 @@ static int test_quant_roundtrip(enum ggml_type type, int n) {
     return 0;
 }
 
+static int test_cpu_dot(enum ggml_type type, int n) {
+    const struct ggml_type_traits* weight_traits = ggml_get_type_traits(type);
+    const struct ggml_type_traits_cpu* cpu_traits = ggml_get_type_traits_cpu(type);
+    CHECK(weight_traits != NULL && cpu_traits != NULL);
+    CHECK(cpu_traits->from_float != NULL && cpu_traits->vec_dot != NULL);
+
+    float* weights = (float*) malloc((size_t) n * sizeof(float));
+    float* activations = (float*) malloc((size_t) n * sizeof(float));
+    float* decoded = (float*) malloc((size_t) n * sizeof(float));
+    const size_t weight_bytes = ggml_row_size(type, n);
+    void* packed_weights = malloc(weight_bytes);
+    const enum ggml_type activation_type = cpu_traits->vec_dot_type;
+    const struct ggml_type_traits_cpu* activation_cpu = ggml_get_type_traits_cpu(activation_type);
+    const size_t activation_bytes = ggml_row_size(activation_type, n);
+    void* packed_activations = malloc(activation_bytes);
+    CHECK(weights != NULL && activations != NULL && decoded != NULL);
+    CHECK(packed_weights != NULL && packed_activations != NULL);
+    CHECK(activation_cpu != NULL && activation_cpu->from_float != NULL);
+
+    for (int i = 0; i < n; ++i) {
+        weights[i] = sinf((float) i * 0.037f) * 1.3f + cosf((float) i * 0.013f) * 0.2f;
+        activations[i] = cosf((float) i * 0.091f) * 0.8f - sinf((float) i * 0.017f) * 0.4f;
+    }
+
+    if (weight_traits->from_float_ref != NULL) {
+        CHECK(ggml_quantize_chunk(type, weights, packed_weights, 0, 1, n) == weight_bytes);
+    } else {
+        CHECK(type == GGML_TYPE_F32);
+        memcpy(packed_weights, weights, (size_t) n * sizeof(float));
+    }
+    activation_cpu->from_float(activations, packed_activations, n);
+    if (weight_traits->to_float != NULL) {
+        weight_traits->to_float(packed_weights, decoded, n);
+    } else {
+        CHECK(type == GGML_TYPE_F32);
+        memcpy(decoded, packed_weights, (size_t) n * sizeof(float));
+    }
+
+    float actual = 0.0f;
+    cpu_traits->vec_dot(n, &actual, 0, packed_weights, 0, packed_activations, 0, 1);
+    double expected = 0.0;
+    for (int i = 0; i < n; ++i) expected += (double) decoded[i] * activations[i];
+    CHECK(isfinite(actual));
+    CHECK(fabs((double) actual - expected) <= 0.10 + 0.03 * fabs(expected));
+
+    free(packed_activations);
+    free(packed_weights);
+    free(decoded);
+    free(activations);
+    free(weights);
+    return 0;
+}
+
+static int test_cpu_dot_registry(void) {
+    CHECK(test_cpu_dot(GGML_TYPE_F32, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_F16, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_BF16, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_F8_E4M3, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q1_0, 128) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q4_0, 32) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_Q4_1, 32) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_TQ1_0, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_TQ2_0, 256) == 0);
+    CHECK(test_cpu_dot(GGML_TYPE_PTQ1_0, 128) == 0);
+    return 0;
+}
+
 static int test_float_formats(void) {
     const float values[] = {-3.25f, -1.0f, -0.0f, 0.0f, 0.5f, 1.0f, 3.25f, 7.0f};
     ggml_fp16_t fp16[8];
@@ -100,6 +168,7 @@ int main(void) {
     CHECK(test_quant_roundtrip(GGML_TYPE_TQ2_0, 256) == 0);
     CHECK(test_quant_roundtrip(GGML_TYPE_PTQ1_0, 128) == 0);
     CHECK(test_float_formats() == 0);
+    CHECK(test_cpu_dot_registry() == 0);
     puts("ggml type registry: PASS");
     return 0;
 }
