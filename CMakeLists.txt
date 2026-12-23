@@ -558,12 +558,9 @@ if(BUILD_TESTING)
   target_include_directories(qsa_two_pass_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   basalt_embed_manifest(qsa_two_pass_test)
   basalt_cpu_test(NAME qsa_two_pass_test COMMAND qsa_two_pass_test)
-  # shared code must not include a model; models must not include each other
-  # a check of the tree's text, in bash and python3: Linux's run covers it for every platform
-  if(NOT WIN32)
-    add_test(NAME model_layering COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_model_layering.sh)
-    set_property(TEST model_layering APPEND PROPERTY LABELS cpu)
-  endif()
+  # Shared code must not include a model; models must not include each other.
+  add_test(NAME model_layering COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_model_layering.sh)
+  set_property(TEST model_layering APPEND PROPERTY LABELS cpu)
   # the logit_bias protocol key: what parses and what is refused (host only)
   add_executable(logit_bias_test tests/core/logit_bias_test.cpp)
   target_include_directories(logit_bias_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -729,19 +726,15 @@ if(BUILD_TESTING)
   target_link_libraries(conversation_store_test PRIVATE model_qwen4exp_engine)
   basalt_cpu_test(NAME conversation_store_test COMMAND conversation_store_test)
   set_tests_properties(conversation_store_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
-  # The transfer-failure paths are reached by GNU ld's --wrap, which symbolizes the runtime calls. The Windows
-  # linker has no equivalent, so that one program is not built here; the same source builds the ordinary snapshot
-  # test above, which does port.
-  if(NOT WIN32)
-    add_executable(conversation_transfer_test tests/core/conversation_validation_test.cpp)
-    target_compile_definitions(conversation_transfer_test PRIVATE CONVERSATION_TEST_TRANSFERS)
-    target_link_options(conversation_transfer_test PRIVATE
-      -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize
-      -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipGetLastError)
-    target_link_libraries(conversation_transfer_test PRIVATE model_qwen4exp_engine)
-    basalt_cpu_test(NAME conversation_transfer_test COMMAND conversation_transfer_test)
-    set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
-  endif()
+  # Exercise transfer-failure paths through GNU ld wrappers on the supported Linux host.
+  add_executable(conversation_transfer_test tests/core/conversation_validation_test.cpp)
+  target_compile_definitions(conversation_transfer_test PRIVATE CONVERSATION_TEST_TRANSFERS)
+  target_link_options(conversation_transfer_test PRIVATE
+    -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize
+    -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipGetLastError)
+  target_link_libraries(conversation_transfer_test PRIVATE model_qwen4exp_engine)
+  basalt_cpu_test(NAME conversation_transfer_test COMMAND conversation_transfer_test)
+  set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
   add_executable(conversation_snapshot_test tests/core/conversation_snapshot_test.cpp)
   target_link_libraries(conversation_snapshot_test PRIVATE model_qwen4exp_engine)
   basalt_gpu_test(NAME conversation_snapshot_test COMMAND conversation_snapshot_test)
@@ -1471,10 +1464,7 @@ target_link_libraries(platform_memory_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(platform_memory_test)
 basalt_cpu_test(NAME platform_memory_test COMMAND platform_memory_test)
 
-# A path carried as UTF-8 reaching the OS intact: the seam in both directions, and a path past 260 chars
-# (longPathAware). The program also runs itself as a child with a non-ASCII name as one argument, which is how a
-# pack path typed by a user arrives; on Windows argv is decoded with the process code page, so that case only
-# passes because this executable carries the application manifest.
+# A UTF-8 path reaching the Linux filesystem intact, including a non-ASCII child-process argument.
 add_executable(path_utf8_test tests/platform/path_utf8_test.cpp)
 target_link_libraries(path_utf8_test PRIVATE platform)
 basalt_embed_manifest(path_utf8_test)
@@ -1487,15 +1477,13 @@ target_link_libraries(mapped_file_test PRIVATE platform)
 basalt_embed_manifest(mapped_file_test)
 basalt_cpu_test(NAME mapped_file_test COMMAND mapped_file_test)
 set_tests_properties(mapped_file_test PROPERTIES TIMEOUT 60)
-if(NOT WIN32)
-  add_executable(mapped_file_large_test tests/platform/mapped_file_large_test.cpp)
-  target_link_libraries(mapped_file_large_test PRIVATE platform)
-  basalt_cpu_test(NAME mapped_file_large_test COMMAND mapped_file_large_test)
-  set_tests_properties(mapped_file_large_test PROPERTIES TIMEOUT 60)
-endif()
+add_executable(mapped_file_large_test tests/platform/mapped_file_large_test.cpp)
+target_link_libraries(mapped_file_large_test PRIVATE platform)
+basalt_cpu_test(NAME mapped_file_large_test COMMAND mapped_file_large_test)
+set_tests_properties(mapped_file_large_test PROPERTIES TIMEOUT 60)
 
-# the platform seams below the engine: thread placement and topology, the compiler helpers, large host regions, the
-# piped child, the system questions, the dynamic loader and the file writes and directory calls (CPU only, both platforms).
+# Linux platform seams below the engine: thread placement and topology, compiler helpers, large host regions, the
+# piped child, system queries, dynamic loading, file writes and directory calls (CPU-only tests).
 foreach(_t cpu_test compiler_test region_test process_pipe_test system_test file_write_test)
   add_executable(platform_${_t} tests/platform/${_t}.cpp)
   target_link_libraries(platform_${_t} PRIVATE platform Threads::Threads)
@@ -2020,17 +2008,14 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
-  # Both programs test a Linux-only surface: the cgroup quota files and the Linux affinity backend's headers.
-  # Neither exists on Windows, so neither is built or run there.
-  if(NOT WIN32)
-    add_executable(cpu_quota_test tests/kernels/cpu/cpu_quota_test.cpp)
-    target_link_libraries(cpu_quota_test PRIVATE kernels_cpu)
-    basalt_cpu_test(NAME cpu_quota_test COMMAND cpu_quota_test)
-    add_executable(pool_affinity_test tests/platform/affinity_linux_test.cpp)
-    target_include_directories(pool_affinity_test PRIVATE src/platform)
-    target_link_libraries(pool_affinity_test PRIVATE kernels_cpu)
-    basalt_cpu_test(NAME pool_affinity_test COMMAND pool_affinity_test)
-  endif()
+  # Linux cgroup quota and CPU affinity behavior.
+  add_executable(cpu_quota_test tests/kernels/cpu/cpu_quota_test.cpp)
+  target_link_libraries(cpu_quota_test PRIVATE kernels_cpu)
+  basalt_cpu_test(NAME cpu_quota_test COMMAND cpu_quota_test)
+  add_executable(pool_affinity_test tests/platform/affinity_linux_test.cpp)
+  target_include_directories(pool_affinity_test PRIVATE src/platform)
+  target_link_libraries(pool_affinity_test PRIVATE kernels_cpu)
+  basalt_cpu_test(NAME pool_affinity_test COMMAND pool_affinity_test)
   # one expert applied to several tokens, bitwise vs the single-token kernel (synthetic, CPU only).
   # the device dequantizers vs the artifact's CPU dequantizers on the real shards (not a ctest: needs
   # the full model; run it by hand)
@@ -2074,14 +2059,10 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME iq_avx512_test COMMAND iq_avx512_test)
   set_property(TEST iq_avx512_test APPEND PROPERTY LABELS avx512)
 
-  # DirectFile has a Linux backend and a Windows backend, and this test covers those two; macOS is not a platform
-  # the engine builds for.
-  if((UNIX AND NOT APPLE) OR WIN32)
-    add_executable(direct_file_async_test tests/platform/direct_file_async.cpp)
-    target_include_directories(direct_file_async_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_definitions(direct_file_async_test PRIVATE BASALT_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}")
-    target_link_libraries(direct_file_async_test PRIVATE platform Threads::Threads)
-    basalt_embed_manifest(direct_file_async_test)
-    basalt_cpu_test(NAME direct_file_async_test COMMAND direct_file_async_test)
-  endif()
+  # DirectFile asynchronous I/O on Linux.
+  add_executable(direct_file_async_test tests/platform/direct_file_async.cpp)
+  target_include_directories(direct_file_async_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_definitions(direct_file_async_test PRIVATE BASALT_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(direct_file_async_test PRIVATE platform Threads::Threads)
+  basalt_cpu_test(NAME direct_file_async_test COMMAND direct_file_async_test)
 endif()
