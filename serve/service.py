@@ -1936,18 +1936,13 @@ class Service:
                         forced_here = bool(force) and (ended_thinking or wrap)
                         close_n = 0
                         if ended_thinking:
+                            # the model ended its own turn inside the thinking (a client's prefilled partial turn can
+                            # bring that about: it continues its text and stops before any </think>).  llama.cpp
+                            # returns that text as the reply; an invented closing tag plus a second pass over the
+                            # same reply doubles the text and the counts.
                             closed_early = True
-                            if self.dialect.thinks_in_blocks and force:
-                                close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
-                                close_n = len(close_ids)
-                                extra = close_ids + self.tok.encode(force, parse_special=True)
-                            else:
-                                extra = self.tok.encode(self.dialect.reasoning_close + (force or ""), parse_special=True)
-                            force = None
-                            if max_new - n - len(extra) < 1:
-                                finish = "stop"
-                                break
-                            print("[server] the model ended while thinking, closing it for an answer", flush=True)
+                            finish = "stop"
+                            break
                         elif wrap:
                             budget = None
                             if self.dialect.thinks_in_blocks and force:
