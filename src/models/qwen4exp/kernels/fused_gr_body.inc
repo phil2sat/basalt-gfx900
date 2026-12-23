@@ -577,7 +577,8 @@ void launch_staged(int depth, const GrMulti& c, dim3 grid, size_t smem, cudaStre
 // A failed opt-in is fatal on a card that reports one; a card that reports none is sliced by capacity instead.
 template <typename K>
 void gr_opt_in(K kernel, int bytes, int optin) {
-    const cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+    const hipError_t e = hipFuncSetAttribute(reinterpret_cast<const void*>(kernel),
+                                               hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
     if (optin > 0) opt_in_check(e, "fused_gr");
 }
 
