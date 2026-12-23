@@ -314,13 +314,4 @@ void hc8_dequant_bf16(const Hc8View& view, int64_t row0, int64_t rows, uint16_t*
     if (status != hipSuccess) hc8_fatal("dequantize", status);
 }
 
-void hc_fused_init() {}
-bool hc_fused_supported() { return false; }
-void hc_fused_read(const HcFusedArgs&, void*) {
-    basalt::log::error("basalt hc8", "hc_fused_read is not implemented for GFX900");
-    std::exit(1);
-}
-void hc_fused_set_debug(unsigned long long*) {}
-void hc_test_hold_sms(int, int*, int*, void*) {}
-
 }  // namespace basalt::kernels
