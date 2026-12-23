@@ -71,24 +71,11 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     float* up = (float*) ((uint8_t*) scratch + fa);
     block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
     const int gy = g_dec_gy > 0 ? std::min(cap, g_dec_gy) : cap;
-    // BASALT_GLUE_SKIP: 1 skips the down launch, 2 skips gate/up and SwiGLU (the parts' own times only)
-    static const int glue_skip = [] {
-        const char* v = std::getenv("BASALT_GLUE_SKIP");
-        return v != nullptr ? std::atoi(v) : 0;
-    }();
-    // BASALT_GLUE_ITEMS: 1 fixed stride over the blocks, 2 one item a block (no work-stealing off the counter)
-    static const int glue_items = [] {
-        const char* v = std::getenv("BASALT_GLUE_ITEMS");
-        return v != nullptr ? std::atoi(v) : 0;
-    }();
-    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? (256 / 64) : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's (wave64), dm_glue_gu_kernel's
+    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? DM_GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
     const int items = (int) ((2 * L.n_ff + ir - 1) / ir) * cap;
     auto go = [&](auto kernel, int resident) {
-        const int nb = glue_items == 2 ? items + (a.ring_on ? 1 : 0)
-                                       : std::max(1, std::min(items, resident)) + (a.ring_on ? 1 : 0);
-        DmGlueArgs aa = a;
-        aa.item_mode = glue_items;
-        launch_dependent(kernel, dim3((unsigned) nb), s, aa, L, gate, up, hq);
+        const int nb = std::max(1, std::min(items, resident)) + (a.ring_on ? 1 : 0);
+        launch_dependent(kernel, dim3((unsigned) nb), s, a, L, gate, up, hq);
     };
     if (L.up_type != L.gu_type) {
         switch (L.gu_type * 100 + L.up_type) {
@@ -115,11 +102,9 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     check("dec_moe_glue/gu");
     const DmPlan* P = a.plan;
     const long long nh = (long long) cap * L.n_ff;
-    if (glue_skip == 2) return;
     launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
                      (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
     check("dec_moe_glue/swiglu");
-    if (glue_skip == 1) return;
     const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     switch (L.d_type) {

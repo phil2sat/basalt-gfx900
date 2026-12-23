@@ -724,6 +724,46 @@ __global__ void __launch_bounds__(THREADS) gr_gemm_norm_kernel(GrMulti m, uint16
     }
 }
 
+// the down projection and the inject rows in one launch: one wave64 a row, 4 rows a block (65 blocks for 260 rows).
+// Separate gemv calls left the inject (4 rows) as a single-block launch of its own, which cost as much as the down.
+constexpr int kGemmWaves = 4;
+__global__ void __launch_bounds__(kGemmWaves * 64) gr_gemm_down_kernel(const FusedGrArgs a, const uint16_t* __restrict__ xnb,
+                                                                      float* __restrict__ lo_out) {
+    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
+    const int row = (int) blockIdx.x * kGemmWaves + wave;
+    if (row >= LR + HC) return;
+    const uint16_t* wrow = row < LR ? a.w_down + (size_t) row * D
+                                    : (a.w_inject != nullptr ? a.w_inject + (size_t) (row - LR) * D : nullptr);
+    float acc = 0.0f;
+    if (wrow != nullptr) {
+        const uint4* wv = reinterpret_cast<const uint4*>(wrow);
+        const uint4* xv = reinterpret_cast<const uint4*>(xnb);
+        constexpr int G8 = D / 8;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        int n = 0;
+        for (int g = lane; g < G8; g += 64, ++n) {
+            const uint4 w = __ldg(wv + g), x = xv[g];
+            const uint32_t wv32[4] = {w.x, w.y, w.z, w.w}, xv32[4] = {x.x, x.y, x.z, x.w};
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float f0 = __uint_as_float(wv32[j] << 16) * __uint_as_float(xv32[j] << 16);
+                const float f1 = __uint_as_float(wv32[j] & 0xffff0000u) * __uint_as_float(xv32[j] & 0xffff0000u);
+                if (j == 0) { a0 += f0; a1 += f1; }
+                else if (j == 1) { a2 += f0; a3 += f1; }
+                else if (j == 2) { a0 += f0; a1 += f1; }
+                else { a2 += f0; a3 += f1; }
+            }
+        }
+        acc = (a0 + a1) + (a2 + a3);
+#pragma unroll
+        for (int o = 32; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffffffffffull, acc, o, 64);
+    }
+    if (lane == 0) {
+        if (row < LR) lo_out[row] = acc;
+        else if (a.w_inject != nullptr) a.inject_out[row - LR] = acc;
+    }
+}
+
 // silu(lo/HC) into the down kernel's own output: the fp32 view stays for the tests, the bf16 copy feeds the up
 __global__ void gr_gemm_silu_kernel(float* __restrict__ lo, uint16_t* __restrict__ lob) {
     const int i = (int) threadIdx.x;
@@ -761,11 +801,9 @@ void gemv_multi(const GrMulti& m, hipStream_t st, unsigned long long* stamp_buf,
     float* gate = reinterpret_cast<float*>(reinterpret_cast<char*>(lob + (size_t) T * LR) + 16);   // [T][D] fp32
     launch_pdl(gr_gemm_norm_kernel, dim3((unsigned) T, HC), dim3(THREADS), 0, st, m, xnb);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
-    for (int t = 0; t < T; ++t) {
-        const FusedGrArgs& a = m.a[t];
-        bf16_gemv(xnb + (size_t) t * D, a.w_down, a.lo, D, LR, (void*) st);
-        if (a.w_inject != nullptr) bf16_gemv_split(xnb + (size_t) t * D, a.w_inject, a.inject_out, D, HC, 64, (void*) st);
-    }
+    const unsigned dnb = (unsigned) (((LR + HC) + kGemmWaves - 1) / kGemmWaves);
+    for (int t = 0; t < T; ++t)
+        gr_gemm_down_kernel<<<dnb, kGemmWaves * 64, 0, st>>>(m.a[t], xnb + (size_t) t * D, m.a[t].lo);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
     for (int t = 0; t < T; ++t) gr_gemm_silu_kernel<<<1, 256, 0, st>>>(m.a[t].lo, lob + (size_t) t * LR);
     for (int t = 0; t < T; ++t) bf16_gemv(lob + (size_t) t * LR, m.a[t].w_up, gate + (size_t) t * D, LR, D, (void*) st);
