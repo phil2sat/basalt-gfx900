@@ -10,17 +10,30 @@ endif()
 if(NOT BASALT_HIP_ARCH STREQUAL "gfx900")
   message(FATAL_ERROR "This WIP branch supports only BASALT_HIP_ARCH=gfx900 (got '${BASALT_HIP_ARCH}')")
 endif()
-# Private gfx900 build: the TheRock SDK, the compiler and the model list are fixed here, so a plain
-# `cmake -S . -B build-gfx900` configures the whole thing. Every one of them can still be overridden with -D.
-set(BASALT_ROCM_PATH "/home/phil2sat/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel" CACHE PATH
-    "Root of the ROCm SDK (TheRock) used for HIP headers, hipBLAS and the runtime")
-set(BASALT_MODELS "qwen4exp" CACHE STRING "Models to build")
-if(BASALT_BACKEND STREQUAL "HIP")
-  if(NOT DEFINED CMAKE_HIP_COMPILER)
-    set(CMAKE_HIP_COMPILER "${BASALT_ROCM_PATH}/bin/amdclang++")
-  endif()
-  list(PREPEND CMAKE_PREFIX_PATH "${BASALT_ROCM_PATH}")
+# The GFX900 build consumes the same TheRock SDK that triton-gfx900 installs.
+# Prefer the active SDK selected by ~/therock/activate; otherwise use the installer's default layout.
+if(DEFINED ENV{ROCM_PATH} AND NOT "$ENV{ROCM_PATH}" STREQUAL "")
+  set(_basalt_rocm_default "$ENV{ROCM_PATH}")
+elseif(DEFINED ENV{THEROCK_ROOT} AND NOT "$ENV{THEROCK_ROOT}" STREQUAL "")
+  set(_basalt_rocm_default "$ENV{THEROCK_ROOT}/.venv/lib/python3.12/site-packages/_rocm_sdk_devel")
+else()
+  set(_basalt_rocm_default "$ENV{HOME}/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel")
 endif()
+set(BASALT_ROCM_PATH "${_basalt_rocm_default}" CACHE PATH
+    "ROCm 10.2 TheRock SDK root from phil2sat/triton-gfx900")
+set(BASALT_MODELS "qwen4exp" CACHE STRING "Models to build")
+if(NOT EXISTS "${BASALT_ROCM_PATH}/bin/amdclang++")
+  message(FATAL_ERROR
+    "The ROCm 10.2 TheRock compiler was not found at '${BASALT_ROCM_PATH}/bin/amdclang++'. "
+    "Run 'source ~/therock/activate' from phil2sat/triton-gfx900 or set -DBASALT_ROCM_PATH=<rocm-sdk-root>.")
+endif()
+if(NOT EXISTS "${BASALT_ROCM_PATH}/include/hip/hip_runtime.h")
+  message(FATAL_ERROR "HIP headers were not found under BASALT_ROCM_PATH='${BASALT_ROCM_PATH}'.")
+endif()
+if(NOT DEFINED CMAKE_HIP_COMPILER)
+  set(CMAKE_HIP_COMPILER "${BASALT_ROCM_PATH}/bin/amdclang++")
+endif()
+list(PREPEND CMAKE_PREFIX_PATH "${BASALT_ROCM_PATH}")
 project(basalt VERSION 0.5.7 LANGUAGES C CXX)
 set(BASALT_ARM64 OFF)
 add_compile_definitions(BASALT_VERSION="${PROJECT_VERSION}")
@@ -120,17 +133,11 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
 
 # BASALT_MODELS: which models this build contains (required).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/models.cmake)
-if(BASALT_BACKEND STREQUAL "HIP")
-  if(BASALT_HIP_ARCH STREQUAL "gfx900")
-    foreach(_model IN LISTS BASALT_MODELS)
-      if(NOT _model STREQUAL "qwen4exp" AND NOT _model STREQUAL "mistral5")
-        message(FATAL_ERROR "BASALT_HIP_ARCH=gfx900 currently supports only qwen4exp and mistral5 (got '${_model}')")
-      endif()
-    endforeach()
-  elseif(NOT BASALT_MODELS STREQUAL "inkling2")
-    message(FATAL_ERROR "Non-gfx900 HIP builds currently support only BASALT_MODELS=inkling2 (got '${BASALT_MODELS}')")
+foreach(_model IN LISTS BASALT_MODELS)
+  if(NOT _model STREQUAL "qwen4exp" AND NOT _model STREQUAL "mistral5")
+    message(FATAL_ERROR "GFX900 ROCm 10.2 builds support only qwen4exp and mistral5 (got '${_model}')")
   endif()
-endif()
+endforeach()
 
 # The application manifest, for every program that names a file path in its command line. Windows decodes argv and
 # the CRT's narrow opens in the machine's ANSI code page unless the image says otherwise, so the same pack path
