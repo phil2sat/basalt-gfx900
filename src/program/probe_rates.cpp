@@ -133,7 +133,7 @@ void step_facts(Probe& P) {
         size_t fr = 0, tot = 0;
         {
             core::OnDevice od(d);
-            basalt::core::gpu_mem_info(&fr, &tot);
+            (void) basalt::core::gpu_mem_info(&fr, &tot);
         }
         int mclk = 0, bus = 0;
         cudaDeviceGetAttribute(&mclk, cudaDevAttrMemoryClockRate, d);
