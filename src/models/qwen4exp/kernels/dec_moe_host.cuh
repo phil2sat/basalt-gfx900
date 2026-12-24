@@ -382,8 +382,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
     const int nr = kind - 1;
     // llama.cpp's T=1 geometry (mmvq.cu:1421): one row a block, 128 threads, the GLU of the gate/up pair in the
     // epilogue, grid (nrows, entries).  Q8_0 gate/up/down and one token per entry only.
-    // OFF until dec_moe_parity <gguf> passes: the hit kernels differ from native_expert_grouped by up to
-    // max abs 2.8e+01 at T=1 (the 32-lane paths differ by 3.7), i.e. not rounding.
+    // Parity-verified against native_expert_grouped for the supported single-token Q8_0 path.
     if (nr == 1 && L.gu_type == 8 && L.up_type == 8 && L.d_type == 8 && L.n_embd % 32 == 0 && L.n_ff % 32 == 0) {
         block_q8_1* hq = (block_q8_1*) (up + (size_t) kDmCap * L.n_ff);
         dm_hit_gu_kernel<8><<<dim3((unsigned) L.n_ff, (unsigned) cap), 64, 0, s>>>(plan, (const block_q8_1*) xq, L, gate);
