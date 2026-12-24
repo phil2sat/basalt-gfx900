@@ -357,6 +357,7 @@ __global__ void __launch_bounds__(128) dm_hit_gu_kernel(const DmPlan* __restrict
                                                         NativeExpertLayout L, float* __restrict__ sw) {
     __shared__ float sg2[2], su2[2];
     const int r = (int) blockIdx.x, e = (int) blockIdx.y;
+    if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
     const int ng = plan->counts[0];
     int g = 0;
     while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
@@ -385,6 +386,7 @@ __global__ void __launch_bounds__(128) dm_hit_down_kernel(const DmPlan* __restri
                                                           NativeExpertLayout L, float* __restrict__ out) {
     __shared__ float s2[2];
     const int r = (int) blockIdx.x, e = (int) blockIdx.y;
+    if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
     const int ng = plan->counts[0];
     int g = 0;
     while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
