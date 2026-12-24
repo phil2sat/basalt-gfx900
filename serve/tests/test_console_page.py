@@ -38,7 +38,7 @@ class PageContract(unittest.TestCase):
         self.assertEqual(top - set(self.m), set())
 
     def test_live_prefill_rate_remains_visible_during_decode(self):
-        hero = APP_JS.split("function drawHero")[1].split("\\n}\\n")[0]
+        hero = APP_JS.split("function drawHero")[1].split("\n}\n")[0]
         self.assertIn("const livePre = (reading || generating)", hero)
 
     def test_the_live_fields(self):
@@ -483,20 +483,20 @@ vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8") + "\n" + fs.readFile
   globalThis.run = async () => {
     const out = {};
     await flush();
-    streams[0].push('event: logs\\ndata: {"lines":[],"next":0,"instance_id":"s1","reset":false,"dropped":false}\\n\\n');
+    streams[0].push('event: logs\ndata: {"lines":[],"next":0,"instance_id":"s1","reset":false,"dropped":false}\n\n');
     await flush();
     out.emptyInitial = {
       status: $("#log-status").textContent, retries: timers.length, lastLog, logInstance,
       placeholder: $("#log").children.map(c => c.textContent),
     };
-    streams[0].push('event: logs\\ndata: ' + JSON.stringify({
+    streams[0].push('event: logs\ndata: ' + JSON.stringify({
       lines: [
         { id: 1, t: 1, src: "srv", lvl: "info", msg: "ready" },
         { id: 2, t: 2, src: "eng", lvl: "warn", msg: "low vram" },
         { id: 3, t: 3, src: "eng", lvl: "err", msg: "boom" },
       ],
       next: 3, instance_id: "s1", reset: false, dropped: false,
-    }) + '\\n\\n');
+    }) + '\n\n');
     await flush();
     out.afterLines = {
       status: $("#log-status").textContent, retries: timers.length, logCount, warnCount,
@@ -510,14 +510,14 @@ vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8") + "\n" + fs.readFile
     out.afterClose = { status: $("#log-status").textContent, retries: timers.length };
     timers[timers.length - 1].fn();
     await flush();
-    streams[1].push('event: logs\\ndata: {"lines":[],"next":3,"instance_id":"s1","reset":false,"dropped":false}\\n\\n');
+    streams[1].push('event: logs\ndata: {"lines":[],"next":3,"instance_id":"s1","reset":false,"dropped":false}\n\n');
     await flush();
     out.afterEmptyReconnect = {
       path: logPaths[1], status: $("#log-status").textContent, retries: timers.length,
       logCount, warnCount, tickerLvl: $("#ticker").dataset.lvl, lineCount: $("#log").children.length,
     };
     // Server restart with empty buffer
-    streams[1].push('event: logs\\ndata: {"lines":[],"next":0,"instance_id":"s2","reset":true,"dropped":false}\\n\\n');
+    streams[1].push('event: logs\ndata: {"lines":[],"next":0,"instance_id":"s2","reset":true,"dropped":false}\n\n');
     await flush();
     out.afterEmptyReset = {
       status: $("#log-status").textContent, retries: timers.length, logCount, warnCount,

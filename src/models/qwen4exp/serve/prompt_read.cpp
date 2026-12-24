@@ -7,7 +7,7 @@ namespace basalt::models::qwen4exp::serve {
 bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
     // The persistent HIP prefill path bypasses PrefillRequest's PL/PP callbacks. Bridge its
     // per-layer progress here and tick the console while this thread owns the prompt read.
-    const bool batch_overlap = runtime_.batch_on() && runtime_.stages.empty();
+    const bool batch_overlap = runtime_.batch_on() && runtime_.stages.empty() && beside_;
     const auto previous_on_layer = runtime_.sp.on_layer;
     auto last_live = Clock::time_point{};
     runtime_.sp.on_layer = [&, previous_on_layer](int64_t layer, int64_t layers, int64_t tokens, int64_t pos0) {
@@ -17,7 +17,7 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
             const int64_t reached = pos0 + tokens * layer / layers;
             const double ms = std::chrono::duration<double, std::milli>(now - runtime_.pp_t0).count();
             if (reached > runtime_.pp_from && ms > 0.0) {
-                std::printf("PL %lld %lld %.0f %.1f\\n", (long long) reached, (long long) runtime_.pp_total, ms,
+                std::printf("PL %lld %lld %.0f %.1f\n", (long long) reached, (long long) runtime_.pp_total, ms,
                             1000.0 * (double) (reached - runtime_.pp_from) / ms);
                 std::fflush(stdout);
                 last_live = now;
@@ -34,7 +34,7 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
     const auto report_complete = [&](int64_t done) {
         runtime_.pp_reached = std::max(runtime_.pp_reached, done);
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - runtime_.pp_t0).count();
-        std::printf("PP %lld %lld %.0f %.1f\\n", (long long) done, (long long) runtime_.pp_total, ms,
+        std::printf("PP %lld %lld %.0f %.1f\n", (long long) done, (long long) runtime_.pp_total, ms,
                     ms > 0.0 ? 1000.0 * (double) (done - runtime_.pp_from) / ms : 0.0);
         std::fflush(stdout);
     };
