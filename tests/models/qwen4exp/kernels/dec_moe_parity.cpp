@@ -2319,6 +2319,6 @@ int main(int argc, char** argv) {
         }
         ck(hipSetDevice(0), "dev0");
     }
-    std::printf("dec_moe_parity: %s\n", g_fail ? "FAILED" : "all bitwise equal");
+    std::printf("dec_moe_parity: %s\n", g_fail ? "FAILED" : "all checks passed (peer math within FP32 tolerance)");
     return g_fail ? 1 : 0;
 }
