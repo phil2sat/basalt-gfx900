@@ -32,18 +32,15 @@ Do not start the Mistral5 port or add further model adapters until this foundati
 
 ## Validation
 
-- Run the Qwen4Exp GFX900 build and relevant GPU parity tests on the target machine after changes to runtime, intrinsics, quantization, or kernels.
-- Run the applicable CPU tests for host-side changes.
-- Preserve existing parity tests and add tests for any new shared interface or operation.
-- Report exactly which tests ran. Do not describe a GFX900 build or hardware test as successful unless it was actually executed on GFX900.
-- GitHub CI is not a substitute for GFX900 validation when its runner builds a different GPU target or runs CPU tests only.
+- Agents do not build or run tests. The user builds and tests locally on the GFX900 machine. This overrides the build and test rules in CONTRIBUTING.md for agents.
+- Never describe a change as built or tested. Say that it is untested.
 
 ## Agent workflow
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is the project rulebook.
 
 - Design the end state before editing and inspect similar code first.
-- Make small, logical commits. Each source-code commit must build and its relevant tests must pass.
+- Make small, logical commits. The user verifies build and tests locally.
 - Never amend commits or force-push.
 - Do not publish, push, or modify another branch without the user's approval.
 - Do not add tools, scripts, reports, or scratch files unless they are needed for the requested work.
