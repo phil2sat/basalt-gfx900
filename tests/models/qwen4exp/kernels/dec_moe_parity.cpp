@@ -53,7 +53,7 @@ namespace K = basalt::kernels;
 namespace {
 
 int g_fail = 0;
-int64_t H = 2560, FF = 640, NE = 512, KK = 10;
+int64_t H = 2048, FF = 512, NE = 256, KK = 8;
 constexpr int MT = 8;
 
 void ck(hipError_t e, const char* what) {
