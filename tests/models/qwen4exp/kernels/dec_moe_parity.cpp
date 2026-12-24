@@ -1,6 +1,6 @@
-// tests/models/qwen4exp/kernels/dec_moe_parity.cpp - DEC_MOE's kernels on real GGUF experts against the path they replace.
+// tests/models/qwen4exp/kernels/dec_moe_parity.cpp - DEC_MOE's kernels on native .basalt expert blobs against the path they replace.
 //
-//     build/dec_moe_parity <shard1.gguf> [layer,layer,...] [--bench | --stress N]
+//     build/dec_moe_parity <model.basalt> [layer,layer,...] [--bench | --stress N]
 //     build/dec_moe_parity --nvfp4 [--bench | --stress N]   (synthetic NVFP4 experts with their scale tail, no GGUF)
 //     build/dec_moe_parity --kq [--bench]        (synthetic Q4_K / Q5_K / Q6_K gate/up with Q5_1 / Q8_0 down, and
 //                                                 IQ2_XXS / IQ2_S / IQ3_XXS / IQ4_XS gate/up with Q5_0 down, and
@@ -21,7 +21,7 @@
 // --bench adds: the VRAM share's grouped call (us, GB/s of expert bytes), and per ring on ROCM0 the route + wait
 // with and without peer entries, alone and behind the VRAM call (what ROCM0 waits for the peer), and the staged
 // share's copy (us, GB/s over the link).
-#include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -53,7 +53,8 @@ namespace K = basalt::kernels;
 namespace {
 
 int g_fail = 0;
-constexpr int64_t H = 2560, FF = 640, NE = 512, KK = 10, MT = 8;
+int64_t H = 2560, FF = 640, NE = 512, KK = 10;
+constexpr int MT = 8;
 
 void ck(hipError_t e, const char* what) {
     if (e != hipSuccess) {
@@ -304,6 +305,80 @@ std::vector<uint8_t> kq_blobs(const K::NativeExpertLayout& L, int nx, std::mt199
     return b;
 }
 
+struct ArtifactExpertLayer {
+    int gu_type = -1;
+    int up_type = -1;
+    int d_type = -1;
+    uint64_t offset = 0;
+    uint64_t blob_bytes = 0;
+};
+
+bool parse_expert_layout(const std::vector<uint8_t>& bytes, std::vector<ArtifactExpertLayer>& layers,
+                         std::string& err) {
+    const std::string text(bytes.begin(), bytes.end());
+    std::istringstream input(text);
+    std::string line;
+    int line_number = 0;
+
+    while (std::getline(input, line)) {
+        ++line_number;
+        if (line.empty() || line[0] == '#') continue;
+
+        std::istringstream row(line);
+        int layer = -1, gu_type = -1, d_type = -1, up_type = -1;
+        uint64_t offset = 0, blob_bytes = 0;
+        if (!(row >> layer >> gu_type >> d_type >> offset >> blob_bytes)) {
+            err = "experts.layout line " + std::to_string(line_number) + " is malformed";
+            return false;
+        }
+        // v5/v6 layouts have five fields; v7 adds the up projection's own type.
+        if (!(row >> up_type)) up_type = gu_type;
+        if (layer < 0 || (size_t) layer >= layers.size() || gu_type < 0 || d_type < 0 || up_type < 0 ||
+            blob_bytes == 0) {
+            err = "experts.layout line " + std::to_string(line_number) + " has invalid fields";
+            return false;
+        }
+        if (layers[(size_t) layer].gu_type >= 0) {
+            err = "experts.layout contains duplicate layer " + std::to_string(layer);
+            return false;
+        }
+        layers[(size_t) layer] = {gu_type, up_type, d_type, offset, blob_bytes};
+    }
+    return true;
+}
+
+bool read_artifact_expert_blobs(const basalt::core::ModelFile& model, const ArtifactExpertLayer& layer,
+                                const K::NativeExpertLayout& layout, int count,
+                                std::vector<uint8_t>& blobs, std::string& err) {
+    if (count < 1 || layer.blob_bytes != layout.bytes) {
+        err = "native expert blob size differs from experts.layout";
+        return false;
+    }
+
+    const basalt::core::FileRange range = model.range("experts");
+    if (range.empty() || !range.exists()) {
+        err = "the .basalt artifact has no readable experts section";
+        return false;
+    }
+    const uint64_t section_bytes = range.size();
+    if (layer.offset > section_bytes || (uint64_t) NE > (section_bytes - layer.offset) / layer.blob_bytes) {
+        err = "the layer's expert blobs run past the .basalt experts section";
+        return false;
+    }
+
+    blobs.resize((size_t) count * layout.bytes);
+    for (int x = 0; x < count; ++x) {
+        const uint64_t expert = ((uint64_t) x * 37 + 5) % (uint64_t) NE;
+        const uint64_t offset = layer.offset + expert * layer.blob_bytes;
+        uint8_t* dst = blobs.data() + (size_t) x * layout.bytes;
+        if (!basalt::core::read_range_at(range, offset, dst, layout.bytes, err)) {
+            err = "reading native expert " + std::to_string(expert) + ": " + err;
+            return false;
+        }
+    }
+    return true;
+}
+
 struct Groups {   // a grouped call's lists on one device
     std::vector<unsigned long long> ptr;
     std::vector<int32_t> start, dst, tok;
@@ -403,26 +478,16 @@ double time_us(hipStream_t s, int iters, const std::function<void()>& f) {
 // kernel publishes when it reads a residency table while an upload lands): the peer must neither hang nor fault.
 // `gguf` null: synthetic NVFP4 experts (--nvfp4).  The peer's L2 warm-up runs in warm_pct % of the windows
 // (--stress-warm, default 75), with random predictor rows.
-void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bool dup, bool torn, unsigned seed,
-            int warm_pct) {
-    const auto L = K::native_expert_layout(gt, dt, H, FF);
+void stress(const std::vector<uint8_t>* native_blobs, int l, int gt, int dt, int up_type, int windows,
+            bool dup, bool torn, unsigned seed, int warm_pct) {
+    const auto L = K::native_expert_layout(gt, dt, H, FF, 0.0f, up_type);
     constexpr int NX0 = 32, NP = 48, NX1 = 64, RINGS = 48;
     std::mt19937 rng(seed);
-    std::vector<uint8_t> blobs;
-    if (gguf == nullptr) {
-        blobs = nvfp4_blobs(L, NX1, rng);
-    } else {
-        const auto* tg = gguf->find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
-        const auto* tu = gguf->find("blk." + std::to_string(l) + ".ffn_up_exps.weight");
-        const auto* td = gguf->find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
-        blobs.resize((size_t) NX1 * L.bytes);
-        for (int x = 0; x < NX1; ++x) {
-            const size_t E = (size_t) ((x * 37 + 5) % NE);
-            uint8_t* b = blobs.data() + (size_t) x * L.bytes;
-            std::memcpy(b, gguf->tensor_data(*tg) + E * L.up_off, L.up_off);
-            std::memcpy(b + L.up_off, gguf->tensor_data(*tu) + E * L.up_off, L.up_off);
-            std::memcpy(b + L.down_off, gguf->tensor_data(*td) + E * (L.bytes - L.down_off), L.bytes - L.down_off);
-        }
+    std::vector<uint8_t> blobs = native_blobs ? *native_blobs : nvfp4_blobs(L, NX1, rng);
+    if (blobs.size() != (size_t) NX1 * L.bytes) {
+        std::fprintf(stderr, "stress layer %d: expected %zu native expert bytes, got %zu\\n",
+                     l, (size_t) NX1 * L.bytes, blobs.size());
+        std::exit(2);
     }
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> xh((size_t) MT * H);
@@ -707,7 +772,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc < 2) {
-        std::fprintf(stderr, "usage: dec_moe_parity <shard1.gguf> [layer,layer,...] [--bench | --stress N [--stress-dup] [--stress-torn] "
+        std::fprintf(stderr, "usage: dec_moe_parity <model.basalt> [layer,layer,...] [--bench | --stress N [--stress-dup] [--stress-torn] "
                      "[--stress-seed N] [--stress-warm PCT]]\n       dec_moe_parity --nvfp4 [--bench | --stress N]\n       dec_moe_parity --kq [--bench]\n");
         return 2;
     }
@@ -730,72 +795,127 @@ int main(int argc, char** argv) {
     }
     const bool nvfp4 = std::strcmp(argv[1], "--nvfp4") == 0, kq = std::strcmp(argv[1], "--kq") == 0;
     const bool synth = nvfp4 || kq;
-    std::unique_ptr<basalt::GgufFile> gguf_p;
-    if (!synth) gguf_p = std::make_unique<basalt::GgufFile>(argv[1]);
+    std::unique_ptr<basalt::core::ModelFile> model_file;
+    int n_layers = 64;
+    std::vector<std::pair<int, int>> fmt;
+    std::vector<int> up_fmt;
+    std::vector<ArtifactExpertLayer> artifact_layers;
+
+    if (!synth) {
+        model_file = std::make_unique<basalt::core::ModelFile>();
+        std::string err;
+        if (!model_file->open(argv[1], err) || !model_file->load_meta(err)) {
+            std::fprintf(stderr, "dec_moe_parity: cannot open .basalt model: %s\\n", err.c_str());
+            return 2;
+        }
+
+        const basalt::core::Json* kv = model_file->meta().get("gguf_kv");
+        auto meta_u64 = [&](const char* key) -> uint64_t {
+            const basalt::core::Json* value = kv ? kv->get(key) : nullptr;
+            return value && value->is_number() ? value->u64() : 0;
+        };
+        H = (int64_t) meta_u64("qwen4exp.embedding_length");
+        FF = (int64_t) meta_u64("qwen4exp.expert_feed_forward_length");
+        NE = (int64_t) meta_u64("qwen4exp.expert_count");
+        KK = (int64_t) meta_u64("qwen4exp.expert_used_count");
+        n_layers = (int) meta_u64("qwen4exp.block_count");
+        if (H <= 0 || FF <= 0 || NE <= 0 || KK <= 0 || n_layers <= 0 || n_layers > 64 ||
+            H % 32 != 0 || FF % 32 != 0 || KK > 10 || (size_t) KK * MT > K::kDmCap) {
+            std::fprintf(stderr,
+                         "dec_moe_parity: invalid .basalt expert geometry H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\\n",
+                         (long long) H, (long long) FF, (long long) NE, (long long) KK, n_layers);
+            return 2;
+        }
+
+        std::vector<uint8_t> layout_text;
+        if (!model_file->read("experts.layout", layout_text, err)) {
+            std::fprintf(stderr, "dec_moe_parity: cannot read .basalt experts.layout: %s\\n", err.c_str());
+            return 2;
+        }
+        artifact_layers.resize((size_t) n_layers);
+        if (!parse_expert_layout(layout_text, artifact_layers, err)) {
+            std::fprintf(stderr, "dec_moe_parity: invalid .basalt experts.layout: %s\\n", err.c_str());
+            return 2;
+        }
+
+        const basalt::core::FileRange expert_range = model_file->range("experts");
+        if (expert_range.empty() || !expert_range.exists()) {
+            std::fprintf(stderr, "dec_moe_parity: .basalt has no readable experts section\\n");
+            return 2;
+        }
+        std::printf("dec_moe_parity: .basalt H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\\n",
+                    (long long) H, (long long) FF, (long long) NE, (long long) KK, n_layers);
+    }
+
     int ndev = 0;
     ck(hipGetDeviceCount(&ndev), "device count");
     const bool two = ndev >= 2;
-    std::printf("dec_moe_parity: %d device(s)%s\n", ndev, two ? " (window test on device 1)" : "");
-    // the layers' formats; by default the first layer of each pair
-    std::vector<std::pair<int, int>> fmt(64, {-1, -1});
+    std::printf("dec_moe_parity: %d device(s)%s\\n", ndev, two ? " (window test on device 1)" : "");
+
+    fmt.assign((size_t) n_layers, {-1, -1});
+    up_fmt.assign((size_t) n_layers, -1);
     std::vector<int> auto_layers;
-    bool gguf_geometry_checked = false;
-    if (nvfp4) { fmt[0] = {40, 40}; auto_layers.push_back(0); layers.clear(); }
+
+    if (nvfp4) {
+        fmt[0] = {40, 40};
+        up_fmt[0] = 40;
+        auto_layers.push_back(0);
+        layers.clear();
+    }
     if (kq) {
         fmt[0] = {12, 7}; fmt[1] = {12, 8}; fmt[2] = {13, 8}; fmt[3] = {8, 8}; fmt[4] = {14, 8};
         fmt[5] = {16, 6}; fmt[6] = {22, 6}; fmt[7] = {18, 6}; fmt[8] = {23, 6};
         fmt[9] = {21, 8}; fmt[10] = {23, 8};
         fmt[11] = {22, 7}; fmt[12] = {18, 7}; fmt[13] = {21, 7};
-        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}; stress_n = 0;
+        for (size_t i = 0; i < 14; ++i) up_fmt[i] = fmt[i].first;
+        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+        stress_n = 0;
     }
-    for (int l = 0; !synth && l < 64; ++l) {
-        const basalt::GgufFile& gguf = *gguf_p;
-        const auto* g = gguf.find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
-        const auto* u = gguf.find("blk." + std::to_string(l) + ".ffn_up_exps.weight");
-        const auto* d = gguf.find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
-        if (!g || !u || !d) continue;
+    if (!synth) {
+        for (int l = 0; l < n_layers; ++l) {
+            const auto& layer = artifact_layers[(size_t) l];
+            if (layer.gu_type < 0) continue;
+            fmt[(size_t) l] = {layer.gu_type, layer.d_type};
+            up_fmt[(size_t) l] = layer.up_type;
+            bool seen = false;
+            for (int a : auto_layers) {
+                seen |= fmt[(size_t) a] == fmt[(size_t) l] && up_fmt[(size_t) a] == up_fmt[(size_t) l];
+            }
+            if (!seen) auto_layers.push_back(l);
+        }
+    }
 
-        // This parity executable is compiled for one fixed expert geometry. Reject a different GGUF
-        // before any tensor pointer arithmetic can read the wrong expert or run past the tensor.
-        if (!gguf_geometry_checked) {
-            const bool gate_shape_ok = g->shape.size() == 3 && g->shape[0] == (uint64_t) H &&
-                                       g->shape[1] == (uint64_t) FF && g->shape[2] == (uint64_t) NE;
-            const bool up_shape_ok = u->shape.size() == 3 && u->shape[0] == (uint64_t) H &&
-                                     u->shape[1] == (uint64_t) FF && u->shape[2] == (uint64_t) NE;
-            const bool down_shape_ok = d->shape.size() == 3 && d->shape[0] == (uint64_t) FF &&
-                                       d->shape[1] == (uint64_t) H && d->shape[2] == (uint64_t) NE;
-            if (!gate_shape_ok || !up_shape_ok || !down_shape_ok || u->type != g->type) {
-                auto print_shape = [](const char* name, const basalt::TensorInfo* t) {
-                    std::fprintf(stderr, "  %s:", name);
-                    if (t == nullptr) {
-                        std::fprintf(stderr, " missing\n");
-                        return;
-                    }
-                    for (uint64_t dim : t->shape) std::fprintf(stderr, " %llu", (unsigned long long) dim);
-                    std::fprintf(stderr, " type=%s\n", basalt::ggml_type_name(t->type));
-                };
-                std::fprintf(stderr, "dec_moe_parity: GGUF geometry does not match this test binary "
-                                     "(expected H=%lld FF=%lld experts=%lld; tensor order is GGUF dim0 first)\n",
-                             (long long) H, (long long) FF, (long long) NE);
-                print_shape("gate", g);
-                print_shape("up", u);
-                print_shape("down", d);
+    if (layers.empty()) layers = auto_layers;
+    if (layers.empty()) {
+        std::fprintf(stderr, "dec_moe_parity: no routed expert layers found\\n");
+        return 2;
+    }
+    for (int l : layers) {
+        if (l < 0 || l >= n_layers || fmt[(size_t) l].first < 0) {
+            std::fprintf(stderr, "dec_moe_parity: requested layer %d has no experts\\n", l);
+            return 2;
+        }
+    }
+
+    if (stress_n > 0) {
+        const int l = layers[0];
+        if (!two) {
+            std::fprintf(stderr, "--stress requires two cards and a layer with experts\\n");
+            return 2;
+        }
+        const int ut = up_fmt[(size_t) l] < 0 ? fmt[(size_t) l].first : up_fmt[(size_t) l];
+        const auto L = K::native_expert_layout(fmt[(size_t) l].first, fmt[(size_t) l].second, H, FF, 0.0f, ut);
+        std::vector<uint8_t> native_blobs;
+        if (!synth) {
+            std::string err;
+            if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, 64, native_blobs, err)) {
+                std::fprintf(stderr, "dec_moe_parity: layer %d: %s\\n", l, err.c_str());
                 return 2;
             }
-            gguf_geometry_checked = true;
         }
-
-        fmt[l] = {(int) g->type, (int) d->type};
-        bool seen = false;
-        for (int a : auto_layers) seen |= fmt[a] == fmt[l];
-        if (!seen) auto_layers.push_back(l);
-    }
-    if (layers.empty()) layers = auto_layers;
-    if (stress_n > 0) {   // the first listed layer only
-        if (!two || fmt[layers[0]].first < 0) { std::fprintf(stderr, "--stress: two cards and a layer with experts\n"); return 2; }
-        stress(gguf_p.get(), layers[0], fmt[layers[0]].first, fmt[layers[0]].second, stress_n, stress_dup, stress_torn, stress_seed,
-               stress_warm);
-        std::printf("dec_moe_parity --stress: %s\n", g_fail ? "FAILED" : "no hang, bitwise equal");
+        stress(synth ? nullptr : &native_blobs, l, fmt[(size_t) l].first, fmt[(size_t) l].second, ut,
+               stress_n, stress_dup, stress_torn, stress_seed, stress_warm);
+        std::printf("dec_moe_parity --stress: %s\\n", g_fail ? "FAILED" : "no hang, bitwise equal");
         return g_fail ? 1 : 0;
     }
 
@@ -811,26 +931,29 @@ int main(int argc, char** argv) {
     std::normal_distribution<float> nd(0.f, 1.f);
 
     for (int l : layers) {
-        if (l < 0 || l >= 64 || fmt[l].first < 0) { std::printf("layer %d: no experts\n", l); ++g_fail; continue; }
-        const int gt = fmt[l].first, dt = fmt[l].second;
-        const auto L = K::native_expert_layout(gt, dt, H, FF);
-        std::printf("layer %d: gate/up type %d, down type %d, %.2f MB per expert, formats %s\n", l, gt, dt,
-                    L.bytes / 1e6, K::dec_moe_formats_ok(gt, dt, H, FF) ? "covered" : "NOT COVERED");
-        if (!K::dec_moe_formats_ok(gt, dt, H, FF)) { ++g_fail; continue; }
-        // NX distinct experts' blobs; expert id e uses blob e % NX
+        if (l < 0 || l >= n_layers || fmt[(size_t) l].first < 0) {
+            std::printf("layer %d: no experts\\n", l);
+            ++g_fail;
+            continue;
+        }
+        const int gt = fmt[(size_t) l].first, dt = fmt[(size_t) l].second;
+        const int ut = up_fmt[(size_t) l] < 0 ? gt : up_fmt[(size_t) l];
+        const auto L = K::native_expert_layout(gt, dt, H, FF, 0.0f, ut);
+        const bool covered = K::dec_moe_formats_ok(gt, dt, H, FF, ut);
+        std::printf("layer %d: gate/up type %d/%d, down type %d, %.2f MB per expert, formats %s\\n",
+                    l, gt, ut, dt, L.bytes / 1e6, covered ? "covered" : "NOT COVERED");
+        if (!covered) { ++g_fail; continue; }
+
         constexpr int NX = 48;
         std::vector<uint8_t> blobs = nvfp4 ? nvfp4_blobs(L, NX, rng) : kq ? kq_blobs(L, NX, rng)
                                                                     : std::vector<uint8_t>((size_t) NX * L.bytes);
-        for (int x = 0; !synth && x < NX; ++x) {
-            const basalt::GgufFile& gguf = *gguf_p;
-            const auto* tg = gguf.find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
-            const auto* tu = gguf.find("blk." + std::to_string(l) + ".ffn_up_exps.weight");
-            const auto* td = gguf.find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
-            const size_t E = (size_t) ((x * 37 + 5) % NE);
-            uint8_t* b = blobs.data() + (size_t) x * L.bytes;
-            std::memcpy(b, gguf.tensor_data(*tg) + E * L.up_off, L.up_off);
-            std::memcpy(b + L.up_off, gguf.tensor_data(*tu) + E * L.up_off, L.up_off);
-            std::memcpy(b + L.down_off, gguf.tensor_data(*td) + E * (L.bytes - L.down_off), L.bytes - L.down_off);
+        if (!synth) {
+            std::string err;
+            if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, NX, blobs, err)) {
+                std::fprintf(stderr, "layer %d: %s\\n", l, err.c_str());
+                ++g_fail;
+                continue;
+            }
         }
         std::vector<float> x((size_t) MT * H);
         for (auto& v : x) v = nd(rng);
