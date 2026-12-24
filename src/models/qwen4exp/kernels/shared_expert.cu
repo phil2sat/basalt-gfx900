@@ -99,7 +99,7 @@ __global__ void gate_scale_rows_kernel(float* __restrict__ out, const float* __r
         acc = fmaf(x[i], __uint_as_float((uint32_t) w << 16), acc);
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffull, acc, o);
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffffffffffull, acc, o);
     if (lane == 0) part[warp] = acc;
     __syncthreads();
     if (t == 0) {
