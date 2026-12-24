@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The part of ggml's type and quantization API that Basalt uses: the type ids, block size and row size of each
 // format, float conversion, reference (de)quantization, and the CPU row dot products with their activation
-// quantizers.  Declarations follow ggml.h / ggml-cpu.h of llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d
+// quantizers.  Declarations follow ggml.h / ggml-cpu.h of llama.cpp commit 122db2b140d0c1e6d151844e1f643ecc513ea252
 // (https://github.com/ggml-org/llama.cpp).  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see
 // THIRD_PARTY_LICENSES.
 #pragma once
@@ -20,38 +20,70 @@ extern "C" {
 #define GGML_RESTRICT restrict
 #endif
 
-// Ids are the GGUF tensor type numbers.
+// Ids are the GGUF tensor type numbers. Keep removed ids reserved.
 enum ggml_type {
-    GGML_TYPE_Q5_0 = 6,
-    GGML_TYPE_Q5_1 = 7,
-    GGML_TYPE_Q8_0 = 8,
-    GGML_TYPE_Q8_1 = 9,
-    GGML_TYPE_Q2_K = 10,
-    GGML_TYPE_Q3_K = 11,
-    GGML_TYPE_Q4_K = 12,
-    GGML_TYPE_Q5_K = 13,
-    GGML_TYPE_Q6_K = 14,
-    GGML_TYPE_Q8_K = 15,
+    GGML_TYPE_F32     = 0,
+    GGML_TYPE_F16     = 1,
+    GGML_TYPE_Q4_0    = 2,
+    GGML_TYPE_Q4_1    = 3,
+    // GGML_TYPE_Q4_2 = 4, removed
+    // GGML_TYPE_Q4_3 = 5, removed
+    GGML_TYPE_Q5_0    = 6,
+    GGML_TYPE_Q5_1    = 7,
+    GGML_TYPE_Q8_0    = 8,
+    GGML_TYPE_Q8_1    = 9,
+    GGML_TYPE_Q2_K    = 10,
+    GGML_TYPE_Q3_K    = 11,
+    GGML_TYPE_Q4_K    = 12,
+    GGML_TYPE_Q5_K    = 13,
+    GGML_TYPE_Q6_K    = 14,
+    GGML_TYPE_Q8_K    = 15,
     GGML_TYPE_IQ2_XXS = 16,
-    GGML_TYPE_IQ2_XS = 17,
+    GGML_TYPE_IQ2_XS  = 17,
     GGML_TYPE_IQ3_XXS = 18,
-    GGML_TYPE_IQ1_S = 19,
-    GGML_TYPE_IQ4_NL = 20,
-    GGML_TYPE_IQ3_S = 21,
-    GGML_TYPE_IQ2_S = 22,
-    GGML_TYPE_IQ4_XS = 23,
-    GGML_TYPE_IQ1_M = 29,
-    GGML_TYPE_MXFP4 = 39,
-    GGML_TYPE_NVFP4 = 40,
-    GGML_TYPE_Q2_0 = 42,
-    GGML_TYPE_MXFP8 = 46,
-    GGML_TYPE_COUNT = 47,
+    GGML_TYPE_IQ1_S   = 19,
+    GGML_TYPE_IQ4_NL  = 20,
+    GGML_TYPE_IQ3_S   = 21,
+    GGML_TYPE_IQ2_S   = 22,
+    GGML_TYPE_IQ4_XS  = 23,
+    GGML_TYPE_I8      = 24,
+    GGML_TYPE_I16     = 25,
+    GGML_TYPE_I32     = 26,
+    GGML_TYPE_I64     = 27,
+    GGML_TYPE_F64     = 28,
+    GGML_TYPE_IQ1_M   = 29,
+    GGML_TYPE_BF16    = 30,
+    // 31-33: removed Q4_0 runtime repack formats
+    GGML_TYPE_TQ1_0   = 34,
+    GGML_TYPE_TQ2_0   = 35,
+    // 36-38: removed IQ4_NL runtime repack formats
+    GGML_TYPE_MXFP4   = 39,
+    GGML_TYPE_NVFP4   = 40,
+    GGML_TYPE_Q1_0    = 41,
+    GGML_TYPE_Q2_0    = 42,
+    GGML_TYPE_F8_E4M3 = 43,
+    // Basalt-private extension in an upstream-reserved slot.
+    GGML_TYPE_MXFP8   = 46,
+    // 44-45 and 47-142 are not assigned in the current upstream GGML registry.
+    GGML_TYPE_PTQ1_0  = 143,
+    GGML_TYPE_COUNT   = 144,
 };
 
 typedef uint16_t ggml_fp16_t;
+typedef struct { uint16_t bits; } ggml_bf16_t;
+typedef struct { uint8_t bits; } ggml_fp8_e4m3_t;
 
 float ggml_fp16_to_fp32(ggml_fp16_t x);
 ggml_fp16_t ggml_fp32_to_fp16(float x);
+void ggml_fp16_to_fp32_row(const ggml_fp16_t* x, float* y, int64_t n);
+void ggml_fp32_to_fp16_row(const float* x, ggml_fp16_t* y, int64_t n);
+ggml_bf16_t ggml_fp32_to_bf16(float x);
+float ggml_bf16_to_fp32(ggml_bf16_t x);
+void ggml_bf16_to_fp32_row(const ggml_bf16_t* x, float* y, int64_t n);
+void ggml_fp32_to_bf16_row_ref(const float* x, ggml_bf16_t* y, int64_t n);
+void ggml_fp32_to_bf16_row(const float* x, ggml_bf16_t* y, int64_t n);
+void ggml_f8_e4m3_to_fp32_row(const ggml_fp8_e4m3_t* x, float* y, int64_t n);
+void ggml_fp32_to_f8_e4m3_row_ref(const float* x, ggml_fp8_e4m3_t* y, int64_t n);
 
 // nullptr / 0 for an id this build does not carry
 int64_t ggml_blck_size(enum ggml_type type);
