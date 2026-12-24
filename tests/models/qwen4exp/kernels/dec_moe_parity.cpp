@@ -102,11 +102,12 @@ size_t ndiff_rows(const std::vector<float>& a, const std::vector<float>& b, cons
 
 void print_fp16_field_stats(const char* name, const uint8_t* data, size_t bytes, size_t stride, size_t offset) {
     if (stride == 0 || bytes < offset + sizeof(ggml_fp16_t)) {
-        std::printf("    FP16 %-18s unavailable (bytes=%zu, stride=%zu)\\n", name, bytes, stride);
+        std::printf("    FP16 %-18s unavailable (bytes=%zu, stride=%zu)\n", name, bytes, stride);
         return;
     }
     const size_t count = (bytes - offset - sizeof(ggml_fp16_t)) / stride + 1;
-    size_t nonfinite = 0, zeros = 0, finite = 0;
+    size_t nonfinite = 0, zeros = 0, finite = 0, first_bad = SIZE_MAX;
+    uint16_t first_bad_bits = 0;
     float lo = std::numeric_limits<float>::infinity();
     float hi = -std::numeric_limits<float>::infinity();
     for (size_t i = 0; i < count; ++i) {
@@ -114,6 +115,10 @@ void print_fp16_field_stats(const char* name, const uint8_t* data, size_t bytes,
         std::memcpy(&h, data + i * stride + offset, sizeof(h));
         const float v = ggml_fp16_to_fp32(h);
         if (!std::isfinite(v)) {
+            if (first_bad == SIZE_MAX) {
+                first_bad = i;
+                std::memcpy(&first_bad_bits, &h, sizeof(first_bad_bits));
+            }
             ++nonfinite;
             continue;
         }
@@ -123,10 +128,13 @@ void print_fp16_field_stats(const char* name, const uint8_t* data, size_t bytes,
         hi = std::max(hi, v);
     }
     if (finite)
-        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu zero=%zu range=[%.7g, %.7g]\\n",
+        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu zero=%zu range=[%.7g, %.7g]",
                     name, count, nonfinite, zeros, lo, hi);
     else
-        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu (no finite values)\\n", name, count, nonfinite);
+        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu (no finite values)",
+                    name, count, nonfinite);
+    if (first_bad != SIZE_MAX) std::printf(" first_bad_block=%zu bits=0x%04x", first_bad, first_bad_bits);
+    std::printf("\n");
 }
 
 void diagnose_vram_rows(const char* label, const std::vector<float>& reference, const std::vector<float>& actual,
@@ -178,8 +186,8 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
         }
     }
 
-    const int expert = first_row < route_ids.size() ? route_ids[first_row] : -1;
-    const int tier = first_row < route_kind.size() ? route_kind[first_row] : -1;
+    const int expert = entry >= 0 && (size_t) entry < route_ids.size() ? route_ids[(size_t) entry] : -1;
+    const int tier = entry >= 0 && (size_t) entry < route_kind.size() ? route_kind[(size_t) entry] : -1;
     const float expected = reference[first_row * (size_t) n_embd + first_col];
     const float got = actual[first_row * (size_t) n_embd + first_col];
     uint32_t expected_bits = 0, actual_bits = 0;
@@ -187,12 +195,12 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
     std::memcpy(&actual_bits, &got, sizeof(actual_bits));
     const double max_rel = reference_peak > 0.0 ? max_abs / reference_peak : 0.0;
 
-    std::printf("    diagnose %s: first row=%zu col=%zu entry=%d group=%d token=%d expert=%d tier=%d\\n",
+    std::printf("    diagnose %s: first row=%zu col=%zu entry=%d group=%d token=%d expert=%d tier=%d\n",
                 label, first_row, first_col, entry, group, token, expert, tier);
-    std::printf("      reference=% .9g [0x%08x] finite=%d | actual=% .9g [0x%08x] finite=%d\\n",
+    std::printf("      reference=% .9g [0x%08x] finite=%d | actual=% .9g [0x%08x] finite=%d\n",
                 expected, (unsigned) expected_bits, std::isfinite(expected), got, (unsigned) actual_bits,
                 std::isfinite(got));
-    std::printf("      bitwise differences=%zu/%zu max_abs=%.3e max_rel_to_reference_peak=%.3e nonfinite(reference/actual)=%zu/%zu\\n",
+    std::printf("      bitwise differences=%zu/%zu max_abs=%.3e max_rel_to_reference_peak=%.3e nonfinite(reference/actual)=%zu/%zu\n",
                 differing, rows.size() * (size_t) n_embd, max_abs, max_rel, reference_nonfinite, actual_nonfinite);
 
     if (token >= 0 && token < 8) {
@@ -212,7 +220,7 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
             const size_t slot = (size_t) ((ptr - base) / layout.bytes);
             if (slot < blobs.size() / layout.bytes) {
                 const uint8_t* blob = blobs.data() + slot * layout.bytes;
-                std::printf("    selected Q8_0 weight blob slot=%zu (FP16 block scales)\\n", slot);
+                std::printf("    selected Q8_0 weight blob slot=%zu (FP16 block scales)\n", slot);
                 print_fp16_field_stats("Q8_0 gate d", blob, layout.up_off, sizeof(block_q8_0), 0);
                 print_fp16_field_stats("Q8_0 up d", blob + layout.up_off, layout.down_off - layout.up_off,
                                        sizeof(block_q8_0), 0);
@@ -221,7 +229,7 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
             }
         }
     } else {
-        std::printf("    weight FP16 scan skipped (gate/up=%d down=%d; only Q8_0 stores FP16 block scales here)\\n",
+        std::printf("    weight FP16 scan skipped (gate/up=%d down=%d; only Q8_0 stores FP16 block scales here)\n",
                     layout.gu_type, layout.d_type);
     }
 }
