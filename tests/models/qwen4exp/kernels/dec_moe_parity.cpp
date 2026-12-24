@@ -103,6 +103,60 @@ size_t ndiff_rows(const std::vector<float>& a, const std::vector<float>& b, cons
     return d;
 }
 
+void report_close_rows(const char* what, int layer, const std::vector<float>& a, const std::vector<float>& b,
+                       const std::vector<int>& rows, double atol, double rtol) {
+    size_t bitwise_diff = 0, outside_tolerance = 0, nonfinite = 0;
+    double max_abs = 0.0, max_rel = 0.0;
+    for (int r : rows) {
+        for (int64_t c = 0; c < H; ++c) {
+            const float x = a[(size_t) r * H + c], y = b[(size_t) r * H + c];
+            if (std::memcmp(&x, &y, sizeof(float)) != 0) ++bitwise_diff;
+            if (!std::isfinite(x) || !std::isfinite(y)) {
+                ++nonfinite;
+                ++outside_tolerance;
+                continue;
+            }
+            const double ax = std::fabs((double) x), ay = std::fabs((double) y);
+            const double diff = std::fabs((double) x - (double) y);
+            const double scale = std::max(ax, ay);
+            const double rel = scale > 0.0 ? diff / scale : 0.0;
+            max_abs = std::max(max_abs, diff);
+            max_rel = std::max(max_rel, rel);
+            if (diff > atol + rtol * scale) ++outside_tolerance;
+        }
+    }
+    const size_t total = rows.size() * (size_t) H;
+    if (outside_tolerance == 0) {
+        std::printf("  %-34s layer %2d: within FP32 tolerance (%zu bitwise differ, 0/%zu outside "
+                    "atol %.1e + rtol %.1e; max abs %.3e, max rel %.3e, nonfinite %zu)\n",
+                    what, layer, bitwise_diff, total, atol, rtol, max_abs, max_rel, nonfinite);
+    } else {
+        std::printf("  %-34s layer %2d: OUTSIDE FP32 TOLERANCE (%zu bitwise differ, %zu/%zu outside "
+                    "atol %.1e + rtol %.1e; max abs %.3e, max rel %.3e, nonfinite %zu)\n",
+                    what, layer, bitwise_diff, outside_tolerance, total, atol, rtol, max_abs, max_rel, nonfinite);
+        ++g_fail;
+    }
+}
+
+size_t ndiff_finite_values(const std::vector<float>& a, const std::vector<float>& b) {
+    const size_t n = std::min(a.size(), b.size());
+    size_t diff = a.size() == b.size() ? 0 : std::max(a.size(), b.size()) - n;
+    for (size_t i = 0; i < n; ++i) {
+        const float x = a[i], y = b[i];
+        if (!std::isfinite(x) || !std::isfinite(y) || x != y) ++diff;
+    }
+    return diff;
+}
+
+void report_finite_values(const char* what, int layer, size_t ndiff, size_t n) {
+    if (ndiff == 0)
+        std::printf("  %-34s layer %2d: equal (signed zero ignored; all values finite)\n", what, layer);
+    else {
+        std::printf("  %-34s layer %2d: NUMERICALLY DIFFERENT (%zu of %zu values)\n", what, layer, ndiff, n);
+        ++g_fail;
+    }
+}
+
 void print_fp16_field_stats(const char* name, const uint8_t* data, size_t bytes, size_t stride, size_t offset) {
     if (stride == 0 || bytes < offset + sizeof(ggml_fp16_t)) {
         std::printf("    FP16 %-18s unavailable (bytes=%zu, stride=%zu)\n", name, bytes, stride);
@@ -1014,7 +1068,9 @@ int main(int argc, char** argv) {
                                       dv[d].out2, s);
             ck(hipStreamSynchronize(s), "peer math");
             const auto a = down(dv[d].out, (size_t) K::kDmCap * H), b = down(dv[d].out2, (size_t) K::kDmCap * H);
-            report(d ? "peer math (device 1)" : "peer math (device 0)", l, ndiff_rows(a, b, rows), rows.size() * H);
+            // The test-only persistent work-item schedule changes FP32 accumulation order; production PeerExperts
+            // uses native_expert_grouped on both devices. Keep this comparison finite and within a strict numeric bound.
+            report_close_rows(d ? "peer math (device 1)" : "peer math (device 0)", l, a, b, rows, 1.0e-6, 1.0e-6);
             if (d == 0 && kq && dt == GGML_TYPE_Q5_1 &&
                 (gt == GGML_TYPE_IQ2_S || gt == GGML_TYPE_IQ3_XXS || gt == GGML_TYPE_IQ3_S)) {
                 const auto xq = down(static_cast<const uint8_t*>(dv[d].xq), (size_t) MT * H / 32 * 36);
@@ -1852,11 +1908,11 @@ int main(int argc, char** argv) {
                                        tagged != 0, td);
                     ck(hipStreamSynchronize(s0), "combine, one peer");
                     const auto ca = down(d_ba, (size_t) T * H), cb = down(d_bb, (size_t) T * H);
-                    for (size_t i = 0; i < ca.size(); ++i) b4 += std::memcmp(&ca[i], &cb[i], 4) != 0;
+                    b4 += ndiff_finite_values(ca, cb);
                 }
                 std::memcpy(h_peer, peer.data(), peer.size() * 4);
                 std::snprintf(what, sizeof what, "combine, peers T=%d", T);
-                report(what, l, b4, (size_t) 2 * T * H);
+                report_finite_values(what, l, b4, (size_t) 2 * T * H);
                 hipFree(d_ba); hipFree(d_bb); hipFree(d_po); hipFree(d_rr0); hipFree(d_rx0); hipFree(d_rx1);
                 hipHostFree(xr); hipHostFree(xw);
                 ck(hipMemcpy(d_plan, &P, sizeof P, hipMemcpyHostToDevice), "plan back");   // the checks below read it
