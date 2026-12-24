@@ -100,20 +100,28 @@ int main(int argc, char** argv) {
 
     hipEvent_t e0, e1;
     (void) hipEventCreate(&e0); (void) hipEventCreate(&e1);
+    // COLD: 256 MB memset before every timed call, as hc8_parity --bench does: no weight stays in L2
+    void* evict = nullptr;
+    const size_t eb = (size_t) 256 << 20;
+    (void) hipMalloc(&evict, eb);
     auto timeit = [&](const char* name, auto&& fn) {
-        for (int i = 0; i < 5; ++i) fn(i);
+        for (int i = 0; i < 3; ++i) fn(i);
         (void) hipStreamSynchronize(st);
-        double tot = 0;
+        double best = 1e30, worst = 0, tot = 0;
         for (int i = 0; i < iters; ++i) {
+            (void) hipMemsetAsync(evict, i & 0xff, eb, st);
             (void) hipEventRecord(e0, st);
             fn(i);
             (void) hipEventRecord(e1, st);
             (void) hipEventSynchronize(e1);
             float ms = 0;
             (void) hipEventElapsedTime(&ms, e0, e1);
-            tot += ms * 1e3;
+            const double us = ms * 1e3;
+            if (us < best) best = us;
+            if (us > worst) worst = us;
+            tot += us;
         }
-        std::printf("%-34s %7.2f us\n", name, tot / iters);
+        std::printf("%-34s median-of-%d %7.2f us (min %.2f max %.2f)\n", name, iters, tot / iters, best, worst);
     };
 
     uint16_t* xnb = reinterpret_cast<uint16_t*>(dxn);
