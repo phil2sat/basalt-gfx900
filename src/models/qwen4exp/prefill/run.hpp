@@ -52,7 +52,7 @@ struct Prefill::Run {
     const int64_t LB = owner.stage_lb_, LE = owner.stage_le_;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
-    // the pack's own shapes (qsa_real_shapes() is Flash-Next's: 24 heads)
+    // the pack's own shapes (qsa_real_shapes() is kFlash's: 24 heads)
     basalt::kernels::QsaShapes s = [&] {
         basalt::kernels::QsaShapes q = basalt::kernels::qsa_real_shapes();
         q.n_head = g.n_head; q.n_head_kv = g.n_head_kv; q.head_dim = g.head_dim;

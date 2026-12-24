@@ -19,7 +19,7 @@
 
 namespace basalt::plan {
 
-// ---- model geometry (the real Qwen3.8-Flash-Next artifact) ------------------
+// ---- model geometry (the real Qwen4-35B-A3B artifact) ------------------
 struct Geometry {
     int n_layers = 48;
     int n_qsa_layers = 12; // layers 3, 7, ... 47 - the full-attention ones

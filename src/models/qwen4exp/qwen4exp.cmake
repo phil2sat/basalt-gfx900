@@ -2,7 +2,7 @@ if(NOT BASALT_BACKEND STREQUAL "HIP")
   message(FATAL_ERROR "Qwen4Exp in this repository requires the GFX900 HIP backend")
 endif()
 
-# QFN (Qwen3.8-Flash-Next) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
+# QFN (Qwen4-35B-A3B) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
 
 # The Qwen4Exp HIP kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, and control vectors.
 # Qwen4Exp kernels for the GFX900 HIP target. AMD-only variants are not part of this source list.

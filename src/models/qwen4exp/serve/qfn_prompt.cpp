@@ -1,6 +1,6 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
-// src/models/qwen4exp/serve/qfn_prompt.cpp - how Flash-Next reads a prompt's parts: sampling setup, windows, loans, the split.
+// src/models/qwen4exp/serve/qfn_prompt.cpp - how kFlash reads a prompt's parts: sampling setup, windows, loans, the split.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
 

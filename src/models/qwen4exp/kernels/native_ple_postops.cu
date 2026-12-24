@@ -34,7 +34,7 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 namespace basalt::kernels {
-// the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had
+// the code once for each hidden size a shape with per-layer embeddings has: kFlash's copy is the code it always had
 #define PLE_NS ple_2560
 #define PLE_N 2560
 #include "native_ple_postops_body.inc"

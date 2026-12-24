@@ -1,4 +1,4 @@
-// The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
+// The whole start of the qwen4exp engine, in order: its stack frames hold the resources while the server runs.
 #include "basalt/core/diag.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/shipped_profiles.hpp"
@@ -100,7 +100,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     }
     if (split_mode) {
         if (!o.serve) {
-            basalt::log::error("basalt generate", "gpu-mode split runs Qwen3.8-Flash-Next with --serve");
+            basalt::log::error("basalt generate", "gpu-mode split runs Qwen4-35B-A3B with --serve");
             return 2;
         }
         if (o.gpus.diag_same) {   // the split's reference: the same cut, the second stage on ROCM0 too, the second card untouched
@@ -175,7 +175,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // windows only (--spec) and its dense projections, head and embedding come from the source tensors.
     {
         // The pack's own geometry: the layout is read against ITS widths (a 2048-wide Qwen4-35B-A3B pack's experts are
-        // whole blocks of their type, Flash-Next's 640-wide ones are a different model), and the shape it names is the
+        // whole blocks of their type, kFlash's 640-wide ones are a different model), and the shape it names is the
         // one every kernel dispatches to from here on.
         basalt::core::ModelGeometry g0;
         {

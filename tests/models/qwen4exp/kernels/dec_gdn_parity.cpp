@@ -566,7 +566,7 @@ bool parity_seg(hipStream_t s) {
     return ok;
 }
 
-// ---- windows past Flash-Next's (up to kDecMaxT rows: a dense decode window): every row bitwise the same at any width (the
+// ---- windows past kFlash's (up to kDecMaxT rows: a dense decode window): every row bitwise the same at any width (the
 // narrow and wide instantiations), the rows against the CPU, a wide commit equal to two narrow ones, a segment of kDecMaxT
 bool parity_wide(hipStream_t s) {
     std::mt19937 rng(131);

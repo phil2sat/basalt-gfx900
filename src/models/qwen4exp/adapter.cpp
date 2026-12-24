@@ -1,4 +1,4 @@
-// Flash-Next adapter. Decode, prefill and the drafter stay on the engine's own paths (core/verify, prefill,
+// qwen4exp adapter. Decode, prefill and the drafter stay on the engine's own paths (core/verify, prefill,
 // mtp); this adapter owns the architecture guard, the geometry and the side-table/tokenizer descriptions.
 #include "models/qwen4exp/adapter.hpp"
 #include "models/qwen4exp/load/engine_local.hpp"
@@ -39,7 +39,7 @@ public:
     const char* quality_flags() const override { return "--spec 5 --adapt-swaps 0 --peer-adapt-swaps 0 --resident-experts"; }
     int quality_window() const override { return 0; }
 
-    const char* model_name() const override { return "Qwen3.8-Flash-Next"; }
+    const char* model_name() const override { return "Qwen4-35B-A3B"; }
 
     std::vector<model::SideTableSpec> side_tables(const model::ModelDesc&) const override {
         return {{model::SideTableSpec::Kind::Ple, "per_layer_token_embd.weight", 0, 0}};

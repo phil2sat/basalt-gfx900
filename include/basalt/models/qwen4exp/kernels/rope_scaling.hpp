@@ -1,6 +1,6 @@
-// include/basalt/models/qwen4exp/kernels/rope_scaling.hpp - Flash-Next's one rope scaling for the process.
+// include/basalt/models/qwen4exp/kernels/rope_scaling.hpp - the qwen4exp engine's one rope scaling per process.
 //
-// The scaling itself (types, constants, validity) is shared: basalt/kernels/rope_scaling.hpp.  Flash-Next reaches it
+// The scaling itself (types, constants, validity) is shared: basalt/kernels/rope_scaling.hpp.  kFlash reaches it
 // two ways from one config:
 //
 //   - the TABLE path (the default decode path, the indexer's pooled key) never changes its kernels:

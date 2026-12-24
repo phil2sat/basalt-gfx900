@@ -1,6 +1,6 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
-// src/models/qwen4exp/serve/qfn_finish.cpp - what the end of a request does to Flash-Next's verifiers, drafter and tiers.
+// src/models/qwen4exp/serve/qfn_finish.cpp - what the end of a request does to kFlash's verifiers, drafter and tiers.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
 

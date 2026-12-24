@@ -1,4 +1,4 @@
-// src/models/qwen4exp/serve/qfn_state.hpp - Flash-Next's serving state, ordered by resource lifetime.
+// src/models/qwen4exp/serve/qfn_state.hpp - kFlash's serving state, ordered by resource lifetime.
 #pragma once
 
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -202,7 +202,7 @@ private:
     int n_dr_ = 0;
 };
 
-// Flash-Next's serving state over the shared one.
+// the qwen4exp serving state over the shared one.
 /// The pinned bounce buffers a lent slot's expert is read into when it lives only in the pack: two, so the drive
 /// reads the next blob while the card copies this one.  Both landings (the prompt path's refill and the image
 /// encoder's) use their own instance, so no two landings share a buffer.

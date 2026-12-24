@@ -1,6 +1,6 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
-// src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
+// src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on kFlash: the shared rounds (batch_round.cpp) over
 // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"

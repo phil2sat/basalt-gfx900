@@ -34,11 +34,11 @@ class LoadPlan;
 
 namespace basalt::kernels {
 
-// ---- geometry, every value confirmed against Flash-Next's artifact.  Another model's widths are its own: the table's row
+// ---- geometry, every value confirmed against kFlash's artifact.  Another model's widths are its own: the table's row
 // width is n_embd / 16 (the table's ne0, PleTable::head_dim), the block's widths the active shape's (ple_n_embd).
-// Flash-Next's n_embd (the parity tests' oracle).  Engine code reads the active shape: ple_n_embd(), ple_hc_dim().
+// kFlash's n_embd (the parity tests' oracle).  Engine code reads the active shape: ple_n_embd(), ple_hc_dim().
 inline constexpr int NG_N_EMBD = 2560;
-inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's qwen4exp.embedding_length_per_layer_input, the widest row read
+inline constexpr int PLE_HEAD_DIM = 160;        // kFlash's qwen4exp.embedding_length_per_layer_input, the widest row read
 inline constexpr int NGRAM_SIZE = 3;            // qwen4exp.ple.ngram_size
 inline constexpr int HEADS_PER_NGRAM = 8;       // qwen4exp.ple.heads_per_ngram
 inline constexpr int PLE_N_HEADS = (NGRAM_SIZE - 1) * HEADS_PER_NGRAM;   // 16
@@ -239,7 +239,7 @@ public:
     /// True when the table is staged in an anonymous RAM region (`--ple-io ram`'s backing), locked or not.
     bool ram_staged() const;
     uint64_t rows() const;
-    /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
+    /// Values per row (the table's ne0: n_embd / 16, 160 for kFlash); a gathered token is 16 rows of it.
     int head_dim() const;
     /// "IQ4_NL", "Q5_0", "Q5_1", "Q8_0", "BF16" or "EXL3R_<K>".
     const char* format() const;

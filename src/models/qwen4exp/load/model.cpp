@@ -28,7 +28,7 @@ int model(Context& context) {
             try {
                 basalt::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
                 // The model file is the authority on its own shape: the layer count, the expert count and the widths
-                // that make one of the built shapes (Flash-Next's, Qwen4-MoE's, Qwen4-35B-A3B's), plus its knobs
+                // that make one of the built shapes (kFlash's, Qwen4-MoE's, Qwen4-35B-A3B's), plus its knobs
                 // (router normalisation, the GDN output gate, the indexer's top-k, the per-layer embeddings).
                 const std::string refused = basalt::models::qwen4exp::geometry_from_meta(model_gguf, g);
                 if (!refused.empty()) {

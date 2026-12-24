@@ -1,6 +1,15 @@
 #pragma once
 // Internal host-side implementation. Include through iq_kernels.cu.
 namespace basalt::kernels {
+
+// The rows a down block covers: the n_ff 640 fast paths take 32 (40-call formats) or 16 (type 42); every other width and
+// the old kernels run native_down_kernel / native_down_multi_kernel's generic 256-thread path, kIqDownRows a block.
+// A grid built from any other count leaves rows of the output unwritten.
+inline int down_grid_rows(const NativeExpertLayout& L) {
+    if (!g_old_kernels && L.n_ff == 640) return kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : kIqDownRows);
+    return kIqDownRows;
+}
+
 #ifndef IQ_DEV_ONLY   // host side: another translation unit takes only the device code above
 
 void iq_set_old_kernels(bool old) { g_old_kernels = old; }
@@ -355,7 +364,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
-    const int d_rows = (!g_old_kernels && L.n_ff == 640) ? (kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : kIqDownRows)) : kIqDownRows;
+    const int d_rows = down_grid_rows(L);
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     switch (L.d_type) {
 #define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain, cap_groups, cap_entries); break;

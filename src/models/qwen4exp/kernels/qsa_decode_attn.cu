@@ -27,7 +27,7 @@ using models::qwen4exp::kShapeCount;
 using models::qwen4exp::shape_index;
 static_assert(kShapeCount == 3, "each shape runs a copy of this file's code below (its own or one of the same width) and has a case in each entry point");
 
-// the code once for each width it holds: Flash-Next's copy is the code it always had
+// the code once for each width it holds: kFlash's copy is the code it always had
 #define Q4_NS q4_flash
 #define Q4_SHAPE kFlash
 #include "qsa_decode_attn_body.inc"

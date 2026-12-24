@@ -15,7 +15,7 @@ using Clock = std::chrono::steady_clock;
 constexpr float EPS = 1e-6f;
 // The widths are the ACTIVE SHAPE's (models/qwen4exp/shape.hpp) and the PACK's expert counts, which the prompt path
 // reads at run time: `sync_dims` copies them in at each entry (init, bytes_needed, layout_fits), before anything here
-// is read.  Flash-Next's are 2560/320/640/512 experts/10 picks; Qwen4-35B-A3B's 2048/256/512/256/8.
+// is read.  kFlash's are 2560/320/640/512 experts/10 picks; Qwen4-35B-A3B's 2048/256/512/256/8.
 struct Dims {
     int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE;
     constexpr explicit Dims(const basalt::models::qwen4exp::Shape& s)

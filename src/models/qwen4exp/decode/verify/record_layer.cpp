@@ -285,7 +285,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             PdlScope ps(pdl);   // after the hc read's last kernel (the fork adds no node on this stream)
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                       NE, n, cs);
-            // the native router for the shape's expert count and picks (Flash-Next 512/10, Qwen4-35B-A3B 256/8)
+            // the native router for the shape's expert count and picks (kFlash 512/10, Qwen4-35B-A3B 256/8)
             if (basalt::kernels::native_router_supported(g.n_expert, K))
                 basalt::kernels::native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) g.n_expert, (int) K, cs,
                                                      g.norm_topk);

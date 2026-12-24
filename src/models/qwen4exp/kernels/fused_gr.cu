@@ -32,7 +32,7 @@ using models::qwen4exp::kShapeCount;
 using models::qwen4exp::shape_index;
 static_assert(kShapeCount == 3, "each shape has its own copy of this file's code below and a case in each entry point");
 
-// the code once for each shape: Flash-Next's copy is the code it always had, the others have their own widths
+// the code once for each shape: kFlash's copy is the code it always had, the others have their own widths
 #define Q4_NS q4_flash
 #define Q4_SHAPE kFlash
 #include "fused_gr_body.inc"

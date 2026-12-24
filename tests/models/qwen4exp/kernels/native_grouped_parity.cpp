@@ -765,7 +765,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench-gu") { num(bo.gu); glue_one = true; }
         else if (a == "--bench-down") { num(bo.down); glue_one = true; }
         else if (a == "--bench-ff") { num(bo.ff); glue_one = true; }
-        else if (a == "--bench-h") { num(glue_h); bo.h = glue_h; glue_one = true; }   // n_embd (2560 Flash-Next, 2048 this pack)
+        else if (a == "--bench-h") { num(glue_h); bo.h = glue_h; glue_one = true; }   // n_embd (2560 kFlash, 2048 this pack)
         else if (a == "--bench-t") num(bo.t);
         else if (a == "--bench-gy") num(bo.gy);
         else if (a == "--bench-phase") num(bo.phase);

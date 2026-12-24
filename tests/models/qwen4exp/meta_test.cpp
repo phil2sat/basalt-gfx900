@@ -79,10 +79,10 @@ static Meta a3b() {
 int main() {
     core::ModelGeometry g;
     std::string r = geometry_from_meta(flash(), g);
-    check(r.empty() && shape_of(g) == kFlashShape, "Flash-Next's widths are the flash shape");
-    check(g.n_expert_used == 10 && g.hc_lr == 320, "a pack that names no top-k or hc rank is Flash-Next's (10, 320)");
-    check(g.n_embd == 2560 && g.ssm_conv_channels == 10240 && g.ssm_value_dim == 6144, "Flash-Next's derived widths");
-    check(g.norm_topk && !g.gdn_gate_silu && g.ple_layer == 1 && g.ple_dim == 160, "a pack that names no knob is Flash-Next's");
+    check(r.empty() && shape_of(g) == kFlashShape, "kFlash's widths are the flash shape");
+    check(g.n_expert_used == 10 && g.hc_lr == 320, "a pack that names no top-k or hc rank is kFlash's (10, 320)");
+    check(g.n_embd == 2560 && g.ssm_conv_channels == 10240 && g.ssm_value_dim == 6144, "kFlash's derived widths");
+    check(g.norm_topk && !g.gdn_gate_silu && g.ple_layer == 1 && g.ple_dim == 160, "a pack that names no knob is kFlash's");
 
     r = geometry_from_meta(moe(), g);
     check(r.empty() && shape_of(g) == kMoeShape, "Qwen4-MoE's widths are the moe shape");
@@ -128,7 +128,7 @@ int main() {
     Meta ple = flash();
     ple.arr("qwen4exp.ple.layers", {1}).u("qwen4exp.embedding_length_per_layer_input", 160).u("qwen4exp.ple.eos_token_id", 7);
     r = geometry_from_meta(ple, g);
-    check(r.empty() && g.ple_layer == 1 && g.ple_dim == 160 && g.ple_eos == 7, "Flash-Next's PLE: layer, row width and end id from the pack");
+    check(r.empty() && g.ple_layer == 1 && g.ple_dim == 160 && g.ple_eos == 7, "kFlash's PLE: layer, row width and end id from the pack");
     Meta ple2 = flash();
     ple2.arr("qwen4exp.ple.layers", {1, 2});
     check(!geometry_from_meta(ple2, g).empty(), "several PLE layers are refused");
@@ -160,7 +160,7 @@ int main() {
     check(!geometry_from_meta(dense_wide, g).empty(), "a dense pack at other widths is refused");
 
     kernels::PleConsts c;
-    check(c.eos == kernels::PLE_EOS_TOKEN_ID, "the PLE end id defaults to Flash-Next's");
+    check(c.eos == kernels::PLE_EOS_TOKEN_ID, "the PLE end id defaults to kFlash's");
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

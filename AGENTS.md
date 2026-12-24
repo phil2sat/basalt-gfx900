@@ -44,3 +44,30 @@ Do not start the Mistral5 port or add further model adapters until this foundati
 - Never amend commits or force-push.
 - Do not publish, push, or modify another branch without the user's approval.
 - Do not add tools, scripts, reports, or scratch files unless they are needed for the requested work.
+
+## Model artefacts: `.basalt`, not `.gguf`
+
+- Basalt loads **only** `.basalt` packs (converter output, e.g. `/models/qwen4/Qwen4-35B-A3B-Unbound-Q8_0-LoRA.basalt`). Llama.cpp's `.gguf` container is never an input; shard files (`*-00001-of-00002.gguf`) belong to llama.cpp.
+- "GGUF"/"gguf" in this repository always means the **GGML quantisation format** (`type_a = q8_0`, `GGML_TYPE_*`), never a container file. The tensor bytes inside a `.basalt` pack are the same quantised tensors a llama.cpp `.gguf` carries.
+- Tool and test arguments take the `.basalt` pack, not a GGUF: `build/dec_moe_parity /models/qwen4/….basalt [layer,…] [--bench]`.
+
+## The model shape (do not hallucinate another architecture)
+
+Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
+40 layers, 256 experts, top-k 8, hidden 2048, expert-FF 512, hyper-connection rank 256, k 8, Q8_0 gate/up/down,
+`hyper_connection.count 4`, `indexer.top_k 2048`, `compress_ratios` every 4th layer 4, `ple.layers [1]`,
+`ssm.state_size 128`, `full_attention_interval 4`.
+`kFlash` (hidden 2560, FF 640, 512 experts, k 10) and "qwen-flash-next" are different shapes — do not reason from them.
+`docs/handover-triton.md` is a work log; `shape.hpp`, `qwen4exp-40x256.prof` and the pack's `meta` are authoritative.
+
+## Runs, logs, timing
+
+- Engine runs go through llama-swap only: `POST http://192.168.1.100:12434/api/models/unload/qwen4` before any build,
+  parity run or benchmark; logs `http://127.0.0.1:5810/api/logs?limit=N`, engine log
+  `/var/lib/llama-swap/.cache/basalt/7fe79dc3f44b1a53/engine.log`. `cmd:` runs without a shell, so env vars only via
+  `/etc/systemd/system/llama-swap.service.d/*.conf`.
+- Long commands: background with output to a log file, then poll; always pass an explicit timeout and kill on overrun
+  (builds `cmake --build build-gfx900 -j8`, a parity run with `timeout 600`). No idle waits, no unbounded loops.
+- Run a test or bench **once per configuration**; do not repeat suites that are already green, and do not run
+  measurement passes that were not asked for. Cold rounds (10 per case, model unloaded, fresh process, 256 MB L2 flush)
+  only when parity or timings are explicitly ordered.

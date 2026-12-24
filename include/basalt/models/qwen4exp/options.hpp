@@ -1,4 +1,4 @@
-// basalt/models/qwen4exp/options.hpp - Flash-Next's flags on top of the common ones.
+// basalt/models/qwen4exp/options.hpp - the qwen4exp flags on top of the common ones.
 #pragma once
 
 #include "basalt/models/qwen4exp/shared_names.hpp"

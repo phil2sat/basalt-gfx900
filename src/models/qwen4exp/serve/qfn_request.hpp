@@ -1,6 +1,6 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
-// src/models/qwen4exp/serve/qfn_request.hpp - a Flash-Next request: its state and its phases.
+// src/models/qwen4exp/serve/qfn_request.hpp - a kFlash request: its state and its phases.
 #pragma once
 
 #include "basalt/core/device_copy.hpp"

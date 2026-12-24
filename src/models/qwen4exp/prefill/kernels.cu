@@ -47,7 +47,7 @@ using models::qwen4exp::kShapeCount;
 using models::qwen4exp::shape_index;
 static_assert(kShapeCount == 3, "each shape has its own copy of this file's code below and has a case in each entry point");
 
-// the kernels, once for each shape: Flash-Next's copy is the code it always had, the others have their own widths
+// the kernels, once for each shape: kFlash's copy is the code it always had, the others have their own widths
 #define Q4_NS prefill_flash
 #define Q4_N 2560
 #define Q4_LR 320

@@ -61,7 +61,7 @@ struct MtpFiles {
 };
 
 /// The geometry the drafter loads with: the pack's own (`g`) when its draft layer is the pack's own next-n block
-/// (mtp/experts.layout present: the same widths and expert count), else the canonical Flash-Next MTP head (512
+/// (mtp/experts.layout present: the same widths and expert count), else the canonical kFlash MTP head (512
 /// experts of 2560/640), which a pruned target's geometry would not fit.
 const ModelGeometry& mtp_geometry(const MtpFiles& files, const ModelGeometry& g);
 

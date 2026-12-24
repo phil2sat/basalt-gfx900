@@ -22,6 +22,8 @@
 // with and without peer entries, alone and behind the VRAM call (what ROCM0 waits for the peer), and the staged
 // share's copy (us, GB/s over the link).
 #include "basalt/core/model_file.hpp"
+#define GGML_COMMON_DECL_CPP
+#include "basalt/ggml/ggml_common.h"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -53,7 +55,7 @@ namespace K = basalt::kernels;
 namespace {
 
 int g_fail = 0;
-int64_t H = 2048, FF = 512, NE = 256, KK = 8;
+int64_t H = 2048, FF = 512, NE = 256, KK = 8;   // Qwen4-35B-A3B (kA3b): the synthetic modes' geometry
 constexpr int MT = 8;
 
 void ck(hipError_t e, const char* what) {

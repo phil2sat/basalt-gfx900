@@ -12,7 +12,7 @@
 
 namespace basalt::models::qwen4exp {
 
-/// The index of the shape (Flash-Next's, Qwen4-MoE's, ...) a geometry's widths make, or -1 when they are none of them.
+/// The index of the shape (kFlash's, Qwen4-MoE's, ...) a geometry's widths make, or -1 when they are none of them.
 inline int shape_of(const core::ModelGeometry& g) {
     for (int i = 0; i < kShapeCount; ++i) {
         const Shape& s = kShapes[i];
@@ -102,7 +102,7 @@ inline std::string geometry_from_meta(const Meta& g, core::ModelGeometry& out) {
             refused += std::string(refused.empty() ? "" : "; ") + "qwen4exp.attention.compress_ratios = " +
                        std::to_string(out.idx_block) + ", the kernels are built for " + std::to_string(built.idx_block);
     }
-    // the router and GDN gate knobs (a pack that leaves them out is Flash-Next's: renormalised weights, sigmoid gate)
+    // the router and GDN gate knobs (a pack that leaves them out is kFlash's: renormalised weights, sigmoid gate)
     if (const MetaValue* v = g.get("qwen4exp.expert_weights_norm")) out.norm_topk = v->u != 0;
     if (const MetaValue* v = g.get("qwen4exp.ssm.output_gate_activation")) {
         if (v->s == "silu") out.gdn_gate_silu = true;
@@ -138,7 +138,7 @@ inline std::string geometry_from_meta(const Meta& g, core::ModelGeometry& out) {
         if ((int64_t) v->u != out.n_ff)
             refused += std::string(refused.empty() ? "" : "; ") + "qwen4exp.expert_shared_feed_forward_length = " +
                        std::to_string(v->u) + ", it must equal the routed experts' width " + std::to_string(out.n_ff);
-    // the engine's per-token expert buffers (the peers' entries, the hit scratch) hold up to 10 picks, Flash-Next's top-k
+    // the engine's per-token expert buffers (the peers' entries, the hit scratch) hold up to 10 picks, kFlash's top-k
     if (!out.dense() && (out.n_expert_used < 1 || out.n_expert_used > 10 || out.n_expert_used > out.n_expert))
         refused += std::string(refused.empty() ? "" : "; ") + "qwen4exp.expert_used_count = " + std::to_string(out.n_expert_used) +
                    ", the engine picks 1 to 10 of the layer's " + std::to_string(out.n_expert) + " experts";

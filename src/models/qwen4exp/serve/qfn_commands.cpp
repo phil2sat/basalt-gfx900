@@ -1,6 +1,6 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
-// src/models/qwen4exp/serve/qfn_commands.cpp - the protocol commands that reach Flash-Next's tiers.
+// src/models/qwen4exp/serve/qfn_commands.cpp - the protocol commands that reach kFlash's tiers.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/program/qwen_forms.hpp"
 #include "models/qwen4exp/adapter.hpp"
