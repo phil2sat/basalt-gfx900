@@ -7,11 +7,17 @@
 
 #include <hip/hip_runtime.h>
 
+// Host translation units include the kernel headers too and have no device intrinsics: this is device code only.
+#if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
+
 namespace basalt::kernels {
 
 __device__ __forceinline__ unsigned wave32_ballot(int predicate) {
     return static_cast<unsigned>((__ballot(predicate) >> (threadIdx.x & 32)) & 0xffffffffull);
 }
+
+__device__ __forceinline__ int wave32_any(int predicate) { return wave32_ballot(predicate) != 0; }
+__device__ __forceinline__ int wave32_all(int predicate) { return wave32_ballot(predicate) == wave32_ballot(1); }
 
 template <typename T>
 __device__ __forceinline__ unsigned wave32_match_any(T value) {
@@ -24,22 +30,15 @@ __device__ __forceinline__ unsigned wave32_match_any(T value) {
     return peers;
 }
 
-__device__ __forceinline__ float __shfl_w32(float v, int l) { return __shfl(v, l, 32); }
-__device__ __forceinline__ double __shfl_w32(double v, int l) { return __shfl(v, l, 32); }
-__device__ __forceinline__ int __shfl_w32(int v, int l) { return __shfl(v, l, 32); }
-__device__ __forceinline__ unsigned __shfl_w32(unsigned v, int l) { return __shfl(v, l, 32); }
-__device__ __forceinline__ float __shfl_xor_w32(float v, int o) { return __shfl_xor(v, o, 32); }
-__device__ __forceinline__ double __shfl_xor_w32(double v, int o) { return __shfl_xor(v, o, 32); }
-__device__ __forceinline__ int __shfl_xor_w32(int v, int o) { return __shfl_xor(v, o, 32); }
-__device__ __forceinline__ unsigned __shfl_xor_w32(unsigned v, int o) { return __shfl_xor(v, o, 32); }
-__device__ __forceinline__ int __shfl_up_w32(int v, unsigned d) { return __shfl_up(v, d, 32); }
-__device__ __forceinline__ float __shfl_up_w32(float v, unsigned d) { return __shfl_up(v, d, 32); }
-__device__ __forceinline__ unsigned __shfl_up_w32(unsigned v, unsigned d) { return __shfl_up(v, d, 32); }
-__device__ __forceinline__ unsigned long long __shfl_up_w32(unsigned long long v, unsigned d) {
-    return __shfl_up(v, d, 32);
-}
-__device__ __forceinline__ int __shfl_down_w32(int v, unsigned d) { return __shfl_down(v, d, 32); }
-__device__ __forceinline__ float __shfl_down_w32(float v, unsigned d) { return __shfl_down(v, d, 32); }
-__device__ __forceinline__ unsigned __shfl_down_w32(unsigned v, unsigned d) { return __shfl_down(v, d, 32); }
+template <typename T>
+__device__ __forceinline__ T __shfl_w32(T v, int l, int width = 32) { return __shfl(v, l, width); }
+template <typename T>
+__device__ __forceinline__ T __shfl_xor_w32(T v, int o, int width = 32) { return __shfl_xor(v, o, width); }
+template <typename T>
+__device__ __forceinline__ T __shfl_up_w32(T v, unsigned d, int width = 32) { return __shfl_up(v, d, width); }
+template <typename T>
+__device__ __forceinline__ T __shfl_down_w32(T v, unsigned d, int width = 32) { return __shfl_down(v, d, width); }
 
 }  // namespace basalt::kernels
+
+#endif  // __HIPCC__

@@ -1,4 +1,4 @@
-// Arithmetic adapted from the MIT-licensed pinned ggml HIP
+// Arithmetic adapted from the MIT-licensed pinned ggml CUDA
 // moe-weighted-reduction.cu at 3cf03257f219afbe7334045ff7c6a06ac68c627d.
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -22,9 +22,11 @@
 // SOFTWARE.
 #include "basalt/models/qwen4exp/kernels/native_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/kernels/pdl.hpp"
 #include "basalt/core/diag.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -69,7 +71,7 @@ void native_moe_combine(const float* parts, const float* weights, const float* s
             || overlap(output, row_bytes, weights, weight_bytes)
             || (shared && overlap(output, row_bytes, shared, row_bytes)))
         throw std::invalid_argument("native MoE combine requires aligned spans and disjoint output");
-    combine<<<unsigned((n_embd + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    combine<<<unsigned((n_embd + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(
         parts, weights, shared, output, n_embd, int(k));
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
@@ -78,7 +80,7 @@ void native_moe_combine_multi(const float* parts, const float* weights, const fl
                               int64_t n_embd, int64_t k, int n_tok, void* stream) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1)
         throw std::invalid_argument("native MoE combine (multi) requires a stream, width, 1..15 experts, tokens");
-    combine<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    combine<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, static_cast<hipStream_t>(stream)>>>(
         parts, weights, shared, output, n_embd, int(k));
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
@@ -90,15 +92,6 @@ namespace {
 // The shared expert's per-token gate as its own kernel applied it: a separate IEEE product, never fused into the sum.
 __device__ __forceinline__ float sh_mul(float a, float b) {
     return __fmul_rn(a, b);
-}
-// GPU-scope release/acquire on a word another agent (the peer's kernel, the host's doorbell) writes.
-__device__ __forceinline__ unsigned ld_acquire_gpu(const unsigned* p) {
-    __threadfence_system();
-    return *(const volatile unsigned*) p;
-}
-__device__ __forceinline__ void st_release_gpu(unsigned* p, unsigned v) {
-    *(volatile unsigned*) p = v;
-    __threadfence_system();
 }
 __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* peer_rows, const float* cpu_rows,
                                   const DmPlan* __restrict__ plan, const float* __restrict__ weights,
@@ -120,7 +113,7 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     auto row = [&](int j) -> float {
         const int64_t off = (tk * k + j) * n_embd + col;
         const int kd = s_kind[j];
-        if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // the local device's own and its staged share
+        if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // CUDA0's own and its staged share
         return load_cv(kd >= 2 ? peer_rows + off : cpu_rows + off);
     };
     float sum = row(0) * weights[0];
@@ -130,125 +123,7 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     if (shared) sum += sh_gate ? sh_mul(shared[tk * n_embd + col], sh_gate[tk]) : shared[tk * n_embd + col];
     output[tk * n_embd + col] = sum;
 }
-
-// The tagged combine: gfx900's form of the device-planned MoE tail.  Every entry's mapped row (a peer's or the CPU
-// pool's) carries the tag word until its producer has landed it; a row that still holds it is read again, and the
-// pool's doorbell is answered inside this kernel instead of by a host wait (WAITC).  One float4 a thread, the shared
-// row and its gate in the same load round as the kinds so nothing waits for an earlier load.
-template <int KM, bool TAG, bool WAITC>
-__global__ void dm_combine4_kernel(const float* __restrict__ parts, const float* __restrict__ peer_rows,
-                                   const float* __restrict__ cpu_rows, const DmPlan* __restrict__ plan,
-                                   const float* __restrict__ weights, const float* __restrict__ shared,
-                                   float* __restrict__ output, int64_t n_embd, int k,
-                                   const volatile uint32_t* tag_done, uint32_t ring,
-                                   const volatile uint32_t* cpu_done, unsigned* cpu_seen,
-                                   const float* __restrict__ sh_gate) {
-    static_assert(!WAITC || TAG, "the CPU pool's word is waited for inside a plain launch");
-    __shared__ int s_kind[16];
-    const int64_t tk = blockIdx.y;
-    if (threadIdx.x < k) s_kind[threadIdx.x] = plan->kind[tk * k + threadIdx.x];
-    const int64_t col = 4 * (int64_t(blockIdx.x) * blockDim.x + threadIdx.x);
-    const bool live = col < n_embd;
-    weights += tk * k;
-    float4 v[KM];
-    float w[KM];
-#pragma unroll
-    for (int j = 0; j < KM; ++j) {
-        if (live && j < k) {
-            w[j] = weights[j];
-            v[j] = *reinterpret_cast<const float4*>(parts + (tk * k + j) * n_embd + col);
-        }
-    }
-    float4 h = shared && live ? *reinterpret_cast<const float4*>(shared + tk * n_embd + col)
-                              : make_float4(0.f, 0.f, 0.f, 0.f);
-    const float gt = shared && sh_gate ? sh_gate[tk] : 1.0f;
-    __syncthreads();
-    if (!live) return;
-    // the mapped rows are read in place; a peer row's own words say it arrived, so its first read needs no wait
-    auto mapped_row = [&](int j, int kd) {
-        // kind 2 + q: peer q's row (the peer rows' buffer), kind -1: the CPU pool's row (m_ymiss_ in this engine) -
-        // the same split dm_combine_kernel's `kd >= 2 ? peer_rows : cpu_rows` makes
-        return reinterpret_cast<const float4*>((kd >= 2 ? peer_rows : cpu_rows) + (tk * k + j) * n_embd + col);
-    };
-#pragma unroll
-    for (int j = 0; j < KM; ++j) {
-        if (j >= k) break;
-        if ((unsigned) s_kind[j] <= 1u)   // this device's own and its staged share
-            v[j] = make_float4(__fadd_rn(0.0f, v[j].x), __fadd_rn(0.0f, v[j].y), __fadd_rn(0.0f, v[j].z),
-                               __fadd_rn(0.0f, v[j].w));
-        else if (TAG && s_kind[j] >= 2)
-            v[j] = load_cv(mapped_row(j, s_kind[j]));
-    }
-    if (shared && sh_gate)   // the shared expert's gate, as its own kernel applied it
-        h = make_float4(sh_mul(h.x, gt), sh_mul(h.y, gt), sh_mul(h.z, gt), sh_mul(h.w, gt));
-    bool pmark = false;
-    if constexpr (WAITC) {
-        // the pool's word is answered by this kernel: cpu_seen steps through a window's rings in order, so holding
-        // this ring means this ring's word was seen
-        const bool cpu = plan->counts[3] > 0;
-        pmark = !cpu && plan->counts[2] > 0;   // only the peers' rows to wait for
-        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
-            if (cpu) {
-                st_release_gpu(cpu_seen, ring | 0x80000000u);   // waiting for the pool
-                while (*cpu_done < ring) sleep_short(64);
-                __threadfence_system();
-            }
-            st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
-        }
-        if (cpu)
-            while (ld_acquire_gpu(cpu_seen) != ring) sleep_short(32);
-    }
-    // every other mapped row's load is issued before the first one is used
-#pragma unroll
-    for (int j = 0; j < KM; ++j) {
-        if (j >= k) break;
-        const int kd = s_kind[j];
-        if ((unsigned) kd > 1u && !(TAG && kd >= 2)) v[j] = load_cv(mapped_row(j, kd));
-    }
-    if constexpr (TAG) {
-        // a peer row still holding the tag word is read again until none is; a released window (tag_done past ring)
-        // ends the poll after one more read, with whatever the rows hold
-        constexpr unsigned tag = 0x7fa5a5a5u;
-        auto waiting = [&](const float4& x) {
-            return __float_as_uint(x.x) == tag || __float_as_uint(x.y) == tag || __float_as_uint(x.z) == tag ||
-                   __float_as_uint(x.w) == tag;
-        };
-#pragma unroll
-        for (int j = 0; j < KM; ++j) {
-            if (j >= k) break;
-            if (s_kind[j] < 2) continue;
-            float4* const src = const_cast<float4*>(mapped_row(j, s_kind[j]));
-            unsigned spins = 0;
-            bool rel = false;
-            while (waiting(v[j])) {
-                if (rel) break;
-                if ((++spins & 63u) == 0u && *tag_done >= ring) { __threadfence_system(); rel = true; }
-                v[j] = load_cv(src);
-            }
-            if (spins > 0) {
-#pragma unroll
-                for (int i = j + 1; i < KM; ++i) {
-                    if (i >= k) break;
-                    if (s_kind[i] >= 2 && waiting(v[i])) v[i] = load_cv(mapped_row(i, s_kind[i]));
-                }
-            }
-            *src = make_float4(__uint_as_float(tag), __uint_as_float(tag), __uint_as_float(tag), __uint_as_float(tag));
-        }
-        if (pmark && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) st_release_gpu(cpu_seen, ring);   // its rows are in
-    }
-    float sx = v[0].x * w[0], sy = v[0].y * w[0], sz = v[0].z * w[0], sw = v[0].w * w[0];
-#pragma unroll
-    for (int j = 1; j < KM; ++j) {
-        if (j >= k) break;
-        sx += v[j].x * w[j];
-        sy += v[j].y * w[j];
-        sz += v[j].z * w[j];
-        sw += v[j].w * w[j];
-    }
-    if (shared) { sx += h.x; sy += h.y; sz += h.z; sw += h.w; }
-    *reinterpret_cast<float4*>(output + tk * n_embd + col) = make_float4(sx, sy, sz, sw);
-}
-
+constexpr bool dm_combine4_on() { return false; }
 }  // namespace
 
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
@@ -259,28 +134,8 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
         throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..15 experts, tokens");
-
-    if (tag_done != nullptr && peer_done_m == nullptr && n_embd % 4 == 0 && k <= 10) {
-        const dim3 grid(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok);
-        const hipStream_t hs = reinterpret_cast<hipStream_t>(stream);
-        if (cpu_done != nullptr)
-            dm_combine4_kernel<10, true, true><<<grid, 128, 0, hs>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
-                                                                     output, n_embd, int(k), tag_done, ring, cpu_done,
-                                                                     cpu_seen, shared_gate);
-        else if (tag_done != nullptr)
-            dm_combine4_kernel<10, true, false><<<grid, 128, 0, hs>>>(parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                                                      shared, output, n_embd, int(k), tag_done, ring,
-                                                                      nullptr, nullptr, shared_gate);
-        else
-            dm_combine4_kernel<10, false, false><<<grid, 128, 0, hs>>>(parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                                                       shared, output, n_embd, int(k), nullptr, 0u,
-                                                                       nullptr, nullptr, shared_gate);
-        const auto e4 = hipGetLastError();
-        if (e4 != hipSuccess) throw std::runtime_error(hipGetErrorString(e4));
-        return;
-    }
     dm_combine_kernel<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0,
-                        reinterpret_cast<hipStream_t>(stream)>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
+                        static_cast<hipStream_t>(stream)>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
                                                              output, n_embd, int(k), peer_done_m, host_flag_m, ring,
                                                              shared_gate);
     const auto error = hipGetLastError();

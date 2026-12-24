@@ -9,15 +9,17 @@
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/core/draft_cum.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 using gdn_dev::CommitPre;
@@ -30,8 +32,6 @@ namespace {
 constexpr int S = 128;          // GDN state size
 constexpr int RG = 4;
 constexpr int RPG = S / RG;
-constexpr int kVerifyWave = 64;
-constexpr unsigned long long kVerifyMask = 0xffffffffffffffffull;
 
 void check(const char* what) {
     const hipError_t e = hipGetLastError();
@@ -39,14 +39,10 @@ void check(const char* what) {
 }
 int wall_clock_rate_khz() {
     int device = 0, rate = 0;
-    hipError_t status = hipGetDevice(&device);
-    if (status == hipSuccess) {
-        status = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
-    }
-    if (status != hipSuccess || rate <= 0) {
-        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s",
-                           hipGetErrorString(status));
-        (void) hipGetLastError();
+    hipError_t e = hipGetDevice(&device);
+    if (e == hipSuccess) e = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
+    if (e != hipSuccess || rate <= 0) {
+        basalt::log::error("basalt", "GDN finisher: cannot query HIP wall-clock rate: %s", hipGetErrorString(e));
         std::exit(1);
     }
     return rate;
@@ -57,7 +53,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __res
                                                               const float* __restrict__ w, float* __restrict__ h,
                                                               int C, int qk_heads, float eps, int t_begin) {
     pdl_wait();
-    __shared__ float part[S / kVerifyWave];
+    __shared__ float part[S / 32];
     const int t = t_begin + blockIdx.y;
     const int c = blockIdx.x * S + threadIdx.x;
     // the window of token t: [hist0, hist1, hist2, x_0, ..., x_t], its last four entries
@@ -72,10 +68,10 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __res
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = kVerifyWave / 2; o > 0; o >>= 1) sq += __shfl_xor_sync(kVerifyMask, sq, o, kVerifyWave);
-        if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = sq;
+        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_w32( sq, o);
+        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
-        const float ss = part[0] + part[1];
+        const float ss = part[0] + part[1] + part[2] + part[3];
         y *= rsqrtf(ss + eps);
     }
     h[(size_t) t * C + c] = y;
@@ -86,7 +82,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_seg_kernel(const SegRow* __rest
                                                             const float* __restrict__ qkv, const float* __restrict__ w,
                                                             float* __restrict__ h, int C, int qk_heads, float eps) {
     pdl_wait();
-    __shared__ float part[S / kVerifyWave];
+    __shared__ float part[S / 32];
     const int t = blockIdx.y;
     const SegRow r = rows[t];
     const float* hist = r.gdn + hist_off;
@@ -102,10 +98,10 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_seg_kernel(const SegRow* __rest
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = kVerifyWave / 2; o > 0; o >>= 1) sq += __shfl_xor_sync(kVerifyMask, sq, o, kVerifyWave);
-        if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = sq;
+        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_w32( sq, o);
+        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
-        const float ss = part[0] + part[1];
+        const float ss = part[0] + part[1] + part[2] + part[3];
         y *= rsqrtf(ss + eps);
     }
     h[(size_t) t * C + c] = y;
@@ -120,7 +116,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
                                                           const float* __restrict__ ssm_a, float* __restrict__ gate,
                                                           float* __restrict__ beta, int n, int h_v, int T) {
     pdl_wait();
-    const int row = blockIdx.x, lane = threadIdx.x;
+    const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (row >= 2 * h_v) return;
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
@@ -128,7 +124,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     float acc[MAX_T];
 #pragma unroll
     for (int t = 0; t < MAX_T; ++t) acc[t] = 0.0f;
-    for (int j = lane; j < n / 8; j += kVerifyWave) {
+    for (int j = lane; j < n / 8; j += 32) {
         const uint4 wv = __ldg(w4 + j);
 #pragma unroll
         for (int t = 0; t < MAX_T; ++t) {
@@ -148,7 +144,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = kVerifyWave / 2; o > 0; o >>= 1) a += __shfl_xor_sync(kVerifyMask, a, o, kVerifyWave);
+        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_w32( a, o);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -160,7 +156,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     }
 }
 
-// gdn_ab_multi_kernel for rows of exactly kVerifyWave * NJ uint4 (2560 values: 5 uint4 a lane in a wave64): every weight load issued before the sums and the token loop
+// gdn_ab_multi_kernel for rows of exactly 32 * NJ uint4: every weight load issued before the sums and the token loop
 // unrolled, so a warp waits for memory once instead of once per step.  The same sums in the same order: the same bits.
 template <int MAX_T, int NJ>
 __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* __restrict__ x, const uint16_t* __restrict__ wa,
@@ -168,14 +164,14 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
                                                                    const float* __restrict__ dt,
                                                                    const float* __restrict__ ssm_a, float* __restrict__ gate,
                                                                    float* __restrict__ beta, int n, int h_v, int T) {
-    const int row = blockIdx.x, lane = threadIdx.x;
+    const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     const bool valid = row < 2 * h_v;
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
     const uint4* w4 = reinterpret_cast<const uint4*>((is_beta ? wb : wa) + (size_t) (valid ? r : 0) * n);
     uint4 wv[NJ];
 #pragma unroll
-    for (int q = 0; q < NJ; ++q) wv[q] = __ldg(w4 + lane + kVerifyWave * q);
+    for (int q = 0; q < NJ; ++q) wv[q] = __ldg(w4 + lane + 32 * q);
     pdl_wait();   // the weights above are constant; x is the previous kernel's
     if (!valid) return;
     float acc[MAX_T];
@@ -183,7 +179,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
     for (int t = 0; t < MAX_T; ++t) acc[t] = 0.0f;
 #pragma unroll
     for (int q = 0; q < NJ; ++q) {
-        const int j = lane + kVerifyWave * q;
+        const int j = lane + 32 * q;
 #pragma unroll
         for (int t = 0; t < MAX_T; ++t) {
             if (t < T) {
@@ -203,7 +199,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = kVerifyWave / 2; o > 0; o >>= 1) a += __shfl_xor_sync(kVerifyMask, a, o, kVerifyWave);
+        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_w32( a, o);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -274,20 +270,41 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
     return c->w + (size_t) (set * 4 + which) * kCtlWords;
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
+#if defined(__HIP_PLATFORM_AMD__)
     return __scoped_atomic_load_n(p, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+#else
+    uint32_t v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+#endif
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
+#if defined(__HIP_PLATFORM_AMD__)
     __scoped_atomic_store_n(p, v, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+#else
+    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+#endif
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
+#if defined(__HIP_PLATFORM_AMD__)
     return wall_clock64();
+#else
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+#endif
 }
 __device__ __forceinline__ unsigned long long timer_elapsed_ns(unsigned long long begin, unsigned long long end,
                                                                int wall_clock_rate_khz) {
+#if defined(__HIP_PLATFORM_AMD__)
     if (wall_clock_rate_khz <= 0) return ~0ull;
     const unsigned long long ticks = end - begin;
     const unsigned long long rate = (unsigned) wall_clock_rate_khz;
     return (ticks / rate) * 1000000ull + ((ticks % rate) * 1000000ull) / rate;
+#else
+    (void) wall_clock_rate_khz;
+    return end - begin;
+#endif
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
 // wait falls through instead of hanging.
@@ -333,7 +350,7 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
         if (next_state) commit_pre_load(a, per_layer, n, in, nxt);
         if (cur_state) {
             commit_pre_run(a, per_layer, n, i, cur);
-        } else if (threadIdx.x < 32) {
+        } else {
             const int l = i / per_layer, j = i - l * per_layer;
             gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                               a.qkv + (size_t) l * a.h_stride, a.C, n,
@@ -418,7 +435,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
 // commits every item it claims.
 constexpr int kLazyPfBlocks = 32;          // the blocks that read ahead into L2
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
-__global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
+__global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
                                                                   uint32_t stop_value, GdnLazyPf pf) {
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = per_layer * a.n_layers;
@@ -442,21 +459,21 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
             CommitPre<kVerifyMaxT> p;
             commit_pre_load(a, per_layer, n, i, p);
             commit_pre_run(a, per_layer, n, i, p);
-        } else if (threadIdx.x < 32) {
+        } else {
             gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                               a.qkv + (size_t) l * a.h_stride, a.C, n,
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    // The GFX900-only bulk-prefetch path is not available on GFX900 HIP.
+    // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
         bool off = false;
-        for (int i = threadIdx.x; i < pf.n_ids; i += kVerifyWave) {
+        for (int i = threadIdx.x; i < pf.n_ids; i += 32) {
             const int id = load_cg(pf.ids + i);
             off |= id >= 0 && id < pf.n_expert && load_cg(pf.ptab + id) == 0ull;
         }
-        off = __any_sync(kVerifyMask, off);
+        off = wave32_any( off);
         if (threadIdx.x == 0) s_i = off ? 1 : 0;
     }
     __syncthreads();
@@ -466,7 +483,8 @@ __global__ void __launch_bounds__(kVerifyWave * RG) gdn_commit_lazy_kernel(GdnCo
     uint32_t v;
     while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) sleep_short(256);
     if (!tier_wait(v)) return;
-
+    // step k of every block covers [k * blocks + b, +1) * step of the ranges laid end to end; after its requests a block
+    // reads the step's last word (it lands once that part is in L2), then looks at the stop word again
 }
 
 // the same over a segmented window: blockIdx.y = the window row whose segment it commits (only a segment's first row)
@@ -491,10 +509,10 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
                                                    bool write, int t_out_begin, bool silu = false) {
     __shared__ float sk[S], sq[S];
     __shared__ float red[RG][S];
-    __shared__ float wsum[S / kVerifyWave];
+    __shared__ float wsum[S * RG / 32];
     const int head = blockIdx.x;
-    const int col = threadIdx.x + (threadIdx.y & 1) * kVerifyWave;
-    const int rg = threadIdx.y / 2;
+    const int col = threadIdx.x;
+    const int rg = threadIdx.y;
     const int tid = rg * S + col;
     const int qh = head % h_k;
     const int qk = S * h_k;             // q at [0, qk), k at [qk, 2qk), v at [2qk, ...)
@@ -540,15 +558,11 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
             oc = (red[0][col] + red[1][col] + red[2][col] + red[3][col]) * rsqrtf((float) S);
             sq_part = oc * oc;
         }
-        if (rg == 0) {
-#pragma unroll
-            for (int o2 = kVerifyWave / 2; o2 > 0; o2 >>= 1)
-                sq_part += __shfl_xor_sync(kVerifyMask, sq_part, o2, kVerifyWave);
-            if (threadIdx.x == 0) wsum[threadIdx.y] = sq_part;
-        }
+        for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += __shfl_xor_w32( sq_part, o2);
+        if ((tid & 31) == 0) wsum[tid >> 5] = sq_part;
         __syncthreads();
         if (rg == 0) {
-            const float ss = wsum[0] + wsum[1];
+            const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
             const float scale = rsqrtf(ss / (float) S + eps);
             const float zz = z[(size_t) t * value_dim + head * S + col];
             // the output gate: sigmoid(z), or silu(z) = z * sigmoid(z) for a pack whose ssm.output_gate_activation is
@@ -697,18 +711,18 @@ __global__ void map_ids_kernel(int32_t* ids, const int32_t* __restrict__ table, 
 
 __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_vocab, const int32_t* __restrict__ ids,
                                     float* __restrict__ probs) {
-    __shared__ float part[1024 / kVerifyWave];
+    __shared__ float part[32];
     const int t = blockIdx.x;
     const float* l = logits + (size_t) t * n_vocab;
     const float m = l[ids[t]];
     float s = 0.0f;
     for (int i = threadIdx.x; i < n_vocab; i += blockDim.x) s += __expf(l[i] - m);
-    for (int o = kVerifyWave / 2; o > 0; o >>= 1) s += __shfl_xor_sync(kVerifyMask, s, o, kVerifyWave);
-    if ((threadIdx.x % kVerifyWave) == 0) part[threadIdx.x / kVerifyWave] = s;
+    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_w32( s, o);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = s;
     __syncthreads();
     if (threadIdx.x == 0) {
         float tot = 0.0f;
-        for (int w = 0; w < (int) (blockDim.x / kVerifyWave); ++w) tot += part[w];
+        for (int w = 0; w < (int) (blockDim.x >> 5); ++w) tot += part[w];
         probs[t] = 1.0f / tot;
     }
 }
@@ -728,29 +742,29 @@ __global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
     if (blob_bytes % 16 != 0) { basalt::log::error("basalt", "fetch_blobs: blob size must be a multiple of 16"); std::exit(1); }
-    fetch_blobs_kernel<<<48 * 8, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
+    fetch_blobs_kernel<<<48 * 8, 256, 0, (hipStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
 
 void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream) {
-    rebase_ptrs_kernel<<<1, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(ptr, n, (unsigned long long) base, (long long) blob_bytes);
+    rebase_ptrs_kernel<<<1, 128, 0, (hipStream_t) stream>>>(ptr, n, (unsigned long long) base, (long long) blob_bytes);
     check("rebase_ptrs");
 }
 
 void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_embd, int hc, int n_tok, void* stream) {
     add_streams_broadcast_kernel<<<dim3((unsigned) ((n_embd * hc + 255) / 256), (unsigned) n_tok), 256, 0,
-                                   reinterpret_cast<hipStream_t>(stream)>>>(h, e, R, n_embd, hc);
+                                   (hipStream_t) stream>>>(h, e, R, n_embd, hc);
     check("add_streams_broadcast");
 }
 
 void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream) {
     if (n < 1 || n > 1024) { basalt::log::error("basalt", "ident_hits: n out of range"); std::exit(1); }
-    ident_hits_kernel<<<1, 1024, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, n, slot, dst, count);
+    ident_hits_kernel<<<1, 1024, 0, (hipStream_t) stream>>>(ids, n, slot, dst, count);
     check("ident_hits");
 }
 
 void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int64_t n, uint8_t* dst, void* stream) {
-    hipStream_t s = reinterpret_cast<hipStream_t>(stream);
+    hipStream_t s = (hipStream_t) stream;
     if (row_bytes % 16 == 0)
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>((const uint4*) src, row_bytes / 16, ids, n, (uint4*) dst);
     else if (row_bytes % 4 == 0)
@@ -761,12 +775,12 @@ void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int6
 }
 
 void map_ids(int32_t* ids, const int32_t* table, int n, void* stream) {
-    map_ids_kernel<<<1, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, table, n);
+    map_ids_kernel<<<1, 64, 0, (hipStream_t) stream>>>(ids, table, n);
     check("map_ids");
 }
 
 void row_top_prob(const float* logits, int n_rows, int n_vocab, const int32_t* ids, float* probs, void* stream) {
-    row_top_prob_kernel<<<n_rows, 1024, 0, reinterpret_cast<hipStream_t>(stream)>>>(logits, n_vocab, ids, probs);
+    row_top_prob_kernel<<<n_rows, 1024, 0, (hipStream_t) stream>>>(logits, n_vocab, ids, probs);
     check("row_top_prob");
 }
 
@@ -788,23 +802,13 @@ void mtp_take_row(float* R, int64_t R_stride, float* inj, int64_t inj_stride, fl
                   const int32_t* row_dev, void* stream) {
     const long long total = (long long) (R_stride + inj_stride + mixed_stride);
     const unsigned blocks = (unsigned) ((total + 255) / 256 < 64 ? (total + 255) / 256 : 64);
-    mtp_take_row_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(R, (long long) R_stride, inj, (long long) inj_stride,
+    mtp_take_row_kernel<<<blocks, 256, 0, (hipStream_t) stream>>>(R, (long long) R_stride, inj, (long long) inj_stride,
                                                                    mixed, (long long) mixed_stride, row_dev);
     check("mtp_take_row");
 }
 
-bool mtp_draft_cond(const unsigned long long* h, int n, const float* probs, const int32_t* row,
-                    const int32_t* th_bits, void* stream, const float* hist, int j) {
-    (void) h;
-    (void) n;
-    (void) probs;
-    (void) row;
-    (void) th_bits;
-    (void) stream;
-    (void) hist;
-    (void) j;
-    return false;
-}
+bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*, const int32_t*, void*, const float*,
+                    int) { return false; }
 
 namespace {
 struct MtpStageArgs {
@@ -841,35 +845,35 @@ void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f
     a.fsrc = (const volatile float4*) f_src;
     a.n4 = n_f / 4;
     const int fb = n_f > 0 ? (int) std::min<long long>((a.n4 + 255) / 256, 30) : 0;
-    mtp_stage_kernel<<<n_segs + fb, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(a);
+    mtp_stage_kernel<<<n_segs + fb, 256, 0, (hipStream_t) stream>>>(a);
     check("mtp_stage");
 }
 
 namespace {
+struct StepEndCond { unsigned long long h[16]; };
 __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32_t* __restrict__ row_dev,
-                                    int32_t* __restrict__ tok_dst, int32_t* out, int j, const float* probs,
-                                    float* out_p) {
+                                    int32_t* __restrict__ tok_dst, int32_t* out, int j, const float* probs, float* out_p,
+                                    StepEndCond hs, int n, const int32_t* __restrict__ th_bits,
+                                    const float* hist) {
     const int row = *row_dev;
-    const int32_t token = ids[row];
-    *tok_dst = token;
-    ((volatile float*) out_p)[j] = probs[row];
+    const int32_t tok = ids[row];
+    const float p = probs[row];
+    *tok_dst = tok;
+    ((volatile float*) out_p)[j] = p;
     __threadfence_system();
-    ((volatile int32_t*) out)[j] = token;
+    ((volatile int32_t*) out)[j] = tok;
 }
 }  // namespace
 
-bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j,
-                  const float* probs, float* out_p, const unsigned long long* h, int n,
-                  const int32_t* th_bits, const float* hist, void* stream) {
-    (void) h;
-    (void) th_bits;
-    (void) hist;
+bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
+                  float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
+                  const float* hist, void* stream) {
     if (n > 0) return false;
-    if (n < 0) {
-        basalt::log::error("basalt", "mtp_step_end: negative conditional handle count");
-        std::exit(1);
-    }
-    mtp_step_end_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, row_dev, tok_dst, out, j, probs, out_p);
+    if (n > 16) { basalt::log::error("basalt", "mtp_step_end: n out of range"); std::exit(1); }
+    StepEndCond hs{};
+    for (int k = 0; k < n; ++k) hs.h[k] = h[k];
+    mtp_step_end_kernel<<<1, 1, 0, (hipStream_t) stream>>>(ids, row_dev, tok_dst, out, j, probs, out_p, hs, n, th_bits,
+                                                            hist);
     check("mtp_step_end");
     return true;
 }
@@ -889,12 +893,12 @@ __global__ void window_ids_kernel(int32_t* steps, int window, int32_t* ids, long
 }  // namespace
 
 void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream) {
-    window_ids_kernel<<<dim3(8, (unsigned) n), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(steps, window, ids, (long long) ids_stride);
+    window_ids_kernel<<<dim3(8, (unsigned) n), 256, 0, (hipStream_t) stream>>>(steps, window, ids, (long long) ids_stride);
     check("window_ids");
 }
 
 void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream) {
-    dense_steps_kernel<<<1, 64, 0, reinterpret_cast<hipStream_t>(stream)>>>(cells, n, steps);
+    dense_steps_kernel<<<1, 64, 0, (hipStream_t) stream>>>(cells, n, steps);
     check("dense_steps");
 }
 
@@ -905,7 +909,7 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_multi_kernel, dim3((unsigned) (channels / S), (unsigned) n_tok), dim3(S), 0,
-               reinterpret_cast<hipStream_t>(stream), history, qkv, conv_w, h, channels, qk_heads, eps, t_begin);
+               (hipStream_t) stream, history, qkv, conv_w, h, channels, qk_heads, eps, t_begin);
     check("gdn_conv_l2_multi");
 }
 
@@ -916,7 +920,7 @@ void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, cons
         std::exit(1);
     }
     launch_pdl(gdn_conv_l2_seg_kernel, dim3((unsigned) (channels / S), (unsigned) n_rows), dim3(S), 0,
-               reinterpret_cast<hipStream_t>(stream), rows, hist_off, qkv, conv_w, h, channels, qk_heads, eps);
+               (hipStream_t) stream, rows, hist_off, qkv, conv_w, h, channels, qk_heads, eps);
     check("gdn_conv_l2_seg");
 }
 
@@ -927,7 +931,7 @@ void gdn_step_norm_seg(const SegRow* rows, size_t state_off, const float* h, int
         basalt::log::error("basalt", "gdn_step_norm_seg: invalid arguments");
         std::exit(1);
     }
-    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(kVerifyWave, RG * 2), 0, reinterpret_cast<hipStream_t>(stream),
+    launch_pdl(gdn_step_norm_seg_kernel, dim3((unsigned) h_v, (unsigned) n_rows), dim3(S, RG), 0, (hipStream_t) stream,
                rows, state_off, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, silu);
     check("gdn_step_norm_seg");
 }
@@ -936,19 +940,19 @@ void gdn_commit_layers_seg(const GdnCommitSeg& a, void* stream, int blocks) {
     if (a.n_layers <= 0 || a.n_rows <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     gdn_commit_layers_seg_kernel<<<dim3((unsigned) (blocks > 0 ? blocks : 1), (unsigned) a.n_rows), dim3(32, RG), 0,
-                                   reinterpret_cast<hipStream_t>(stream)>>>(a, conv_blocks);
+                                   (hipStream_t) stream>>>(a, conv_blocks);
     check("gdn_commit_layers_seg");
 }
 
 void gdn_commit_begin(CommitCtl* ctl, const int32_t* epoch, uint32_t* begun, void* stream) {
-    gdn_commit_begin_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(ctl, epoch, begun);
+    gdn_commit_begin_kernel<<<1, 1, 0, (hipStream_t) stream>>>(ctl, epoch, begun);
     check("gdn_commit_begin");
 }
 
 void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_layers_dyn_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_commit_layers_dyn_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (hipStream_t) stream>>>(
         a, conv_blocks, ctl);
     check("gdn_commit_layers_dyn");
 }
@@ -958,7 +962,7 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
     GdnCommitLayers args = a;
     args.wall_clock_rate_khz = wall_clock_rate_khz();
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_finish_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_commit_finish_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (hipStream_t) stream>>>(
         args, conv_blocks, ctl, wait_abort_device_word());
     check("gdn_commit_finish");
 }
@@ -968,7 +972,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
                      uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
-    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(kVerifyWave, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (hipStream_t) stream>>>(
         a, conv_blocks, ctl, must_layers, stop, stop_value, pf != nullptr ? *pf : GdnLazyPf{});
     check("gdn_commit_lazy");
 }
@@ -985,23 +989,22 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
         basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
-    // one wave64 per row (gate row r and beta row r are two rows): 2 * h_v blocks
-    const unsigned blocks = (unsigned) (2 * h_v);
+    const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
     if (n_embd == 32 * 8 * 10) {   // rows of 2560 take the unrolled kernel (the same bits)
         if (n_tok <= 4)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, (hipStream_t) stream,
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else if (n_tok <= 6)
-            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, (hipStream_t) stream,
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else
-            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 5>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifyMaxT, 10>, dim3(blocks), dim3(64), 0, (hipStream_t) stream,
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else if (n_tok <= 4) {
-        launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+        launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, (hipStream_t) stream,
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else {
-        launch_pdl(gdn_ab_multi_kernel<kVerifyMaxT>, dim3(blocks), dim3(64), 0, reinterpret_cast<hipStream_t>(stream),
+        launch_pdl(gdn_ab_multi_kernel<kVerifyMaxT>, dim3(blocks), dim3(64), 0, (hipStream_t) stream,
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     }
     check("gdn_ab_multi");
@@ -1016,10 +1019,10 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
         std::exit(1);
     }
     if (n_keep != nullptr && t_out_begin >= n_tok) {
-        gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (hipStream_t) stream>>>(
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
     } else {
-        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(kVerifyWave, RG * 2), 0, reinterpret_cast<hipStream_t>(stream),
+        launch_pdl(gdn_step_norm_multi_kernel, dim3((unsigned) h_v), dim3(S, RG), 0, (hipStream_t) stream,
                    state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, silu);
     }
     check("gdn_step_norm_multi");
@@ -1055,18 +1058,18 @@ __global__ void copy_or_zero_kernel(float4* __restrict__ dst, const volatile flo
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err, uint32_t* tally) {
-    resident_plan_kernel<<<1, kResidentPlanMax, 0, reinterpret_cast<hipStream_t>(stream)>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
+    resident_plan_kernel<<<1, kResidentPlanMax, 0, (hipStream_t) stream>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
                                                               blob, plan, capx, skip, ring, plan_err, tally);
     check("resident_plan");
 }
 void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream) {
-    wait_flag_ge_or_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(flag, value, skip);
+    wait_flag_ge_or_kernel<<<1, 1, 0, (hipStream_t) stream>>>(flag, value, skip);
     check("wait_flag_ge_or");
 }
 void copy_i32_from_mapped_unless(int32_t* dst, const int32_t* src, long long n, const uint32_t* skip, uint32_t value,
                                  void* stream) {
     if (n <= 0) return;
-    copy_i32_unless_kernel<<<1, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(dst, (const volatile int32_t*) src, (int) n, skip, value);
+    copy_i32_unless_kernel<<<1, 128, 0, (hipStream_t) stream>>>(dst, (const volatile int32_t*) src, (int) n, skip, value);
     check("copy_i32_from_mapped_unless");
 }
 void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const uint32_t* skip, uint32_t value,
@@ -1074,7 +1077,7 @@ void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const u
     if (n <= 0) return;
     const long long n4 = n / 4;
     const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
-    copy_or_zero_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((float4*) dst, (const volatile float4*) src, n4, skip,
+    copy_or_zero_kernel<<<blocks, 256, 0, (hipStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4, skip,
                                                                     value);
     check("copy_or_zero_from_mapped");
 }
@@ -1088,7 +1091,7 @@ __global__ void word_copy_list_kernel(WordCopyList l) {
 
 void word_copy_list(const WordCopyList& l, void* stream) {
     if (l.n <= 0) return;
-    word_copy_list_kernel<<<l.n, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(l);
+    word_copy_list_kernel<<<l.n, 128, 0, (hipStream_t) stream>>>(l);
     check("word_copy_list");
 }
 
@@ -1096,32 +1099,32 @@ void embedding_gather_dev(const uint8_t* codes, const float* scales, const float
                           int n_tok, int64_t n, int code_bits, int code_bias, int group_elems, uint64_t row_codes,
                           uint64_t row_groups, float* out, void* stream) {
     embedding_gather_dev_kernel<<<dim3((unsigned) ((n + 255) / 256), (unsigned) n_tok), 256, 0,
-                                  reinterpret_cast<hipStream_t>(stream)>>>(codes, scales, offsets, tokens, n, code_bits, code_bias,
+                                  (hipStream_t) stream>>>(codes, scales, offsets, tokens, n, code_bits, code_bias,
                                                            group_elems, row_codes, row_groups, out);
     check("embedding_gather_dev");
 }
 
 void broadcast_streams(const float* x, float* R, int64_t n_embd, int hc, int n_tok, void* stream) {
     broadcast_streams_kernel<<<dim3((unsigned) ((n_embd * hc + 255) / 256), (unsigned) n_tok), 256, 0,
-                               reinterpret_cast<hipStream_t>(stream)>>>(x, R, n_embd, hc);
+                               (hipStream_t) stream>>>(x, R, n_embd, hc);
     check("broadcast_streams");
 }
 
 void copy_indexed(float* dst, const float* src, int64_t stride, const int32_t* index, int64_t n, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    copy_indexed_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(dst, src, stride, index, n);
+    copy_indexed_kernel<<<blocks, 256, 0, (hipStream_t) stream>>>(dst, src, stride, index, n);
     check("copy_indexed");
 }
 
 void ple_hist_gather(float* work, float* const* slots, const SegRow* rows, int64_t n, int n_rows, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(work, slots, rows, n, 0);
+    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, (hipStream_t) stream>>>(work, slots, rows, n, 0);
     check("ple_hist_gather");
 }
 
 void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows, int64_t n, int n_rows, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256 < 64 ? (n + 255) / 256 : 64);
-    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>((float*) work, slots, rows, n, 1);
+    ple_hist_seg_kernel<<<dim3(blocks, (unsigned) n_rows), 256, 0, (hipStream_t) stream>>>((float*) work, slots, rows, n, 1);
     check("ple_hist_scatter");
 }
 
@@ -1131,7 +1134,7 @@ namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i, int
     buf[i] = timer_elapsed_ns(0, ticks, wall_clock_rate_khz);
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
-    gpu_stamp_kernel<<<1, 1, 0, reinterpret_cast<hipStream_t>(stream)>>>(buf, i, wall_clock_rate_khz());
+    gpu_stamp_kernel<<<1, 1, 0, (hipStream_t) stream>>>(buf, i, wall_clock_rate_khz());
 }
 
 }  // namespace basalt::kernels

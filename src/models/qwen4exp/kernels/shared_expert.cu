@@ -16,7 +16,7 @@
 // The result is ADDED to the routed output - not router-weighted, not renormalised against it.
 //
 // The canonical projections use their explicit Q8_0/Q8_K activation images. The scalar gate reads the original F32
-// input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select HIP Q8_1
+// input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1
 // MMVQ and FP32 SwiGLU.
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -30,6 +30,8 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cmath>
 #include <climits>
@@ -62,7 +64,7 @@ __global__ void swiglu_kernel(const float* __restrict__ gate, const float* __res
 __global__ void native_swiglu_kernel(const float* gate, const float* up, float* out, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    // Pinned HIP unary.cuh op_silu, then unary_gated_op_kernel's multiply.
+    // Pinned CUDA unary.cuh op_silu, then unary_gated_op_kernel's multiply.
     // Explicit intrinsics reproduce its --use_fast_math operations without
     // changing compilation of the canonical arithmetic in this file.
     out[i] = __fdividef(gate[i], 1.0f + __expf(-gate[i])) * up[i];
@@ -86,35 +88,6 @@ __global__ void moe_combine_kernel(const float* __restrict__ parts, const float*
 }  // namespace
 
 namespace {
-// the per-token gate and the multiply in one launch: the block computes g = sigmoid(x . gate_inp) itself (2048
-// values, the same dot in every block: 8 blocks read 4 KB of x and the gate row from L2) and scales its rows of
-// out.  Replaces bf16_gemv_fp32_mmvf(..., n_out = 1) (a single-block launch) plus sigmoid_scale_rows_kernel.
-__global__ void gate_scale_rows_kernel(float* __restrict__ out, const float* __restrict__ x,
-                                       const uint16_t* __restrict__ gate_inp, int n_embd, int n) {
-    __shared__ float part[8];
-    const int t = (int) threadIdx.x, lane = t & 31, warp = t >> 5;
-    float acc = 0.0f;
-    for (int i = t; i < n_embd; i += (int) blockDim.x) {
-        const uint16_t w = gate_inp[i];
-        acc = fmaf(x[i], __uint_as_float((uint32_t) w << 16), acc);
-    }
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffffffffffull, acc, o);
-    if (lane == 0) part[warp] = acc;
-    __syncthreads();
-    if (t == 0) {
-        float g = 0.0f;
-        for (int w = 0; w < (int) (blockDim.x / 32); ++w) g += part[w];
-        part[0] = 1.0f / (1.0f + __expf(-g));
-    }
-    __syncthreads();
-    const float gs = part[0];
-    const int row = (int) blockIdx.y;
-    if (row >= n) return;
-    for (int i = (int) blockIdx.x * (int) blockDim.x + t; i < n_embd; i += (int) gridDim.x * (int) blockDim.x)
-        out[(size_t) row * n_embd + i] *= gs;
-}
-
 __global__ void sigmoid_scale_rows_kernel(float* __restrict__ out, const float* __restrict__ g, int n) {
     pdl_launch_dependents();
     pdl_wait();
@@ -134,7 +107,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
                          int64_t n_ff, void* stream) {
     if (n_tok < 1 || n_tok > 8 || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream)
         throw std::invalid_argument("shared_expert_multi: needs 1..8 tokens, native weights, scratch and a stream");
-    hipStream_t cs = reinterpret_cast<hipStream_t>(stream);
+    hipStream_t cs = (hipStream_t) stream;
     native_quantize_q8_1(x, nw.q8_1, (int) n_embd, n_tok, stream);
     const void* x_q8_1 = nw.q8_1;
     native_mmvq(nw.gate_type, nw.gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
@@ -145,10 +118,10 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
         launch_pdl(sigmoid_scale_rows_kernel, dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), (unsigned) n_tok),
                    dim3(THREADS), 0, cs, out, g, (int) n_embd);
-    } else {   // one launch: the gate dot (per block) and the scale
-        (void) g;
-        gate_scale_rows_kernel<<<dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), 1u), THREADS, 0, cs>>>(
-            out, x, gate_inp_bf16, (int) n_embd, 1);
+    } else {
+        bf16_gemv_fp32_mmvf(x, gate_inp_bf16, g, n_embd, 1, stream);
+        sigmoid_scale_rows_kernel<<<dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), 1u), THREADS, 0, cs>>>(
+            out, g, (int) n_embd);
     }
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + hipGetErrorString(e));
@@ -159,23 +132,12 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
     if (n_tok < 1 || n_tok > 8 || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream ||
         (stream2 != nullptr && join == nullptr))
         throw std::invalid_argument("shared_expert_multi_rows: needs 1..8 tokens, native weights, rows and a stream");
-    hipStream_t cs = reinterpret_cast<hipStream_t>(stream);
+    hipStream_t cs = (hipStream_t) stream;
     native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
     if (stream2 != nullptr) {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
-        const hipError_t record_status =
-            hipEventRecord(reinterpret_cast<hipEvent_t>(join), reinterpret_cast<hipStream_t>(stream2));
-        if (record_status != hipSuccess) {
-            (void) hipGetLastError();
-            throw std::runtime_error(std::string("shared_expert_multi_rows event record: ") +
-                                     hipGetErrorString(record_status));
-        }
-        const hipError_t wait_status = hipStreamWaitEvent(cs, reinterpret_cast<hipEvent_t>(join), 0);
-        if (wait_status != hipSuccess) {
-            (void) hipGetLastError();
-            throw std::runtime_error(std::string("shared_expert_multi_rows stream wait: ") +
-                                     hipGetErrorString(wait_status));
-        }
+        hipEventRecord((hipEvent_t) join, (hipStream_t) stream2);
+        hipStreamWaitEvent(cs, (hipEvent_t) join, 0);
     } else {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
@@ -263,9 +225,9 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
         native_mmvq(native->down_type, native->down_data, native->q8_1, out, (int) n_ff, (int) n_embd, 1, stream);
     } else {
         if (native_projection)
-            native_swiglu_kernel<<<g_ff, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(gate, up, gate, (int) n_ff);
+            native_swiglu_kernel<<<g_ff, THREADS, 0, (hipStream_t) stream>>>(gate, up, gate, (int) n_ff);
         else
-            swiglu_kernel<<<g_ff, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(gate, up, gate, (int) n_ff);
+            swiglu_kernel<<<g_ff, THREADS, 0, (hipStream_t) stream>>>(gate, up, gate, (int) n_ff);
 
         // down: (n_ff) -> (n_embd), and THE INTERMEDIATE IS QUANTIZED TO THE DOWN WEIGHT'S OWN CONTRACT - which is
         // what `ggml_mul_mat` does for every matmul in the model.
@@ -291,9 +253,8 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
 
     // the per-token scalar gate, then the multiply.  Note the gate is computed from `x`, the ORIGINAL hidden
     // state, not from anything the expert produced.  The dot is the FP32-activation BF16 MMVF.
-    (void) g;
-    gate_scale_rows_kernel<<<dim3(g_embd, (unsigned) 1u), THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(
-        out, x_f32, gate_inp_bf16, (int) n_embd, 1);
+    bf16_gemv_fp32_mmvf(x_f32, gate_inp_bf16, g, n_embd, 1, stream);
+    sigmoid_scale_rows_kernel<<<dim3(g_embd, 1u), THREADS, 0, (hipStream_t) stream>>>(out, g, (int) n_embd);
 
     if (stream == nullptr) {
         const hipError_t e = hipDeviceSynchronize();
@@ -314,7 +275,7 @@ void moe_combine(const float* parts, const float* weights, const float* shared, 
         std::exit(1);
     }
     const unsigned grid = (unsigned) ((n_embd + THREADS - 1) / THREADS);
-    moe_combine_kernel<<<grid, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(parts, weights, shared, y, (int) n_embd,
+    moe_combine_kernel<<<grid, THREADS, 0, (hipStream_t) stream>>>(parts, weights, shared, y, (int) n_embd,
                                                                    (int) k, shared != nullptr);
     if (stream == nullptr) {
         const hipError_t e = hipDeviceSynchronize();

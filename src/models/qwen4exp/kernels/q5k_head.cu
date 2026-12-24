@@ -10,28 +10,21 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 
 namespace basalt::kernels {
 namespace {
 
-void check_hip(const char* what) {
-    const hipError_t status = hipGetLastError();
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "%s: %s", what, hipGetErrorString(status));
-        std::exit(1);
-    }
-}
-
-constexpr int QK = 256, Q8K = 32, WARP = 64;
-constexpr int VT = 4;      // per-lane Q5_K block accumulators within one native Wave64
-constexpr int WPB = 8;     // native waves (rows in flight) per block
+constexpr int QK = 256, Q8K = 32, WARP = 32;
+constexpr int VT = 4;      // virtual threads per lane: native_mmvq's four warps of one row
+constexpr int WPB = 8;     // warps (rows in flight) per block
 
 struct Q5KBlock {
     half2 dm;
@@ -47,7 +40,7 @@ static_assert(sizeof(Q5KBlock) == 176 && sizeof(Q81Block) == 36);
 
 __device__ __forceinline__ float warp_sum(float x) {
 #pragma unroll
-    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += __shfl_xor_sync(0xffffffffffffffffull, x, offset, WARP);
+    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += __shfl_xor_w32( x, offset, WARP);
     return x;
 }
 
@@ -118,8 +111,8 @@ __device__ __forceinline__ float q5_apply(const W5& r, const XCol& x, int kby, i
     return r.dm.x * sumf_d - r.dm.y * sumf_m;
 }
 
-// One row, NC columns, by one native Wave64. Each lane accumulates Q5_K blocks at its four virtual offsets;
-// the wave reduction combines all 64 lane partials. BPR: Q5_K blocks per row (0: runtime).
+// One row, NC columns, by one warp: lane L stands for native_mmvq's threads L, L+32, L+64, L+96 (kbx = tid / 16,
+// += 8), whose sums it adds in the cross-warp order before the same xor tree.  BPR: Q5_K blocks per row (0: runtime).
 template <int NC, int BPR>
 __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, const XCol* xc, float* __restrict__ y,
                                             int n_out, int bpr_rt, int row, int lane) {
@@ -135,7 +128,7 @@ __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, cons
     for (int v = 0; v < VT; ++v) {
         const int tid = lane + WARP * v;
 #pragma unroll
-        for (int kbx = tid / 16; kbx < (BPR > 0 ? BPR : 64); kbx += 16) {
+        for (int kbx = tid / 16; kbx < (BPR > 0 ? BPR : 64); kbx += 8) {
             if (BPR == 0 && kbx >= bpr) break;
             const W5 wv = q5_load(wr + kbx, kqs);
             const int kby = kbx * (QK / Q8K);
@@ -153,9 +146,9 @@ __device__ __forceinline__ void q5k_row_dev(const Q5KBlock* __restrict__ w, cons
     }
 }
 
-// Rows of 10 blocks (n_in 2560), pipelined one row ahead. Each lane keeps the four MMVQ partial accumulators;
-// its Q5_K block index is lane / 16 plus the corresponding virtual-wave offset.
-// the running (max, its first row, sum of exp(l - max)) of the logits a wave has produced
+// Rows of 10 blocks (n_in 2560), the next row's weights loaded while this one is computed.  Lane L's blocks:
+// thread L: a = L / 16 and a + 8; threads L + 32, L + 64, L + 96: a + 2, a + 4, a + 6.
+// the running (max, its first row, sum of exp(l - max)) of the logits a warp has produced
 struct Top {
     float m;
     int idx;   // 0x7fffffff: no rows yet
@@ -192,21 +185,21 @@ template <int NC, bool TOP = false>
 __device__ __forceinline__ void q5k_rows_10(const Q5KBlock* __restrict__ w, const XCol* xc, float* __restrict__ y,
                                             int n_out, int row0, int stride, int lane, Top* top = nullptr,
                                             const int32_t* __restrict__ map = nullptr) {
+    constexpr int NCH = 5;
     const int a = lane / 16, kqs = 2 * (lane % 16);
-    const int kb[VT] = {a, a + 4, a + 8, a + 12};
-    W5 cur[VT];
+    const int kb[NCH] = {a, a + 8, a + 2, a + 4, a + 6};
+    constexpr int vt[NCH] = {0, 0, 1, 2, 3};
+    W5 cur[NCH];
     if (row0 < n_out) {
 #pragma unroll
-        for (int v = 0; v < VT; ++v)
-            if (kb[v] < 10) cur[v] = q5_load(w + (size_t) row0 * 10 + kb[v], kqs);
+        for (int c = 0; c < NCH; ++c) cur[c] = q5_load(w + (size_t) row0 * 10 + kb[c], kqs);
     }
     for (int row = row0; row < n_out; row += stride) {
         const int nrow = row + stride;
-        W5 nxt[VT];
+        W5 nxt[NCH];
         if (nrow < n_out) {
 #pragma unroll
-            for (int v = 0; v < VT; ++v)
-                if (kb[v] < 10) nxt[v] = q5_load(w + (size_t) nrow * 10 + kb[v], kqs);
+            for (int c = 0; c < NCH; ++c) nxt[c] = q5_load(w + (size_t) nrow * 10 + kb[c], kqs);
         }
         float p[VT][NC];
 #pragma unroll
@@ -214,13 +207,9 @@ __device__ __forceinline__ void q5k_rows_10(const Q5KBlock* __restrict__ w, cons
 #pragma unroll
             for (int j = 0; j < NC; ++j) p[v][j] = 0.0f;
 #pragma unroll
-        for (int v = 0; v < VT; ++v) {
-            if (kb[v] < 10) {
+        for (int c = 0; c < NCH; ++c)
 #pragma unroll
-                for (int j = 0; j < NC; ++j)
-                    p[v][j] = q5_apply(cur[v], xc[j], kb[v] * (QK / Q8K), kqs);
-            }
-        }
+            for (int j = 0; j < NC; ++j) p[vt[c]][j] += q5_apply(cur[c], xc[j], kb[c] * (QK / Q8K), kqs);
 #pragma unroll
         for (int j = 0; j < NC; ++j) {
             float t = p[0][j];
@@ -228,18 +217,17 @@ __device__ __forceinline__ void q5k_rows_10(const Q5KBlock* __restrict__ w, cons
             for (int v = 1; v < VT; ++v) t += p[v][j];
             t = warp_sum(t);
             if constexpr (TOP) {
+                // a row whose id is negative holds no token: it never wins and adds nothing to the sum
                 if (map != nullptr && map[row] < 0) t = __int_as_float(0xff800000);
                 else top->take(t, row);
             }
             if (lane == 0) y[(size_t) j * n_out + row] = t;
         }
-        if (nrow < n_out) {
 #pragma unroll
-            for (int v = 0; v < VT; ++v)
-                if (kb[v] < 10) cur[v] = nxt[v];
-        }
+        for (int c = 0; c < NCH; ++c) cur[c] = nxt[c];
     }
 }
+
 template <int NC, int BPR>
 __global__ void __launch_bounds__(WPB * WARP) q5k_head_kernel(const Q5KBlock* __restrict__ w,
                                                               const Q81Block* __restrict__ x, float* __restrict__ y,
@@ -260,16 +248,16 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_kernel(const Q5KBlock* __
     XCol xc[NC];
 #pragma unroll
     for (int j = 0; j < NC; ++j) xc[j] = XCol{xe + (size_t) j * x_stride * XS};
-    const int lane = threadIdx.x % WARP, wave = threadIdx.x / WARP;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     if constexpr (BPR == 10) {
-        q5k_rows_10<NC>(w, xc, y, n_out, blockIdx.x * WPB + wave, gridDim.x * WPB, lane);
+        q5k_rows_10<NC>(w, xc, y, n_out, blockIdx.x * WPB + warp, gridDim.x * WPB, lane);
     } else {
-        for (int row = blockIdx.x * WPB + wave; row < n_out; row += gridDim.x * WPB)
+        for (int row = blockIdx.x * WPB + warp; row < n_out; row += gridDim.x * WPB)
             q5k_row_dev<NC, BPR>(w, xc, y, n_out, n_in / QK, row, lane);
     }
 }
 
-constexpr int kPfRows = 6;   // rows per wave prefetched to L2 before the wait
+constexpr int kPfRows = 6;   // rows per warp prefetched to L2 before the wait
 
 // One column, n_in 2560: the logits, and the argmax (first on ties) with its softmax probability over all rows,
 // by block partials and the last block's merge; `map` turns the row into a token id.
@@ -283,12 +271,16 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
     __shared__ Top wt[WPB];
     __shared__ bool last;
     {   // the weights are constant: the warp's first rows go to L2 before the wait
-        const int lane0 = threadIdx.x % WARP;
-        const int r0 = blockIdx.x * WPB + (threadIdx.x / WARP), st = gridDim.x * WPB;
+        const int lane0 = threadIdx.x & 31;
+        const int r0 = blockIdx.x * WPB + (threadIdx.x >> 5), st = gridDim.x * WPB;
         for (int k = 0; k < kPfRows; ++k) {
             const int row = r0 + k * st;
             if (row >= n_out) break;
             const char* base = reinterpret_cast<const char*>(w + (size_t) row * 10);
+#if !defined(__HIP_PLATFORM_AMD__)
+            if (lane0 < 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 128 * lane0));
+            else if (lane0 == 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 1759));
+#endif
         }
     }
     pdl_wait();
@@ -304,11 +296,11 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
     }
     __syncthreads();
     const XCol xc[1] = {XCol{xe}};
-    const int lane = threadIdx.x % WARP, wave = threadIdx.x / WARP;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     Top top;
     top.init();
-    q5k_rows_10<1, true>(w, xc, y, n_out, blockIdx.x * WPB + wave, gridDim.x * WPB, lane, &top, map);
-    if (lane == 0) wt[wave] = top;
+    q5k_rows_10<1, true>(w, xc, y, n_out, blockIdx.x * WPB + warp, gridDim.x * WPB, lane, &top, map);
+    if (lane == 0) wt[warp] = top;
     __syncthreads();
     if (threadIdx.x == 0) {
         Top b = wt[0];
@@ -331,14 +323,14 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
         o.s = load_cg(part + 3 * i + 2);
         g.merge(o);
     }
-    for (int off = WARP / 2; off > 0; off >>= 1) {
+    for (int off = 16; off > 0; off >>= 1) {
         Top o;
-        o.m = __shfl_xor_sync(0xffffffffffffffffull, g.m, off, WARP);
-        o.idx = __shfl_xor_sync(0xffffffffffffffffull, g.idx, off, WARP);
-        o.s = __shfl_xor_sync(0xffffffffffffffffull, g.s, off, WARP);
+        o.m = __shfl_xor_w32( g.m, off);
+        o.idx = __shfl_xor_w32( g.idx, off);
+        o.s = __shfl_xor_w32( g.s, off);
         g.merge(o);
     }
-    if (lane == 0) wt[wave] = g;
+    if (lane == 0) wt[warp] = g;
     __syncthreads();
     if (threadIdx.x == 0) {
         Top b = wt[0];
@@ -352,7 +344,7 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
 
 template <int NC, int BPR>
 void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hipStream_t s) {
-    // one resident wave: every wave walks rows with the grid's stride
+    // one resident wave: every warp walks rows with the grid's stride
     static std::atomic<int> grid_max[64];
     static std::atomic<size_t> smem_set[64];   // the opt-in size applied (0: none yet); grows with the row length
     const int dev = opt_in_device("q5k_head");
@@ -361,13 +353,10 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hip
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (smem > smem_set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, per_sm = 0;
-            opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "q5k_head device query");
-            opt_in_check(hipFuncSetAttribute(reinterpret_cast<const void*>(q5k_head_kernel<NC, BPR>),
-                                                   hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
-                         "q5k_head shared memory");
-            opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(q5k_head_kernel<NC, BPR>),
-                                                                      WPB * WARP, smem),
-                         "q5k_head occupancy");
+            hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            opt_in_check(hipFuncSetAttribute((const void*) q5k_head_kernel<NC, BPR>, hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
+                         "q5k_head");
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_kernel<NC, BPR>, WPB * WARP, smem);
             grid_max[dev].store((sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1), std::memory_order_relaxed);
             smem_set[dev].store(smem, std::memory_order_release);
         }
@@ -397,17 +386,11 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     if (n_in != 2560 || n_out <= 0 || !weights || !x_q8_1 || !y || !out_id || !out_prob || !scratch) return false;
     static int grid_max[64] = {};
     int dev = 0;
-    opt_in_check(hipGetDevice(&dev), "q5k_head_top1 device query");
-    if (dev < 0 || dev >= 64) {
-        basalt::log::error("basalt", "q5k_head_top1: invalid HIP device ordinal %d", dev);
-        std::exit(1);
-    }
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) dev = 0;
     if (grid_max[dev] == 0) {
         int sms = 0, per_sm = 0;
-        opt_in_check(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev),
-                     "q5k_head_top1 multiprocessor query");
-        opt_in_check(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(q5k_head_top1_kernel), WPB * WARP, 0),
-                     "q5k_head_top1 occupancy");
+        hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+        hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_top1_kernel, WPB * WARP, 0);
         grid_max[dev] = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (grid_max[dev] > 4096) grid_max[dev] = 4096;
     }
@@ -417,7 +400,11 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     unsigned* count = (unsigned*) ((char*) scratch + 4096 * 3 * sizeof(float));
     launch_pdl(q5k_head_top1_kernel, dim3(grid), dim3(WPB * WARP), 0, (hipStream_t) stream, (const Q5KBlock*) weights,
                (const Q81Block*) x_q8_1, y, n_out, map, out_id, out_prob, part, count);
-    check_hip("q5k_head_top1");
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "q5k_head_top1: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
     return true;
 }
 
@@ -431,7 +418,6 @@ __global__ void mask_unmapped_kernel(float* __restrict__ y, const int32_t* __res
 void q5k_head_mask_unmapped(float* y, const int32_t* map, int n, void* stream) {
     if (n <= 0) return;
     mask_unmapped_kernel<<<(n + 255) / 256, 256, 0, (hipStream_t) stream>>>(y, map, n);
-    check_hip("q5k_head_mask_unmapped");
 }
 
 void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
@@ -450,7 +436,11 @@ void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, 
         case 7: launch_nc<7>(weights, x_q8_1, y, n_in, n_out, s); break;
         default: launch_nc<8>(weights, x_q8_1, y, n_in, n_out, s); break;
     }
-    check_hip("q5k_head_mmvq");
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "q5k_head_mmvq: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
 }
 
 // ---- the 2-bit copy and the two-stage argmax
@@ -494,7 +484,7 @@ __global__ void q5k_proxy_pack_kernel(const uint8_t* __restrict__ q5, int64_t ro
     px::pack_group<kProxyIn, true>(w, row, g, wq, sc);
 }
 
-// One block: the rows near the best approximate score are scored exactly (a Wave64 per row), the exact best is the pick.
+// One block: the rows near the best approximate score are scored exactly (a warp per row), the exact best is the pick.
 __global__ void __launch_bounds__(512) q5k_proxy_final_kernel(const Q5KBlock* __restrict__ w,
                                                               const Q81Block* __restrict__ x, int n_tiles,
                                                               const int32_t* __restrict__ map,
@@ -503,7 +493,7 @@ __global__ void __launch_bounds__(512) q5k_proxy_final_kernel(const Q5KBlock* __
                                                               float* __restrict__ out_prob) {
     __shared__ __align__(16) int4 xe[80 * XS];
     __shared__ px::Final f;
-    const int tid = threadIdx.x, lane = tid % WARP, wave = tid / WARP;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     pdl_wait();
     if (tid == 0) f.cnt = 0;
     for (int i = tid; i < 80 * 4; i += blockDim.x) {
@@ -518,13 +508,13 @@ __global__ void __launch_bounds__(512) q5k_proxy_final_kernel(const Q5KBlock* __
     const int n = px::collect<true, true>(f, n_tiles, map, cand, out_id, out_prob);
     if (n == 0) return;
     const XCol xc[1] = {XCol{xe}};
-    for (int c = wave; c < n; c += 8) {
+    for (int c = warp; c < n; c += 16) {
         float y = 0.0f;
         q5k_row_dev<1, 10>(w + (size_t) f.list[c] * 10, xc, &y, 1, 10, 0, lane);
         if (lane == 0) f.ex[c] = y;
     }
     __syncthreads();
-    if (wave != 0) return;
+    if (warp != 0) return;
     px::pick<true, true>(f, n, n_tiles, map, part, out_id, out_prob);
 }
 
@@ -539,7 +529,11 @@ void q5k_proxy_pack(const void* q5k_rows, int64_t row0, int64_t n, void* proxy, 
     const int64_t total = n * 80;
     q5k_proxy_pack_kernel<<<(unsigned) ((total + 127) / 128), 128, 0, (hipStream_t) stream>>>(
         (const uint8_t*) q5k_rows, row0, n, (uint4*) proxy, px::scales(proxy, n_cap, kProxyIn));
-    check_hip("q5k_proxy_pack");
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "q5k_proxy_pack: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
 }
 
 bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1, int n_rows, int64_t n_cap,
@@ -555,7 +549,11 @@ bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1,
                (const px::X81*) x_q8_1, n_rows, map, cand, part);
     launch_pdl(q5k_proxy_final_kernel, dim3(1), dim3(512), 0, (hipStream_t) stream, (const Q5KBlock*) q5k_rows,
                (const Q81Block*) x_q8_1, tiles, map, (const float2*) cand, (const float2*) part, out_id, out_prob);
-    check_hip("q5k_proxy_top1");
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "q5k_proxy_top1: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
     return true;
 }
 

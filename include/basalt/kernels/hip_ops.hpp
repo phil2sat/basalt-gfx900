@@ -15,6 +15,8 @@
 #define __grid_constant__
 #endif
 
+#if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
+
 namespace basalt::kernels {
 
 // Four unsigned bytes, compared lane by lane: 0xff in every lane that differs, 0 elsewhere.
@@ -50,6 +52,19 @@ __device__ __forceinline__ int sub_s8x4_sat(int a, int b) {
         res |= (static_cast<uint32_t>(d) & 0xffu) << (8 * i);
     }
     return static_cast<int>(res);
+}
+
+
+// Four unsigned bytes, each the magnitude of the signed byte (main's hip_shim basalt_vabs4): abs(-128) is 128.
+__device__ __forceinline__ uint32_t abs_s8x4(uint32_t value) {
+    uint32_t result = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        int lane = static_cast<int>((value >> (8 * i)) & 0xffu);
+        if ((lane & 0x80) != 0) lane -= 0x100;
+        result |= (static_cast<uint32_t>(lane < 0 ? -lane : lane) & 0xffu) << (8 * i);
+    }
+    return result;
 }
 
 // L2-coherent load: the value is read where every lane of the device sees it, not out of an L1 copy.
@@ -128,3 +143,5 @@ __device__ __forceinline__ void trap_device() {
 }
 
 }  // namespace basalt::kernels
+
+#endif  // device-only file

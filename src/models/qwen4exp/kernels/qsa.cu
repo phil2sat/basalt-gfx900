@@ -19,7 +19,7 @@
 //    small grid, but it is also exactly the shape the source uses (one flash tile per query head) and it keeps
 //    the softmax's three passes over the scores in shared memory instead of in global.  The score loop has one
 //    thread per CELL walking the 256 dims sequentially, which reads 16-byte-vectorisable half2 runs; the value
-//    loop has one thread per DIM walking the cells, whose wave-wide reads are contiguous within a cell.  Both
+//    loop has one thread per DIM walking the cells, whose warp-wide reads are contiguous within a cell.  Both
 //    are coalesced for the layout the gather produces.
 //
 // 3. NO `__float2half`.  `f16_from_f32` from f16_bits.hpp, because `__float2half` has been seen producing wrong bits
@@ -49,6 +49,8 @@
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cfloat>
 #include <cmath>
@@ -110,13 +112,13 @@ void validate(const QsaShapes& s, const char* who) {
         std::exit(1);
     }
     if (s.idx_n_head > 32) {
-        basalt::log::error("basalt", "qsa: %s: idx_n_head %lld > 32 (one native Wave64 per indexer head)", who,
+        basalt::log::error("basalt", "qsa: %s: idx_n_head %lld > 32 (one warp per indexer head)", who,
                      (long long) s.idx_n_head);
         std::exit(1);
     }
 }
 
-// the 16-bit scratch/pool rows: fp16 on HIP, bf16 on HIP (f16_bits.hpp)
+// the 16-bit scratch/pool rows: fp16 on CUDA, bf16 on HIP (f16_bits.hpp)
 __device__ __forceinline__ float h2f(uint16_t bits) { return kv16_to_f32(bits); }
 
 // GFX900's OCML device library does not resolve the f64 RTE divide/sqrt entry points.
@@ -199,7 +201,7 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
         // intrinsics, and using them on doubles silently rounds every operation to float.  `ss` then carries
         // only float precision (121.82236480712891 against the reference's 121.82236342931094) and the spare
         // key comes out 0.4 f32 ulp away - close enough that only a BIT-EXACT assertion notices.
-        // qsa_div_rn/qsa_sqrt_rn keep the normalization in double on HIP and GFX900 HIP.
+        // qsa_div_rn/qsa_sqrt_rn keep the normalization in double on CUDA and GFX900 HIP.
         for (int i = 0; i < idx_dim; ++i) {
             const double v = (double) raw[i];
             ss = __dadd_rn(ss, __dmul_rn(v, v));
@@ -264,7 +266,7 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
 
 // ================= 3. qsa_index =================
 
-/// One native Wave64 per indexer head, one block per pooled row; thread 0 sums the relu'd dots IN HEAD ORDER and maps
+/// One warp per indexer head, one block per pooled row; thread 0 sums the relu'd dots IN HEAD ORDER and maps
 /// the row's score onto its cells.  The reference's Relu is PER HEAD, so the dots cannot be summed first.
 __global__ void qsa_index_kernel(const float* __restrict__ pooled,
                                  const float* __restrict__ q_idx, const float* __restrict__ bias,
@@ -272,33 +274,24 @@ __global__ void qsa_index_kernel(const float* __restrict__ pooled,
                                  const int32_t* __restrict__ step, float* __restrict__ cell_scores) {
     const long long n_bid = (long long) __ldg(step + kStepNBid);
     const long long n_kv = (long long) __ldg(step + kStepNKv);
-    constexpr int kQsaIndexWave = 64;
-    constexpr unsigned long long kQsaIndexMask = 0xffffffffffffffffull;
     __shared__ double s_dot[32];
     const long long b = blockIdx.x;
     // A BLOCK PAST THE COMPLETED-BLOCK COUNT MUST DO NOTHING.  This is what lets the LAYER launch a CONSTANT
     // grid of the maximum block count instead of this token's `n_bid + 1`: a grid sized from a per-token value
-    // is a per-token LAUNCH CONFIGURATION, and a HIP graph bakes those in exactly as it bakes in an argument.
+    // is a per-token LAUNCH CONFIGURATION, and a CUDA graph bakes those in exactly as it bakes in an argument.
     // Without this guard, a capacity-sized grid would score pooled rows that have not been written yet -
     // reading zeros and producing a plausible score for a block that does not exist.
     if (b > n_bid) return;
-    const int wave = threadIdx.x / kQsaIndexWave, lane = threadIdx.x % kQsaIndexWave;
-    for (int h = threadIdx.x; h < idx_n_head; h += blockDim.x) s_dot[h] = 0.0;
+    const int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    if (wid == 0) s_dot[lane] = 0.0;     // thread 0 reads all idx_n_head entries; zero the unused ones
     __syncthreads();
 
-    // A 1,024-thread limit gives at most 16 native waves per block. Each wave handles
-    // additional indexer heads serially when idx_n_head exceeds 16, while retaining one
-    // independent Wave64 reduction for every head.
-    const int wave_count = blockDim.x / kQsaIndexWave;
-    for (int h = wave; h < idx_n_head; h += wave_count) {
-        double acc = 0.0;
-        for (int d = lane; d < idx_dim; d += kQsaIndexWave)
-            acc = __dadd_rn(acc, __dmul_rn((double) pooled[(size_t) b * idx_dim + d],
-                                           (double) q_idx[(size_t) h * idx_dim + d]));
-        for (int o = kQsaIndexWave / 2; o > 0; o >>= 1)
-            acc = __dadd_rn(acc, __shfl_xor_sync(kQsaIndexMask, acc, o, kQsaIndexWave));
-        if (lane == 0) s_dot[h] = acc;
-    }
+    double acc = 0.0;
+    for (int d = lane; d < idx_dim; d += 32)
+        acc = __dadd_rn(acc, __dmul_rn((double) pooled[(size_t) b * idx_dim + d],
+                                       (double) q_idx[(size_t) wid * idx_dim + d]));
+    for (int o = 16; o > 0; o >>= 1) acc = __dadd_rn(acc, __shfl_xor_w32( acc, o));
+    if (lane == 0) s_dot[wid] = acc;
     __syncthreads();
 
     if (threadIdx.x != 0) return;
@@ -454,15 +447,13 @@ __global__ void kv_gather_kernel(const uint16_t* __restrict__ k_pool, const uint
 
 // ================= 6. qsa_attend =================
 
-__device__ __forceinline__ float wave_max(float v) {
-    for (int o = 32; o > 0; o >>= 1)
-        v = fmaxf(v, __shfl_xor_sync(0xffffffffffffffffull, v, o, 64));
+__device__ __forceinline__ float warp_max(float v) {
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_w32( v, o));
     return v;
 }
 
-__device__ __forceinline__ float wave_sum(float v) {
-    for (int o = 32; o > 0; o >>= 1)
-        v += __shfl_xor_sync(0xffffffffffffffffull, v, o, 64);
+__device__ __forceinline__ float warp_sum(float v) {
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_w32( v, o);
     return v;
 }
 
@@ -472,9 +463,9 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
                                  int n_head, int n_head_kv, int head_dim,
                                  float* __restrict__ attn, float* __restrict__ weights) {
     const long long n_ids = (long long) __ldg(step + kStepWidth);
-    extern __shared__ float s_w[];       // CAPACITY floats (scores, then weights) + 64 for the Wave64 reductions
-    float* red = s_w;                    // red[0..63] live past the scores/weights: see the launch
-    float* w = s_w + 64;
+    extern __shared__ float s_w[];       // CAPACITY floats (scores, then weights) + 32 for the reductions
+    float* red = s_w;                    // red[0..31] live past the scores/weights: see the launch
+    float* w = s_w + 32;
     const int h = blockIdx.x;
     const int d = threadIdx.x;
     // AN EMPTY SELECTION IS HANDLED HERE, not by a host early return.  A host check of `n_ids == 0` followed by
@@ -488,7 +479,7 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
     }
     const int kv = h / (n_head / n_head_kv);       // ops.cpp L8729: iv2 = iq2 / rv2, NOT h % n_head_kv
     const float scale = 1.0f / sqrtf((float) head_dim);
-    const int lane = d & 63, wave = d >> 6, nwave = (int) ((blockDim.x + 63) >> 6);
+    const int lane = d & 31, wid = d >> 5, nwarp = (int) ((blockDim.x + 31) >> 5);
 
     for (long long j = d; j < n_ids; j += blockDim.x) {
         const uint16_t* krow = k_scratch + (j * n_head_kv + kv) * head_dim;
@@ -498,14 +489,14 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
     }
     __syncthreads();
 
-    float mx = -FLT_MAX;    // not -inf, whose double -> float conversion hipcc warns about
+    float mx = -FLT_MAX;    // not -inf, whose double -> float conversion nvcc warns about
     for (long long j = d; j < n_ids; j += blockDim.x) mx = fmaxf(mx, w[j]);
-    mx = wave_max(mx);
-    if (lane == 0) red[wave] = mx;
+    mx = warp_max(mx);
+    if (lane == 0) red[wid] = mx;
     __syncthreads();
-    if (wave == 0) {
-        mx = (lane < nwave) ? red[lane] : -FLT_MAX;
-        mx = wave_max(mx);
+    if (wid == 0) {
+        mx = (lane < nwarp) ? red[lane] : -FLT_MAX;
+        mx = warp_max(mx);
         if (lane == 0) red[0] = mx;
     }
     __syncthreads();
@@ -518,12 +509,12 @@ __global__ void qsa_attend_kernel(const float* __restrict__ q, const uint16_t* _
         w[j] = e;
         sum += e;
     }
-    sum = wave_sum(sum);
-    if (lane == 0) red[wave] = sum;
+    sum = warp_sum(sum);
+    if (lane == 0) red[wid] = sum;
     __syncthreads();
-    if (wave == 0) {
-        sum = (lane < nwave) ? red[lane] : 0.0f;
-        sum = wave_sum(sum);
+    if (wid == 0) {
+        sum = (lane < nwarp) ? red[lane] : 0.0f;
+        sum = warp_sum(sum);
         if (lane == 0) red[0] = 1.0f / sum;
     }
     __syncthreads();
@@ -558,7 +549,7 @@ inline unsigned grid_for(long long n, int threads) {
 }  // namespace
 
 /// THE STEP STATE, UPLOADED.  Every kernel below reads its per-token counts from here rather than from a kernel
-/// argument, because a HIP graph bakes arguments in at capture time - see the long note in `qsa.hpp`.  This
+/// argument, because a CUDA graph bakes arguments in at capture time - see the long note in `qsa.hpp`.  This
 /// module-level buffer is what lets the OLD host-scalar signatures keep working unchanged while the kernels
 /// already read the device values; the layer will pass its own buffer once it captures.
 ///
@@ -629,7 +620,7 @@ void kv_append_step(uint16_t* k_pool, uint16_t* v_pool, const int32_t* page_tabl
     if (step == nullptr) fail("kv_append: step is null");
     // The grid is the head x dim count, which is a CONSTANT - `kv_append` writes one cell.
     const long long n = s.n_head_kv * s.head_dim;
-    kv_append_kernel<<<grid_for(n, THREADS), THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    kv_append_kernel<<<grid_for(n, THREADS), THREADS, 0, (hipStream_t) stream>>>(
         k_pool, v_pool, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         host ? *host : KvHostPools{});
     check_launch("kv_append");
@@ -643,9 +634,8 @@ void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, 
     if (max_blocks <= 0) fail("qsa_index: max_blocks must be positive");
     // THE GRID IS `max_blocks`, A CONSTANT - not this token's `n_bid + 1`.  The kernel returns for
     // `b > n_bid`, so the surplus blocks cost a launch and nothing else.
-    const int waves = s.idx_n_head < 16 ? (int) s.idx_n_head : 16;
-    const int threads = 64 * waves;
-    qsa_index_kernel<<<(unsigned) max_blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    const int threads = 32 * (int) s.idx_n_head;
+    qsa_index_kernel<<<(unsigned) max_blocks, threads, 0, (hipStream_t) stream>>>(
         pooled, q_idx, bias, (int) s.idx_n_head, (int) s.idx_dim, s.idx_block, step, cell_scores);
     check_launch("qsa_index");
     if (stream == nullptr) check_sync("qsa_index");
@@ -665,7 +655,7 @@ void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, co
         std::exit(1);
     }
     // One block, so the launch is already constant; the kernel reads `n_kv` and `width` from `step`.
-    topk_kernel<<<1, TOPK_THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(cell_scores, step, ids);
+    topk_kernel<<<1, TOPK_THREADS, 0, (hipStream_t) stream>>>(cell_scores, step, ids);
     check_launch("topk_512");
     if (stream == nullptr) check_sync("topk_512");
 }
@@ -679,7 +669,7 @@ void kv_gather_step(const uint16_t* k_pool, const uint16_t* v_pool, const int32_
     // THE GRID IS THE CAPACITY.  The kernel reads the real `n_ids` from `step` and its `if (i >= total) return;`
     // guard leaves the surplus threads idle.
     const long long total = max_ids * s.n_head_kv * (s.head_dim / 4);
-    kv_gather_kernel<<<grid_for(total, 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    kv_gather_kernel<<<grid_for(total, 256), 256, 0, (hipStream_t) stream>>>(
         k_pool, v_pool, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         k_scratch, v_scratch);
     check_launch("kv_gather");
@@ -696,7 +686,7 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     // this token's `n_ids` bakes the sequence length in: a captured layer would allocate room for token 1 and
     // then index past it at token 500.  The kernel reads the real count from `step`, so a larger allocation is
     // exactly what it wants.  The opt-in therefore happens once, for the capacity.
-    const size_t smem = (size_t) (max_ids + 64) * sizeof(float);
+    const size_t smem = (size_t) (max_ids + 32) * sizeof(float);
     // per DEVICE: the opt-in is a device setting (a layer split runs this on two cards)
     static size_t s_configured_dev[64] = {};
     int cur_dev = 0;
@@ -708,7 +698,7 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     size_t& s_configured = s_configured_dev[cur_dev];
     if (smem > s_configured) {
         int max_shared = 0;
-        e = hipDeviceGetAttribute(&max_shared, hipDeviceAttributeSharedMemPerBlockOptin, cur_dev);
+        e = hipDeviceGetAttribute(&max_shared, hipDeviceAttributeMaxSharedMemoryPerBlock, cur_dev);
         if (e != hipSuccess) {
             basalt::log::error("basalt", "qsa: max shared-memory attribute: %s", hipGetErrorString(e));
             std::exit(1);
@@ -718,14 +708,14 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
                          (long long) max_ids, smem, max_shared);
             std::exit(1);
         }
-        e = hipFuncSetAttribute(reinterpret_cast<const void*>(qsa_attend_kernel), hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+        e = hipFuncSetAttribute((const void*) qsa_attend_kernel, hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
         if (e != hipSuccess) {
             basalt::log::error("basalt", "qsa: qsa_attend: shared opt-in: %s", hipGetErrorString(e));
             std::exit(1);
         }
         s_configured = smem;
     }
-    qsa_attend_kernel<<<(unsigned) s.n_head, (unsigned) s.head_dim, smem, reinterpret_cast<hipStream_t>(stream)>>>(
+    qsa_attend_kernel<<<(unsigned) s.n_head, (unsigned) s.head_dim, smem, (hipStream_t) stream>>>(
         q, k_scratch, v_scratch, step, (int) s.n_head, (int) s.n_head_kv, (int) s.head_dim, attn, weights);
     check_launch("qsa_attend");
     if (stream == nullptr) check_sync("qsa_attend");
@@ -766,9 +756,9 @@ void indexer_key_append(const float* raw, const int32_t* pos_dev, int32_t pos_ba
     const int threads = (int) s.idx_dim;
     const size_t smem = (size_t) s.idx_dim * sizeof(double);
     // **ONE LAUNCH, NO HOST BRANCH ON THE POSITION.**  The completion rotation is inside the kernel now.  The
-    // arguments here are identical for every token, which is the property a HIP graph needs: this function can
+    // arguments here are identical for every token, which is the property a CUDA graph needs: this function can
     // be captured and replayed, and the position arrives through `pos_dev` like every other kernel's data.
-    indexer_key_append_kernel<<<1, threads, smem, reinterpret_cast<hipStream_t>(stream)>>>(
+    indexer_key_append_kernel<<<1, threads, smem, (hipStream_t) stream>>>(
         raw, pos_dev, (int) pos_base, w_k_norm, eps, b.tail, b.dead, b.pooled, b.block_pos, (int) s.idx_dim,
         (int) s.idx_block, (int) s.n_rot, cos_tab, sin_tab, mrope_table());
     check_launch("indexer_key_append");
@@ -828,7 +818,7 @@ void qsa_attend(const float* q, const uint16_t* k_scratch, const uint16_t* v_scr
 void qsa_gate_apply(const float* attn, const float* q_full, const QsaShapes& s, uint16_t* out, void* stream) {
     validate(s, "qsa_gate_apply");
     const long long n = s.n_head * s.head_dim;
-    qsa_gate_apply_kernel<<<grid_for(n, 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(attn, q_full, (int) s.n_head,
+    qsa_gate_apply_kernel<<<grid_for(n, 256), 256, 0, (hipStream_t) stream>>>(attn, q_full, (int) s.n_head,
                                                                               (int) s.head_dim, out);
     check_launch("qsa_gate_apply");
     if (stream == nullptr) check_sync("qsa_gate_apply");

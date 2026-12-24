@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // The gated-residual read, once per shape (Q4_NS, Q4_SHAPE from the including file).
 // Generated from the single-shape kernel: the widths are the shape's (embd, hc_lr).
 namespace Q4_NS {
@@ -15,7 +17,7 @@ constexpr int UP_BLOCKS = N / UP_COLS;           // 80
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffull, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_w32( v, o);
     return v;
 }
 __device__ __forceinline__ float sigmoidf_(float x) { return 1.0f / (1.0f + __expf(-x)); }
@@ -368,15 +370,31 @@ __global__ void __launch_bounds__(THREADS) gr_norm_split_kernel(GrMulti m) {
 }
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
+#if defined(__HIP_PLATFORM_AMD__)
     *reinterpret_cast<float4*>(smem) = *reinterpret_cast<const float4*>(gmem);
+#else
+    const unsigned sa = (unsigned) __cvta_generic_to_shared(smem);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(sa), "l"(gmem) : "memory");
+#endif
 }
 __device__ __forceinline__ void cp_async_commit() {
+#if !defined(__HIP_PLATFORM_AMD__)
+    asm volatile("cp.async.commit_group;\n" ::: "memory");
+#endif
 }
 __device__ __forceinline__ void cp_async_wait1() {
+#if defined(__HIP_PLATFORM_AMD__)
     __syncthreads();
+#else
+    asm volatile("cp.async.wait_group 1;\n" ::: "memory");
+#endif
 }
 __device__ __forceinline__ void cp_async_wait0() {
+#if defined(__HIP_PLATFORM_AMD__)
     __syncthreads();
+#else
+    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+#endif
 }
 
 // `dot8` with its 8 activations as two float4: the same eight fmaf in the same order
@@ -561,8 +579,7 @@ void launch_staged(int depth, const GrMulti& c, dim3 grid, size_t smem, hipStrea
 // A failed opt-in is fatal on a card that reports one; a card that reports none is sliced by capacity instead.
 template <typename K>
 void gr_opt_in(K kernel, int bytes, int optin) {
-    const hipError_t e = hipFuncSetAttribute(reinterpret_cast<const void*>(kernel),
-                                               hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+    const hipError_t e = hipFuncSetAttribute((const void*) kernel, hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
     if (optin > 0) opt_in_check(e, "fused_gr");
 }
 
@@ -579,7 +596,7 @@ int down_chunk(bool staged, int* tile_out) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!attr[dev].load(std::memory_order_relaxed)) {
             int optin = 0;
-            (void) hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, dev);
+            hipDeviceGetAttribute(&optin, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
             // the down kernel stages n_tok*TILEV floats of dynamic shared memory, 80 KB at the full 8 tokens.  A card
             // whose opt-in is below that (or that reports none) slices the tokens; the down kernel's outputs (lo,
             // inject_out) are strictly per-token, so the chunk boundaries are safe, and the up kernel below still sees
@@ -603,7 +620,7 @@ int down_chunk(bool staged, int* tile_out) {
             gr_opt_in(gr_down_staged_deep_kernel<6, 5>, want_staged, optin);
             (void) hipGetLastError();      // drop any error of a card that reports no opt-in
             int per_block = 0;
-            (void) hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
+            hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, dev);
             const int usable = optin > 0 ? optin : per_block;
             const int capacity = usable / (int) (tv * sizeof(float));
             chunk[dev] = capacity < 1 ? 1 : (capacity > kFusedGrMaxT ? kFusedGrMaxT : capacity);
@@ -650,166 +667,6 @@ void launch_multi(const GrMulti& m, int variant, hipStream_t st, unsigned long l
 }
 
 
-// ---------------------------------------------------------------- the gemv read
-// llama.cpp's qwen4exp decomposition (src/models/qwen4exp.cpp + ggml-cuda/mmvf.cu), the same arithmetic:
-//   grouped rms_norm (per token and stream) -> gemv(w_down|w_inject) + silu -> gemv(w_up) -> mix
-// The fused read's own kernels are latency-bound at these widths: the down projection ran 32 blocks of 8 rows
-// (47 us of 4.26 MB, 91 GB/s), the up 128 blocks of 64 rows (37 us of 4.19 MB, 113 GB/s), the norm as its own
-// launch 20 us.  mmvf's rule is one block a row with the reduction strided over the block; the same shapes through
-// this tree's bf16_gemv (measured 190 GB/s at 8192x260, 234 GB/s at 256x8192) is 22 + 18 us.
-bool gr_gemv_on() {
-    static const bool on = [] {
-        const char* v = std::getenv("BASALT_GR_GEMV");
-        return v == nullptr || v[0] != '0';
-    }();
-    return on;
-}
-
-__device__ __forceinline__ float dot8bf(const uint4 w, const uint4 x) {
-    float acc = 0.0f;
-    const uint32_t wv[4] = {w.x, w.y, w.z, w.w}, xv[4] = {x.x, x.y, x.z, x.w};
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        acc = fmaf(__uint_as_float(wv[j] << 16), __uint_as_float(xv[j] << 16), acc);
-        acc = fmaf(__uint_as_float(wv[j] & 0xffff0000u), __uint_as_float(xv[j] & 0xffff0000u), acc);
-    }
-    return acc;
-}
-
-// the grouped norm of gr_norm_split_kernel (one block per token and stream), its activations written as bf16
-__global__ void __launch_bounds__(THREADS) gr_gemm_norm_kernel(GrMulti m, uint16_t* __restrict__ xnb) {
-    pdl_wait();
-    __shared__ float part[WARPS];
-    __shared__ float s_rs;
-    const FusedGrArgs& a = m.a[blockIdx.x];
-    const int c = (int) blockIdx.y;
-    uint16_t* dst = xnb + (size_t) blockIdx.x * D + (size_t) c * N;
-    const int t = (int) threadIdx.x, lane = t & 31, warp = t >> 5;
-    const float gw = a.apply ? 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC) : 0.0f;
-    float ss = 0.0f;
-    for (int i = t * 4; i < N; i += THREADS * 4) {
-        const float4 r = *reinterpret_cast<const float4*>(a.R + (size_t) c * N + i);
-        float4 v = r;
-        if (a.apply) {
-            const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + i);
-            v.x = fmaf(b.x, gw, r.x); v.y = fmaf(b.y, gw, r.y);
-            v.z = fmaf(b.z, gw, r.z); v.w = fmaf(b.w, gw, r.w);
-        }
-        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
-    }
-    const float v = warp_sum(ss);
-    if (lane == 0) part[warp] = v;
-    __syncthreads();
-    if (t == 0) {
-        float s = 0.0f;
-        for (int w = 0; w < WARPS; ++w) s += part[w];
-        s_rs = rsqrtf(s / (float) N + a.eps);
-        a.rs[c] = s_rs;
-    }
-    __syncthreads();
-    const float rs = s_rs;
-    for (int i = t * 4; i < N; i += THREADS * 4) {
-        const float4 r = *reinterpret_cast<const float4*>(a.R + (size_t) c * N + i);
-        float4 v = r;
-        if (a.apply) {
-            const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + i);
-            v.x = fmaf(b.x, gw, r.x); v.y = fmaf(b.y, gw, r.y);
-            v.z = fmaf(b.z, gw, r.z); v.w = fmaf(b.w, gw, r.w);
-        }
-        const float4 g = *reinterpret_cast<const float4*>(a.w_norm + (size_t) c * N + i);
-        dst[i + 0] = bf16_from_f32(v.x * g.x * rs);
-        dst[i + 1] = bf16_from_f32(v.y * g.y * rs);
-        dst[i + 2] = bf16_from_f32(v.z * g.z * rs);
-        dst[i + 3] = bf16_from_f32(v.w * g.w * rs);
-    }
-}
-
-// the down projection and the inject rows in one launch: one wave64 a row, 4 rows a block (65 blocks for 260 rows).
-// Separate gemv calls left the inject (4 rows) as a single-block launch of its own, which cost as much as the down.
-constexpr int kGemmWaves = 4;
-__global__ void __launch_bounds__(kGemmWaves * 64) gr_gemm_down_kernel(const FusedGrArgs a, const uint16_t* __restrict__ xnb,
-                                                                      float* __restrict__ lo_out) {
-    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
-    const int row = (int) blockIdx.x * kGemmWaves + wave;
-    if (row >= LR + HC) return;
-    const uint16_t* wrow = row < LR ? a.w_down + (size_t) row * D
-                                    : (a.w_inject != nullptr ? a.w_inject + (size_t) (row - LR) * D : nullptr);
-    float acc = 0.0f;
-    if (wrow != nullptr) {
-        const uint4* wv = reinterpret_cast<const uint4*>(wrow);
-        const uint4* xv = reinterpret_cast<const uint4*>(xnb);
-        constexpr int G8 = D / 8;
-        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-        int n = 0;
-        for (int g = lane; g < G8; g += 64, ++n) {
-            const uint4 w = __ldg(wv + g), x = xv[g];
-            const uint32_t wv32[4] = {w.x, w.y, w.z, w.w}, xv32[4] = {x.x, x.y, x.z, x.w};
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const float f0 = __uint_as_float(wv32[j] << 16) * __uint_as_float(xv32[j] << 16);
-                const float f1 = __uint_as_float(wv32[j] & 0xffff0000u) * __uint_as_float(xv32[j] & 0xffff0000u);
-                if (j == 0) { a0 += f0; a1 += f1; }
-                else if (j == 1) { a2 += f0; a3 += f1; }
-                else if (j == 2) { a0 += f0; a1 += f1; }
-                else { a2 += f0; a3 += f1; }
-            }
-        }
-        acc = (a0 + a1) + (a2 + a3);
-#pragma unroll
-        for (int o = 32; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffffffffffull, acc, o, 64);
-    }
-    if (lane == 0) {
-        if (row < LR) lo_out[row] = acc;
-        else if (a.w_inject != nullptr) a.inject_out[row - LR] = acc;
-    }
-}
-
-// silu(lo/HC) into the down kernel's own output: the fp32 view stays for the tests, the bf16 copy feeds the up
-__global__ void gr_gemm_silu_kernel(float* __restrict__ lo, uint16_t* __restrict__ lob) {
-    const int i = (int) threadIdx.x;
-    if (i >= LR) return;
-    const float x = lo[i] / (float) HC;
-    const float v = x / (1.0f + __expf(-x));
-    lo[i] = v;
-    lob[i] = bf16_from_f32(v);
-}
-
-// the mix, one thread a column: the up kernel's epilogue (R_out, norm scale, sigmoid gate, /HC over the streams)
-__global__ void gr_gemm_mix_kernel(GrMulti m, const float* __restrict__ gate) {
-    const int d = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
-    if (d >= N) return;
-    for (int k = 0; k < m.T; ++k) {
-        const FusedGrArgs& a = m.a[k];
-        float acc = 0.0f;
-        for (int c = 0; c < HC; ++c) {
-            const int i = c * N + d;
-            float rv = a.R[i];
-            if (a.apply) {
-                rv = fmaf(a.bo_prev[d], 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC), rv);
-                a.R_out[i] = rv;
-            }
-            acc += (rv * a.w_norm[i] * a.rs[c]) * sigmoidf_(gate[(size_t) k * D + i]);
-        }
-        a.mixed[d] = acc / (float) HC;
-    }
-}
-
-void gemv_multi(const GrMulti& m, hipStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
-    const int T = m.T;
-    uint16_t* xnb = reinterpret_cast<uint16_t*>(m.xn);                     // [T][D] bf16
-    uint16_t* lob = xnb + (size_t) T * D;                                  // [T][LR] bf16
-    float* gate = reinterpret_cast<float*>(reinterpret_cast<char*>(lob + (size_t) T * LR) + 16);   // [T][D] fp32
-    launch_pdl(gr_gemm_norm_kernel, dim3((unsigned) T, HC), dim3(THREADS), 0, st, m, xnb);
-    if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
-    const unsigned dnb = (unsigned) (((LR + HC) + kGemmWaves - 1) / kGemmWaves);
-    for (int t = 0; t < T; ++t)
-        gr_gemm_down_kernel<<<dnb, kGemmWaves * 64, 0, st>>>(m.a[t], xnb + (size_t) t * D, m.a[t].lo);
-    if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
-    for (int t = 0; t < T; ++t) gr_gemm_silu_kernel<<<1, 256, 0, st>>>(m.a[t].lo, lob + (size_t) t * LR);
-    for (int t = 0; t < T; ++t) bf16_gemv(lob + (size_t) t * LR, m.a[t].w_up, gate + (size_t) t * D, LR, D, (void*) st);
-    gr_gemm_mix_kernel<<<(unsigned) ((N + 255) / 256), 256, 0, st>>>(m, gate);
-}
-
 // per device: the variant `fused_gr_check` chose (0 = not checked yet)
 std::atomic<int> g_variant[64];
 
@@ -840,15 +697,6 @@ void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
     m.xn = xn_scratch;
     m.T = n_tok;
     hipStream_t st = (hipStream_t) stream;
-    if (gr_gemv_on()) {
-        gemv_multi(m, st, stamp_buf, stamp_i0);
-        const hipError_t ge = hipGetLastError();
-        if (ge != hipSuccess) {
-            basalt::log::error("basalt", "fused_gr_read_multi (gemv): %s", hipGetErrorString(ge));
-            std::exit(1);
-        }
-        return;
-    }
     // v1, or the bitwise-equal v2 / v3 this card's check accepted
     launch_multi(m, fused_gr_variant(), st, stamp_buf, stamp_i0);
     const hipError_t e = hipGetLastError();
@@ -1010,10 +858,10 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        (void) hipStreamSynchronize(st);
-        (void) hipStreamDestroy(st);
+        hipStreamSynchronize(st);
+        hipStreamDestroy(st);
     }
-    (void) hipFree(base);
+    hipFree(base);
     (void) hipGetLastError();
     if (!ok) ok_variant[2] = ok_variant[3] = false;
     return ok;
@@ -1023,7 +871,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
 
 int fused_gr_variant() {
     int dev = 0;
-    (void) hipGetDevice(&dev);
+    hipGetDevice(&dev);
     const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
     if (v > 0) return v;
     return kHcPlain;   // not checked on this card
@@ -1031,7 +879,7 @@ int fused_gr_variant() {
 
 void fused_gr_check() {
     int dev = 0;
-    (void) hipGetDevice(&dev);
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
     const int want = kHcStaged;
     bool okv[4];
@@ -1042,17 +890,17 @@ void fused_gr_check() {
     else if (okv[kHcSplit]) use = kHcSplit;
     g_variant[dev].store(use);
     if (!ran)
-        basalt::log::warn("basalt hc", "HIP%d: the check of split/staged could not run (%s)", dev, why[0].c_str());
+        basalt::log::warn("basalt hc", "CUDA%d: the check of split/staged could not run (%s)", dev, why[0].c_str());
     static const char* const name[4] = {"", "plain", "split", "staged"};
     for (int v = kHcStaged; v >= kHcSplit; --v)
         if (v <= want && !okv[v] && ran)
-            basalt::log::warn("basalt hc", "HIP%d: the %s read differs from the plain read on this card - not used: "
+            basalt::log::warn("basalt hc", "CUDA%d: the %s read differs from the plain read on this card - not used: "
                                  "%s", dev, name[v], why[v].c_str());
     static const char* const what[4] = {
         "", "the plain read (the norm per token, the down projection on 41 blocks)",
         "split (the norm per token and stream, then the plain read's down projection)",
         "staged (the norm per token and stream, the down projection's activations staged ahead by cp.async)"};
-    basalt::log::info("basalt hc", "HIP%d: the hyper-connection read runs as %s%s", dev, what[use],
+    basalt::log::info("basalt hc", "CUDA%d: the hyper-connection read runs as %s%s", dev, what[use],
                  use >= kHcSplit ? "; checked bit for bit against the plain read on this card" : "");
 }
 

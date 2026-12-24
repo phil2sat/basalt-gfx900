@@ -1,4 +1,6 @@
-// GFX900 fallbacks for Qwen4Exp optimizations that require tensor cores, TMA or warp-32 clusters.
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
+// GFX900 fallbacks for Qwen4Exp optimizations that require NVIDIA tensor cores, TMA or warp-32 clusters.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
@@ -85,8 +87,31 @@ bool mid_chain_supported(const MidChainArgs&) { return false; }
 int mid_chain_ring_slots(int, int, int) { return 0; }
 void mid_chain(const MidChainArgs&, void*) { unsupported("mid_chain"); }
 
+bool hc8_enabled() { return false; }
 bool hc_fused_q8_rows_ok() { return false; }
 unsigned hc_fused_pub_arrivals() { return 0; }
+void hc8_prepare(const uint16_t*, int, int) {}
+const void* hc8_register(const uint16_t*, int, int, int8_t** q, uint16_t** s) {
+    if (q) *q = nullptr;
+    if (s) *s = nullptr;
+    return nullptr;
+}
+bool hc8_lookup(const void*, const int8_t** q, const uint16_t** s, size_t* bytes) {
+    if (q) *q = nullptr;
+    if (s) *s = nullptr;
+    if (bytes) *bytes = 0;
+    return false;
+}
+size_t hc8_bytes() { return 0; }
+bool hc8_only() { return false; }
+const void* hc8_adopt(const uint16_t*, int, int) { return nullptr; }
+bool hc8_view(const void*, Hc8View& view) {
+    view = {};
+    return false;
+}
+void hc8_dequant_bf16(const Hc8View&, int64_t, int64_t, uint16_t*, void*) {
+    unsupported("hc8_dequant_bf16");
+}
 void hc_fused_init() {}
 bool hc_fused_supported() { return false; }
 void hc_fused_read(const HcFusedArgs&, void*) { unsupported("hc_fused_read"); }
@@ -118,7 +143,7 @@ const void* dm_peer_fn_q0_m1() { return nullptr; }
 const void* dm_peer_fn_q1_m0() { return nullptr; }
 const void* dm_peer_fn_q1_m1() { return nullptr; }
 
-// The persistent PK-MoE kernel uses PTX cache, atomic and scheduling primitives.
+// The persistent PK-MoE kernel uses NVIDIA PTX cache, atomic and scheduling primitives.
 bool pk_moe_ok(const NativeExpertLayout&) { return false; }
 size_t pk_moe_scratch_bytes(int) { return 0; }
 void pk_moe_experts(const NativeExpertLayout&, const PkMoeArgs&, void*, void*) { unsupported("pk_moe_experts"); }
