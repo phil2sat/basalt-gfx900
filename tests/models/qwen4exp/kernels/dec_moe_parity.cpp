@@ -77,14 +77,24 @@ template<typename T> std::vector<T> down(const T* d, size_t n) {
     ck(hipMemcpy(h.data(), d, n * sizeof(T), hipMemcpyDeviceToHost), "download");
     return h;
 }
+double g_last_maxabs = 0.0;
 void report(const char* what, int layer, size_t ndiff, size_t n) {
-    std::printf("  %-34s layer %2d: %s (%zu of %zu differ)\n", what, layer, ndiff ? "DIFFERS" : "bitwise equal", ndiff, n);
+    if (ndiff) std::printf("  %-34s layer %2d: %s (%zu of %zu differ, max abs %.3e)\n", what, layer, "DIFFERS", ndiff, n, g_last_maxabs);
+    else       std::printf("  %-34s layer %2d: %s (%zu of %zu differ)\n", what, layer, "bitwise equal", ndiff, n);
     if (ndiff) ++g_fail;
 }
 size_t ndiff_rows(const std::vector<float>& a, const std::vector<float>& b, const std::vector<int>& rows) {
     size_t d = 0;
+    g_last_maxabs = 0.0;
     for (int r : rows)
-        for (int64_t c = 0; c < H; ++c) d += std::memcmp(&a[(size_t) r * H + c], &b[(size_t) r * H + c], 4) != 0;
+        for (int64_t c = 0; c < H; ++c) {
+            const float x = a[(size_t) r * H + c], y = b[(size_t) r * H + c];
+            if (std::memcmp(&x, &y, 4) != 0) {
+                ++d;
+                const double dd = std::fabs((double) x - (double) y);
+                if (dd > g_last_maxabs) g_last_maxabs = dd;
+            }
+        }
     return d;
 }
 
