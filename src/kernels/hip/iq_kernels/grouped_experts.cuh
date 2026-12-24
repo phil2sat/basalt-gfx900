@@ -49,7 +49,7 @@ template<int T> inline constexpr int kGrpNc = GRP_NC;
 // dependents (the SwiGLU, then down) are let in at the start, so their launches and down's weight prefetch overlap the
 // last wave; with the stride the waiting blocks would hold their slots through several waves.
 template<int TG, bool STAGE_GRID = kStageIqGrid<TG>, int KC = 0, bool SKIP_HOT = false, int NC = kGrpNc<TG>>
-__global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned long long* __restrict__ grp_ptr,
+__global__ void __launch_bounds__(256, 4) native_gu_multi_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                               const int32_t* __restrict__ grp_start,
                                                               const int32_t* __restrict__ n_groups,
                                                               const int32_t* __restrict__ ent_tok,
@@ -517,7 +517,7 @@ constexpr int kDownSub8Calls = 72;
 constexpr int kDownSub8Rows = 32;
 template<int TD, bool DEP = false, bool SKIP_HOT = false, int NC = kGrpNc<TD>, int ROWS = kDownSub8Rows,
          bool STAGE_HQ = false>
-__global__ void __launch_bounds__(ROWS * 8)
+__global__ void __launch_bounds__(ROWS * 8, (STAGE_HQ && ROWS == 32) ? 4 : ((STAGE_HQ && ROWS == 16) ? 8 : 1))
 native_down_sub8_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                     const int32_t* __restrict__ grp_start,
                                                                     const int32_t* __restrict__ n_groups,

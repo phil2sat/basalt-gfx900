@@ -15,7 +15,7 @@ constexpr int kDmGlueExperts = 1024;   // expert ids the mask table covers
 constexpr int kDmGlueTokens = 16;      // tokens a mask holds
 
 template<int TG, int TU = TG>
-__global__ void __launch_bounds__(256) dm_glue_gu_kernel(DmGlueArgs a, NativeExpertLayout L,
+__global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, NativeExpertLayout L,
                                                             float* __restrict__ gate, float* __restrict__ up,
                                                             block_q8_1* __restrict__ hq) {
     __shared__ int32_t s_ids[kDmCap], s_start[kDmCap + 1], s_tok[kDmCap];
@@ -153,7 +153,7 @@ template<int TG, int TU = TG> int dm_glue_blocks() {
 __device__ unsigned int g_dm_glue1_work[2];
 
 template<int TG>
-__global__ void __launch_bounds__(256) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
+__global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
                                                              float* __restrict__ gate, float* __restrict__ up,
                                                              block_q8_1* __restrict__ hq);
 

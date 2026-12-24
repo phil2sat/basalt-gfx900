@@ -326,7 +326,7 @@ __device__ __forceinline__ float chains(const float (&a)[4][4], int i) {
 /// Gate/up with the SwiGLU: work item blockIdx.x = tile * (2 n_ff / ROWS) + row block; writes h [entry][n_ff] in the
 /// down's activation layout (f16 for an NVFP4 down, bf16 for MXFP8). X: the rows of the entries' tokens [row][n_embd].
 template<int TY, int K, class C>
-__global__ void __launch_bounds__(C::NT) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
+__global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
     (void) P; (void) L; (void) X; (void) H;
     trap_device();
@@ -350,7 +350,7 @@ __device__ __forceinline__ void run_finishes(const F& f, const int* s_fin, int n
 /// with `fin`, then counts them on its segments' tickets and runs the finishes it completes. A programmatic dependent of
 /// gate/up: the plan and the first weights before its wait.
 template<int TY, int K, class C, class F>
-__global__ void __launch_bounds__(C::NT) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
+__global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
     (void) P; (void) L; (void) H; (void) out; (void) f; (void) fin;
     trap_device();

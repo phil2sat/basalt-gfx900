@@ -218,7 +218,7 @@ __device__ __forceinline__ void gdn_prepare(int bid, const In* __restrict__ h, c
     }
 }
 template <class In>
-__global__ void __launch_bounds__(NTH) gdn_prepare_kernel(const In* __restrict__ h, const float* __restrict__ gate,
+__global__ void __launch_bounds__(NTH, 2) gdn_prepare_kernel(const In* __restrict__ h, const float* __restrict__ gate,
                                                              const float* __restrict__ beta, float eps, int T,
                                                              QkChunk* __restrict__ qk_out, Control* __restrict__ ctl_out) {
     gdn_prepare(blockIdx.x, h, gate, beta, eps, T, qk_out, ctl_out);
@@ -389,7 +389,7 @@ __device__ __forceinline__ void gdn_chunk(int bid, float* __restrict__ state, co
     }
 }
 template <class In>
-__global__ void __launch_bounds__(NTH) gdn_chunk_kernel(float* __restrict__ state, const In* __restrict__ h,
+__global__ void __launch_bounds__(NTH, 2) gdn_chunk_kernel(float* __restrict__ state, const In* __restrict__ h,
                                                            const QkChunk* __restrict__ qk, const Control* __restrict__ ctl,
                                                            float* __restrict__ y, int T) {
     extern __shared__ __align__(256) unsigned char backing[];

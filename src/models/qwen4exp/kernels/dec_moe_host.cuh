@@ -1,4 +1,5 @@
 // src/models/qwen4exp/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 #pragma once
 
@@ -379,6 +380,16 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
     float* up = gate + (size_t) kDmCap * L.n_ff;
     hipStream_t s = (hipStream_t) stream;
     const int nr = kind - 1;
+    // llama.cpp's T=1 geometry (mmvq.cu:1421): one row a block, 128 threads, the GLU of the gate/up pair in the
+    // epilogue, grid (nrows, entries).  Q8_0 gate/up/down and one token per entry only.
+    if (nr == 1 && L.gu_type == 8 && L.up_type == 8 && L.d_type == 8 && L.n_embd % 32 == 0 && L.n_ff % 32 == 0) {
+        block_q8_1* hq = (block_q8_1*) (up + (size_t) kDmCap * L.n_ff);
+        dm_hit_gu_kernel<8><<<dim3((unsigned) L.n_ff, (unsigned) cap), 128, 0, s>>>(plan, (const block_q8_1*) xq, L, gate);
+        native_quantize_q8_1(gate, hq, (int) L.n_ff, cap, stream);
+        dm_hit_down_kernel<8><<<dim3((unsigned) L.n_embd, (unsigned) cap), 128, 0, s>>>(plan, hq, L, out);
+        check("dec_moe_vram");
+        return;
+    }
     const dim3 grid_gu((unsigned) ((2 * L.n_ff) / (DM_GU_ROWS * nr)), (unsigned) cap);
     const auto* x = (const block_q8_1*) xq;
     switch (L.gu_type * 10 + nr) {

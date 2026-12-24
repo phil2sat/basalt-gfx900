@@ -66,7 +66,7 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
 }
 
 template<int TG>
-__global__ void __launch_bounds__(256) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
+__global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, NativeExpertLayout L,
                                                              float* __restrict__ gate, float* __restrict__ up,
                                                              block_q8_1* __restrict__ hq) {
     (void) hq;
@@ -347,4 +347,60 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------- llama.cpp's T=1 hit geometry
+// mmvq.cu:1421 at ncols_dst == 1: one row a block, 128 threads (2 waves of 64), grid = (nrows, entries); the GLU of
+// the gate/up pair in the epilogue (mmvq.cu:965), the down kernel the same shape.  The entries come from the device
+// plan (group of the entry -> blob), the activation row from plan->tok[e].
+template<int TG>
+__global__ void __launch_bounds__(128) dm_hit_gu_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ xq,
+                                                        NativeExpertLayout L, float* __restrict__ sw) {
+    __shared__ float sg2[2], su2[2];
+    const int r = (int) blockIdx.x, e = (int) blockIdx.y;
+    const int ng = plan->counts[0];
+    int g = 0;
+    while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
+    const unsigned long long blob = plan->ptr[g];
+    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
+    float sg[1] = {0.0f}, su[1] = {0.0f};
+    if (blob != 0ull) {
+        const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
+        const int off1[1] = { plan->tok[e] * xb };
+        const uint8_t* base = (const uint8_t*) blob;
+        row_dot_multi<TG, 1, true, false, 0, 64>(base + (size_t) r * L.gu_row, xq, off1, 1, nb, lane, sg);
+        row_dot_multi<TG, 1, true, false, 0, 64>(base + (size_t) (L.n_ff + r) * L.gu_row, xq, off1, 1, nb, lane, su);
+        tail_scale<TG>(sg, expert_out_scale<TG>(blob, L, 0));
+        tail_scale<TG>(su, expert_out_scale<TG>(blob, L, 1));
+    }
+    if (lane == 0) { sg2[wave] = sg[0]; su2[wave] = su[0]; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        const float gv = sg2[0] + sg2[1], uv = su2[0] + su2[1];
+        sw[(size_t) e * L.n_ff + r] = (gv / (1.0f + __expf(-gv))) * uv;
+    }
+}
+
+template<int TD>
+__global__ void __launch_bounds__(128) dm_hit_down_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ hq,
+                                                          NativeExpertLayout L, float* __restrict__ out) {
+    __shared__ float s2[2];
+    const int r = (int) blockIdx.x, e = (int) blockIdx.y;
+    const int ng = plan->counts[0];
+    int g = 0;
+    while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
+    const unsigned long long blob = plan->ptr[g];
+    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
+    float s[1] = {0.0f};
+    if (blob != 0ull) {
+        const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
+        const int off1[1] = { e * hb };
+        const uint8_t* wr = (const uint8_t*) blob + L.down_off + (size_t) r * L.d_row;
+        row_dot_multi<TD, 1, true, false, 0, 64>(wr, hq, off1, 1, nb, lane, s);
+        tail_scale<TD>(s, expert_out_scale<TD>(blob, L, 2));
+    }
+    if (lane == 0) s2[wave] = s[0];
+    __syncthreads();
+    if (threadIdx.x == 0) out[(size_t) plan->dst[e] * L.n_embd + r] = s2[0] + s2[1];
+}
+
 }  // namespace basalt::kernels

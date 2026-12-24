@@ -43,7 +43,7 @@ __device__ __forceinline__ float wave_sum(float value) {
     return value;
 }
 
-__global__ void __launch_bounds__(128)
+__global__ void __launch_bounds__(128, 2)
 step(float* __restrict__ state, const float* __restrict__ q, const float* __restrict__ k,
      const float* __restrict__ v, const float* __restrict__ gate, const float* __restrict__ beta,
      float* __restrict__ output, int h_k, int h_v, float scale) {

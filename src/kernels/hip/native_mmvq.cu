@@ -174,7 +174,7 @@ __device__ __forceinline__ float q8_1_subwave_max(float value, unsigned long lon
     return value;
 }
 
-__launch_bounds__(QUANT_THREADS)
+__launch_bounds__(QUANT_THREADS, 1)
 __global__ void native_quantize_q8_1_kernel(const float* __restrict__ x,
                                            Q81Block* __restrict__ y, int n_in) {
     pdl_wait();
@@ -191,7 +191,7 @@ __global__ void native_quantize_q8_1_kernel(const float* __restrict__ x,
     if (i % Q8K == 0) y[i / Q8K].ds = q8_1_ds(d, sum);
 }
 
-__launch_bounds__(QUANT_THREADS)
+__launch_bounds__(QUANT_THREADS, 1)
 __global__ void native_swiglu_quantize_q8_1_kernel(const float* __restrict__ gate,
                                                    const float* __restrict__ up,
                                                    Q81Block* __restrict__ y, int n_in) {
@@ -275,7 +275,7 @@ __device__ __forceinline__ float q5_q8_dot(const Q5KBlock* __restrict__ bq5,
 // The generic ncols=1 oracle uses 4 warps and 1 row (or 4 rows for small K),
 // eight weight blocks per K iteration, warp-ascending shared sum, then XOR tree.
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q5_k_mmvq_kernel(const Q5KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
@@ -344,7 +344,7 @@ __device__ __forceinline__ float q2_q8_dot(const Q20Block* __restrict__ w,
 // Q2_0 generic MMVQ: QK=64, QI=2, VDR=1, 64 blocks per iteration.
 // Preserve the same outer accumulation and cross-warp reduction as the oracle.
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q2_0_mmvq_kernel(const Q20Block* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
@@ -443,7 +443,7 @@ __device__ __forceinline__ float q3_q8_dot(const Q3KBlock* __restrict__ w,
 
 // Q3_K generic MMVQ: QK=256, QI=16, VDR=1, eight blocks per iteration.
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q3_k_mmvq_kernel(const Q3KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
@@ -527,7 +527,7 @@ __device__ __forceinline__ float iq4_xs_q8_dot(const IQ4XSBlock* __restrict__ w,
 
 // IQ4_XS generic MMVQ: QK=256, QI=32, VDR=4,16 blocks per iteration.
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_iq4_xs_mmvq_kernel(const IQ4XSBlock* __restrict__ w,
                                          const Q81Block* __restrict__ x,
                                          float* __restrict__ y, int n_in, int n_out) {
@@ -622,7 +622,7 @@ __device__ __forceinline__ float q4_q8_dot(const Q4KBlock* __restrict__ bq4,
 // The generic ncols=1 oracle uses 4 warps and 1 row (or 4 rows for small K),
 // eight weight blocks per K iteration, warp-ascending shared sum, then XOR tree.
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q4_k_mmvq_kernel(const Q4KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
@@ -742,14 +742,14 @@ __device__ __forceinline__ void q6_k_mmvq_body(const Q6KBlock* __restrict__ w, c
     }
 }
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q6_k_mmvq_kernel(const Q6KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
     q6_k_mmvq_body<SmallK, false>(w, x, y, n_in, n_out, nullptr);
 }
 template<bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q6_k_mmvq_rows_kernel(const Q6KBlock* __restrict__ w, const int32_t* __restrict__ rows,
                                              const Q81Block* __restrict__ x, float* __restrict__ y, int n_in,
                                              int n_out) {
@@ -860,7 +860,7 @@ __device__ __forceinline__ float small_q8_dot(const IQ4NLBlock* __restrict__ w,
 // QI=4 for Q4_0/Q5_0/IQ4_NL and QI=8 for Q8_0. With VDR=2 this preserves
 // the pinned 64/32-block iteration and 2048/1024-element small-K thresholds.
 template<typename Weight, int Qi, bool SmallK>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 1)
 __global__ void native_small_mmvq_kernel(const Weight* __restrict__ w,
                                          const Q81Block* __restrict__ x,
                                          float* __restrict__ y, int n_in, int n_out) {
@@ -1042,7 +1042,7 @@ __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, c
 }
 
 template<bool SmallK, bool Stream = false, int NCOLS = 1>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 4)
 __global__ void native_small_q80_kernel(const Q80Block* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
@@ -1050,7 +1050,7 @@ __global__ void native_small_q80_kernel(const Q80Block* __restrict__ w,
 }
 
 template<bool SmallK, int NCOLS = 1>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 4)
 __global__ void native_small_q80_scatter_kernel(const Q80Block* __restrict__ w,
                                                 const Q81Block* __restrict__ x,
                                                 float* __restrict__ dst, int n_in, int n_out,
@@ -1080,7 +1080,7 @@ __device__ __forceinline__ SegPick seg_pick(const SegArgs& a, int b) {
 }
 
 template<int NCOLS>
-__launch_bounds__(WARPS * WARP)
+__launch_bounds__(WARPS * WARP, 4)
 __global__ void native_small_q80_seg_kernel(const Q80Block* __restrict__ w, SegArgs a, int n_in) {
     const SegPick p = seg_pick(a, int(blockIdx.x));
     constexpr bool kMultiRow = (NCOLS == 1);
@@ -1373,7 +1373,7 @@ __device__ __forceinline__ void mmvq_multi_body(const typename F::Block* __restr
 }
 
 template<typename F, int NCOLS, int NW, int ROWS>
-__launch_bounds__(NW * WARP)
+__launch_bounds__(NW * WARP, (ROWS <= 2 ? 4 : 1))
 __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w,
                                          const Q81Block* __restrict__ x,
                                          float* __restrict__ y, int n_in, int n_out) {
@@ -1381,7 +1381,7 @@ __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w
 }
 
 template<typename F, int NCOLS>
-__launch_bounds__(WARPS * WARP)   // native_mmvq_multi_kernel's bound at one row a block
+__launch_bounds__(WARPS * WARP, 4)   // native_mmvq_multi_kernel's bound at one row a block
 __global__ void native_mmvq_multi_seg_kernel(const typename F::Block* __restrict__ w, SegArgs a, int n_in) {
     const SegPick p = seg_pick(a, int(blockIdx.x));
     mmvq_multi_body<F, NCOLS, WARPS, 1>(w + std::size_t(p.row0) * (n_in / F::DIV), p.x, p.y, n_in, p.n_out, p.bx);
