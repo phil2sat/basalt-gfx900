@@ -124,7 +124,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     };
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
-    const bool router_multi = w_router != nullptr && NE == 512 && K == 10;
+    // Use the batched route whenever this model's expert-count/top-k pair has a native router kernel.
+    // This covers Flash-Next (512/10) and Qwen4-35B-A3B (256/8); do not make A3B fall back to per-token routing.
+    const bool router_multi = w_router != nullptr && basalt::kernels::native_router_supported(g.n_expert, K);
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window HIP device 0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
