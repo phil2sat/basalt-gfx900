@@ -187,8 +187,8 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
         }
     }
 
-    const int expert = entry >= 0 && (size_t) entry < route_ids.size() ? route_ids[(size_t) entry] : -1;
-    const int tier = entry >= 0 && (size_t) entry < route_kind.size() ? route_kind[(size_t) entry] : -1;
+    const int expert = first_row < route_ids.size() ? route_ids[first_row] : -1;
+    const int tier = first_row < route_kind.size() ? route_kind[first_row] : -1;
     const float expected = reference[first_row * (size_t) n_embd + first_col];
     const float got = actual[first_row * (size_t) n_embd + first_col];
     uint32_t expected_bits = 0, actual_bits = 0;
@@ -476,7 +476,7 @@ double time_us(hipStream_t s, int iters, const std::function<void()>& f) {
 // routes tokens with repeated expert ids and ids past n_expert (the route kernel must keep them off the peer).
 // `torn` (--stress-torn): the host-rung rings carry an expert id with different tiers in different tokens (what the route
 // kernel publishes when it reads a residency table while an upload lands): the peer must neither hang nor fault.
-// `gguf` null: synthetic NVFP4 experts (--nvfp4).  The peer's L2 warm-up runs in warm_pct % of the windows
+// `native_blobs` null: synthetic NVFP4 experts (--nvfp4).  The peer's L2 warm-up runs in warm_pct % of the windows
 // (--stress-warm, default 75), with random predictor rows.
 void stress(const std::vector<uint8_t>* native_blobs, int l, int gt, int dt, int up_type, int windows,
             bool dup, bool torn, unsigned seed, int warm_pct) {
@@ -485,7 +485,7 @@ void stress(const std::vector<uint8_t>* native_blobs, int l, int gt, int dt, int
     std::mt19937 rng(seed);
     std::vector<uint8_t> blobs = native_blobs ? *native_blobs : nvfp4_blobs(L, NX1, rng);
     if (blobs.size() != (size_t) NX1 * L.bytes) {
-        std::fprintf(stderr, "stress layer %d: expected %zu native expert bytes, got %zu\\n",
+        std::fprintf(stderr, "stress layer %d: expected %zu native expert bytes, got %zu\n",
                      l, (size_t) NX1 * L.bytes, blobs.size());
         std::exit(2);
     }
@@ -805,7 +805,7 @@ int main(int argc, char** argv) {
         model_file = std::make_unique<basalt::core::ModelFile>();
         std::string err;
         if (!model_file->open(argv[1], err) || !model_file->load_meta(err)) {
-            std::fprintf(stderr, "dec_moe_parity: cannot open .basalt model: %s\\n", err.c_str());
+            std::fprintf(stderr, "dec_moe_parity: cannot open .basalt model: %s\n", err.c_str());
             return 2;
         }
 
@@ -822,35 +822,35 @@ int main(int argc, char** argv) {
         if (H <= 0 || FF <= 0 || NE <= 0 || KK <= 0 || n_layers <= 0 || n_layers > 64 ||
             H % 32 != 0 || FF % 32 != 0 || KK > 10 || (size_t) KK * MT > K::kDmCap) {
             std::fprintf(stderr,
-                         "dec_moe_parity: invalid .basalt expert geometry H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\\n",
+                         "dec_moe_parity: invalid .basalt expert geometry H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\n",
                          (long long) H, (long long) FF, (long long) NE, (long long) KK, n_layers);
             return 2;
         }
 
         std::vector<uint8_t> layout_text;
         if (!model_file->read("experts.layout", layout_text, err)) {
-            std::fprintf(stderr, "dec_moe_parity: cannot read .basalt experts.layout: %s\\n", err.c_str());
+            std::fprintf(stderr, "dec_moe_parity: cannot read .basalt experts.layout: %s\n", err.c_str());
             return 2;
         }
         artifact_layers.resize((size_t) n_layers);
         if (!parse_expert_layout(layout_text, artifact_layers, err)) {
-            std::fprintf(stderr, "dec_moe_parity: invalid .basalt experts.layout: %s\\n", err.c_str());
+            std::fprintf(stderr, "dec_moe_parity: invalid .basalt experts.layout: %s\n", err.c_str());
             return 2;
         }
 
         const basalt::core::FileRange expert_range = model_file->range("experts");
         if (expert_range.empty() || !expert_range.exists()) {
-            std::fprintf(stderr, "dec_moe_parity: .basalt has no readable experts section\\n");
+            std::fprintf(stderr, "dec_moe_parity: .basalt has no readable experts section\n");
             return 2;
         }
-        std::printf("dec_moe_parity: .basalt H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\\n",
+        std::printf("dec_moe_parity: .basalt H=%lld FF=%lld experts=%lld top_k=%lld layers=%d\n",
                     (long long) H, (long long) FF, (long long) NE, (long long) KK, n_layers);
     }
 
     int ndev = 0;
     ck(hipGetDeviceCount(&ndev), "device count");
     const bool two = ndev >= 2;
-    std::printf("dec_moe_parity: %d device(s)%s\\n", ndev, two ? " (window test on device 1)" : "");
+    std::printf("dec_moe_parity: %d device(s)%s\n", ndev, two ? " (window test on device 1)" : "");
 
     fmt.assign((size_t) n_layers, {-1, -1});
     up_fmt.assign((size_t) n_layers, -1);
@@ -887,12 +887,12 @@ int main(int argc, char** argv) {
 
     if (layers.empty()) layers = auto_layers;
     if (layers.empty()) {
-        std::fprintf(stderr, "dec_moe_parity: no routed expert layers found\\n");
+        std::fprintf(stderr, "dec_moe_parity: no routed expert layers found\n");
         return 2;
     }
     for (int l : layers) {
         if (l < 0 || l >= n_layers || fmt[(size_t) l].first < 0) {
-            std::fprintf(stderr, "dec_moe_parity: requested layer %d has no experts\\n", l);
+            std::fprintf(stderr, "dec_moe_parity: requested layer %d has no experts\n", l);
             return 2;
         }
     }
@@ -900,7 +900,7 @@ int main(int argc, char** argv) {
     if (stress_n > 0) {
         const int l = layers[0];
         if (!two) {
-            std::fprintf(stderr, "--stress requires two cards and a layer with experts\\n");
+            std::fprintf(stderr, "--stress requires two cards and a layer with experts\n");
             return 2;
         }
         const int ut = up_fmt[(size_t) l] < 0 ? fmt[(size_t) l].first : up_fmt[(size_t) l];
@@ -909,13 +909,13 @@ int main(int argc, char** argv) {
         if (!synth) {
             std::string err;
             if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, 64, native_blobs, err)) {
-                std::fprintf(stderr, "dec_moe_parity: layer %d: %s\\n", l, err.c_str());
+                std::fprintf(stderr, "dec_moe_parity: layer %d: %s\n", l, err.c_str());
                 return 2;
             }
         }
         stress(synth ? nullptr : &native_blobs, l, fmt[(size_t) l].first, fmt[(size_t) l].second, ut,
                stress_n, stress_dup, stress_torn, stress_seed, stress_warm);
-        std::printf("dec_moe_parity --stress: %s\\n", g_fail ? "FAILED" : "no hang, bitwise equal");
+        std::printf("dec_moe_parity --stress: %s\n", g_fail ? "FAILED" : "no hang, bitwise equal");
         return g_fail ? 1 : 0;
     }
 
@@ -932,7 +932,7 @@ int main(int argc, char** argv) {
 
     for (int l : layers) {
         if (l < 0 || l >= n_layers || fmt[(size_t) l].first < 0) {
-            std::printf("layer %d: no experts\\n", l);
+            std::printf("layer %d: no experts\n", l);
             ++g_fail;
             continue;
         }
@@ -940,7 +940,7 @@ int main(int argc, char** argv) {
         const int ut = up_fmt[(size_t) l] < 0 ? gt : up_fmt[(size_t) l];
         const auto L = K::native_expert_layout(gt, dt, H, FF, 0.0f, ut);
         const bool covered = K::dec_moe_formats_ok(gt, dt, H, FF, ut);
-        std::printf("layer %d: gate/up type %d/%d, down type %d, %.2f MB per expert, formats %s\\n",
+        std::printf("layer %d: gate/up type %d/%d, down type %d, %.2f MB per expert, formats %s\n",
                     l, gt, ut, dt, L.bytes / 1e6, covered ? "covered" : "NOT COVERED");
         if (!covered) { ++g_fail; continue; }
 
@@ -950,7 +950,7 @@ int main(int argc, char** argv) {
         if (!synth) {
             std::string err;
             if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, NX, blobs, err)) {
-                std::fprintf(stderr, "layer %d: %s\\n", l, err.c_str());
+                std::fprintf(stderr, "layer %d: %s\n", l, err.c_str());
                 ++g_fail;
                 continue;
             }
