@@ -156,7 +156,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   // the live read rate while reading, else the newest finished request's that really read its prompt (a follow-up that read a
   // few tokens past its cache has no meaningful rate)
   const rp = reqs.find(realRead), lastPre = rp ? readRate(rp) : null;
-  const livePre = reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
+  const livePre = (reading || generating) && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
   const pre = livePre ? live.prefill_tok_s_mean : lastPre;
   html($("#pre-k"), `Prefill${!livePre && lastPre != null ? `<span>${rp === reqs[0] ? "last request" : "last read"}</span>` : ""}`);
   html($("#pre-v"), num(pre) ? `${fmt(pre)}<small>tok/s</small>` : "-");

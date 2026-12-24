@@ -355,6 +355,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         basalt::core::progress_at("reading the prompt (batched), done up to token", done);
         basalt::core::progress_beat();
         std::fflush(stdout);
+        runtime_.stats_tick();
         return true;
     };
     bool ok = runtime_.sp.run(ids.data() + a0, n_tok, a0, e);   // (waits for every stage's chunks)

@@ -37,6 +37,10 @@ class PageContract(unittest.TestCase):
         self.assertTrue({"live", "engine", "history", "requests", "best", "hardware", "totals", "conversation"} <= top)
         self.assertEqual(top - set(self.m), set())
 
+    def test_live_prefill_rate_remains_visible_during_decode(self):
+        hero = APP_JS.split("function drawHero")[1].split("\\n}\\n")[0]
+        self.assertIn("const livePre = (reading || generating)", hero)
+
     def test_the_live_fields(self):
         live = self.reads("live")
         self.assertTrue({"state", "phase", "slots"} <= live)
