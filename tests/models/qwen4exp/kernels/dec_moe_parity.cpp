@@ -1,7 +1,7 @@
 // tests/models/qwen4exp/kernels/dec_moe_parity.cpp - DEC_MOE's kernels on native .basalt expert blobs against the path they replace.
 //
 //     build/dec_moe_parity <model.basalt> [layer,layer,...] [--bench | --stress N]
-//     build/dec_moe_parity --nvfp4 [--bench | --stress N]   (synthetic NVFP4 experts with their scale tail, no GGUF)
+//     build/dec_moe_parity --nvfp4 [--bench | --stress N]   (synthetic NVFP4 experts with their scale tail, no model input)
 //     build/dec_moe_parity --kq [--bench]        (synthetic Q4_K / Q5_K / Q6_K gate/up with Q5_1 / Q8_0 down, and
 //                                                 IQ2_XXS / IQ2_S / IQ3_XXS / IQ4_XS gate/up with Q5_0 down, and
 //                                                 IQ2_S / IQ3_XXS / IQ3_S gate/up with Q5_1 down, no GGUF)
