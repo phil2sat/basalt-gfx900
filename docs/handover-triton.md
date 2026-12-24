@@ -1,160 +1,156 @@
-# Handover: Branch `triton` (ex `mistral5`) — Qwen4Exp auf gfx900, Stand 2025-12-23
+# Handover: Branch `triton` — Qwen4Exp auf gfx900, Stand 2025-12-24
 
-Alles hier ist auf der WX 9100 (Vega 10, 64 CU, wave64, 16 GiB) mit dem Q8_0-Pack
-`/models/qwen4/Qwen4-35B-A3B-Unbound-Q8_0-LoRA.basalt` gemessen (40 Layer, 256 Experten,
-`n_embd 2048`, `n_ff 512`, `k 8`, bfs16-KV, `spec 2`, `prefill 2048`).
+Karte: Radeon Pro WX 9100 (Vega 10, gfx900, 64 CU, wave64, 16 GiB, 110-W-Power-Cap), Pack
+`/models/qwen4/Qwen4-35B-A3B-Unbound-Q8_0-LoRA.basalt` (40 Layer × 256 Experten, `n_embd 2048`, `n_ff 512`,
+k 8, bf16-KV, hyper-connection 4 Streams × `hc_lr 256`).
 
-## 1. Wo wir stehen (Zahlen)
+## 0. Wo wir stehen
 
-| Größe | Wert | Referenz |
+| Größe | Wert |
+|---|---|
+| Prefill, 16 556 Tokens ungecacht | 250 t/s (3 400: 205, 2 758: 211–223) |
+| Decode mit MTP (spec 2) | 30.4 / 31.7 / 32.9 t/s, 45.5–47.1 ms/Fenster |
+| Decode ohne MTP (spec 0), Stand `962e37b5`/`b216f253` | 27.9 / 28.8 / 28.8 t/s, 34.7–35.8 ms/Token |
+| Decode, Wellen64-MoE-GU-Versuch (`962e37b5`) | 27.2 t/s (zurückgenommen) |
+| Referenz llama.cpp, gleiche Karte, `--moe-cache-mib 10240 --moe-cache-cpu-share 0.95 --flash-attn on --spec-type draft-mtp` | 36 t/s stabil |
+| Expert-Cache | 3399 Slots bf16-HC (3489 mit hc8), Treffer 94–98 %, 21 GiB page-locked RAM, 3 Pool-Worker |
+
+Decode-Fenster bei T=1 (Stempel, ms/Fenster, 30 GDN + 10 QSA Layer):
+GDN: q8+qkv 2.18 · conv 0.28 · ab 0.37 · z 1.08 · rec 0.80 · out-proj 1.44 · hc-read1+router 4.33 ·
+shared+quant 1.54 · VRAM hits 6.44 · copy+combine 0.42 · head 1.94 · hc0: norm 0.56 / down 1.34 / up 1.21
+QSA: q+q-idx 1.42 · attention 1.08 · out-proj 0.41 · hc-read1+router 1.38 · shared+quant 0.49 · VRAM hits 1.95 ·
+hc0: norm 0.14 / down 0.42 / up 0.38 · total ≈ 33 ms
+
+## 1. Der komplett gelesene llama.cpp-Pfad (HIP/ROCm, gfx900)
+
+Quellen: `src/models/qwen4exp.cpp`, `src/llama-graph.cpp` (`build_moe_ffn`), `src/models/delta-net-base.cpp`,
+`src/llama-moe-cache.cpp`, `ggml/src/ggml-cuda/{mm.cu, mmvq.cu, mmvf.cu, mmq.cu, fusion.cu, dsv4-hc.cu,
+gated_delta_net.cu, internal-ops.cu, ggml-cuda.cu, fattn.cu, top-k-mask.cu, common-math.cuh, vecdotq.cuh}`,
+`ggml/src/ggml-hip/CMakeLists.txt`, `device-pass.h`.
+
+### Graph je Layer (T=1)
+- **hc_mix** (`qwen4exp.cpp:402`): `rms_norm` gruppiert pro Stream → `mul w_norm` (mit `rms_norm+mul`-Fusion) →
+  **ein** Matmul `[8192, 260]` (lo + inject zusammen) → `scale 1/4` → `silu(lo)` → Matmul `[256, 8192]` →
+  `dsv4_hc_pre_gated` (sigmoid + Mittel über die Streams, `dsv4-hc.cu:107`, Grid `n_embd*T/256`).
+- **hc_combine**: `sigmoid(inject)*2` → `dsv4_hc_post` (Residual + Gate, `dsv4-hc.cu:160`).
+- **GDN** (`:1412`): **ein** Matmul `wqkv_z [2048, 12288]` (q,k,v **und** z) · **ein** Matmul
+  `ssm_beta_alpha_cat [2048, 64]` · sigmoid/softplus/`*ssm_a` · `ssm_conv`(K=4)+`silu` · L2-Norm q,k ·
+  `gated_delta_net` (Zustand in Registern, Snapshot-Schreiben in denselben Kernel fusioniert, `fusion.cu:450`;
+  Grid `H × n_seqs × ceil(S_v/(cols_per_warp*num_warps))`, `num_warps` schrumpft auf `H*n_seqs*(S_v/(2*num_warps)) >= nsm`)
+  · `rms_norm(ssm_norm)*sigmoid(z)` · Matmul `ssm_out [4096, 2048]`.
+- **QSA** (`:1318`): Indexer (k_proj/norm, q_proj/norm, Scores, `top_k` über Pools, `qsa_top_k_rows` =
+  `ggml_internal_top_k_rows`) · Maske `sel` · `wq [2048, 8192]` (q+gate gepackt), `wk`/`wv [2048, 512]` ·
+  q/k-Norm · IMRoPE (**rope+set_rows in den KV-Cache fusioniert**, `fusion.cu:315`) · `flash_attn_ext` ·
+  `sigmoid(gate)*attn` · `wo [4096, 2048]`.
+- **MoE** (`build_moe_ffn:2436`): Router `gate_inp [2048, 256]` + softmax + `argsort_top_k(8)` (topk-moe-Fusion,
+  `fusion.cu:2103`) → Cache-Lookup (`assign/fill/book`, s. u.) → `mul_mat_id` gate_up **mit GLU im Epilog** →
+  `mul_mat_id` down → gewichtete Summe **ein** Kernel (`fusion.cu:936`). Shared Expert über `fusion.shared_up`
+  im selben Launch (s. u.).
+
+### Kernel-Wahl bei T=1 (`mm.cu:560`, `mmvq.cu:1396`)
+- `ggml_cuda_mul_mat_id`, Q8_0, `ne2 <= get_mmvq_mmid_max_batch(Q8_0, gfx900) = 4` →
+  **`ggml_cuda_mul_mat_vec_q`** — derselbe Kernel wie dense, mit `ids`. `mul_mat_vec_q_moe` nur bei `ncols_dst > 1`.
+- `mul_mat_vec_q` bei `ncols_dst == 1`: `nwarps = calc_nwarps(Q8_0,1,GCN) = 2` (128 Threads = 2 Wellen64),
+  `rows_per_block = 1`, `small_k`/`halve_iters` GB10-only → `blocks_per_iter = vdr(2)*2*64/qi(8) = 32`,
+  Thread `tid = 64*y + x`, `kbx = tid/4`, `kqs = 2*(tid%4)` → bei `n_embd 2048` **2 Iterationen**;
+  Grid = `((nrows+rpb-1)/rpb, nchannels_dst + shared, nsamples)` → **(512, 8+1)** gate/up, **(2048, 8+1)** down.
+  Reduktion: `tmp_shared[threadIdx.y-1]` + `__syncthreads()` + `warp_reduce_sum<64>`.
+- `fusion.shared_up` (`mmvq.cu:800, 1664`): `shared_expert = blockIdx.y == gridDim.y-1`, `vx = shared_up`,
+  `vgate = shared_gate`, `dst = shared_dst`; gilt nur `ne11==1 && ne03==1 && ne13==1` (also T=1).
+- **GLU im Epilog** (`mmvq.cu:965-1060`): `tmp` (up) und `tmp_gate` (gate) derselben Zeile im selben Block,
+  `result *= silu(gate)` bzw. `SWIGLU_OAI`/`SWIGLU_CLAMP` mit `glu_limit`. Kein Zwischenpuffer.
+- Dense bf16/f32: `should_use_mmvf` → `mul_mat_vec_f` (`mmvf.cu:18`): Grid = `n_out`, Block 64–256
+  (`mmvf_block_size(n_in)`), 4 B je Thread je Iteration, ein Akkumulator — gemessen 197 GB/s (4096×14336).
+- **Aktivierungen**: `quantize_row_q8_1_cuda` läuft in `ggml_cuda_mul_mat_vec_q`, außer der Produzent hat die
+  q8_1-Zeilen schon geschrieben (`[TAG_CONVERT_SCRATCH]`, `common-context.cuh:163`: **der fusionierte
+  RMS_NORM→MUL-Kernel schreibt sie mit**).
+- **MMQ** (`mmq.cu:526`): gfx900 → `return n_experts > 0;` (MMQ nur MoE; dichte quantisierte Matrizen =
+  Dequant + hipBLAS).
+- **Flash-Attention** (`fattn.cu`): gfx900 ohne Tensor Cores → TILE/VEC; Masken über
+  `flash_attn_mask_to_sparse_indices`, QSA-Zelllisten via `top_k_mask_kernel`/`top_k_rows_{,grouped}_kernel`
+  (`top-k-mask.cu`).
+- **PDL** nur bei PTX ≥ 90 (`ggml-cuda.cu:947`) → auf HIP/gfx900 nicht aktiv.
+- Graph: Capture in 512-Knoten-Chunks, `ggml_cuda_graph_check_compability` schaltet Graphs ab, wenn
+  `mul_mat_id_needs_sync` (Host-Sortier-Fallback); Concurrent Events (Fork/Join über Events) für
+  Fill/Book/Host-Call.
+
+### MoE-Cache (`llama-moe-cache.cpp` + `internal-ops.cu`)
+- Class-LRU, 8 Klassen, CRF mit Halbwertszeit 128 Tokens, `slot_map` als Host-Gewicht bzw. im Graph
+  `ggml_internal_cache_assign` (ein Block, 32-Lane-Warps, 4/5-Ebenen-Ausgabe: Slot, zu kopierender Experte,
+  Hit-Slot, Miss-Slot, Host-Experte; Carry in 1/65536 für die Share-Quote; Misses nach Expertennummer sortiert).
+- `cache_fill` auf 3 Nebenströmen („few blocks: the source is read over the bus"), `cache_book` (CRF/Uhr) auf
+  einem eigenen Nebenstrom.
+- Graph: **Zwei-Pass** — `mul_mat_id(slots)` (Treffer) läuft, während die Misses kopiert werden, dann
+  `mul_mat_id(slots_miss)` + `ggml_add`; Host-Anteil über `ggml_internal_host_call` (Kernel kopiert die Args in
+  Pinned-Host-Speicher, ein CUDA-Runtime-Thread führt einen **CPU-ggml-Graph** aus, `get_host_part`), Ergebnis
+  über `build_host_add`.
+
+### Build (`~/llama.cpp/build`, `ggml-hip/CMakeLists.txt`)
+`GGML_HIP=ON`, `GPU_TARGETS=gfx900`, `GGML_HIP_GRAPHS=ON`, `GGML_CUDA_FA=ON`, `GGML_HIP_MMQ_MFMA=ON`,
+`GGML_HIP_NO_VMM=ON`; force-include `ggml-cuda/device-pass.h`. gfx900-DP4A = dieselbe 6-Instruktionen-Asm
+(`common-math.cuh:38`) wie in `include/basalt/kernels/dp4a.hpp`.
+
+## 2. Messungen dieses Abschnitts (alle auf der WX 9100)
+
+- **hc-Read im Motor** (bf16-Pfad, T=1): norm 20 µs + down 47 µs + up 37 µs = **104 µs/Read** (30 GDN Layer:
+  0.60 / 1.42 / 1.11 ms; QSA: 0.14 / 0.42 / 0.38). Byte-Volumen 2 × (8192×256 + 256×8192) bf16 = 8.45 MB/Read.
+- **`bf16_gemv` isoliert** (tools/bf16_gemv_bench.cpp, 8 rotierte Matrizen): 8192×260 = **22.4 µs (190 GB/s)**,
+  256×8192 = **18.0 µs (234 GB/s)**, 2048×2048 = 54.8 µs (153 GB/s). 14 Läufe à 2000 Wiederholungen stabil.
+- **Derselbe Kernel im Motor**: 45 µs (down+inject) / 40 µs (silu+up+mix) → **~1.9× langsamer als isoliert**;
+  das gilt für alle Stufen (dense Q8_0 258 GB/s im Motor gegen 389 GB/s im Bench).
+- **GPU-Takt** (`/sys/kernel/debug/dri/1/amdgpu_pm_info`): während des Dekodierens **99–100 % Last bei
+  1020–1030 MHz** (PSTATE 1269, Top-State 1500); im `bf16_gemv`-Bench **1262 MHz**. Screenshot: VDDGFX 1050 mV,
+  **GPU Power 110 W (Cap 110 W)**, Edge 64 °C → Power-Cap. Faktor 1269/1023 = 1.24 erklärt nur einen Teil.
+- **MoE-Glue-Bench** (`native_grouped_parity --glue --bench-only --bench-h 2048 --bench-ff 512 --bench-gu 8
+  --bench-down 8 --glue-t 1 --glue-pool 8`, 7 Gruppen = 23.4 MB): 174.9 µs (134 GB/s); mit 4-fachem
+  Gewichts-Prefetch 168.8 µs; Wellen64-GU 174.5 µs (kein Gewinn, Bits ändern sich); `BASALT_GLUE_ITEMS=1`
+  (feste Verteilung statt Work-Stealing) 164.2 µs, `=2` (ein Item je Block) 191.9 µs.
+  Aufteilung via `BASALT_GLUE_SKIP`: GU 120 µs (15.6 MB → **130 GB/s**), down 40 µs (7.8 MB → **195 GB/s**),
+  SwiGLU 4 µs.
+- **Triton als Instrument** (`/tmp/tri/*.py`): reine Lesebandbreite 2 MB = 15 µs (140 GB/s), 8 MB = 35 µs
+  (240 GB/s), 16 MB = 56.6 µs (296 GB/s), 64/256 MB = 347/370 GB/s. Gruppierte Q8_0-MoE-Matvec (2048×512, 8
+  Experten) bestes Ergebnis 86 µs = 170 GB/s — deckt sich mit llama.cpps 176 GB/s (Muster-Grenze der Karte).
+  hc-Projektionen in Triton: down 65 µs (256×8192), up 49 µs (8192×256) — schlechter als unser HIP-Gemv.
+- **llama.cpp-Referenz** (`test-backend-ops perf`, gleiche Karte): Q8_0 `mul_mat_id` n_used 8, m 768, k 2048 =
+  76.1 µs (176 GB/s); dense Q8_0 4096×14336 = 339 µs (184 GB/s); bf16 4096×14336 = 595 µs (197 GB/s);
+  f16 4096×14336 = 598 µs (196 GB/s).
+- **Stempel-Erkenntnis**: die Summe der Stage-Stempel (33 ms) übersteigt die echte GPU-Arbeit, weil jeder
+  Stempel ein 1-Block-Kernel ist, der auf einen freien CU wartet (~800 Stempel/Token). Deshalb sind Stufen
+  1.5–2× schlechter als dieselben Kernel isoliert — und deshalb hat Kernel-Tuning einzeln nichts gebracht.
+- **Kernelzahl je Layer**: llama.cpp ~12–14, basalt ~20–22.
+
+## 3. Was implementiert wurde und was es brachte
+
+| Commit | Sache | Wirkung |
 |---|---|---|
-| Prefill, 16 556 Tokens ungecacht | **250 t/s** | llama.cpp 330 |
-| Prefill, 3 400 Tokens ungecacht | **205 t/s** | |
-| Prefill, 2 758 Tokens ungecacht | **211–223 t/s** (MMQ aus) | |
-| Decode mit MTP (spec 2) | **30.4 / 31.7 / 32.9 t/s**, 45.5–47.1 ms/Fenster (dl 1.5–1.6) | main 39.3 |
-| Decode ohne MTP (spec 0) | **27.9 / 28.8 / 28.8 t/s**, 34.7–35.8 ms/Token | main 36 |
-| Expert-Cache-Treffer | 94–98 % (3489 Slots mit 8-Bit-HC, 3399 mit bf16-HC) | |
-| VRAM | 10.9 GiB Experten + 1.0 KV + 4.5 sonst von 16.0 | |
+| `43c0d417` | `BASALT_HC8=0/1` (bf16- gegen 8-Bit-HC-Pfad) | beide im Motor gleich (30.4–32.9 vs 30.8–32.2 t/s) |
+| `962e37b5` | hc-Read über `bf16_gemv` (`BASALT_GR_GEMV`), MoE-GU Wellen64, 4-facher Prefetch | 28.7 t/s (hc: keine Änderung), Wellen64-MoE 27.2 → zurückgenommen |
+| `b216f253` | hc: Inject-Zeilen im selben Launch wie down (65 Blöcke, Welle64 je Zeile) | 28.8–29.0 t/s |
+| `d03a377c` | Shared Expert: Gate-Dot + Skalieren in einem Kernel (`gate_scale_rows_kernel`) | — |
+| `5ceb80f4` | `__launch_bounds__(threads, minBlocksPerCU)` auf Dekodier-Kernels (dein Patch); `dm_hit_gu_kernel`/`dm_hit_down_kernel` (llama.cpps T=1-Geometrie, GLU im Epilog) in `dec_moe_vram` für Q8_0 | — |
+| `--exp`/`BASALT_EXP` | Exp-Flags per Env (llama-swap startet ohne Shell) | — |
+| `7f7f7d00`, `eb6fb861` (User) | `e >= plan->counts[1]`-Guard in den Hit-Kernels; Shuffle-Maske 64 Bit | — |
 
-MTP bringt auf dieser Karte nur +10 % (28.5 → 31.7 t/s): ein Fenster mit 1.55 Tokens kostet 46 ms = 30 ms/Token,
-ohne MTP 34.7 ms/Token — ein zusätzliches Token kostet im Verify-Pfad fast seine vollen 30 ms, weil MoE- und
-Dense-GEMVs mit T linear mitwachsen.
+Diagnose-Knöpfe: `BASALT_GR_GEMV`, `BASALT_GR_TIMING` (nur außerhalb von Graphs), `BASALT_GLUE_ITEMS`,
+`BASALT_GLUE_SKIP`, `BASALT_EXP=profile=1,decode_timing=1,host_ev=1`, `BASALT_PREFILL_PROF=1`,
+`BASALT_HC8*`, `tools/{mmvq_bench,bf16_gemv_bench,router_bench}.cpp`, `tools/triton_hc8*.py`.
 
-## 2. Korrektheit (die „Garbage-Tokens"-Ursachen, in der Reihenfolge gefunden)
+## 4. Offen (die Lücke zu 36 t/s, nach Größe)
 
-Wellen64-Fehler im Decode-Pfad, alle bitgenau gegen die Referenz geprüft:
-
-| Commit | Fehler |
-|---|---|
-| `4041a946` | `native_router.cu`: Tabellen mit wave32-`REG` (16/8), `route_row` liest `logits[lane + i*64]` → `REG = experts/64` |
-| `d190fd89` | `dec_moe_kernels.cuh`: Shared-Expert-Gate summierte jede Welle doppelt → Partials `(tid & 63) == 0`, `s_gp[kDmThreads/64]` |
-| `404d2f10` | `dec_moe_prelude.cuh`: `DM_GU_ROWS = 8` (Sub-Wellen des Decode-MoE), nicht 4 (wave64-Familie) |
-| `382622c5` | `verify_kernels.cu`: `gdn_ab_multi` Grid `2*h_v` statt halb (sonst halbe Beta-Matrix ungeschrieben → non-finite) |
-| `4f339ab0` | `verify_kernels.cu`: `gdn_ab_multi_unrolled` `NJ` 10 → 5 (`kVerifyWave*NJ = n/8`) |
-| `7107ee31` | `native_mmvq.cu`: Q6_K staged rows in 32-Lane-Sub-Wellen (war 0 non-finite danach 8187) |
-| `d2e78cbe` | `dp4a.hpp`: die GCN5-Asm-Sequenz aus main zurück (4× `v_mul_i32_i24` + 2× `v_add3_u32`) |
-
-Testfixturen mitgezogen: bf16-KV-Referenzen (`kv16_from_f32`), `hipGraphInstantiateWithFlags`,
-`elementwise_parity` in-place, `dec_gdn_parity` (y von h getrennt, NVIDIA-Modi übersprungen).
-Parität grün: gr, gdn, rope, elementwise, sampler, shared_expert, route_window, router_top10, bf16_gemv,
-s_gemv, dec_commit, s2_expert_grouped, quantize_act, prefill_layout, prefill_route_count, q80_vhead,
-q80_proxy, dec_gdn, dec_moe (alle außer dem bekannten `fused VRAM`-Fall), hc8.
-
-## 3. Serve-Fixes (Anzeige/Zählung/Reasoning)
-
-| Commit | Sache |
-|---|---|
-| `fe68ce48` | Server-eigene Tokens (geschlossenes Thinking `<think>`, forcierte Öffnung) zählten als `generated` → `tg=300` bei 297 erzeugten; jetzt eigenes `written` |
-| `a3f4e2d2` | DONE-Zeile markiert, wenn ein Request mehrere Durchläufe hatte („N passes, all of them in the rate") |
-| `76f7aa4f` | `--answer-room` Default `auto` setzte ohne Zutun ein Thinking-Budget (bei `max_tokens 300` → 150) → Default 0 (unbegrenzt) |
-| `44ef8600`, `7c03e900` | Warnung nennt den richtigen Deckel (Kontextraum vs. `max_tokens`) und die Zahl |
-| `cac2a06e` | Ein Turn, den das Modell im Thinking beendet (`<|im_end|>` ohne `</think>`), ist die Antwort — kein künstliches `</think>`, kein Zweitlauf |
-| `1bf86f25` | Ein Prefill („start reply with") ersetzt die Thinking-Öffnung des Generation-Prompts (llama.cpp `continue_final_message`) — der Bug, der `<THINK> Denk Prozess: 1.` doppelt und die Antwort verdoppelte |
-| `31c5895d` | `native_grouped_parity`: `--bench-h` formt jetzt die Bench-Geometrie, `--bench-only` |
-| `35337aa4` | Prefill-Default auf den FP16-Pfad (hipBLAS), MMQ nur mit `--exp mmq=1` |
-
-## 4. Prefill: Phasenprofil und was gewählt wurde
-
-`BASALT_PREFILL_PROF=1`, 2 758 Tokens (`docs/prefill_profile_gfx900.md`):
-
-| Phase | ms | Anteil |
-|---|---|---|
-| moe (FP16-Pfad) | 5 746 | 48 % |
-| gdn | 2 600–2 970 | 23 % |
-| qsa | 1 372 | 11 % |
-| hc prep/write | 1 450 | 12 % |
-
-- **MMQ gegen FP16-Pfad** (`prefill_mmq_kq_test --bench`): MMQ 1.3–1.8 TFLOP/s, FP16 (hipBLAS) 2.0–2.5 TFLOP/s;
-  ab ~150 Zeilen/Experte ist FP16 schneller, im ganzen Fenster moe 6342 → 5746 ms (211 → 223 t/s). Auf gfx900
-  fehlt `v_dot4_i32_i8`, `ggml_mmq_dp4a` emuliert mit 6 Instruktionen je 4 MACs.
-- **MMQ-Genauigkeit ist kein Bug**: Slope MMQ gegen f32-Referenz 0.999979, rms 1.08e-2 = q8_1-Aktivierungs-
-  quantisierung (FP16-Pfad 5.06e-4). `BASALT_MMQ_SLOPE=1` im Test.
-- `Gemm::init(stream, 0, …)` funktioniert auf HIP nicht (kein Konvertierungspuffer) → Test nimmt `1<<23`.
-
-## 5. Decode: wo die Zeit der Fenster liegt
-
-`--exp decode_timing=1` / `--exp profile=1` / `--exp host_ev=1` (jetzt als exp-Flags gemappt):
-
-```
-49.8 ms/Fenster bei 211 Fenstern (T avg 1.7):
-  GDN-Layer 35.7: VRAM hits 7.05, hc-read1+router 5.34, shared+quant 4.40, waitCPU 5.04,
-                  gemv 2.33, head 2.13, hc0 down 2.01, out-proj 1.76, hc0 up 1.21, z 1.14, rec 0.94 …
-  QSA-Layer 14.1: q+q-idx 1.68, VRAM hits 2.43, hc-read1+router 1.79, waitCPU 1.74, shared+quant 1.37 …
-  Draft: idle verify->draft 1.63, draft GPU 3.42, idle draft->verify 3.78
-GPU idle zwischen Kernels 0.047 ms/Fenster → Dispatch-Fusion ist *nicht* der Hebel.
-```
-- CPU-Tier kostet 5–10 ms/Fenster Host-Zeit plus `waitCPU` 5–7 ms (bei 1.0–1.7 CPU-Experten je Layer-Fenster);
-  Trefferquote 92 % → 10.3 ms Host, 96.8 % → 5.4 ms.
-- `--spec 4` ist langsamer (29.8 gegen 32.8 t/s, Annahme 59 % statt 77 %), `pool-workers 1` langsamer,
-  `pool-workers 4` gleich wie 3.
-- `d->tags = true` (Tag-Pfad, `dm_combine4_kernel` mit WAITC) hängt reproduzierbar: Ring 14 publiziert,
-  Host-Flag 14, CPU-Pool 3/3 Jobs fertig, GPU spinnt → `d->tags = false` wie in main.
-  `dm_combine4_kernel` ist portiert (`1c42ee0b`), `dec_moe_parity --kq` alle Combine-Fälle bitgenau.
-- Router: `router_top10` 52.8 µs je Fenster (unabhängig von n) gegen `native_router` 10.1 µs je Token;
-  ids gleich, weights 10/32 ULP verschieden. `moe_route_window` nimmt jetzt den gebündelten Projektor +
-  `native_router` je Token (68.4 → 34.8 µs je Layer bei n=2) — und dieselbe Selektion für alle Fensterbreiten.
-
-## 6. Mikrobenches und was sie entschieden haben
-
-Werkzeuge, alle ohne Modell-Load, Sekunden pro Lauf:
-
-| Werkzeug | Befund |
-|---|---|
-| `tools/mmvq_bench.cpp` (Q8_0 dense mmvq, 8 rotierte Matrizen) | **512-Block-Klippe**: 2048 Reihen/4 Zeilen je Block = 512 Blöcke = 8/CU → 53.9 µs gegen 18.1 µs bei einer Zeile je Block; „eine Zeile je Block ab 1024 Reihen" + Cliff-Band-Ausweichen bei 2–3 Spalten (`c036e4d7`, `98bc3a42`): 2048: 53.9 → 16.4 µs (1 Spalte), 54.3 → 20.7 (2 Spalten); head 151936: 1912 → 1487 µs |
-| `tools/bf16_gemv_bench.cpp` | `bf16_gemv` lud 2 Byte je Lane: 2048×2048 132.5 → 55.9 µs (150 GB/s), 8192: 254 → 126 µs (267 GB/s) mit uint4-Ladungen, 4 Akkumulatoren; `bf16_gemv_fp32_mmvf_cols` 2048×2048 34.2 µs (246 GB/s) war schon gut |
-| `tools/router_bench.cpp` | siehe oben (Router) |
-| `native_grouped_parity --bench-only --bench-gu 8 --bench-down 8 --bench-ff 512 --bench-h 2048` | Experten-Dots für ein ganzes Fenster (48 Aufrufe, 28 Gruppen, 40 Einträge): 873–889 µs = **0.87 ms**, nicht 9.5 ms — der Stage-Stempel misst Wartezeit, nicht die Dots |
-| `hc8_parity --bench` (kalt, 64-MiB-Flush) | 8-Bit-HC-Read gegen bf16-Read, siehe §7 |
-| `tools/triton_hc8.py` / `tools/triton_hc8_tune.py` | Triton 3.9+rocm10.2 kompiliert für gfx900; HSACO 9 KB; ABI: `constexpr` fallen weg, **zwei** Scratch-Pointer hängen an (5 Args crashen, 5+2 stimmen); Graph-Capture funktioniert. Kalt: down 68.5 µs (warps 4, SPLIT 1, BLOCK 1024), up 57.2 µs (warps 1) — **langsamer** als unsere HIP-Kernel (42 / 45) |
-
-Verworfene Ideen (mit Zahlen): Split-K down mit Atomics (56–66 µs gegen 42–50), `xn`-Prepass
-(`src*w_norm` einmal je Token: 95.3/166/393 gegen 96.2/163/400 = neutral), DP4A-HC8-Reader
-(327 → 174 µs gegen 123 float), HC8-T-Only-Triton (bricht bitweise Token-Unabhängigkeit),
-`--spec 4`, `pool-workers 1`, `pool-workers 4`.
-
-## 7. HC8 (8-Bit-Hyper-Connection-Kopien)
-
-- Der Port hatte `hc_fused.cu` gelöscht und alle hc8-Funktionen als Attrappen hinterlassen; die Reads
-  stroemten bf16 (4 Ströme × 2048 × 2048 × 2 B = 33 MB je Layer). Registry + Quantisierer sind jetzt da
-  (`2fdaadd6`, `6ab29feb`, `hc8_hip.cu`), `hc8_parity` ok, 162 Matrizen = 347 MiB Kopien, +90 Expert-Slots.
-- Read-Zeiten kalt (µs, T=1/3/8): Start 123/204/400 → jetzt **101/165/365** (bf16-Referenz 122/155/340).
-  Schritte: T-Templating + `__launch_bounds__` (das fehlende Bound kostete allein 123 → 285),
-  `lo` nicht mehr in Shared, `lo` einmal je Chunk für alle Ströme, Geometrie drows 2 / dth 64 / uth 128 (T≤2) bzw. 512.
-- **Im Motor ist beides gleich**: `BASALT_HC8=0` (bf16) 30.4/31.7/32.9 t/s gegen hc8 30.8/32.2/31.0 t/s.
-  Default ist hc8 an; `BASALT_HC8=0` schaltet auf bf16 zurück (A/B, `43c0d417`).
-- `BASALT_HC8_DP4A=1` (Aktivierungen einmal je Aufruf quantisiert, Zeiger gehoist, Chunks außen) ist
-  bitgenau, aber langsamer (174 gegen 123 µs) — aus.
-
-## 8. Werkzeuge und Knöpfe
-
-```
---exp decode_timing=1  profile=1  wait_stats=1  host_ev=1  spec_log=1  mmq=1   (Engine-Exp-Flags)
-BASALT_PREFILL_PROF=1                                   Phasenprofil des Prefills
-BASALT_HC8=0 | BASALT_HC8_TRITON=1 | BASALT_HC8_DP4A=1 | BASALT_HC8_XN=1 | BASALT_HC8_SPLIT=N
-BASALT_HC8_DROWS / DTHREADS / UTHREADS | BASALT_HC8_TIMING=1 (norm/down/up)
-tools/: mmvq_bench.cpp, bf16_gemv_bench.cpp, router_bench.cpp, triton_hc8.py, triton_hc8_tune.py
-Tests mit Bench: hc8_parity --bench, native_grouped_parity --bench-only --bench-h 2048 --bench-ff 512,
-                 prefill_mmq_kq_test --bench, mmvq_multi_parity, dec_moe_parity --kq
-```
-
-## 9. Fallstricke (teuer gelernt)
-
-- **Vor jedem Bauen/Testen das Modell über llama-swap entladen** (`POST /api/models/unload/qwen4`), sonst OOM
-  bzw. zwei Instanzen auf einer Karte.
-- llama-swap startet `cmd:` **ohne Shell** — `VAR=1 prog` scheitert („failed to start command"); Umgebungs-
-  variablen über ein systemd-Drop-in (`/etc/systemd/system/llama-swap.service.d/*.conf`).
-- Ein Python-Bench ohne L2-Flush lügt (Triton-`up` 34 µs warm gegen 57 µs kalt).
-- `__launch_bounds__` nicht verlieren: ohne Bound 123 → 285 µs bei identischer Geometrie.
-- `hc8_knob` cached je Name — Defaults, die von TT abhängen, dürfen nicht durch den Cache laufen.
-- Doppelte `qact`-Reihenfolge: `qact_up` muß **nach** dem down-Kernel laufen (sonst `mixed` 20 % daneben).
-- `hc_parity --bench`-Zahlen sind µs je *Fenster* (48 Aufrufe), nicht je Aufruf.
-
-## 10. Offen / nächste Schritte
-
-1. **Ein-Token-Decode** (28.8 t/s gegen main 36): 34.7 ms/Token = ~28 ms Verify + 5.4 ms Host. Die 7 ms Lücke
-   verteilen sich auf shared+quant 5.8, hc0 5.0, dense GEMVs ~8.5, Router+hc-read ~3, VRAM-Experten 9.5.
-2. **MTP wieder lohnend machen**: zusätzliches Token kostet im Verify fast volle 30 ms, weil T linear mitrechnet.
-3. **GDN-Prefill** (2.6 s von 12 s) und **qsa** (1.4 s, ~63 GFLOP/s) — beide weit unter dem, was die Karte kann.
-4. `hc8` als Default behalten oder bf16? Im Motor gleich; hc8 spart 350 MiB VRAM (+90 Slots), bf16 ist einfacher.
-5. Bekannt offene Testfälle: `dec_moe_parity --kq` „fused VRAM / VRAM kind 2/3" (DIFFERS), `mmvq_multi_parity`
-   Q6_K-short (6 Fälle), `qsa_parity` zwei fp16-Toleranzzeilen, `dec_gdn_parity parity_seg/wide` (NVIDIA-only).
+1. **Shared Expert in den MoE-Launch** (llama.cpp `mmvq.cu:800`, `fusion.cu:191`): unser Shared Expert läuft
+   auf einem Nebenstrom mit 5–7 Launches (`shared_expert.cu`: quantize, gate, up, swiglu_quant, down,
+   gate_scale) = 52 µs/Layer = **2.1 ms**.
+2. **GLU im gate/up-Epilog + gewichtete Summe ein Kernel** (`mmvq.cu:965`, `fusion.cu:936`): bei uns
+   `swiglu_q8_1_entries_pdl_kernel` + `dec_moe_wait` + `dec_moe_combine` = 3 Launches/Layer.
+3. **MoE-GU-Geometrie**: eine Zeile je Block, 128 Threads, Grid (512, 9) statt 8 Zeilen je Arbeitspaket in 224
+   persistenten Blöcken mit globalem Work-Stealing-Zähler (GU 130 GB/s gegen llama.cpps 176).
+4. **`[TAG_CONVERT_SCRATCH]`**: die q8_1-Zeilen im Norm-Kernel mitschreiben statt separater
+   `native_quantize_q8_1`-Launch.
+5. **hc pre_gated/post als je ein Kernel** (`dsv4-hc.cu`), `ssm_conv+silu`, `rms_norm+mul(+rope+set_rows)`,
+   `topk-moe` (Softmax+Argsort+GetRows) — 4–5 Launches/Layer.
+6. **Die 1.9× Motor-gegen-Bench-Lücke** (gleicher Kernel, isoliert 23 µs, im Motor 45 µs): Kandidaten sind
+   Takt/Power-Cap (1023 gegen 1262 MHz = 1.24×) plus ~0.6 ms/Token Stempel-/Übergabekosten; noch nicht
+   abschließend geklärt.
+7. `BASALT_HC8`-Parität: `hc8_parity` FAILED gegen die bf16-Referenz, seit der `BASALT_GR_GEMV`-Pfad die
+   bf16-Aktivierungen rundet (Toleranz nachziehen oder Pfad default aus lassen).
+8. T=3/8: der `BASALT_GR_GEMV`-Pfad ist dort schlechter (259/666 µs gegen 159/343) → nur T=1 verwenden.
