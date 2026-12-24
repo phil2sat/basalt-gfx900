@@ -739,6 +739,7 @@ int main(int argc, char** argv) {
     // the layers' formats; by default the first layer of each pair
     std::vector<std::pair<int, int>> fmt(64, {-1, -1});
     std::vector<int> auto_layers;
+    bool gguf_geometry_checked = false;
     if (nvfp4) { fmt[0] = {40, 40}; auto_layers.push_back(0); layers.clear(); }
     if (kq) {
         fmt[0] = {12, 7}; fmt[1] = {12, 8}; fmt[2] = {13, 8}; fmt[3] = {8, 8}; fmt[4] = {14, 8};
@@ -750,8 +751,40 @@ int main(int argc, char** argv) {
     for (int l = 0; !synth && l < 64; ++l) {
         const basalt::GgufFile& gguf = *gguf_p;
         const auto* g = gguf.find("blk." + std::to_string(l) + ".ffn_gate_exps.weight");
+        const auto* u = gguf.find("blk." + std::to_string(l) + ".ffn_up_exps.weight");
         const auto* d = gguf.find("blk." + std::to_string(l) + ".ffn_down_exps.weight");
-        if (!g || !d) continue;
+        if (!g || !u || !d) continue;
+
+        // This parity executable is compiled for one fixed expert geometry. Reject a different GGUF
+        // before any tensor pointer arithmetic can read the wrong expert or run past the tensor.
+        if (!gguf_geometry_checked) {
+            const bool gate_shape_ok = g->shape.size() == 3 && g->shape[0] == (uint64_t) H &&
+                                       g->shape[1] == (uint64_t) FF && g->shape[2] == (uint64_t) NE;
+            const bool up_shape_ok = u->shape.size() == 3 && u->shape[0] == (uint64_t) H &&
+                                     u->shape[1] == (uint64_t) FF && u->shape[2] == (uint64_t) NE;
+            const bool down_shape_ok = d->shape.size() == 3 && d->shape[0] == (uint64_t) FF &&
+                                       d->shape[1] == (uint64_t) H && d->shape[2] == (uint64_t) NE;
+            if (!gate_shape_ok || !up_shape_ok || !down_shape_ok || u->type != g->type) {
+                auto print_shape = [](const char* name, const basalt::TensorInfo* t) {
+                    std::fprintf(stderr, "  %s:", name);
+                    if (t == nullptr) {
+                        std::fprintf(stderr, " missing\\n");
+                        return;
+                    }
+                    for (uint64_t dim : t->shape) std::fprintf(stderr, " %llu", (unsigned long long) dim);
+                    std::fprintf(stderr, " type=%s\\n", basalt::ggml_type_name(t->type));
+                };
+                std::fprintf(stderr, "dec_moe_parity: GGUF geometry does not match this test binary "
+                                     "(expected H=%lld FF=%lld experts=%lld; tensor order is GGUF dim0 first)\\n",
+                             (long long) H, (long long) FF, (long long) NE);
+                print_shape("gate", g);
+                print_shape("up", u);
+                print_shape("down", d);
+                return 2;
+            }
+            gguf_geometry_checked = true;
+        }
+
         fmt[l] = {(int) g->type, (int) d->type};
         bool seen = false;
         for (int a : auto_layers) seen |= fmt[a] == fmt[l];
