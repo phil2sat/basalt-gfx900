@@ -35,11 +35,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -96,6 +98,132 @@ size_t ndiff_rows(const std::vector<float>& a, const std::vector<float>& b, cons
             }
         }
     return d;
+}
+
+void print_fp16_field_stats(const char* name, const uint8_t* data, size_t bytes, size_t stride, size_t offset) {
+    if (stride == 0 || bytes < offset + sizeof(ggml_fp16_t)) {
+        std::printf("    FP16 %-18s unavailable (bytes=%zu, stride=%zu)\\n", name, bytes, stride);
+        return;
+    }
+    const size_t count = (bytes - offset - sizeof(ggml_fp16_t)) / stride + 1;
+    size_t nonfinite = 0, zeros = 0, finite = 0;
+    float lo = std::numeric_limits<float>::infinity();
+    float hi = -std::numeric_limits<float>::infinity();
+    for (size_t i = 0; i < count; ++i) {
+        ggml_fp16_t h;
+        std::memcpy(&h, data + i * stride + offset, sizeof(h));
+        const float v = ggml_fp16_to_fp32(h);
+        if (!std::isfinite(v)) {
+            ++nonfinite;
+            continue;
+        }
+        ++finite;
+        if (v == 0.0f) ++zeros;
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    }
+    if (finite)
+        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu zero=%zu range=[%.7g, %.7g]\\n",
+                    name, count, nonfinite, zeros, lo, hi);
+    else
+        std::printf("    FP16 %-18s blocks=%zu nonfinite=%zu (no finite values)\\n", name, count, nonfinite);
+}
+
+void diagnose_vram_rows(const char* label, const std::vector<float>& reference, const std::vector<float>& actual,
+                        const std::vector<int>& rows, const K::DmPlan& plan, const std::vector<int32_t>& route_ids,
+                        const std::vector<int32_t>& route_kind, const K::NativeExpertLayout& layout,
+                        const std::vector<uint8_t>& blobs, const void* device_blob_base, const void* xq, int n_embd) {
+    size_t differing = 0, reference_nonfinite = 0, actual_nonfinite = 0;
+    size_t first_row = 0, first_col = 0;
+    bool have_first = false;
+    double max_abs = 0.0, reference_peak = 0.0;
+
+    for (int row : rows) {
+        for (int col = 0; col < n_embd; ++col) {
+            const size_t index = (size_t) row * n_embd + (size_t) col;
+            const float expected = reference[index];
+            const float got = actual[index];
+            reference_nonfinite += !std::isfinite(expected);
+            actual_nonfinite += !std::isfinite(got);
+            if (std::isfinite(expected)) reference_peak = std::max(reference_peak, (double) std::fabs(expected));
+            if (std::memcmp(&expected, &got, sizeof(float)) == 0) continue;
+
+            ++differing;
+            if (!have_first) {
+                first_row = (size_t) row;
+                first_col = (size_t) col;
+                have_first = true;
+            }
+            if (std::isfinite(expected) && std::isfinite(got))
+                max_abs = std::max(max_abs, std::fabs((double) expected - (double) got));
+        }
+    }
+
+    if (!have_first) return;
+
+    int entry = -1, group = -1, token = -1;
+    for (int e = 0; e < plan.counts[1]; ++e) {
+        if (plan.dst[e] == (int32_t) first_row) {
+            entry = e;
+            token = plan.tok[e];
+            break;
+        }
+    }
+    if (entry >= 0) {
+        for (int g = 0; g < plan.counts[0]; ++g) {
+            if (entry >= plan.start[g] && entry < plan.start[g + 1]) {
+                group = g;
+                break;
+            }
+        }
+    }
+
+    const int expert = first_row < route_ids.size() ? route_ids[first_row] : -1;
+    const int tier = first_row < route_kind.size() ? route_kind[first_row] : -1;
+    const float expected = reference[first_row * (size_t) n_embd + first_col];
+    const float got = actual[first_row * (size_t) n_embd + first_col];
+    uint32_t expected_bits = 0, actual_bits = 0;
+    std::memcpy(&expected_bits, &expected, sizeof(expected_bits));
+    std::memcpy(&actual_bits, &got, sizeof(actual_bits));
+    const double max_rel = reference_peak > 0.0 ? max_abs / reference_peak : 0.0;
+
+    std::printf("    diagnose %s: first row=%zu col=%zu entry=%d group=%d token=%d expert=%d tier=%d\\n",
+                label, first_row, first_col, entry, group, token, expert, tier);
+    std::printf("      reference=% .9g [0x%08x] finite=%d | actual=% .9g [0x%08x] finite=%d\\n",
+                expected, (unsigned) expected_bits, std::isfinite(expected), got, (unsigned) actual_bits,
+                std::isfinite(got));
+    std::printf("      bitwise differences=%zu/%zu max_abs=%.3e max_rel_to_reference_peak=%.3e nonfinite(reference/actual)=%zu/%zu\\n",
+                differing, rows.size() * (size_t) n_embd, max_abs, max_rel, reference_nonfinite, actual_nonfinite);
+
+    if (token >= 0 && token < 8) {
+        std::vector<uint8_t> activation((size_t) (n_embd / 32) * sizeof(block_q8_1));
+        const size_t token_offset = (size_t) token * activation.size();
+        ck(hipMemcpy(activation.data(), (const uint8_t*) xq + token_offset, activation.size(),
+                     hipMemcpyDeviceToHost), "diagnostic Q8_1 scales");
+        print_fp16_field_stats("Q8_1 activation d", activation.data(), activation.size(), sizeof(block_q8_1), 0);
+        print_fp16_field_stats("Q8_1 activation s", activation.data(), activation.size(), sizeof(block_q8_1),
+                               sizeof(ggml_fp16_t));
+    }
+
+    if (group >= 0 && layout.gu_type == GGML_TYPE_Q8_0 && layout.d_type == GGML_TYPE_Q8_0) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(device_blob_base);
+        const uintptr_t ptr = (uintptr_t) plan.ptr[group];
+        if (ptr >= base && layout.bytes > 0 && (ptr - base) % layout.bytes == 0) {
+            const size_t slot = (size_t) ((ptr - base) / layout.bytes);
+            if (slot < blobs.size() / layout.bytes) {
+                const uint8_t* blob = blobs.data() + slot * layout.bytes;
+                std::printf("    selected Q8_0 weight blob slot=%zu (FP16 block scales)\\n", slot);
+                print_fp16_field_stats("Q8_0 gate d", blob, layout.up_off, sizeof(block_q8_0), 0);
+                print_fp16_field_stats("Q8_0 up d", blob + layout.up_off, layout.down_off - layout.up_off,
+                                       sizeof(block_q8_0), 0);
+                print_fp16_field_stats("Q8_0 down d", blob + layout.down_off, layout.bytes - layout.down_off,
+                                       sizeof(block_q8_0), 0);
+            }
+        }
+    } else {
+        std::printf("    weight FP16 scan skipped (gate/up=%d down=%d; only Q8_0 stores FP16 block scales here)\\n",
+                    layout.gu_type, layout.d_type);
+    }
 }
 
 // A UE4M3 sub-block scale byte.  Profile 0: exponent 1..4 (small blocks).  Profile 1: exponent 6..14, block values in
@@ -1568,28 +1696,29 @@ int main(int argc, char** argv) {
                 ck(hipMemcpy(d_plan, &P, sizeof P, hipMemcpyHostToDevice), "plan back");   // the checks below read it
             }
 
-            // the fused VRAM call vs native_expert_grouped (d_parts2 holds the grouped rows)
+            // Compare every distinct fused-VRAM implementation through the same diagnostic path. kind 0 resolves to the
+            // current one-row-per-block implementation; kind 3 selects the two-rows-per-warp implementation.
             {
                 float* d_p3 = dmal<float>((size_t) K::kDmCap * H);
-                ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
-                K::dec_moe_vram(L, d_plan, d_xq2, d_vscr, d_p3, d_vsync, s0);
-                ck(hipStreamSynchronize(s0), "vram");
-                const auto a3 = down(d_parts2, (size_t) n * H), b3 = down(d_p3, (size_t) n * H);
+                const auto reference = down(d_parts2, (size_t) n * H);
                 std::vector<int> rows;
                 for (int i = 0; i < n; ++i) if (kind[i] == 0) rows.push_back(i);
-                std::snprintf(what, sizeof what, "fused VRAM T=%d (%d groups)", T, P.counts[0]);
-                report(what, l, ndiff_rows(a3, b3, rows), rows.size() * H);
-                ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
-                for (int kind : {1, 2, 3}) {
-                    // the TMA kernel stages 8 gate/up or 32 down rows in 11776 bytes: wider rows have no such kernel
-                    if (kind == 1 && (L.gu_row * 8 > 11776 || L.d_row * 32 > 11776)) continue;
+
+                auto check_vram_variant = [&](const char* name, int variant) {
                     ck(hipMemsetAsync(d_p3, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
-                    K::dec_moe_vram(L, d_plan, d_xq2, d_vscr, d_p3, d_vsync, s0, kind, n);
-                    ck(hipStreamSynchronize(s0), "vram kind");
-                    const auto t3 = down(d_p3, (size_t) n * H);
-                    std::snprintf(what, sizeof what, "VRAM kind %d T=%d (%d groups)", kind, T, P.counts[0]);
-                    report(what, l, ndiff_rows(a3, t3, rows), rows.size() * H);
-                }
+                    K::dec_moe_vram(L, d_plan, d_xq2, d_vscr, d_p3, d_vsync, s0, variant, n);
+                    ck(hipStreamSynchronize(s0), "vram variant");
+                    const auto actual = down(d_p3, (size_t) n * H);
+                    const size_t differences = ndiff_rows(reference, actual, rows);
+                    std::snprintf(what, sizeof what, "fused VRAM %s T=%d (%d groups)", name, T, P.counts[0]);
+                    report(what, l, differences, rows.size() * H);
+                    if (differences)
+                        diagnose_vram_rows(name, reference, actual, rows, P, ids, kind, L, blobs, dv[0].blob, d_xq2,
+                                           (int) H);
+                };
+
+                check_vram_variant("NR=1/default", 0);
+                check_vram_variant("NR=2", 3);
                 hipFree(d_p3);
             }
             if (bench && T == 3) {
