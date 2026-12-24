@@ -353,16 +353,15 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
 // the gate/up pair in the epilogue (mmvq.cu:965), the down kernel the same shape.  The entries come from the device
 // plan (group of the entry -> blob), the activation row from plan->tok[e].
 template<int TG>
-__global__ void __launch_bounds__(128) dm_hit_gu_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ xq,
-                                                        NativeExpertLayout L, float* __restrict__ sw) {
-    __shared__ float sg2[2], su2[2];
+__global__ void __launch_bounds__(64) dm_hit_gu_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ xq,
+                                                       NativeExpertLayout L, float* __restrict__ sw) {
     const int r = (int) blockIdx.x, e = (int) blockIdx.y;
     if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
     const int ng = plan->counts[0];
     int g = 0;
     while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
     const unsigned long long blob = plan->ptr[g];
-    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
+    const int lane = (int) threadIdx.x;  // exactly one physical wave64 owns this output row
     float sg[1] = {0.0f}, su[1] = {0.0f};
     if (blob != 0ull) {
         const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
@@ -373,25 +372,24 @@ __global__ void __launch_bounds__(128) dm_hit_gu_kernel(const DmPlan* __restrict
         tail_scale<TG>(sg, expert_out_scale<TG>(blob, L, 0));
         tail_scale<TG>(su, expert_out_scale<TG>(blob, L, 1));
     }
-    if (lane == 0) { sg2[wave] = sg[0]; su2[wave] = su[0]; }
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        const float gv = sg2[0] + sg2[1], uv = su2[0] + su2[1];
+    // A 128-thread CTA ran this identical 64-lane dot in both of its waves and added the two copies,
+    // doubling gate and up before SwiGLU. One wave is the complete reduction; do not combine duplicate waves.
+    if (lane == 0) {
+        const float gv = sg[0], uv = su[0];
         sw[(size_t) e * L.n_ff + r] = (gv / (1.0f + __expf(-gv))) * uv;
     }
 }
 
 template<int TD>
-__global__ void __launch_bounds__(128) dm_hit_down_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ hq,
-                                                          NativeExpertLayout L, float* __restrict__ out) {
-    __shared__ float s2[2];
+__global__ void __launch_bounds__(64) dm_hit_down_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ hq,
+                                                         NativeExpertLayout L, float* __restrict__ out) {
     const int r = (int) blockIdx.x, e = (int) blockIdx.y;
     if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
     const int ng = plan->counts[0];
     int g = 0;
     while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
     const unsigned long long blob = plan->ptr[g];
-    const int wave = (int) threadIdx.x >> 6, lane = (int) threadIdx.x & 63;
+    const int lane = (int) threadIdx.x;  // exactly one physical wave64 owns this output row
     float s[1] = {0.0f};
     if (blob != 0ull) {
         const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
@@ -400,9 +398,8 @@ __global__ void __launch_bounds__(128) dm_hit_down_kernel(const DmPlan* __restri
         row_dot_multi<TD, 1, true, false, 0, 64>(wr, hq, off1, 1, nb, lane, s);
         tail_scale<TD>(s, expert_out_scale<TD>(blob, L, 2));
     }
-    if (lane == 0) s2[wave] = s[0];
-    __syncthreads();
-    if (threadIdx.x == 0) out[(size_t) plan->dst[e] * L.n_embd + r] = s2[0] + s2[1];
+    // The dot above is already a full wave64 reduction. A second wave was a duplicate, not another partial sum.
+    if (lane == 0) out[(size_t) plan->dst[e] * L.n_embd + r] = s[0];
 }
 
 }  // namespace basalt::kernels
