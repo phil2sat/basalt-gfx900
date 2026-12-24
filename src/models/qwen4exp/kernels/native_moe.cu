@@ -166,8 +166,9 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
     if (!live) return;
     // the mapped rows are read in place; a peer row's own words say it arrived, so its first read needs no wait
     auto mapped_row = [&](int j, int kd) {
-        // kind 2: a peer's row (the peer rows' buffer), kind 3: the CPU pool's row (m_ymiss_ in this engine)
-        return reinterpret_cast<const float4*>((kd == 2 ? peer_rows : cpu_rows) + (tk * k + j) * n_embd + col);
+        // kind 2 + q: peer q's row (the peer rows' buffer), kind -1: the CPU pool's row (m_ymiss_ in this engine) -
+        // the same split dm_combine_kernel's `kd >= 2 ? peer_rows : cpu_rows` makes
+        return reinterpret_cast<const float4*>((kd >= 2 ? peer_rows : cpu_rows) + (tk * k + j) * n_embd + col);
     };
 #pragma unroll
     for (int j = 0; j < KM; ++j) {
