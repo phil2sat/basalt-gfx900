@@ -768,14 +768,14 @@ int main(int argc, char** argv) {
                 auto print_shape = [](const char* name, const basalt::TensorInfo* t) {
                     std::fprintf(stderr, "  %s:", name);
                     if (t == nullptr) {
-                        std::fprintf(stderr, " missing\\n");
+                        std::fprintf(stderr, " missing\n");
                         return;
                     }
                     for (uint64_t dim : t->shape) std::fprintf(stderr, " %llu", (unsigned long long) dim);
-                    std::fprintf(stderr, " type=%s\\n", basalt::ggml_type_name(t->type));
+                    std::fprintf(stderr, " type=%s\n", basalt::ggml_type_name(t->type));
                 };
                 std::fprintf(stderr, "dec_moe_parity: GGUF geometry does not match this test binary "
-                                     "(expected H=%lld FF=%lld experts=%lld; tensor order is GGUF dim0 first)\\n",
+                                     "(expected H=%lld FF=%lld experts=%lld; tensor order is GGUF dim0 first)\n",
                              (long long) H, (long long) FF, (long long) NE);
                 print_shape("gate", g);
                 print_shape("up", u);
