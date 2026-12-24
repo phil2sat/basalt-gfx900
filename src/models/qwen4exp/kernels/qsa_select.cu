@@ -2,10 +2,13 @@
 #include <cstdlib>
 #include <cstring>
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/kernels/pdl.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <atomic>
 #include <cfloat>
@@ -17,18 +20,8 @@
 namespace basalt::kernels {
 namespace {
 
-void check_hip_status(hipError_t status, const char* operation) {
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "%s: %s", operation, hipGetErrorString(status));
-        (void) hipGetLastError();
-        std::exit(1);
-    }
-}
-
 constexpr int IDX_DIM = 128, IDX_HEADS = 4, R = 4;
-constexpr int kQsaWave = 64;
-constexpr unsigned long long kQsaMask = 0xffffffffffffffffull;
-constexpr int SCORE_WAVES = 4;
+constexpr int SCORE_WARPS = 8;
 constexpr int TOPK_T = 256;
 
 __device__ __forceinline__ uint32_t order_key(float s) {
@@ -38,67 +31,28 @@ __device__ __forceinline__ uint32_t order_key(float s) {
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
 
-__global__ void __launch_bounds__(SCORE_WAVES * kQsaWave)
-block_scores_kernel(const float* __restrict__ pooled, const float* __restrict__ dead, const float* __restrict__ q_idx,
-                    const int32_t* __restrict__ steps, int64_t max_blocks, float* __restrict__ out,
-                    int skip_identity) {
+__global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const float* __restrict__ pooled,
+                                                                        const float* __restrict__ dead,
+                                                                        const float* __restrict__ q_idx,
+                                                                        const int32_t* __restrict__ steps,
+                                                                        int64_t max_blocks, float* __restrict__ out) {
     const int64_t qi = blockIdx.y;
     const int32_t* st = steps + qi * kStepCount;
     const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid];
-    if (skip_identity && n_kv <= st[kStepWidth]) return;
-    const int wave = threadIdx.x / kQsaWave, lane = threadIdx.x % kQsaWave;
-    const int64_t b = (int64_t) blockIdx.x * SCORE_WAVES + wave;
+    const int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5);
     if (b > n_bid || b >= max_blocks) return;
-    const float* key = b == n_bid ? dead : pooled + b * IDX_DIM;
-    const float2 k2 = *reinterpret_cast<const float2*>(key + lane * 2);
-    const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 2;
+    const int lane = threadIdx.x & 31;
+    const float* key = (b == n_bid) ? dead : pooled + b * IDX_DIM;
+    const float4 k4 = *reinterpret_cast<const float4*>(key + lane * 4);
+    const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 4;
     float score = 0.0f;
 #pragma unroll
     for (int h = 0; h < IDX_HEADS; ++h) {
-        const float2 q2 = *reinterpret_cast<const float2*>(q + h * IDX_DIM);
-        float dot = k2.x * q2.x + k2.y * q2.y;
+        const float4 q4 = *reinterpret_cast<const float4*>(q + h * IDX_DIM);
+        float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
 #pragma unroll
-        for (int offset = kQsaWave / 2; offset > 0; offset >>= 1)
-            dot += __shfl_xor_sync(kQsaMask, dot, offset, kQsaWave);
-        score += dot > 0.0f ? dot : 0.0f;
-    }
-    if (lane == 0) {
-        if (b == n_bid && n_kv % R != 0) score += 1e9f;
-        out[qi * max_blocks + b] = score;
-    }
-}
-
-// The segmented path uses the same Wave64 score arithmetic as the single-sequence kernel.
-// Each query row resolves its own slot through the device-side segment table.
-__global__ void __launch_bounds__(SCORE_WAVES * kQsaWave)
-block_scores_seg_kernel(QsaSegTable tab, const float* __restrict__ q_idx,
-                        const int32_t* __restrict__ steps, int nq, int64_t max_blocks,
-                        float* __restrict__ out, int skip_identity) {
-    const int64_t qi = blockIdx.y;
-    if (qi >= nq) return;
-    const int32_t* st = steps + qi * kStepCount;
-    const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid];
-    if (skip_identity && n_kv <= st[kStepWidth]) return;
-
-    const QsaSeg& row = tab.rows[qi];
-    if (row.slot < 0) return;
-    const QsaSegSlot& slot = tab.slots[row.slot];
-    const int wave = threadIdx.x / kQsaWave, lane = threadIdx.x % kQsaWave;
-    const int64_t b = (int64_t) blockIdx.x * SCORE_WAVES + wave;
-    if (b > n_bid || b >= max_blocks) return;
-
-    const float* key = b == n_bid ? slot.dead : slot.pooled + b * IDX_DIM;
-    const float2 k2 = *reinterpret_cast<const float2*>(key + lane * 2);
-    const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 2;
-    float score = 0.0f;
-#pragma unroll
-    for (int h = 0; h < IDX_HEADS; ++h) {
-        const float2 q2 = *reinterpret_cast<const float2*>(q + h * IDX_DIM);
-        float dot = k2.x * q2.x + k2.y * q2.y;
-#pragma unroll
-        for (int offset = kQsaWave / 2; offset > 0; offset >>= 1)
-            dot += __shfl_xor_sync(kQsaMask, dot, offset, kQsaWave);
-        score += dot > 0.0f ? dot : 0.0f;
+        for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_w32( d, o);
+        score += d > 0.0f ? d : 0.0f;
     }
     if (lane == 0) {
         if (b == n_bid && n_kv % R != 0) score += 1e9f;
@@ -206,105 +160,94 @@ __global__ void __launch_bounds__(TOPK_T) block_topk_kernel(const float* __restr
 
 
 
-
 // ---- the same top-k with each query's keys read once: 1,024 threads hold up to TK_PER consecutive blocks' keys in
 // registers (contexts up to 4 * 1024 * TK_PER cells), per-warp histograms, block-wide scans. The selection rule is
 // block_topk_kernel's (radix threshold, ties to the lowest index, cells ascending): identical ids.
 constexpr int TK_T = 1024;
-constexpr int TK_WAVES = TK_T / kQsaWave;
 constexpr int TK_PER = 33;
 constexpr int TK_PER_MAX = TK_PER;
 
-__device__ __forceinline__ int block_excl_scan(int value, int* wave_prefix, int& total) {
-    const int lane = threadIdx.x % kQsaWave;
-    const int wave = threadIdx.x / kQsaWave;
-    int inclusive = value;
+__device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int x = v;
 #pragma unroll
-    for (int offset = 1; offset < kQsaWave; offset <<= 1) {
-        const int other = __shfl_up_sync(kQsaMask, inclusive, offset, kQsaWave);
-        if (lane >= offset) inclusive += other;
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_w32( x, o);
+        if (lane >= o) x += y;
     }
-    if (lane == kQsaWave - 1) wave_prefix[wave] = inclusive;
+    if (lane == 31) s_warp[warp] = x;
     __syncthreads();
-    if (wave == 0) {
-        const int wave_value = lane < TK_WAVES ? wave_prefix[lane] : 0;
-        int prefix = wave_value;
+    if (warp == 0) {
+        int w = s_warp[lane];
+        int z = w;
 #pragma unroll
-        for (int offset = 1; offset < kQsaWave; offset <<= 1) {
-            const int other = __shfl_up_sync(kQsaMask, prefix, offset, kQsaWave);
-            if (lane >= offset) prefix += other;
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_w32( z, o);
+            if (lane >= o) z += y;
         }
-        if (lane < TK_WAVES) wave_prefix[lane] = prefix - wave_value;
-        if (lane == TK_WAVES - 1) wave_prefix[TK_WAVES] = prefix;
+        s_warp[lane] = z - w;               // exclusive per warp
+        if (lane == 31) s_warp[32] = z;     // total
     }
     __syncthreads();
-    const int exclusive = wave_prefix[wave] + inclusive - value;
-    total = wave_prefix[TK_WAVES];
+    const int r = s_warp[warp] + x - v;
+    total = s_warp[32];
     __syncthreads();
-    return exclusive;
+    return r;
 }
 
 // Called by warp zero after the per-warp histograms have been folded into one.
 __device__ __forceinline__ void choose_topk_digit(const int* bins, int64_t width, int above,
                                                   int& digit, int& above_digit) {
-    const int lane = threadIdx.x % kQsaWave;
-    int local_bins[4], local_count = 0;
+    const int lane = threadIdx.x & 31;
+    // the largest digit d with above + (bins over d) + hist[d] >= width (0 if none), as a warp scan:
+    // lane l holds bins 8l..8l+7
+    int h[8], loc = 0;
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        local_bins[i] = bins[lane * 4 + i];
-        local_count += local_bins[i];
-    }
-    int suffix = local_count;
+    for (int i = 0; i < 8; ++i) { h[i] = bins[lane * 8 + i]; loc += h[i]; }
+    int sfx = loc;                            // inclusive sum over lanes >= this one
 #pragma unroll
-    for (int offset = 1; offset < kQsaWave; offset <<= 1) {
-        const int other = __shfl_down_sync(kQsaMask, suffix, offset, kQsaWave);
-        if (lane + offset < kQsaWave) suffix += other;
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_down_w32( sfx, o);
+        if (lane + o < 32) sfx += y;
     }
-    int cumulative = above + suffix - local_count;
-    int selected_digit = -1;
-    int selected_above = 0;
+    int cum = above + sfx - loc;              // above plus the bins over this lane's
+    int d = -1, ca = 0;
 #pragma unroll
-    for (int i = 3; i >= 0; --i) {
-        if (selected_digit < 0 && cumulative + local_bins[i] >= width) {
-            selected_digit = lane * 4 + i;
-            selected_above = cumulative;
-        }
-        cumulative += local_bins[i];
+    for (int i = 7; i >= 0; --i) {
+        if (d < 0 && cum + h[i] >= width) { d = lane * 8 + i; ca = cum; }
+        cum += h[i];
     }
-    const unsigned long long hit = __ballot_sync(kQsaMask, selected_digit >= 0);
-    if (hit != 0ull) {
-        const int source = 63 - __clzll(hit);
-        selected_digit = __shfl_sync(kQsaMask, selected_digit, source, kQsaWave);
-        selected_above = __shfl_sync(kQsaMask, selected_above, source, kQsaWave);
+    const unsigned hit = wave32_ballot( d >= 0);
+    if (hit) {
+        const int src = 31 - __clz(hit);      // the highest lane with a hit holds the largest digit
+        d = __shfl_w32( d, src);
+        ca = __shfl_w32( ca, src);
     } else {
-        selected_digit = 0;
-        selected_above = above + suffix - local_bins[0];
+        d = 0;
+        ca = above + sfx - h[0];                  // read on lane 0: every bin over 0
     }
-    if (lane == 0) {
-        digit = selected_digit;
-        above_digit = selected_above;
-    }
+    if (lane == 0) { digit = d; above_digit = ca; }
 }
 
 template <int PER>
 __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __restrict__ scores,
                                                               const int32_t* __restrict__ steps, int64_t max_blocks,
                                                               int64_t cap, int32_t* __restrict__ ids) {
-    __shared__ int hist[TK_WAVES][256];
-    __shared__ int s_wave[TK_WAVES + 1];
+    __shared__ int hist[TK_T / 32][256];
+    __shared__ int s_warp[33];
     __shared__ int s_digit, s_above;
     const int64_t qi = blockIdx.x;
     const int32_t* st = steps + qi * kStepCount;
     const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
     int32_t* out = ids + qi * cap;
-    const int t = threadIdx.x, lane = t % kQsaWave, wave = t / kQsaWave;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     if (n_kv <= width) {
         for (int64_t j = t; j < n_kv; j += TK_T) out[j] = (int32_t) j;
         return;
     }
     const float* sc = scores + qi * max_blocks;
     const int64_t nb = n_bid + 1;
-    const int64_t per = (nb + TK_T - 1) / TK_T;
+    const int64_t per = (nb + TK_T - 1) / TK_T;       // <= PER (the caller checks)
     const int64_t b0 = (int64_t) t * per, b1 = (b0 + per < nb) ? b0 + per : nb;
     uint32_t key[PER];
 #pragma unroll
@@ -313,64 +256,61 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
     uint32_t prefix = 0;
     int above = 0;
     for (int shift = 24; shift >= 0; shift -= 8) {
-        for (int i = lane; i < 256; i += kQsaWave) hist[wave][i] = 0;
+        for (int i = lane; i < 256; i += 32) hist[warp][i] = 0;
         __syncwarp();
-        const uint32_t high_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
+        const uint32_t hi_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
 #pragma unroll
         for (int j = 0; j < PER; ++j) {
             const int64_t b = b0 + j;
             if (b >= b1) break;
             const int w = weight(b);
             if (w == 0) continue;
-            if ((key[j] & high_mask) == (prefix & high_mask))
-                atomicAdd(&hist[wave][(key[j] >> shift) & 255], w);
+            if ((key[j] & hi_mask) == (prefix & hi_mask)) atomicAdd(&hist[warp][(key[j] >> shift) & 255], w);
         }
         __syncthreads();
-        if (t < 256) {
-            int sum = 0;
+        if (t < 256) {                                // fold the warps' histograms into warp 0's
+            int s = 0;
 #pragma unroll
-            for (int other_wave = 0; other_wave < TK_WAVES; ++other_wave)
-                sum += hist[other_wave][t];
-            hist[0][t] = sum;
+            for (int w2 = 0; w2 < TK_T / 32; ++w2) s += hist[w2][t];
+            hist[0][t] = s;
         }
         __syncthreads();
-        if (wave == 0) choose_topk_digit(hist[0], width, above, s_digit, s_above);
+        if (warp == 0) choose_topk_digit(hist[0], width, above, s_digit, s_above);
         __syncthreads();
         prefix |= (uint32_t) s_digit << shift;
         above = s_above;
         __syncthreads();
     }
-    const uint32_t threshold = prefix;
-    const int64_t equal_budget = width - above;
-    int greater = 0, equal = 0;
+    const uint32_t thr = prefix;
+    const int64_t eq_budget = width - above;
+    int gt = 0, eq = 0;
 #pragma unroll
     for (int j = 0; j < PER; ++j) {
         const int64_t b = b0 + j;
         if (b >= b1) break;
         const int w = weight(b);
         if (w == 0) continue;
-        if (key[j] > threshold) greater += w;
-        else if (key[j] == threshold) equal += w;
+        if (key[j] > thr) gt += w;
+        else if (key[j] == thr) eq += w;
     }
-    int total;
-    const int equal_before = block_excl_scan(equal, s_wave, total);
-    int64_t take_equal = equal_budget - equal_before;
-    if (take_equal < 0) take_equal = 0;
-    if (take_equal > equal) take_equal = equal;
-    const int selected = greater + (int) take_equal;
-    int64_t output_pos = block_excl_scan(selected, s_wave, total);
-    int64_t equal_left = take_equal;
+    int tot;
+    const int eq_before = block_excl_scan(eq, s_warp, tot);
+    int64_t my_eq = eq_budget - eq_before;
+    if (my_eq < 0) my_eq = 0;
+    if (my_eq > eq) my_eq = eq;
+    const int sel = gt + (int) my_eq;
+    int64_t wpos = block_excl_scan(sel, s_warp, tot);
+    int64_t eq_left = my_eq;
 #pragma unroll
     for (int j = 0; j < PER; ++j) {
         const int64_t b = b0 + j;
         if (b >= b1) break;
         const int w = weight(b);
         if (w == 0) continue;
-        if (key[j] > threshold) {
-            for (int cell = 0; cell < w; ++cell) out[output_pos++] = (int32_t) (b * R + cell);
-        } else if (key[j] == threshold) {
-            for (int cell = 0; cell < w && equal_left > 0; ++cell, --equal_left)
-                out[output_pos++] = (int32_t) (b * R + cell);
+        if (key[j] > thr) {
+            for (int c = 0; c < w; ++c) out[wpos++] = (int32_t) (b * R + c);
+        } else if (key[j] == thr) {
+            for (int c = 0; c < w && eq_left > 0; ++c, --eq_left) out[wpos++] = (int32_t) (b * R + c);
         }
     }
 }
@@ -384,114 +324,545 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
 __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __restrict__ scores,
                                                                const int32_t* __restrict__ steps, int64_t max_blocks,
                                                                int64_t cap, int32_t* __restrict__ ids) {
-    __shared__ int hist[TK_WAVES][256];
-    __shared__ int s_gt[TK_WAVES], s_eq[TK_WAVES];
+    __shared__ int hist[TK_T / 32][256];
+    __shared__ int s_gt[TK_T / 32], s_eq[TK_T / 32];
     __shared__ int s_digit, s_above;
     const int64_t qi = blockIdx.x;
     const int32_t* st = steps + qi * kStepCount;
     const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
     int32_t* out = ids + qi * cap;
-    const int t = threadIdx.x, lane = t % kQsaWave, wave = t / kQsaWave;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     if (n_kv <= width) {
         for (int64_t j = t; j < n_kv; j += TK_T) out[j] = (int32_t) j;
         return;
     }
     const float* sc = scores + qi * max_blocks;
     const int64_t nb = n_bid + 1;
-    const int64_t per = (nb + TK_T - 1) / TK_T;
+    const int64_t per = (nb + TK_T - 1) / TK_T;       // rows of 32 blocks per warp
     auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
     uint32_t prefix = 0;
     int above = 0;
     for (int shift = 24; shift >= 0; shift -= 8) {
-        for (int i = lane; i < 256; i += kQsaWave) hist[wave][i] = 0;
+        for (int i = lane; i < 256; i += 32) hist[warp][i] = 0;
         __syncwarp();
-        const uint32_t high_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
+        const uint32_t hi_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
         for (int64_t b = t; b < nb; b += TK_T) {
             const int w = weight(b);
             if (w == 0) continue;
-            const uint32_t key = order_key(sc[b]);
-            if ((key & high_mask) == (prefix & high_mask))
-                atomicAdd(&hist[wave][(key >> shift) & 255], w);
+            const uint32_t k = order_key(sc[b]);
+            if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(&hist[warp][(k >> shift) & 255], w);
         }
         __syncthreads();
-        if (t < 256) {
+        if (t < 256) {                                // fold the warps' histograms into warp 0's
             int sum = 0;
-            for (int other_wave = 0; other_wave < TK_WAVES; ++other_wave) sum += hist[other_wave][t];
+            for (int w2 = 0; w2 < TK_T / 32; ++w2) sum += hist[w2][t];
             hist[0][t] = sum;
         }
         __syncthreads();
-        if (wave == 0) choose_topk_digit(hist[0], width, above, s_digit, s_above);
+        if (warp == 0) choose_topk_digit(hist[0], width, above, s_digit, s_above);
         __syncthreads();
         prefix |= (uint32_t) s_digit << shift;
         above = s_above;
         __syncthreads();
     }
-    const uint32_t threshold = prefix;
-    const int equal_budget = (int) (width - above);
-    const int64_t wave_base = (int64_t) wave * kQsaWave * per;
-    int greater = 0, equal = 0;
-    for (int64_t b = wave_base + lane; b < nb && b < wave_base + kQsaWave * per; b += kQsaWave) {
+    const uint32_t thr = prefix;
+    const int eq_budget = (int) (width - above);      // cells equal to thr that fit, lowest index first
+    const int64_t w0 = (int64_t) warp * 32 * per;
+    int gt = 0, eq = 0;
+    for (int64_t b = w0 + lane; b < nb && b < w0 + 32 * per; b += 32) {
         const int w = weight(b);
         if (w == 0) continue;
-        const uint32_t key = order_key(sc[b]);
-        if (key > threshold) greater += w;
-        else if (key == threshold) equal += w;
+        const uint32_t k = order_key(sc[b]);
+        if (k > thr) gt += w;
+        else if (k == thr) eq += w;
     }
 #pragma unroll
-    for (int offset = kQsaWave / 2; offset > 0; offset >>= 1) {
-        greater += __shfl_xor_sync(kQsaMask, greater, offset, kQsaWave);
-        equal += __shfl_xor_sync(kQsaMask, equal, offset, kQsaWave);
+    for (int o = 16; o > 0; o >>= 1) {
+        gt += __shfl_xor_w32( gt, o);
+        eq += __shfl_xor_w32( eq, o);
     }
-    if (lane == 0) {
-        s_gt[wave] = greater;
-        s_eq[wave] = equal;
-    }
+    if (lane == 0) { s_gt[warp] = gt; s_eq[warp] = eq; }
     __syncthreads();
-    if (t == 0) {
-        int equal_before = 0, selected_before = 0;
-        for (int other_wave = 0; other_wave < TK_WAVES; ++other_wave) {
-            const int wave_greater = s_gt[other_wave], wave_equal = s_eq[other_wave];
-            const int take = equal_budget - equal_before < 0 ? 0 :
-                             (equal_budget - equal_before > wave_equal ? wave_equal : equal_budget - equal_before);
-            s_gt[other_wave] = selected_before;
-            s_eq[other_wave] = equal_before;
-            selected_before += wave_greater + take;
-            equal_before += wave_equal;
+    if (t == 0) {                                     // per warp: the selected cells and the tied cells before it
+        int eb = 0, sb = 0;
+        for (int w2 = 0; w2 < TK_T / 32; ++w2) {
+            const int g2 = s_gt[w2], e2 = s_eq[w2];
+            const int take = eq_budget - eb < 0 ? 0 : (eq_budget - eb > e2 ? e2 : eq_budget - eb);
+            s_gt[w2] = sb;
+            s_eq[w2] = eb;
+            sb += g2 + take;
+            eb += e2;
         }
     }
     __syncthreads();
-    int run_selected = s_gt[wave], run_equal = s_eq[wave];
-    for (int64_t row = wave_base; row < nb && row < wave_base + kQsaWave * per; row += kQsaWave) {
-        const int64_t b = row + lane;
+    int run_sel = s_gt[warp], run_eq = s_eq[warp];
+    for (int64_t r0 = w0; r0 < nb && r0 < w0 + 32 * per; r0 += 32) {
+        const int64_t b = r0 + lane;
         const int w = b < nb ? weight(b) : 0;
-        const uint32_t key = w ? order_key(sc[b]) : 0u;
-        const int my_greater = (w && key > threshold) ? w : 0;
-        const int my_equal = (w && key == threshold) ? w : 0;
-        if (__ballot_sync(kQsaMask, (my_greater | my_equal) != 0) == 0ull) continue;
-        int equal_prefix = my_equal;
+        const uint32_t k = w ? order_key(sc[b]) : 0u;
+        const int my_gt = (w && k > thr) ? w : 0, my_eq = (w && k == thr) ? w : 0;
+        if (wave32_ballot( (my_gt | my_eq) != 0) == 0u) continue;   // a row without a selected block
+        int pe = my_eq;                               // tied cells up to and with this lane
 #pragma unroll
-        for (int offset = 1; offset < kQsaWave; offset <<= 1) {
-            const int other = __shfl_up_sync(kQsaMask, equal_prefix, offset, kQsaWave);
-            if (lane >= offset) equal_prefix += other;
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_w32( pe, o);
+            if (lane >= o) pe += y;
         }
-        const int left = equal_budget - (run_equal + equal_prefix - my_equal);
-        const int take = left < 0 ? 0 : (left > my_equal ? my_equal : left);
-        const int my_selected = my_greater + take;
-        int selected_prefix = my_selected;
+        const int left = eq_budget - (run_eq + pe - my_eq);
+        const int take = left < 0 ? 0 : (left > my_eq ? my_eq : left);
+        const int my_sel = my_gt + take;
+        int ps = my_sel;
 #pragma unroll
-        for (int offset = 1; offset < kQsaWave; offset <<= 1) {
-            const int other = __shfl_up_sync(kQsaMask, selected_prefix, offset, kQsaWave);
-            if (lane >= offset) selected_prefix += other;
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_w32( ps, o);
+            if (lane >= o) ps += y;
         }
-        int32_t* dst = out + run_selected + selected_prefix - my_selected;
-        for (int cell = 0; cell < my_selected; ++cell)
-            dst[cell] = (int32_t) (b * R + cell);
-        run_equal += __shfl_sync(kQsaMask, equal_prefix, kQsaWave - 1, kQsaWave);
-        run_selected += __shfl_sync(kQsaMask, selected_prefix, kQsaWave - 1, kQsaWave);
+        int32_t* dst = out + run_sel + ps - my_sel;
+        for (int c = 0; c < my_sel; ++c) dst[c] = (int32_t) (b * R + c);
+        run_eq += __shfl_w32( pe, 31);
+        run_sel += __shfl_w32( ps, 31);
     }
 }
 
 
+// Most queries a decode window scores in one call.
+constexpr int MQ = 8;
+
+// Block scores over rows of different sequences: row qi reads its slot's pooled / dead. The queries and the per-row
+// counts are staged once; per (block, row) the arithmetic and its order are block_scores_kernel's.
+constexpr int MQS = kQsaSegMaxRows;
+__global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_seg_kernel(QsaSegTable tab,
+                                                                            const float* __restrict__ q_idx,
+                                                                            const int32_t* __restrict__ steps, int nq,
+                                                                            int64_t max_blocks, float* __restrict__ out,
+                                                                            int skip_identity) {
+    __shared__ __align__(16) float qs[MQS * IDX_HEADS * IDX_DIM];
+    __shared__ int64_t s_nkv[MQS], s_nbid[MQS];
+    __shared__ const float* s_pooled[MQS];
+    __shared__ const float* s_dead[MQS];
+    pdl_launch_dependents();
+    pdl_wait();
+    if (skip_identity) {
+        bool all = true;
+        for (int q = 0; q < nq; ++q) all = all && steps[q * kStepCount + kStepNKv] <= steps[q * kStepCount + kStepWidth];
+        if (all) return;
+    }
+    if (threadIdx.x < nq) {
+        const QsaSegSlot& sl = tab.slots[tab.rows[threadIdx.x].slot];
+        s_nkv[threadIdx.x] = steps[threadIdx.x * kStepCount + kStepNKv];
+        s_nbid[threadIdx.x] = steps[threadIdx.x * kStepCount + kStepNBid];
+        s_pooled[threadIdx.x] = sl.pooled;
+        s_dead[threadIdx.x] = sl.dead;
+    }
+    __syncthreads();
+    int64_t top = 0;
+    for (int q = 0; q < nq; ++q) top = s_nbid[q] > top ? s_nbid[q] : top;
+    if ((int64_t) blockIdx.x * SCORE_WARPS > top) return;
+    for (int i = threadIdx.x; i < nq * IDX_HEADS * IDX_DIM; i += blockDim.x) qs[i] = q_idx[i];
+    __syncthreads();
+    const int lane = threadIdx.x & 31;
+    const int64_t wstride = (int64_t) gridDim.x * SCORE_WARPS;
+    for (int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5); b <= top && b < max_blocks; b += wstride) {
+        for (int qi = 0; qi < nq; ++qi) {
+            const int64_t n_bid = s_nbid[qi];
+            if (b > n_bid) continue;
+            const float4 k4 = *reinterpret_cast<const float4*>((b == n_bid ? s_dead[qi] : s_pooled[qi] + b * IDX_DIM) + lane * 4);
+            const float* q = qs + qi * IDX_HEADS * IDX_DIM + lane * 4;
+            float score = 0.0f;
+#pragma unroll
+            for (int h = 0; h < IDX_HEADS; ++h) {
+                const float4 q4 = *reinterpret_cast<const float4*>(q + h * IDX_DIM);
+                float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_w32( d, o);
+                score += d > 0.0f ? d : 0.0f;
+            }
+            if (lane == 0) {
+                if (b == n_bid && s_nkv[qi] % R != 0) score += 1e9f;
+                out[qi * max_blocks + b] = score;
+            }
+        }
+    }
+}
+
+// The four heads' dot products summed across the warp with the xor butterfly's pairing (16, 8, 4, 2, 1), but transposed so
+// that each exchange moves only the values the partner keeps: the sums are the butterfly's bit for bit (an add commutes).
+// Lane 0 returns the relu-sum over the heads in head order.
+__device__ __forceinline__ float heads_score(float a0, float a1, float a2, float a3, int lane) {
+    const bool hi = (lane & 16) != 0, b = (lane & 8) != 0;
+    const float r0 = __shfl_xor_w32( hi ? a0 : a2, 16);
+    const float r1 = __shfl_xor_w32( hi ? a1 : a3, 16);
+    const float e0 = (hi ? a2 : a0) + r0, e1 = (hi ? a3 : a1) + r1;
+    const float r2 = __shfl_xor_w32( b ? e0 : e1, 8);
+    float f = (b ? e1 : e0) + r2;
+    f += __shfl_xor_w32( f, 4);
+    f += __shfl_xor_w32( f, 2);
+    f += __shfl_xor_w32( f, 1);
+    const float r = f > 0.0f ? f : 0.0f;
+    const float g1 = __shfl_w32( r, 8), g2 = __shfl_w32( r, 16),
+                g3 = __shfl_w32( r, 24);
+    return ((r + g1) + g2) + g3;
+}
+
+// Block scores with the queries in registers (a lane holds its four dims of every head and query), so a CTA stages
+// nothing and needs no barrier, and the next block's key row is loaded before the current one is scored. Per (block,
+// query) the sums are block_scores_kernel's bit for bit. NQ is the register capacity: CTA row y takes the call's queries
+// [y NQ, y NQ + NQ), so a launch of gridDim.y rows scores up to gridDim.y NQ queries.
+template <int NQ>
+__global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const float* __restrict__ pooled,
+                                                                           const float* __restrict__ dead,
+                                                                           const float* __restrict__ q_idx,
+                                                                           const int32_t* __restrict__ steps, int nq,
+                                                                           int64_t max_blocks, float* __restrict__ out,
+                                                                           int skip_identity) {
+    pdl_launch_dependents();
+    pdl_wait();
+    if (skip_identity) {
+        bool all = true;
+        for (int q = 0; q < nq; ++q) all = all && steps[q * kStepCount + kStepNKv] <= steps[q * kStepCount + kStepWidth];
+        if (all) return;
+    }
+    {   // this CTA row's queries
+        const int q0 = (int) blockIdx.y * NQ;
+        if (q0 >= nq) return;
+        q_idx += (size_t) q0 * IDX_HEADS * IDX_DIM;
+        steps += (size_t) q0 * kStepCount;
+        out += (size_t) q0 * max_blocks;
+        nq = nq - q0 < NQ ? nq - q0 : NQ;
+    }
+    int64_t top = 0;
+    for (int q = 0; q < nq; ++q) {
+        const int64_t nb = steps[q * kStepCount + kStepNBid];
+        top = nb > top ? nb : top;
+    }
+    const int lane = threadIdx.x & 31;
+    const int64_t wstride = (int64_t) gridDim.x * SCORE_WARPS;
+    int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5);
+    const int64_t lim = top < max_blocks - 1 ? top : max_blocks - 1;
+    if (b > lim) return;
+    float4 kp = *reinterpret_cast<const float4*>(pooled + b * IDX_DIM + lane * 4);
+    int64_t nbid[NQ], nkv[NQ];
+    float4 qr[NQ][IDX_HEADS];
+#pragma unroll
+    for (int qi = 0; qi < NQ; ++qi) {
+        const int qc = qi < nq ? qi : nq - 1;
+        nbid[qi] = qi < nq ? steps[qc * kStepCount + kStepNBid] : -1;
+        nkv[qi] = steps[qc * kStepCount + kStepNKv];
+#pragma unroll
+        for (int h = 0; h < IDX_HEADS; ++h)
+            qr[qi][h] = *reinterpret_cast<const float4*>(q_idx + (qc * IDX_HEADS + h) * IDX_DIM + lane * 4);
+    }
+    const float4 kd = *reinterpret_cast<const float4*>(dead + lane * 4);
+    for (; b <= lim; b += wstride) {
+        const float4 cur = kp;
+        if (b + wstride <= lim) kp = *reinterpret_cast<const float4*>(pooled + (b + wstride) * IDX_DIM + lane * 4);
+#pragma unroll
+        for (int qi = 0; qi < NQ; ++qi) {
+            if (b > nbid[qi]) continue;
+            const float4 k4 = (b == nbid[qi]) ? kd : cur;
+            float dd[IDX_HEADS];
+#pragma unroll
+            for (int h = 0; h < IDX_HEADS; ++h) {
+                const float4 q4 = qr[qi][h];
+                dd[h] = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
+            }
+            float score = heads_score(dd[0], dd[1], dd[2], dd[3], lane);
+            if (lane == 0) {
+                if (b == nbid[qi] && nkv[qi] % R != 0) score += 1e9f;
+                out[qi * max_blocks + b] = score;
+            }
+        }
+    }
+}
+
+// ---- the decode top-k on a thread-block cluster (needs thread-block clusters).  One CTA per query (block_topk_reg_kernel, or
+// block_topk_kernel above 33,792 blocks: a --max-context over ~135K) makes four radix passes and two scans over up to
+// 65,538 blocks on ONE SM while the rest of the GPU idles - a decode window has 1-5 queries.  Here a cluster of CL_N
+// CTAs shares a query: CTA r holds the keys of blocks [r * per, (r + 1) * per) in shared memory, builds the digit
+// histogram of its keys, and the CTAs total the histograms by a reduce-scatter in distributed shared memory (below), so all
+// of them take the same digit. The emit pass needs each CTA's cells above / at the threshold: sent the same way, then
+// each CTA offsets its own by the ranks before it.
+// The one-CTA kernels' digit search is serial too: one thread over 256 bins per pass.
+//
+// IDENTICAL IDS, by construction rather than by luck: the threshold thr (the width-th largest key, cells counted with
+// their weights) and `above` (cells with a larger key) are pure functions of the multiset of (key, weight) - integer
+// histograms, summed in any order - and the digit rule is block_topk_kernel's, written as a scan (the largest digit d
+// whose cells at or above it reach `need`; 0 when none). The cells emitted are then fixed: every cell of a block with
+// key > thr, and the first eq_budget = width - above cells at thr in ascending order (a block at thr may be cut),
+// written in ascending cell order. Position of a thread's first cell = (cells above thr before it) + min(cells at thr
+// before it, eq_budget): the telescoped sum of the reference's per-thread clamp. NaN keys are 0 (order_key) as there.
+//
+// Synchronisation: one barrier.cluster arrive at entry (after the CTA's mbarriers are initialised), waited before the first
+// remote store. After that CTAs talk only through st.async stores that add their bytes to the receiver's mbarrier, one
+// mbarrier per exchange and each used once, so no cluster barrier or fence is needed. A CTA may exit once it has waited
+// for every exchange it receives; the stores it sent are complete by then at their receivers.
+constexpr int CL_N = 8;        // CTAs per query (the portable cluster size)
+constexpr int CL_T = 1024;     // threads per CTA
+constexpr int CL_MAXQ = 16;    // larger calls (prefill sub-batches) fill the GPU with one CTA per query already
+#define SEL_CLUSTER 0   // an older target's code is a trap; qsa_block_topk_cluster never launches it there
+
+#if SEL_CLUSTER
+__device__ __forceinline__ void cl_arrive() { asm volatile("barrier.cluster.arrive.release.aligned;\n" ::: "memory"); }
+__device__ __forceinline__ void cl_wait() { asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory"); }
+__device__ __forceinline__ unsigned cl_rank() {
+    unsigned r;
+    asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(r));
+    return r;
+}
+// exclusive block scan of a 64-bit value over CL_T threads; `total` = the CTA's sum
+__device__ __forceinline__ unsigned long long cl_excl_scan64(unsigned long long v, unsigned long long* s_warp,
+                                                             unsigned long long& total) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    unsigned long long x = v;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const unsigned long long y = __shfl_up_w32( x, o);
+        if (lane >= o) x += y;
+    }
+    if (lane == 31) s_warp[warp] = x;
+    __syncthreads();
+    if (warp == 0) {
+        const unsigned long long w = s_warp[lane];
+        unsigned long long z = w;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const unsigned long long y = __shfl_up_w32( z, o);
+            if (lane >= o) z += y;
+        }
+        s_warp[lane] = z - w;
+        if (lane == 31) s_warp[32] = z;
+    }
+    __syncthreads();
+    total = s_warp[32];
+    return s_warp[warp] + x - v;
+}
+#endif
+
+#if SEL_CLUSTER
+__device__ __forceinline__ uint32_t smem_u32(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
+__device__ __forceinline__ void mbar_init(uint32_t a, int count) {
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" ::"r"(a), "r"(count) : "memory");
+}
+__device__ __forceinline__ void mbar_expect(uint32_t a, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" ::"r"(a), "r"(bytes) : "memory");
+}
+__device__ __forceinline__ void mbar_wait(uint32_t a) {   // phase 0 of a barrier used once
+    asm volatile(
+        "{\n .reg .pred P1;\n LAB_WAIT:\n mbarrier.try_wait.parity.shared::cta.b64 P1, [%0], 0;\n @P1 bra DONE;\n bra LAB_WAIT;\n DONE:\n}\n" ::"r"(a)
+        : "memory");
+}
+__device__ __forceinline__ uint32_t cl_map32(uint32_t a, unsigned rank) {   // a in CTA `rank`'s shared memory
+    uint32_t o;
+    asm volatile("mapa.shared::cluster.u32 %0, %1, %2;\n" : "=r"(o) : "r"(a), "r"(rank));
+    return o;
+}
+// stores into another CTA's shared memory that add their bytes to that CTA's mbarrier
+__device__ __forceinline__ void st_async4(uint32_t dst, int4 v, uint32_t dst_bar) {
+    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [%0], {%1, %2, %3, %4}, [%5];\n" ::"r"(dst),
+                 "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w), "r"(dst_bar)
+                 : "memory");
+}
+__device__ __forceinline__ void st_async1(uint32_t dst, int v, uint32_t dst_bar) {
+    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.b32 [%0], %1, [%2];\n" ::"r"(dst), "r"(v), "r"(dst_bar)
+                 : "memory");
+}
+__device__ __forceinline__ void st_async2(uint32_t dst, unsigned long long v, uint32_t dst_bar) {
+    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v2.b32 [%0], {%1, %2}, [%3];\n" ::"r"(dst),
+                 "r"((uint32_t) v), "r"((uint32_t) (v >> 32)), "r"(dst_bar)
+                 : "memory");
+}
+#endif
+
+// The top-k of block_topk_kernel on a thread-block cluster, the radix passes exchanged as a reduce-scatter. Each pass: a CTA sends bins
+// [32 o, 32 o + 32) of its histogram to CTA o as 16-bit block counts. CTA o expands to cells, corrects the partial
+// tail block, and sends its slice total to every CTA. All see which slice holds the threshold digit, whose owner finds
+// the digit and sends it (with the cells above it) to every CTA. The stores land on the receiver's mbarrier, so there is
+// no cluster barrier or release fence per pass. The host checks that each CTA's block count fits in 16 bits.
+// grid (CL_N, nq), cluster (CL_N, 1, 1), CL_T threads, dynamic shared memory: ceil(max_blocks / CL_N) keys
+__global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* __restrict__ scores,
+                                                                  const int32_t* __restrict__ steps, int64_t max_blocks,
+                                                                  int64_t cap, int32_t* __restrict__ ids) {
+#if SEL_CLUSTER
+    extern __shared__ uint32_t keys[];                  // this CTA's blocks' keys
+    __shared__ __align__(16) uint32_t hin[4][CL_N][16];   // per pass and sender: its counts for this CTA's 32 bins, 16 bits each
+    __shared__ int stot[4][CL_N];                        // per pass: each CTA's slice total
+    __shared__ __align__(8) int sdig[4][2];              // per pass: the threshold digit, the cells above it in this level
+    __shared__ __align__(8) unsigned long long mbar[13];  // per pass: slices, totals, digit; then the cell counts
+    __shared__ __align__(16) int hloc[2][256];          // this CTA's histogram
+    __shared__ unsigned long long cnt[CL_N];            // per rank: its cells above thr (low 32 bits) and at it (high)
+    __shared__ unsigned long long s_warp[33];
+    __shared__ uint32_t s_prefix;
+    __shared__ int s_above;
+    const unsigned rank = cl_rank();
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    if (t == 0) {
+        for (int i = 0; i < 13; ++i) mbar_init(smem_u32(&mbar[i]), 1);
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+        for (int i = 0; i < 4; ++i) {
+            mbar_expect(smem_u32(&mbar[3 * i]), CL_N * 64);
+            mbar_expect(smem_u32(&mbar[3 * i + 1]), CL_N * 4);
+            mbar_expect(smem_u32(&mbar[3 * i + 2]), 8);
+        }
+        mbar_expect(smem_u32(&mbar[12]), CL_N * 8);
+    }
+    cl_arrive();                                        // phase 0: this CTA runs and its barriers exist
+    pdl_launch_dependents();
+    pdl_wait();
+    const int64_t qi = blockIdx.y;
+    const int32_t* st = steps + qi * kStepCount;
+    const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
+    int32_t* out = ids + qi * cap;
+    if (n_kv <= width) {                                // the identity, split over the cluster; no remote access
+        for (int64_t j = (int64_t) rank * CL_T + t; j < n_kv; j += (int64_t) CL_N * CL_T) out[j] = (int32_t) j;
+        return;
+    }
+    // the tail block n_bid weighs its cells (0..3); with none it is not a candidate (the reference skips w == 0)
+    const int wtail = (int) (n_kv - n_bid * R);
+    const int64_t nbe = n_bid + (wtail > 0 ? 1 : 0);
+    const int64_t per = (nbe + CL_N - 1) / CL_N;       // <= ceil(max_blocks / CL_N), the keys the host sized
+    const int64_t lo = (int64_t) rank * per < nbe ? (int64_t) rank * per : nbe;
+    const int64_t hi = lo + per < nbe ? lo + per : nbe;
+    const int n = (int) (hi - lo);
+    const int tail_i = (wtail > 0 && n_bid >= lo && n_bid < hi) ? (int) (n_bid - lo) : -1;
+    const float* sc = scores + qi * max_blocks;
+    const uint32_t tail_key = wtail > 0 ? order_key(sc[n_bid]) : 0;
+    for (int i = t; i < n; i += CL_T) keys[i] = order_key(sc[lo + i]);
+    for (int i = t; i < 2 * 256; i += CL_T) (&hloc[0][0])[i] = 0;
+    __syncthreads();
+    uint32_t prefix = 0;
+    int above = 0;                                      // cells strictly above the digits fixed so far
+    for (int pass = 0; pass < 4; ++pass) {
+        const int shift = 24 - 8 * pass;
+        const uint32_t hmask = pass == 0 ? 0u : (0xffffffffu << (shift + 8));
+        int* hl = hloc[pass & 1];
+        // warp-aggregated: the scores share their top bits, so plain atomics would queue on a few bins
+        for (int i0 = 0; i0 < n; i0 += CL_T) {
+            const int i = i0 + t;
+            int bin = -1;
+            if (i < n) {
+                const uint32_t k = keys[i];
+                if ((k & hmask) == prefix) bin = (int) ((k >> shift) & 255);
+            }
+            const unsigned same = wave32_match_any( bin);
+            if (bin >= 0 && lane == __ffs(same) - 1) atomicAdd(&hl[bin], __popc(same));
+        }
+        __syncthreads();
+        if (pass == 0) cl_wait();                       // phase 0 done: every CTA's shared memory is there
+        for (int i = t; i < 256; i += CL_T) hloc[(pass + 1) & 1][i] = 0;
+        if (warp == 0) {
+            // reduce-scatter: this CTA's 32 bins [32 o, 32 o + 32) go to CTA o as 16-bit counts, 4 int4 stores each
+            {
+                const int dst = lane >> 2, c = lane & 3;
+                const int* h = hl + dst * 32 + c * 8;
+                int4 v;
+                v.x = (int) ((uint32_t) h[0] | ((uint32_t) h[1] << 16));
+                v.y = (int) ((uint32_t) h[2] | ((uint32_t) h[3] << 16));
+                v.z = (int) ((uint32_t) h[4] | ((uint32_t) h[5] << 16));
+                v.w = (int) ((uint32_t) h[6] | ((uint32_t) h[7] << 16));
+                st_async4(cl_map32(smem_u32(reinterpret_cast<int4*>(&hin[pass][rank][0]) + c), (unsigned) dst), v,
+                          cl_map32(smem_u32(&mbar[3 * pass]), (unsigned) dst));
+            }
+            mbar_wait(smem_u32(&mbar[3 * pass]));
+            // this CTA owns bins 32 rank .. 32 rank + 31: lane j totals bin 32 rank + j over the senders
+            int tj = 0;
+#pragma unroll
+            for (int r = 0; r < CL_N; ++r) tj += (int) ((hin[pass][r][lane >> 1] >> ((lane & 1) * 16)) & 0xffffu);
+            tj *= R;
+            // The histogram counted the tail as a full block. Its receiving bin knows the actual weight.
+            if (wtail > 0 && (tail_key & hmask) == prefix && ((tail_key >> shift) & 255u) == rank * 32u + lane)
+                tj += wtail - R;
+            int stotal = tj;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) stotal += __shfl_xor_w32( stotal, o);
+            if (lane < CL_N)
+                st_async1(cl_map32(smem_u32(&stot[pass][rank]), (unsigned) lane), stotal,
+                          cl_map32(smem_u32(&mbar[3 * pass + 1]), (unsigned) lane));
+            mbar_wait(smem_u32(&mbar[3 * pass + 1]));
+            // the slice holding the need-th cell from the top (slice 7 is the top bins)
+            const int need = (int) width - above;
+            const int sv = lane < CL_N ? stot[pass][CL_N - 1 - lane] : 0;
+            int incl = sv;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const int y = __shfl_up_w32( incl, o);
+                if (lane >= o) incl += y;
+            }
+            const int excl = incl - sv;
+            const unsigned hit = wave32_ballot( lane < CL_N && excl < need && incl >= need);
+            // no hit cannot happen (the cells total n_kv > width); the reference would then take digit 0
+            const int who = hit ? __ffs(hit) - 1 : CL_N - 1;
+            const int owner = CL_N - 1 - who;
+            const int excl_s = __shfl_w32( excl, who);
+            if ((int) rank == owner) {
+                // within the slice: bin j of the slice, from the top
+                const int needc = need - excl_s;
+                int x = tj;
+#pragma unroll
+                for (int o = 1; o < 32; o <<= 1) {
+                    const int y = __shfl_down_w32( x, o);
+                    if (lane + o < 32) x += y;
+                }
+                const int ex = x - tj;
+                const unsigned h2 = wave32_ballot( ex < needc && x >= needc);
+                const int w2 = h2 ? __ffs(h2) - 1 : 0;
+                const int dig = 32 * owner + w2;
+                const int add = excl_s + __shfl_w32( ex, w2);
+                if (lane < CL_N)
+                    st_async2(cl_map32(smem_u32(&sdig[pass][0]), (unsigned) lane),
+                              (unsigned long long) (uint32_t) dig | ((unsigned long long) (uint32_t) add << 32),
+                              cl_map32(smem_u32(&mbar[3 * pass + 2]), (unsigned) lane));
+            }
+            mbar_wait(smem_u32(&mbar[3 * pass + 2]));
+            if (lane == 0) {
+                s_prefix = prefix | ((uint32_t) sdig[pass][0] << shift);
+                s_above = above + sdig[pass][1];
+            }
+        }
+        __syncthreads();
+        prefix = s_prefix;
+        above = s_above;
+    }
+    const uint32_t thr = prefix;
+    const int64_t eq_budget = width - above;           // cells at thr that fit, lowest index first
+    // each thread a contiguous run of the CTA's keys; an odd run length keeps the shared reads conflict-free
+    int seg = (n + CL_T - 1) / CL_T;
+    if ((seg & 1) == 0 && seg > 0) ++seg;
+    const int s0 = t * seg < n ? t * seg : n, s1 = s0 + seg < n ? s0 + seg : n;
+    uint32_t gt = 0, eq = 0;
+    for (int i = s0; i < s1; ++i) {
+        const uint32_t k = keys[i], w = i == tail_i ? (uint32_t) wtail : (uint32_t) R;
+        if (k > thr) gt += w;
+        else if (k == thr) eq += w;
+    }
+    unsigned long long cta;
+    const unsigned long long before =
+        cl_excl_scan64((unsigned long long) gt | ((unsigned long long) eq << 32), s_warp, cta);
+    if (t < CL_N) st_async2(cl_map32(smem_u32(&cnt[rank]), (unsigned) t), cta, cl_map32(smem_u32(&mbar[12]), (unsigned) t));
+    mbar_wait(smem_u32(&mbar[12]));
+    int64_t gt_off = 0, eq_off = 0;
+    for (unsigned r = 0; r < rank; ++r) {
+        gt_off += (int64_t) (cnt[r] & 0xffffffffu);
+        eq_off += (int64_t) (cnt[r] >> 32);
+    }
+    const int64_t eq_before = eq_off + (int64_t) (before >> 32);
+    int64_t wpos = gt_off + (int64_t) (before & 0xffffffffu) + (eq_before < eq_budget ? eq_before : eq_budget);
+    int64_t eq_left = eq_budget - eq_before;
+    if (eq_left < 0) eq_left = 0;
+    for (int i = s0; i < s1; ++i) {
+        const uint32_t k = keys[i];
+        const int w = i == tail_i ? wtail : R;
+        const int64_t b = lo + i;
+        if (k > thr) {
+            for (int c = 0; c < w; ++c) out[wpos++] = (int32_t) (b * R + c);
+        } else if (k == thr) {
+            for (int c = 0; c < w && eq_left > 0; ++c, --eq_left) out[wpos++] = (int32_t) (b * R + c);
+        }
+    }
+#else
+    (void) scores; (void) steps; (void) max_blocks; (void) cap; (void) ids;
+    __builtin_trap();
+#endif
+}
 }  // namespace
 
 void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
@@ -502,12 +873,37 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
         basalt::log::error("basalt", "qsa_block_scores: unsupported indexer geometry");
         std::exit(1);
     }
-    // One Wave64 group per block, four groups per CTA. This single kernel handles
-    // short decode batches, long prefill batches, and captured launches uniformly.
+    // a block past a query's n_bid returns at once: the grid need only reach the batch's largest n_bid (C-1)
+    if (nq <= MQ && active_blocks <= 0) {   // no active count: decode (captured or not) and prefill's pooled16
+        static int grid_of[64] = {};   // two CTAs per multiprocessor
+        int dev = 0;
+        if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) { (void) hipGetLastError(); dev = 0; }
+        if (grid_of[dev] == 0) {
+            int sms = 0;
+            hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            grid_of[dev] = 2 * (sms > 0 ? sms : 64);
+        }
+        const dim3 g((unsigned) grid_of[dev]);
+        if (nq <= 2)
+            launch_pdl(block_scores_rg_kernel<2>, g, dim3(SCORE_WARPS * 32), 0, (hipStream_t) stream, pooled, dead, q_idx,
+                       steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+        else if (nq <= 4)
+            launch_pdl(block_scores_rg_kernel<4>, g, dim3(SCORE_WARPS * 32), 0, (hipStream_t) stream, pooled, dead, q_idx,
+                       steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+        else {   // rows of four queries side by side, the grid's CTAs split between them; a later row's key reads
+                 // mostly hit L2
+            const unsigned rows = (unsigned) ((nq + 3) / 4);
+            launch_pdl(block_scores_rg_kernel<4>, dim3(g.x / rows > 0 ? g.x / rows : 1u, rows), dim3(SCORE_WARPS * 32), 0,
+                       (hipStream_t) stream, pooled, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+        }
+        const hipError_t e = hipGetLastError();
+        if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores rg: %s", hipGetErrorString(e)); std::exit(1); }
+        return;
+    }
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
-    const dim3 grid((unsigned) ((reach + SCORE_WAVES - 1) / SCORE_WAVES), (unsigned) nq);
-    block_scores_kernel<<<grid, SCORE_WAVES * kQsaWave, 0, reinterpret_cast<hipStream_t>(stream)>>>(
-        pooled, dead, q_idx, steps, max_blocks, scores, skip_identity ? 1 : 0);
+    const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
+    block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (hipStream_t) stream>>>(pooled, dead, q_idx, steps, max_blocks,
+                                                                              scores);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores: %s", hipGetErrorString(e)); std::exit(1); }
 }
@@ -515,17 +911,15 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
 void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_t* steps, int64_t nq, int64_t max_blocks,
                           const QsaShapes& s, float* scores, void* stream, bool skip_identity) {
     if (nq <= 0) return;
-    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > kQsaSegMaxRows || t.n_rows < nq) {
+    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > MQS || t.n_rows < nq) {
         basalt::log::error("basalt", "qsa_block_scores_seg: unsupported indexer geometry or row count");
         std::exit(1);
     }
-    const dim3 grid((unsigned) ((max_blocks + SCORE_WAVES - 1) / SCORE_WAVES), (unsigned) nq);
-    launch_pdl(block_scores_seg_kernel, grid, dim3(SCORE_WAVES * kQsaWave), 0, reinterpret_cast<hipStream_t>(stream),
-               t, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+    launch_pdl(block_scores_seg_kernel, dim3(256), dim3(SCORE_WARPS * 32), 0, (hipStream_t) stream, t, q_idx, steps,
+               (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_scores_seg: %s", hipGetErrorString(e)); std::exit(1); }
 }
-
 
 
 void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
@@ -535,22 +929,22 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
         basalt::log::error("basalt", "qsa_block_topk: unsupported geometry or cap");
         std::exit(1);
     }
-    block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, reinterpret_cast<hipStream_t>(stream)>>>(scores, steps, max_blocks, cap, ids);
+    block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, (hipStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_topk: %s", hipGetErrorString(e)); std::exit(1); }
 }
 
+namespace {
+bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                         const QsaShapes& s, int32_t* ids, void* stream) {
+    (void) scores; (void) steps; (void) nq; (void) max_blocks; (void) cap; (void) s; (void) ids; (void) stream;
+    return false;
+}
+}  // namespace
+
 bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                             const QsaShapes& s, int32_t* ids, void* stream) {
-    (void) scores;
-    (void) steps;
-    (void) nq;
-    (void) max_blocks;
-    (void) cap;
-    (void) s;
-    (void) ids;
-    (void) stream;
-    return false;
+    return topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream);
 }
 
 void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
@@ -558,6 +952,8 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // keys in registers when every query's blocks fit (contexts up to ~135K cells), else the same threads reading
     // them from memory; the same ids
     if (nq <= 0) return;
+    // a cluster of CL_N CTAs per query for the calls of a few queries (decode windows); the same ids
+    if (nq <= CL_MAXQ && qsa_block_topk_cluster(scores, steps, nq, max_blocks, cap, s, ids, stream)) return;
     const int64_t reach = max_blocks;
     const int64_t fit = (int64_t) TK_T * TK_PER;
     constexpr int64_t kWideMinBlocks = 4608;   // a prompt batch below ~18K cells is faster on the reference kernel
@@ -570,12 +966,12 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         std::exit(1);
     }
     if (reach > fit)   // past the register kernel's reach
-        block_topk_wide_kernel<<<(unsigned) nq, TK_T, 0, reinterpret_cast<hipStream_t>(stream)>>>(scores, steps, max_blocks, cap, ids);
+        block_topk_wide_kernel<<<(unsigned) nq, TK_T, 0, (hipStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     else
     if (reach <= (int64_t) TK_T * TK_PER)
-        block_topk_reg_kernel<TK_PER><<<(unsigned) nq, TK_T, 0, reinterpret_cast<hipStream_t>(stream)>>>(scores, steps, max_blocks, cap, ids);
+        block_topk_reg_kernel<TK_PER><<<(unsigned) nq, TK_T, 0, (hipStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     else
-        block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, reinterpret_cast<hipStream_t>(stream)>>>(scores, steps, max_blocks, cap, ids);
+        block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (hipStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "qsa_block_topk: %s", hipGetErrorString(e)); std::exit(1); }
 }

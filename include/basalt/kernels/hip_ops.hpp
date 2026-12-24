@@ -9,6 +9,12 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+
+// CUDA's `__grid_constant__` parameter attribute has no AMD counterpart: the parameter is passed as it is.
+#ifndef __grid_constant__
+#define __grid_constant__
+#endif
+
 namespace basalt::kernels {
 
 // Four unsigned bytes, compared lane by lane: 0xff in every lane that differs, 0 elsewhere.

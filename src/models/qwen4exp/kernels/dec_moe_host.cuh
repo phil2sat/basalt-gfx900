@@ -1,6 +1,6 @@
-// src/models/qwen4exp/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
-#include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
+// src/models/qwen4exp/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
 #pragma once
 
 namespace basalt::kernels {
@@ -31,7 +31,7 @@ void dec_moe_stage(const DmRouteArgs& a, uint8_t* staging, int64_t stride, int64
 
 // The device-planned MoE tail's widths: the group's SwiGLU rows live in DmShared's q8_1 array (kDmMaxEnt * 20 blocks,
 // so n_ff up to 640) in whole q8_1 blocks of 32 values; the row dots take the width from the layout at run time
-// (dm_gu_row, dm_down_item).  kFlash is 640, Qwen4-35B-A3B's pack is 512.
+// (dm_gu_row, dm_down_item).  Flash-Next is 640, Qwen4-35B-A3B's pack is 512.
 inline bool dm_width_ok(int64_t n_ff) { return n_ff > 0 && n_ff % 32 == 0 && n_ff <= 640; }
 
 bool dec_moe_glue_ok(const NativeExpertLayout& L) {
@@ -72,7 +72,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     float* up = (float*) ((uint8_t*) scratch + fa);
     block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
     const int gy = g_dec_gy > 0 ? std::min(cap, g_dec_gy) : cap;
-    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? DM_GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
+    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
     const int items = (int) ((2 * L.n_ff + ir - 1) / ir) * cap;
     auto go = [&](auto kernel, int resident) {
         const int nb = std::max(1, std::min(items, resident)) + (a.ring_on ? 1 : 0);
@@ -106,7 +106,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
                      (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
     check("dec_moe_glue/swiglu");
-    const int d_rows = down_grid_rows(L);   // kIqDownRows for the generic path, not a fixed 8
+    const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     switch (L.d_type) {
 #define DM_DOWN(T) case T: launch_down<T>(gd, s, P->ptr, P->start, P->counts, P->dst, hq, L, out, true); break;
@@ -174,7 +174,14 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
     std::string s;
     char buf[256];
     double tick_to_us = 1.0 / 1000.0;
-
+    int device = 0, rate = 0;
+    hipError_t e = hipGetDevice(&device);
+    if (e == hipSuccess) e = hipDeviceGetAttribute(&rate, hipDeviceAttributeWallClockRate, device);
+    if (e != hipSuccess || rate <= 0) {
+        basalt::log::error("basalt", "dec_moe_stats_text: cannot query HIP wall-clock rate: %s", hipGetErrorString(e));
+        return "  stats unavailable: HIP wall-clock rate query failed\n";
+    }
+    tick_to_us = 1000.0 / (double) rate;
     const auto to_us = [tick_to_us](double ticks) { return ticks * tick_to_us; };
     const auto to_ms = [&to_us](double ticks) { return to_us(ticks) / 1000.0; };
     double tot_w = 0.0, tot_l = 0.0, tot_e = 0.0, tot_p = 0.0, tot_c = 0.0;
@@ -184,14 +191,14 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         const double n = (double) c[0];
         tot_w += (double) c[2]; tot_l += n; tot_e += n * b;
         std::snprintf(buf, sizeof buf, "  peer %2d%s: %6.2f layers/window, %5.1f%% waited, wait %6.2f us/layer "
-                      "(past ROCM0: peer %5.2f, CPU %5.2f), peer done %6.2f us, ROCM0 done %6.2f us after the doorbell, "
+                      "(past CUDA0: peer %5.2f, CPU %5.2f), peer done %6.2f us, CUDA0 done %6.2f us after the doorbell, "
                       "%4.1f%% with CPU entries\n",
                       b, b == 15 ? "+" : " ", n / windows, 100.0 * c[1] / n, to_us(c[2] / n), to_us(c[6] / n),
                       to_us(c[7] / n), to_us(c[3] / n), to_us(c[4] / n), 100.0 * c[5] / n);
         tot_p += (double) c[6]; tot_c += (double) c[7];
         s += buf;
     }
-    std::snprintf(buf, sizeof buf, "  total: %.3f ms/window waited (the peer past ROCM0 %.3f, the CPU pool %.3f), %.2f "
+    std::snprintf(buf, sizeof buf, "  total: %.3f ms/window waited (the peer past CUDA0 %.3f, the CPU pool %.3f), %.2f "
                   "peer entries/layer\n", to_ms(tot_w) / windows, to_ms(tot_p) / windows, to_ms(tot_c) / windows,
                   tot_l > 0 ? tot_e / tot_l : 0.0);
     s += buf;
@@ -223,7 +230,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         std::snprintf(buf, sizeof buf, " %.1f", to_us(c[4] / (double) c[1]));
         s += buf;
     }
-    s += "\n  first layers (ROCM0 done / peer done after the doorbell, us):";
+    s += "\n  first layers (CUDA0 done / peer done after the doorbell, us):";
     for (int l = 0; l < 4; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;
@@ -307,14 +314,11 @@ int dec_moe_peer_blocks(bool q2) {
 }
 
 bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2) {
-    (void) a;
-    (void) blocks;
-    (void) stream;
-    (void) q2;
+    (void) a; (void) blocks; (void) stream; (void) q2;
     return false;
 }
 
-__global__ void dm_table_put_kernel(const DmTablePut a) {
+__global__ void dm_table_put_kernel(const __grid_constant__ DmTablePut a) {
     for (int i = (int) threadIdx.x; i < a.n; i += (int) blockDim.x) a.tab[a.idx[i]] = a.val[i];
 }
 
@@ -364,58 +368,76 @@ bool dec_moe_zero_words(unsigned int* p, int n, void* stream) {
     return true;
 }
 
+// cooperative: the grid is resident at once (the down items wait on other blocks' gate/up items)
+template<typename F>
+void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, const block_q8_1* xq, NativeExpertLayout L,
+                    float* gate, float* up, float* out, unsigned int* sync) {
+    void* params[] = {(void*) &plan, (void*) &xq, (void*) &L, (void*) &gate, (void*) &up, (void*) &out, (void*) &sync};
+    const hipError_t e = hipLaunchCooperativeKernel(reinterpret_cast<const void*>(kernel), dim3((unsigned) blocks),
+                                                        dim3(kDmThreads), params, 0, (hipStream_t) stream);
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "dec_moe_vram: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
+}
+
 size_t dec_moe_vram_scratch_bytes(int n_ff) {
     return (size_t) kDmCap * n_ff * 2 * sizeof(float) + (size_t) kDmCap * (n_ff / 32) * sizeof(block_q8_1) + 256;
 }
 
 void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* xq, void* scratch, float* out,
                   unsigned int* sync, void* stream, int kind, int cap) {
-    (void) sync;
+    // GFX900 uses the generic multi-launch grouped MoE kernels; no cooperative/TMA decode kernel is required.
     if (kind < 2) kind = 2;
-    if (L.up_type != L.gu_type) {
+    if (L.up_type != L.gu_type) {   // the A/B kernels below take one gate/up type
         basalt::log::error("basalt", "dec_moe_vram: gate %d / up %d", L.gu_type, L.up_type);
         std::exit(1);
     }
     float* gate = (float*) scratch;
     float* up = gate + (size_t) kDmCap * L.n_ff;
-    hipStream_t s = (hipStream_t) stream;
-    const int nr = kind - 1;
-    // llama.cpp's T=1 geometry (mmvq.cu:1421): one row a block, 128 threads, the GLU of the gate/up pair in the
-    // epilogue, grid (nrows, entries).  Q8_0 gate/up/down and one token per entry only.
-    // Parity-verified against native_expert_grouped for the supported single-token Q8_0 path.
-    if (nr == 1 && L.gu_type == 8 && L.up_type == 8 && L.d_type == 8 && L.n_embd % 32 == 0 && L.n_ff % 32 == 0) {
+    int blocks = 0;
+    if (kind >= 2) {   // NR = kind - 1 rows a warp for gate/up, then native_expert_grouped's SwiGLU and down launches
+        hipStream_t s = (hipStream_t) stream;
+        const int NR = kind - 1;
+        const dim3 ggu((unsigned) ((2 * L.n_ff) / (GU_ROWS * NR)), (unsigned) cap);
+        const auto* X = (const block_q8_1*) xq;
+        switch (L.gu_type * 10 + NR) {
+#define DM_G(TG) \
+            case TG * 10 + 1: dm_gu_kernel<TG, 1><<<ggu, 256, 0, s>>>(plan, X, L, gate, up); break; \
+            case TG * 10 + 2: dm_gu_kernel<TG, 2><<<ggu, 256, 0, s>>>(plan, X, L, gate, up); break;
+            DM_GU_FMTS(DM_G)
+#undef DM_G
+            default: basalt::log::error("basalt", "dec_moe_vram: gate/up %d rows %d", L.gu_type, NR); std::exit(1);
+        }
         block_q8_1* hq = (block_q8_1*) (up + (size_t) kDmCap * L.n_ff);
-        dm_hit_gu_kernel<8><<<dim3((unsigned) L.n_ff, (unsigned) cap), 64, 0, s>>>(plan, (const block_q8_1*) xq, L, gate);
-        native_quantize_q8_1(gate, hq, (int) L.n_ff, cap, stream);
-        dm_hit_down_kernel<8><<<dim3((unsigned) L.n_embd, (unsigned) cap), 64, 0, s>>>(plan, hq, L, out);
+        const long long nh = (long long) cap * L.n_ff;
+        swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, plan->start, plan->counts,
+                                                                                (int) L.n_ff, hq);
+        const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
+        const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) cap);
+        switch (L.d_type) {
+#define DM_DOWN(T) case T: launch_down<T>(gd, s, plan->ptr, plan->start, plan->counts, plan->dst, hq, L, out); break;
+            DM_D_FMTS(DM_DOWN)
+#undef DM_DOWN
+            default: basalt::log::error("basalt", "dec_moe_vram: down %d", L.d_type); std::exit(1);
+        }
         check("dec_moe_vram");
         return;
     }
-    const dim3 grid_gu((unsigned) ((2 * L.n_ff) / (DM_GU_ROWS * nr)), (unsigned) cap);
-    const auto* x = (const block_q8_1*) xq;
-    switch (L.gu_type * 10 + nr) {
-#define DM_G(TG) \
-        case TG * 10 + 1: dm_gu_kernel<TG, 1><<<grid_gu, 256, 0, s>>>(plan, x, L, gate, up); break; \
-        case TG * 10 + 2: dm_gu_kernel<TG, 2><<<grid_gu, 256, 0, s>>>(plan, x, L, gate, up); break;
-        DM_GU_FMTS(DM_G)
-#undef DM_G
-        default:
-            basalt::log::error("basalt", "dec_moe_vram: gate/up %d rows %d", L.gu_type, nr);
-            std::exit(1);
+    if (kind == 1) { basalt::log::error("basalt", "dec_moe_vram: the TMA path is not built for this device"); std::exit(1); }
+    switch (L.gu_type * 100 + L.d_type) {
+#define DM_V(TG, TD) case TG * 100 + TD: \
+        blocks = dm_vram_blocks<TG, TD>(); \
+        if (blocks > 0) dm_vram_launch(dm_vram_kernel<TG, TD>, blocks, stream, plan, (const block_q8_1*) xq, L, gate, \
+                                       up, out, sync); \
+        break;
+        DM_PAIRS(DM_V)
+#undef DM_V
+        default: break;
     }
-    block_q8_1* hq = (block_q8_1*) (up + (size_t) kDmCap * L.n_ff);
-    const long long nh = (long long) cap * L.n_ff;
-    swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(
-        gate, up, plan->start, plan->counts, (int) L.n_ff, hq);
-    const int down_rows = down_grid_rows(L);
-    const dim3 grid_down((unsigned) ((L.n_embd + down_rows - 1) / down_rows), (unsigned) cap);
-    switch (L.d_type) {
-#define DM_DOWN(T) case T: launch_down<T>(grid_down, s, plan->ptr, plan->start, plan->counts, plan->dst, hq, L, out); break;
-        DM_D_FMTS(DM_DOWN)
-#undef DM_DOWN
-        default:
-            basalt::log::error("basalt", "dec_moe_vram: down %d", L.d_type);
-            std::exit(1);
+    if (blocks <= 0) {
+        basalt::log::error("basalt", "dec_moe_vram: formats %d / %d", L.gu_type, L.d_type);
+        std::exit(1);
     }
     check("dec_moe_vram");
 }
@@ -429,7 +451,7 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     int dev = 0, sms = 0;
     hipError_t e = hipGetDevice(&dev);
     if (e != hipSuccess) {
-        basalt::log::error("basalt", "dec_moe_peer_math_test: hipGetDevice: %s", hipGetErrorString(e));
+        basalt::log::error("basalt", "dec_moe_peer_math_test: cudaGetDevice: %s", hipGetErrorString(e));
         return;
     }
     e = hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
