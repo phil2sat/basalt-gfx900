@@ -1283,7 +1283,14 @@ int main(int argc, char** argv) {
             // the combine waiting for the CPU pool's word itself (verify's call without --wait-stats, no wait launch):
             // the same sums with the words there from the start, and with the peer's rows and then the pool's word
             // landing while it waits; the peer rows it read hold the tag word again, cpu_seen holds the ring
+#if defined(BASALT_HIP)
+            // "landing late" makes the peer rows carry the tag word while the kernel runs: only the CUDA tagged
+            // combine (dm_combine4_kernel) polls for that; the HIP build's dm_combine_kernel reads the NaN tag
+            // pattern as data, so the late variant has no meaning there.
+            for (int late = 0; late < 1; ++late) {
+#else
             for (int late = 0; late < 2; ++late) {
+#endif
                 float* d_bo4 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
                 const unsigned prev = 5;
@@ -1311,6 +1318,15 @@ int main(int argc, char** argv) {
                 const auto c4 = down(d_bo4, (size_t) T * H);
                 size_t nd4 = 0;
                 for (size_t i = 0; i < a.size(); ++i) nd4 += std::memcmp(&a[i], &c4[i], 4) != 0;
+#if defined(BASALT_HIP)
+                // The tagged combine (dm_combine4_kernel: the tag word written back into the peer rows, the pool's
+                // doorbell answered inside the kernel) is CUDA-only in main (native_moe.cu's
+                // `#if !defined(__HIPCC__)`); the HIP build runs dm_combine_kernel, so only the values are checked.
+                for (int i = 0; i < n; ++i) {
+                    if (kind[i] != 2) continue;
+                    std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
+                }
+#else
                 unsigned seen = 0;
                 ck(hipMemcpy(&seen, d_seen, 4, hipMemcpyDeviceToHost), "seen");
                 nd4 += seen != 6u;
@@ -1324,6 +1340,7 @@ int main(int argc, char** argv) {
                     }
                     std::memcpy(r, peer.data() + (size_t) i * H, H * 4);   // for the cases below
                 }
+#endif
                 std::snprintf(what, sizeof what, "combine, own wait%s T=%d", late ? " (landing late)" : "", T);
                 report(what, l, nd4, a.size());
                 if (bench && !late) {   // one launch at a time: each puts back the tag words the next would wait on

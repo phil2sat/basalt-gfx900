@@ -52,6 +52,8 @@ int main(int argc, char** argv) {
     hipMalloc(&d_cnt, 8 * 8);
     for (auto& t : d_tab) hipMalloc(&t, NE * 4);
     long bad = 0, windows = 0, skipped = 0, swapped = 0, entries = 0;
+    int dbg = 0;
+    float lam0_max = 0.0f;
     for (int it = 0; it < 3000; ++it) {
         const int nt = 1 + (int) (rng() % MAXT), ntab = 1 + (int) (rng() % ResidentTabs::kMax);
         const float lambda = it % 5 == 0 ? 0.0f : 0.25f + (float) (rng() % 400) / 100.0f;
@@ -81,7 +83,18 @@ int main(int argc, char** argv) {
         hipMemcpy(c, d_cnt, sizeof c, hipMemcpyDeviceToHost);
         ++windows;
         if (lambda == 0.0f) {
-            bad += std::memcmp(gi.data(), gi0.data(), nt * K * 4) != 0 || std::memcmp(gw.data(), gw0.data(), nt * K * 4) != 0;
+            const bool ib = std::memcmp(gi.data(), gi0.data(), nt * K * 4) != 0;
+            float wmax = 0.0f;
+            for (int i = 0; i < nt * K; ++i) wmax = std::fmax(wmax, std::fabs(gw[i] - gw0[i]));
+            if (wmax > lam0_max) lam0_max = wmax;
+            // the two kernels normalise the same probabilities in a different order (1-ulp weight differences);
+            // the ids must be identical, the weights within the router's float noise
+            const bool wb = wmax > 1e-6f;
+            if ((ib || wb) && dbg < 6) {
+                ++dbg;
+                std::printf("  lam0 window nt=%d ntab=%d ids_diff=%d wmax %.3e\n", nt, ntab, (int) ib, (double) wmax);
+            }
+            bad += ib || wb;
             continue;
         }
         long want_swap = 0, want_out = 0;
@@ -105,8 +118,20 @@ int main(int argc, char** argv) {
             double ws = 0;
             for (int j = 0; j < K; ++j) ws += p[ord[j]];
             for (int j = 0; j < K && !tie; ++j) {
-                bad += gi[t * K + j] != ord[j];
-                bad += std::fabs(gw[t * K + j] - (float) (p[ord[j]] / ws)) > 1e-5f;
+                const bool idbad = gi[t * K + j] != ord[j];
+                const bool wbad = std::fabs(gw[t * K + j] - (float) (p[ord[j]] / ws)) > 1e-5f;
+                if ((idbad || wbad) && dbg < 8) {
+                    ++dbg;
+                    const int g = gi[t * K + j];
+                    const auto res = [&](int e) { for (const auto& tb : tab) if (tb[e] >= 0) return 1; return 0; };
+                    std::printf("  mm window t=%d rank %d: got id %d (res %d, p %.6g, sc %.6g) want id %d (res %d, p %.6g, sc %.6g)"
+                                " | w got %.7g want %.7g | rank10/11 sc margin %.3g\n",
+                                t, j, g, g < NE ? res(g) : -1, g < NE ? p[g] : 0.0, g < NE ? sc[g] : 0.0,
+                                ord[j], res(ord[j]), p[ord[j]], sc[ord[j]], gw[t * K + j], (float) (p[ord[j]] / ws),
+                                sc[ord[K - 1]] - sc[ord[K]]);
+                }
+                bad += idbad;
+                bad += wbad;
                 want_swap += p[ord[j]] < p[uord[K - 1]];
                 bool in = false;
                 for (const auto& tb : tab) in |= tb[ord[j]] >= 0;
@@ -116,8 +141,15 @@ int main(int argc, char** argv) {
         if (tie) { ++skipped; continue; }
         swapped += want_swap;
         entries += nt * K;
-        bad += (long) c[3] != nt * K || (long) c[4] != want_swap || (long) c[5] != want_out;
+        const bool cbad = (long) c[3] != nt * K || (long) c[4] != want_swap || (long) c[5] != want_out;
+        if (cbad && dbg < 6) {
+            ++dbg;
+            std::printf("  cnt window nt=%d: c[3] %llu (want %ld), c[4] %llu (want %ld), c[5] %llu (want %ld), ntab=%d lambda=%.2f\n",
+                        nt, c[3], (long) nt * K, c[4], want_swap, c[5], want_out, ntab, (double) lambda);
+        }
+        bad += cbad;
     }
+    std::printf("route_prior_parity: lambda0 max weight diff %.3e\n", (double) lam0_max);
     std::printf("route_prior_parity: %ld windows (%ld skipped as ties), %ld of %ld entries picked by the bias, %ld mismatches\n",
                 windows, skipped, swapped, entries, bad);
     if (bench) {
