@@ -1,7 +1,6 @@
 // src/platform/file.cpp - see include/basalt/platform/file.hpp.
 //
-// One implementation per platform behind one spelling per call. The Linux half is the plain POSIX call the engine
-// made there before; the Windows half is the wide-call form of it, plus what reading a CRT descriptor needs there.
+// Plain POSIX calls: this tree builds for Linux x86-64 only.
 #include "basalt/platform/file.hpp"
 
 #include <cerrno>
