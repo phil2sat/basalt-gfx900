@@ -272,3 +272,23 @@ Produktions-`native_mmvq`, ncols=1, 8 rotierte Gewichtskopien, hipEvents, 40 Ite
   vollständig Launch-Sockel sind.
 - **Konsequenz**: der Hebel in den QSA-Layern ist nicht der GEMV, sondern weniger Kleinkernel/Stempel; in den
   GDN-Layern lohnt `out`/`z` (138 GB/s statt 229 bei gleicher Bauart) eine Geometrie-Prüfung.
+
+## Q8_0-Einzeilenkern: Zeilen pro Block (2025-12-25, `dense_mmvq_bench.cu`)
+
+`native_small_q80_kernel` (Q8_0, ncols=1, gfx900) hatte 4 Zeilen je Block bei 128 Threads (4 Warp-Gruppen).
+`ROWS` ist jetzt Template-Parameter; der Schreibpfad behält einen Warp je Zeile und jede Lane ihre kbx-Kette,
+also sind alle Zeilen **bitweise gleich** (Bench gibt einen Hash der Ausgabe aus: bei ROWS 1/2/4 identisch).
+
+p50/p90 in µs, 4 MB Flush, 60 Iterationen, Median aus gespeicherten Einzelwerten:
+
+| Shape | rows 4 | rows 2 | rows 1 |
+|---|---|---|---|
+| GDN out / GDN z 4096×2048 | 65,5 / 172,5 | 36,2 / 36,9 | **34,7 / 36,7** |
+| QSA q+gate 8192×2048 | 56,6 / 96,7 | 55,7 / 57,0 | **54,1 / 55,6** |
+| GDN q/k 2048×2048 | 21,5 / 91,1 | 66,8 / 92,0 | **21,3 / 22,4** |
+| shared up 2048×512 | 12,4 | 12,3 | 12,3 |
+| shared dn 512×2048 | **11,4** | 11,4 | 13,2 |
+| indexer q 2048×128 | 9,6 | 10,2 | 9,6 |
+
+⇒ **Default ist jetzt eine Zeile je Block** (`5da0fae4`); `BASALT_Q80_ROWS=2|4` schaltet für ein A/B im Motor zurück.
+Erwartung im Motor: `out-proj` 1,24 ms und `z` 2,09 ms (beide 4096×2048) zusammen etwa halbiert → ~1,5 ms/Token.
