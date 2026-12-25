@@ -95,6 +95,12 @@ int main(int argc, char** argv) {
     hipMemcpy(dwn, wn.data(), D * 4, hipMemcpyHostToDevice);
     hipMemcpy(dbo, bo.data(), bo.size() * 4, hipMemcpyHostToDevice);
     hipMemcpy(dinj, inj.data(), inj.size() * 4, hipMemcpyHostToDevice);
+    // hc8_adopt lives in hc_fused.cu, which main's HIP build excludes (hc8_gr.cu has the prepare/register path):
+    // without it the 8-bit copies are not made on this build, like hc_fused_parity's "not on this device".
+    if (K::hc8_adopt(dwd, LR, D) == nullptr && K::hc8_adopt(dwu, D, LR) == nullptr) {
+        std::printf("hc8_parity: no hc8_adopt on this build (CUDA-only hc_fused.cu), skipped\n");
+        return 77;
+    }
     const void* kd = K::hc8_adopt(dwd, LR, D);
     const void* ku = K::hc8_adopt(dwu, D, LR);
     const void* ki = K::hc8_adopt(dwi, HC, D);

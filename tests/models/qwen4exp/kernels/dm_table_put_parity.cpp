@@ -143,7 +143,9 @@ int main(int argc, char** argv) {
     // zero words: exactly the first n of them
     for (int n : {0, 1, 5, 16, 256}) {
         std::vector<unsigned int> w(256);
-        if (!ck(hipMemset(d_zero, 0xff, 256 * 4), "memset") ||
+        // same stream as the zero kernel: s is a non-blocking stream, so a plain hipMemset on the null stream is
+        // not ordered against it (the kernel could zero first and the memset overwrite it)
+        if (!ck(hipMemsetAsync(d_zero, 0xff, 256 * 4, s), "memset") ||
             !basalt::kernels::dec_moe_zero_words(d_zero, n, s) || !ck(hipStreamSynchronize(s), "sync") ||
             !ck(hipMemcpy(w.data(), d_zero, 256 * 4, hipMemcpyDeviceToHost), "read back"))
             return 1;
