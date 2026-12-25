@@ -123,6 +123,15 @@ endfunction()
     add_compile_definitions(BASALT_HIP_GFX900=1)
   endif()
   string(APPEND CMAKE_HIP_FLAGS " -DOCML_BASIC_ROUNDED_OPERATIONS")
+  # Opt-in device-only fast math for the GFX900 kernels (default OFF: the strict build is the reference).  The
+  # flags reach amdclang++'s AMDGPU pass only (-Xarch_device), never the host compilation: verified with -### that
+  # the amdgpu9.00 cc1 gets -ffast-math/-mreassociate/-freciprocal-math and the x86-64 cc1 gets none of them.
+  # -fno-finite-math-only keeps NaN/Inf semantics (the router's __isnanf guard, q8_1_finite's checks) alive.
+  option(BASALT_HIP_DEVICE_FAST_MATH "Build the HIP device code with -ffast-math (device pass only)" OFF)
+  if(BASALT_HIP_DEVICE_FAST_MATH)
+    message(STATUS "basalt: HIP device fast math ON (device pass only, -fno-finite-math-only)")
+    string(APPEND CMAKE_HIP_FLAGS " -Xarch_device -ffast-math -Xarch_device -fno-finite-math-only")
+  endif()
   # The host build flags the reference llama.cpp build uses on this machine (~/llama.cpp/rebuild): native code
   # generation for this CPU (Haswell: AVX2 + FMA) and fast math with the finite-math-only part off.
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
