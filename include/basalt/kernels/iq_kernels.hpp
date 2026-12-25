@@ -2,9 +2,9 @@
 // IQ4_NL) and Q2_0 on the GPU for the IQ2_XS / IQ3_XXS model files, and Q4_K / Q5_K / Q5_1 / Q8_0 for Unsloth's
 // UD-Q4_K_XL (gate/up Q4_K or Q5_K, down Q5_1 or Q8_0, a Q8_0 embedding).
 //
-// The block layouts, codebook grids and dot products are llama.cpp's (ggml-common.h, ggml/vecdotq.cuh,
-// ggml/dequantize.cuh; MIT, llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d, see THIRD_PARTY_LICENSES), so a weight means exactly what it
-// means in llama.cpp.  Activations are q8_1 (32 values, fp16 scale and fp16 sum), the llama.cpp HIP contract.
+// The block layouts, codebook grids and dot products are llama.cpp's (ggml-common.h, ggml-cuda/vecdotq.cuh,
+// ggml-cuda/dequantize.cuh; MIT, llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d, see THIRD_PARTY_LICENSES), so a weight means exactly what it
+// means in llama.cpp.  Activations are q8_1 (32 values, fp16 scale and fp16 sum), the llama.cpp CUDA contract.
 #pragma once
 
 #include <cstddef>
@@ -60,15 +60,12 @@ struct NativeExpertLayout {
     /// > 0: the softcapped SwiGLU instead, h = gate_softcap tanh(g / gate_softcap) sigmoid(g) up_softcap tanh(u / up_softcap)
     /// (the sigmoid sees the raw gate; the caps bound its linear factor and up). Both set together.
     float gate_softcap = 0.0f, up_softcap = 0.0f;
-    float relu2_cap = 0.0f;          // > 0: gateless MXFP4 expert with capped squared ReLU
 };
 /// `swiglu_limit` rides in the layout, so every caller of `native_expert_grouped` (the VRAM cache,
 /// the peer card, the remote tier) applies it without a signature change.
 /// `up_type`: the up rows' type (-1: gu_type).
 NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.0f,
                                         int up_type = -1);
-/// Changes the layout to a gateless [up rows | down rows] expert; up rows are activated with capped ReLU squared.
-void native_expert_gateless(NativeExpertLayout& L, float cap);
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).  A layer
 /// whose up type differs (`up_type`, -1: the same) is covered only for the mixes the kernels are built for.
@@ -76,9 +73,6 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
 
 /// Bytes of scratch `native_expert_grouped` needs for `cap_entries` entries.
 size_t native_expert_scratch_bytes(int64_t cap_entries, int64_t n_ff);
-inline size_t native_expert_scratch_bytes(const NativeExpertLayout& L, int64_t cap_entries) {
-    return native_expert_scratch_bytes(cap_entries, L.n_ff);
-}
 
 /// Grouped experts in the native format: group g's blob at device address grp_ptr[g]; its entries
 /// [grp_start[g], grp_start[g+1]) read token ent_tok[e]'s q8_1 activation (n_embd/32 blocks per token in x_q8_1)

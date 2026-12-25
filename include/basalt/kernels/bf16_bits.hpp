@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // include/basalt/kernels/bf16_bits.hpp - the bf16 conversions, written out, as bits.
 //
 // bf16 is the TOP HALF of an f32, so `f32_from_bf16` is a shift and needs no rounding at all.  The forward
@@ -16,10 +18,9 @@
 #pragma once
 
 #include <cstdint>
-#include <hip/hip_runtime.h>
 #include <cstring>
 
-#if defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define BF16_HD __host__ __device__
 #else
 #define BF16_HD
@@ -36,7 +37,11 @@ namespace basalt::kernels {
 /// infinities included, rounds exactly as before.
 BF16_HD inline uint16_t bf16_from_f32(float f) {
     uint32_t i;
+#if defined(__HIP_PLATFORM_AMD__)
     __builtin_memcpy(&i, &f, 4);
+#else
+    std::memcpy(&i, &f, 4);
+#endif
     if ((i & 0x7FFFFFFFu) > 0x7F800000u) return (uint16_t) ((i >> 16) | 64u);
     i = (i + ((i >> 16) & 1u) + 0x7FFFu) & 0xFFFF0000u;
     return (uint16_t) (i >> 16);
@@ -46,7 +51,11 @@ BF16_HD inline uint16_t bf16_from_f32(float f) {
 BF16_HD inline float f32_from_bf16(uint16_t h) {
     const uint32_t i = (uint32_t) h << 16;
     float f;
+#if defined(__HIP_PLATFORM_AMD__)
     __builtin_memcpy(&f, &i, 4);
+#else
+    std::memcpy(&f, &i, 4);
+#endif
     return f;
 }
 

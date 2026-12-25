@@ -6,6 +6,8 @@
 #include "basalt/kernels/gdn_window.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -46,29 +48,24 @@ __device__ __forceinline__ void commit_pre_load(const GdnCommitLayers& a, int pe
     const float* hbuf = a.h + (size_t) l * a.h_stride;
     const float* gate = a.gate + (size_t) l * a.gb_stride;
     const float* beta = a.beta + (size_t) l * a.gb_stride;
-    const int lane = threadIdx.x % 32;
-    const bool active = threadIdx.x < 32;
-    const int col = cblk * 32 + lane;
-    const int tid = threadIdx.y * 32 + lane;
+    const int col = cblk * 32 + threadIdx.x;
+    const int tid = threadIdx.y * 32 + threadIdx.x;
     const int qk = S * a.h_k;
     const int qh = head % a.h_k;
-    if (active) {
 #pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            if (t < n) {
-                const float* ht = hbuf + (size_t) t * a.C;
-                p.k[t] = ht[qk + qh * S + tid];
-                p.v[t] = ht[2 * qk + head * S + col];
-                p.g[t] = gate[(size_t) t * a.h_v + head];
-                p.b[t] = beta[(size_t) t * a.h_v + head];
-            }
+    for (int t = 0; t < MAXT; ++t) {
+        if (t < n) {
+            const float* ht = hbuf + (size_t) t * a.C;
+            p.k[t] = ht[qk + qh * S + tid];
+            p.v[t] = ht[2 * qk + head * S + col];
+            p.g[t] = gate[(size_t) t * a.h_v + head];
+            p.b[t] = beta[(size_t) t * a.h_v + head];
         }
-        const float* base = a.state + (size_t) l * a.state_stride +
-                            ((size_t) (threadIdx.y * RPG) * a.h_v + head) * S + col;
-        const size_t row_stride = (size_t) a.h_v * S;
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) p.s[r] = base[r * row_stride];
     }
+    const float* base = a.state + (size_t) l * a.state_stride + ((size_t) (threadIdx.y * RPG) * a.h_v + head) * S + col;
+    const size_t row_stride = (size_t) a.h_v * S;
+#pragma unroll
+    for (int r = 0; r < RPG; ++r) p.s[r] = base[r * row_stride];
 }
 
 // The step-commit math (gdn_step_commit_block) on registers loaded earlier, every token's inputs up front.
@@ -78,44 +75,35 @@ __device__ __forceinline__ void commit_pre_run(const GdnCommitLayers& a, int per
     __shared__ float red[2][RG][32];
     const int l = i / per_layer, j = i - l * per_layer;
     const int head = j >> 2, cblk = j & 3;
-    const int lane = threadIdx.x % 32, rg = threadIdx.y;
-    const bool active = threadIdx.x < 32;
-    const int col = cblk * 32 + lane;
-    const int tid = rg * 32 + lane;
+    const int col_local = threadIdx.x, rg = threadIdx.y;
+    const int col = cblk * 32 + col_local;
+    const int tid = rg * 32 + col_local;
     __syncthreads();                    // the previous item is done with sk/red
-    if (active) {
 #pragma unroll
-        for (int t = 0; t < MAXT; ++t) {
-            if (t < n) sk[t][tid] = p.k[t];
-        }
+    for (int t = 0; t < MAXT; ++t) {
+        if (t < n) sk[t][tid] = p.k[t];
     }
     __syncthreads();
+    // The per-token barrier is convergent across the block; n is block-uniform.
+    // Keep this runtime-count loop rolled; fixed-size register loops below remain unrolled.
 #pragma unroll 1
     for (int t = 0; t < n; ++t) {
-        if (active) {
-            const float gt = __expf(p.g[t]);
-            float kv = 0.0f;
+        const float gt = __expf(p.g[t]);
+        float kv = 0.0f;
 #pragma unroll
-            for (int r = 0; r < RPG; ++r) kv = fmaf(p.s[r], sk[t][rg * RPG + r], kv);
-            red[t & 1][rg][lane] = kv;
-        }
+        for (int r = 0; r < RPG; ++r) kv = fmaf(p.s[r], sk[t][rg * RPG + r], kv);
+        red[t & 1][rg][col_local] = kv;
         __syncthreads();
-        if (active) {
-            const float gt = __expf(p.g[t]);
-            const float kv_col = red[t & 1][0][lane] + red[t & 1][1][lane] +
-                                 red[t & 1][2][lane] + red[t & 1][3][lane];
-            const float delta = (p.v[t] - gt * kv_col) * p.b[t];
+        const float kv_col = red[t & 1][0][col_local] + red[t & 1][1][col_local] + red[t & 1][2][col_local] +
+                             red[t & 1][3][col_local];
+        const float delta = (p.v[t] - gt * kv_col) * p.b[t];
 #pragma unroll
-            for (int r = 0; r < RPG; ++r) p.s[r] = fmaf(gt, p.s[r], sk[t][rg * RPG + r] * delta);
-        }
+        for (int r = 0; r < RPG; ++r) p.s[r] = fmaf(gt, p.s[r], sk[t][rg * RPG + r] * delta);
     }
-    if (active) {
-        float* base = a.state + (size_t) l * a.state_stride +
-                      ((size_t) (rg * RPG) * a.h_v + head) * S + col;
-        const size_t row_stride = (size_t) a.h_v * S;
+    float* base = a.state + (size_t) l * a.state_stride + ((size_t) (rg * RPG) * a.h_v + head) * S + col;
+    const size_t row_stride = (size_t) a.h_v * S;
 #pragma unroll
-        for (int r = 0; r < RPG; ++r) base[r * row_stride] = p.s[r];
-    }
+    for (int r = 0; r < RPG; ++r) base[r * row_stride] = p.s[r];
 }
 
 // The grid-stride items with the next state item's loads issued before the current item runs (n <= MAXT rows).
@@ -132,7 +120,7 @@ __device__ __forceinline__ void commit_layers_body(const GdnCommitLayers& a, int
         if (next_state) commit_pre_load(a, per_layer, n, in, nxt);
         if (cur_state) {
             commit_pre_run(a, per_layer, n, i, cur);
-        } else if (threadIdx.x < 32) {
+        } else {
             const int l = i / per_layer, j = i - l * per_layer;
             gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                               a.qkv + (size_t) l * a.h_stride, a.C, n,

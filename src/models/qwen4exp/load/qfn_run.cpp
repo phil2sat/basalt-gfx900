@@ -1,4 +1,4 @@
-// The whole start of the qwen4exp engine, in order: its stack frames hold the resources while the server runs.
+// The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
 #include "basalt/core/diag.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/shipped_profiles.hpp"
@@ -68,7 +68,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // layers, cut by the shares once the weights' sizes are known (layer_plan).
     const bool split_mode = o.gpus.mode == basalt::program::GpuMode::Split;
     // --diag-main-card-bits (the bitwise A/B against one card): a split card divides its kernels' work as the main card
-    // (ROCM0) does, so a stage on a smaller card computes its bits. Otherwise every card plans by its own SM count
+    // (CUDA0) does, so a stage on a smaller card computes its bits. Otherwise every card plans by its own SM count
     if (split_mode && basalt::core::diagnostics().main_card_bits) basalt::core::plan_sms_device(0);
     if (o.gpus.mode == basalt::program::GpuMode::Peer) {
         o.peer_devices = o.gpus.peers();
@@ -100,10 +100,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     }
     if (split_mode) {
         if (!o.serve) {
-            basalt::log::error("basalt generate", "gpu-mode split runs Qwen4-35B-A3B with --serve");
+            basalt::log::error("basalt generate", "gpu-mode split runs Qwen3.8-Flash-Next with --serve");
             return 2;
         }
-        if (o.gpus.diag_same) {   // the split's reference: the same cut, the second stage on ROCM0 too, the second card untouched
+        if (o.gpus.diag_same) {   // the split's reference: the same cut, the second stage on CUDA0 too, the second card untouched
             if (o.gpus.diag_cut < 2) {
                 basalt::log::error("basalt generate", "--diag-gpu-same takes its cut from --diag-gpu-cut L, a layer from 2");
                 return 2;
@@ -166,7 +166,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         basalt::log::error("basalt generate", "this CPU (%s) does not support %s, which this engine's "
                              "CPU expert kernels need",
                      basalt::kernels::cpu::cpu_name().c_str(),
-                     "AVX2 with FMA and F16C");
+                     false ? "NEON with the Armv8.2 dot product" : "AVX2 with FMA and F16C");
         return 2;
     }
 
@@ -175,7 +175,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // windows only (--spec) and its dense projections, head and embedding come from the source tensors.
     {
         // The pack's own geometry: the layout is read against ITS widths (a 2048-wide Qwen4-35B-A3B pack's experts are
-        // whole blocks of their type, kFlash's 640-wide ones are a different model), and the shape it names is the
+        // whole blocks of their type, Flash-Next's 640-wide ones are a different model), and the shape it names is the
         // one every kernel dispatches to from here on.
         basalt::core::ModelGeometry g0;
         {
@@ -263,7 +263,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
     }
-    if (!basalt::kernels::cpu::cpu_avx512_ok()) {
+    if (true && !basalt::kernels::cpu::cpu_avx512_ok()) {
         // the AVX-2 kernels are the normal path on a CPU without AVX-512: a line, not a warning (only a CPU with
         // neither AVX-512 nor AVX 2 falls back to the generic vec_dot, and that one is worth a warning)
         const bool avx2 = basalt::kernels::cpu::cpu_avx2_ok();

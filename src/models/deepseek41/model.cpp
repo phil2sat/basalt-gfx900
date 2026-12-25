@@ -207,7 +207,7 @@ bool DsModel::resolve_context(int64_t requested, std::string& err) {
     }
     ctx_ = p.context;
     const uint64_t full = ctxp::context_bytes(ctx_, ratios, cache_format_);
-    core::LoadProgress::kv(core::LoadProgress::cuda(0), ctxp::context_bytes(0, ratios, cache_format_), ctx_, "", full);
+    core::LoadProgress::kv(core::LoadProgress::hip(0), ctxp::context_bytes(0, ratios, cache_format_), ctx_, "", full);
     basalt::log::info("basalt deepseek41", "context %lld tokens (caches of a full context: %.2f GiB, --kv %s)%s%s", (long long) ctx_,
                  (double) full / (1024.0 * 1024.0 * 1024.0), cache_format_ == CacheFormat::Fp8 ? "fp8" : "fp16",
                  p.note.empty() ? "" : "; ", p.note.c_str());

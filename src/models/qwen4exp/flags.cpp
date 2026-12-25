@@ -1,4 +1,4 @@
-// The flags the qwen4exp engine takes on top of the common ones.
+// The flags Flash-Next takes on top of the common ones.
 #include "models/qwen4exp/adapter.hpp"
 
 #include "basalt/core/diag.hpp"
@@ -20,27 +20,6 @@ constexpr float kRelaxedDraftingDefault = 0.5f;
 constexpr int kTopK = 10;                // the routed experts per token
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
 }  // namespace
-
-// NAME=VALUE[,NAME=VALUE...] of --exp, and the same list from the environment (BASALT_EXP): a service that starts the
-// engine without a shell (llama-swap) can switch the diagnostics on through its unit's Environment=.
-static bool apply_exp_list(const std::string& list, int& code) {
-    for (size_t at = 0; at < list.size();) {
-        size_t end = list.find(',', at);
-        if (end == std::string::npos) end = list.size();
-        const std::string kv = list.substr(at, end - at);
-        at = end + 1;
-        if (kv.empty()) continue;
-        const size_t eq = kv.find('=');
-        if (eq == std::string::npos || eq == 0) { basalt::log::error("basalt generate", "--exp needs NAME=VALUE"); { code = 2; return false; } }
-        basalt::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
-        const std::string name = kv.substr(0, eq);
-        const double val = basalt::core::diagnostics().exp[name];
-        if (name == "decode_timing") basalt::core::diagnostics().decode_timing = val != 0;
-        else if (name == "profile") basalt::core::diagnostics().profile = val != 0;
-        else if (name == "wait_stats") basalt::core::diagnostics().wait_stats = val != 0;
-    }
-    return true;
-}
 
 bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& code) {
     if (model::parse_rope_flag(a, args, o.rope)) {}
@@ -151,20 +130,24 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--decode-timing") basalt::core::diagnostics().decode_timing = true;
     else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
     else if (a == "--exp") {
-        if (!apply_exp_list(args.next("--exp"), code)) return true;   // NAME=VALUE[,NAME=VALUE...]
+        const std::string list = args.next("--exp");   // NAME=VALUE[,NAME=VALUE...]
+        for (size_t at = 0; at < list.size();) {
+            size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            const std::string kv = list.substr(at, end - at);
+            at = end + 1;
+            const size_t eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) { basalt::log::error("basalt generate", "--exp needs NAME=VALUE"); { code = 2; return true; } }
+            basalt::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
+        }
     }
     else return false;
     return true;
 }
 
 std::optional<int> finish_flags(Options& o) {
-    {   // BASALT_EXP: the --exp list for a service that starts the engine without a shell
-        const char* env = std::getenv("BASALT_EXP");
-        int code = 0;
-        if (env != nullptr && env[0] != '\0' && !apply_exp_list(env, code)) return code;
-    }
     if (o.diag_gpu_check) {
-        basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen4-35B-A3B's serving engine; tools/gpu_identity.py compares its greedy tokens");
+        basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
         return 2;
     }
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check

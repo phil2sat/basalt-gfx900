@@ -14,11 +14,11 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 
-#include <chrono>
-#include <hip/hip_runtime_api.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -282,7 +282,7 @@ void FileExpertSource::close() {
     repin_join();
     if (complement_arena_ != nullptr) {
         if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
-        else if (complement_pinned_ && !complement_partial_) (void) hipHostFree(complement_arena_);
+        else if (complement_pinned_ && !complement_partial_) (void) hipFreeHost(complement_arena_);
         else {
             if (complement_partial_) unregister_complement();
             if (complement_locked_ > 0)
@@ -292,14 +292,14 @@ void FileExpertSource::close() {
         }
     }
     if (top_arena_ != nullptr) {
-        if (top_pinned_) (void) hipHostFree(top_arena_);
+        if (top_pinned_) (void) hipFreeHost(top_arena_);
         else {
             if (top_locked_ > 0) basalt::platform::unlock_resident(top_arena_, top_locked_);
             std::free(top_arena_);
         }
     }
     for (const detail::HomeRegion& r : homes_) {
-        if (r.pinned) (void) hipHostFree(r.arena);
+        if (r.pinned) (void) hipFreeHost(r.arena);
         else {
             if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
@@ -313,7 +313,7 @@ void FileExpertSource::close() {
     top_bytes_ = top_locked_ = 0;
     top_pinned_ = false;
     if (xstage_ != nullptr) {
-        if (xstage_pinned_) (void) hipHostFree(xstage_);
+        if (xstage_pinned_) (void) hipFreeHost(xstage_);
         else std::free(xstage_);
     }
     xstage_ = nullptr;
@@ -539,7 +539,7 @@ bool FileExpertSource::plan_cache_complement(
     const hipError_t sync = hipDeviceSynchronize();
     if (sync != hipSuccess) {
         err = std::string("FileExpertSource: GPU expert cache is not ready: ") + hipGetErrorString(sync);
-        (void) hipGetLastError();
+        (void) (void) hipGetLastError();
         return false;
     }
 
@@ -853,7 +853,7 @@ void FileExpertSource::pin_landed_complement() {
         RamPin rp = pin_ram(complement_allocation_, pc.bounds, /*mapped=*/true, &device);
         if (rp.allocation_backed) {
             partial_pin = bytes;
-            note = "HIP-pinned through host VMM";
+            note = "CUDA-pinned through host VMM";
         } else {
             partial_pin = std::min(bytes, rp.registered_bytes);
             lock_off = rp.lock_off;
@@ -864,7 +864,7 @@ void FileExpertSource::pin_landed_complement() {
                 note = "registered " + std::to_string(partial_pin >> 20) + " MiB in " +
                        std::to_string(slice_at.size()) + " ranges";
                 if (rp.capped) note += "; " + rp.cap_why;
-                if (!rp.refused.empty()) note += "; HIP registration refused (" + rp.refused + ")";
+                if (!rp.refused.empty()) note += "; CUDA registration refused (" + rp.refused + ")";
             } else if (device != nullptr) {
                 note = "page-locked and mapped";
             } else {
@@ -899,7 +899,7 @@ uint64_t FileExpertSource::pin_pending() const {
 void FileExpertSource::release_complement() {
     if (complement_arena_ == nullptr) return;
     if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
-    else if (pending_complement_.pinned_ok) (void) hipHostFree(complement_arena_);
+    else if (pending_complement_.pinned_ok) (void) hipFreeHost(complement_arena_);
     else {
         if (complement_pin_limit_ > 0) {   // registered after the reads
             if (complement_slice_at_.empty()) (void) hipHostUnregister(complement_arena_);
@@ -998,10 +998,10 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
                     r.device = (const uint8_t*) alias;
                     r.pinned = true;
                 } else {
-                    (void) hipHostFree(arena);
+                    (void) hipFreeHost(arena);
                 }
             }
-            (void) hipGetLastError();
+            (void) (void) hipGetLastError();
         }
         if (r.arena == nullptr) {
             r.arena = std::malloc((size_t) bytes);
@@ -1065,7 +1065,7 @@ uint64_t FileExpertSource::homes_reclaim() {
                                              return f.first >= r.base && f.first - r.base < r.bytes;
                                          }),
                           spare_free_.end());
-        if (r.pinned) (void) hipHostFree(r.arena);
+        if (r.pinned) (void) hipFreeHost(r.arena);
         else {
             if (r.locked > 0) basalt::platform::unlock_resident(r.arena, r.locked);
             std::free(r.arena);
@@ -1164,11 +1164,11 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
             device = (const uint8_t*) alias;
             pinned_ok = true;
         } else {
-            (void) hipHostFree(arena);
+            (void) hipFreeHost(arena);
             arena = nullptr;
         }
     }
-    (void) hipGetLastError();
+    (void) (void) hipGetLastError();
     if (arena == nullptr) {
         arena = std::malloc((size_t) total);
         if (arena == nullptr) return 0;
@@ -1189,7 +1189,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     Loader top_loader;
     std::string read_err;
     if (!top_loader.run(top_plan, read_err)) {
-        if (pinned_ok) (void) hipHostFree(arena);
+        if (pinned_ok) (void) hipFreeHost(arena);
         else {
             if (locked > 0) basalt::platform::unlock_resident(arena, locked);
             std::free(arena);
@@ -1228,7 +1228,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
     for (const uint64_t b : layer_blob_bytes_) blob = std::max(blob, b);
     if (blob == 0 || n <= 0) { err = "FileExpertSource: no expert geometry for the exchange buffers"; return false; }
     if (xstage_ != nullptr) {
-        if (xstage_pinned_) (void) hipHostFree(xstage_);
+        if (xstage_pinned_) (void) hipFreeHost(xstage_);
         else std::free(xstage_);
         xstage_ = nullptr;
         xstage_cap_ = 0;
@@ -1242,7 +1242,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
     if (hipHostMalloc(&p, total, hipHostMallocDefault) == hipSuccess && p != nullptr) {
         xstage_pinned_ = true;
     } else {
-        (void) hipGetLastError();
+        (void) (void) hipGetLastError();
         p = std::malloc(total);
         xstage_pinned_ = false;
         if (p == nullptr) { err = "FileExpertSource: cannot allocate the exchange buffers"; return false; }
@@ -1469,7 +1469,7 @@ void FileExpertSource::unregister_complement() {
     } else {
         (void) hipHostUnregister(complement_arena_);
     }
-    (void) hipGetLastError();
+    (void) (void) hipGetLastError();
 }
 
 bool FileExpertSource::unpin_complement(std::string& err) {
@@ -1525,7 +1525,7 @@ void FileExpertSource::repin_start(int threads) {
                 const hipError_t e = hipHostRegister((uint8_t*) complement_arena_ + pin_units_[i],
                                                        (size_t) (pin_units_[i + 1] - pin_units_[i]),
                                                        hipHostRegisterPortable | hipHostRegisterMapped);
-                if (e != hipSuccess) (void) hipGetLastError();
+                if (e != hipSuccess) (void) (void) hipGetLastError();
                 pin_state_[i].store(e == hipSuccess ? 1 : 2, std::memory_order_release);
             }
         });
@@ -1757,7 +1757,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         for (uint64_t off : starts) {
             void* d = nullptr;
             if (hipHostGetDevicePointer(&d, (void*) (base_ + off), 0) != hipSuccess) {
-                (void) hipGetLastError();
+                (void) (void) hipGetLastError();
                 dev_slice_.clear();
                 break;
             }

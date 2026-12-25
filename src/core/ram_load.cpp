@@ -5,11 +5,11 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <chrono>
-#include <hip/hip_runtime_api.h>
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -22,27 +22,21 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
     limit = 0;
     why.clear();
     int count = 0;
-    if (hipGetDeviceCount(&count) != hipSuccess) { (void) hipGetLastError(); return false; }
+    if (hipGetDeviceCount(&count) != hipSuccess) { (void) (void) hipGetLastError(); return false; }
     std::vector<hipDeviceProp_t> props((size_t) count);
     std::vector<bool> valid((size_t) count, false);
     for (int d = 0; d < count; ++d) {
-        if (hipGetDeviceProperties(&props[(size_t) d], d) != hipSuccess) { (void) hipGetLastError(); continue; }
+        if (hipGetDeviceProperties(&props[(size_t) d], d) != hipSuccess) { (void) (void) hipGetLastError(); continue; }
         uint64_t unused = 0;
         std::string note;
         const auto& prop = props[(size_t) d];
         if (!platform::pin_budget(unused, note, prop.luid, prop.luidDeviceNodeMask)) continue;
         valid[(size_t) d] = true;
         // Create mapping consumers before registering portable pages, without changing the caller's device.
-        int previous_device = 0;
-        const hipError_t previous_status = hipGetDevice(&previous_device);
-        hipError_t initialized = hipSetDevice(d);
-        if (initialized == hipSuccess) {
-            initialized = hipFree(nullptr);
-            if (previous_status == hipSuccess && previous_device != d) (void) hipSetDevice(previous_device);
-        }
+        const hipError_t initialized = hipInitDevice(d, 0, 0);
         if (initialized != hipSuccess) {
-            why = "HIP" + std::to_string(d) + " context initialization refused: " + hipGetErrorString(initialized);
-            (void) hipGetLastError();
+            why = "CUDA" + std::to_string(d) + " context initialization refused: " + hipGetErrorString(initialized);
+            (void) (void) hipGetLastError();
             return true;
         }
     }
@@ -55,7 +49,7 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
         if (!platform::pin_budget(allowance, note, prop.luid, prop.luidDeviceNodeMask, count > 1)) continue;
         if (!known || allowance < limit) {
             limit = allowance;
-            why = "HIP" + std::to_string(d) + " " + note;
+            why = "CUDA" + std::to_string(d) + " " + note;
         }
         known = true;
     }
@@ -114,7 +108,7 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
         if (off != 0 || n != bytes)
             basalt::log::warn("RAM registration", "%s at %llu MiB for %llu MiB: %d (%s)", operation,
                 (unsigned long long) (off >> 20), (unsigned long long) (n >> 20), (int) e, p.refused.c_str());
-        (void) hipGetLastError();
+        (void) (void) hipGetLastError();
         return false;
     };
     const uint8_t* alias = nullptr;
@@ -182,7 +176,7 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
     }
     p.refused = hipGetErrorString(e);
     // read here: an error left set would be reported by the next unrelated call that checks
-    (void) hipGetLastError();
+    (void) (void) hipGetLastError();
     lock_rest(0);
     return p;
 }

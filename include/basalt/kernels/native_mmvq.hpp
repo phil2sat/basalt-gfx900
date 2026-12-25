@@ -6,11 +6,11 @@
 namespace basalt::kernels {
 
 // Native GGUF Q2_0, Q4_0, Q5_0, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL
-// and IQ4_XS / HIP Q8_1 adapters, pinned to llama.cpp
+// and IQ4_XS / CUDA Q8_1 adapters, pinned to llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d, generic MMVQ.
 // All pointers are device pointers, at least 4-byte aligned, with no overlap.
-// All calls enqueue on the explicit non-null HIP stream; no allocation or wait.
-// The translation unit must use --use_fast_math, as the pinned HIP oracle does.
+// All calls enqueue on the explicit non-null CUDA stream; no allocation or wait.
+// The translation unit must use --use_fast_math, as the pinned CUDA oracle does.
 //
 // Shapes use GGUF order: n_in is the contiguous reduction dimension, n_out is
 // the weight row count, and ncols is the activation column/token count, 1..8
@@ -33,10 +33,14 @@ std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
 void native_mmvq_set_multi_exact(bool exact);
 bool native_mmvq_multi_exact();
 
-// Retained compatibility controls. GFX900 uses the native Wave64 DP4A implementation.
+// MMVQ_MMA=1 (read at startup; the setter overrides it, for tests): ncols > 1 IQ4_XS calls in exact mode
+// run on int8 tensor cores where the device has them (int8 MMA), every column still bitwise equal to a
+// single-column call. Set before graph capture; captured graphs keep the kernels they captured.
 void native_mmvq_set_mma(bool on);
 bool native_mmvq_mma();
+// Whether the current device runs the tensor-core kernel.
 bool native_mmvq_mma_available();
+// Tensor-core launches so far in this process (tests: proof that the path ran).
 long native_mmvq_mma_launches();
 
 // One quantization may serve multiple weight matrices sharing the same input.
@@ -126,11 +130,6 @@ void native_iq4_nl_mmvq(const void* weights, const void* x_q8_1, float* y,
 // capability query returns false.
 bool native_mmvq_supported(int ggml_type) noexcept;
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out);
-/// GFX900 HIP fallback for MXFP8 (GGML type 46): block_mxfp8 rows against Q8_1 activation rows.
-/// n_in must be a positive multiple of 128; n_out and ncols must be positive.
-void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y,
-                        int n_in, int n_out, int ncols, void* stream);
-
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream);
 

@@ -81,7 +81,7 @@ if (r.code_bits != 2 && r.code_bits != 4 && r.code_bits != 8) {        err = nam
 constexpr int TPR = 32;
 
 void project_bf16(const float* x, const uint16_t* weights, float* out, int64_t n_in, int64_t n_out, void* stream) {
-    basalt::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, (hipStream_t) stream);
+    basalt::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, stream);
 }
 // The doorbell ring kernel lives in src/kernels/hip/elementwise.cu; this file is HOST code.
 //
@@ -298,7 +298,7 @@ if (native_router_supported(g.n_expert, k)) {
 // kernel writing mapped pinned memory, which the host sees early in the graph.
 if (db != nullptr) {
     basalt::kernels::doorbell_publish(x, b.ids, b.weights, g.n_embd, k, db->d_x_f, db->d_ids, db->d_weights, db->d_seq,
-                                      (hipStream_t) stream);
+                                      stream);
 }
 return true;}
 // The verify window's routing: n tokens' logits in one BF16 projection and their top-k in one launch, each token
@@ -712,7 +712,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     // A streamed state starts over with nothing resident. Its host copy is not cleared (GBs over PCIe per new
     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
     // carries the unwritten cells past the end, which nothing reads.
-    if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, (hipStream_t) stream);
+    if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
     hipMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
     hipMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
@@ -992,8 +992,8 @@ if (!w_attnk->native_data || !w_attnv->native_data || !w_attnq->native_data) {
         int32_t* m_pos = nullptr;
         if (hipHostGetDevicePointer((void**) &m_step, st.host_step, 0) == hipSuccess &&
             hipHostGetDevicePointer((void**) &m_pos, st.host_pos, 0) == hipSuccess) {
-            basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, (hipStream_t) stream);
-            basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, (hipStream_t) stream);
+            basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, stream);
+            basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, stream);
         } else
         if (hipMemcpyAsync(st.step, st.host_step, qsa_step_bytes(), hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess ||            hipMemcpyAsync(st.pos_dev, st.host_pos, (size_t) g.n_head * 4, hipMemcpyHostToDevice,                            (hipStream_t) stream) != hipSuccess) {            err = "qsa_layer: the step-state upload failed";            return false;        }    }
 // ---- 3. the indexer's RAW key: appended before any norm, pooled later once per block
@@ -1015,13 +1015,13 @@ if (st.kv_hybrid) {
     // K8V4: only V is rotated (kv_q4.hpp's H); the scores pair unrotated q with unrotated INT8 K, and the
     // output - a mix of rotated values - is rotated back after attention. Each append/gather call folds the
     // unused half's lanes onto the used pool (a bit-identical duplicate write), so no kernel variants exist.
-    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, (hipStream_t) stream);
+    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, stream);
     kv_append_q8_step(st.k_q, st.k_q, st.k_scale, st.k_scale, st.page_table, st.step, b.kcur, b.kcur, s, stream, nullptr);   // mode 0: no host mirror
     basalt::kernels::kv_append_q4_step(st.v_q4, st.v_q4, st.page_table, st.step, b.vcur, b.vcur, s, stream, nullptr);
 } else {
 if (st.kv_rot) {   // rotated K and V (kv_q4.hpp): Q4_0
-    basalt::kernels::fwht256_inplace_hip(b.kcur, g.n_head_kv, (hipStream_t) stream);
-    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, (hipStream_t) stream);
+    basalt::kernels::fwht256_inplace_hip(b.kcur, g.n_head_kv, stream);
+    basalt::kernels::fwht256_inplace_hip(b.vcur, g.n_head_kv, stream);
 }
 if (st.kv_q4) {
     basalt::kernels::kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);
@@ -1055,7 +1055,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
     if (st.kv_rot) basalt::kernels::fwht256_inplace_hip(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
     if (dump == nullptr) {
         const basalt::kernels::QsaAttnPools pools = qsa_attn_pools(st);
-        basalt::kernels::qsa_decode_attn_step(b.qcur, pools, b.ids, st.step, cap, s, b.attn_scratch, b.attn, (hipStream_t) stream);
+        basalt::kernels::qsa_decode_attn_step(b.qcur, pools, b.ids, st.step, cap, s, b.attn_scratch, b.attn, stream);
     } else {
     if (st.kv_hybrid) {
         kv_gather_q8_step(st.k_q, st.k_q, st.k_scale, st.k_scale, st.page_table, b.ids, st.step, cap, s,
@@ -1063,7 +1063,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
         basalt::kernels::kv_gather_q4_step(st.v_q4, st.v_q4, st.page_table, b.ids, st.step, cap, s,
                                            b.v_scratch, b.v_scratch, stream);
     }
-    else if (st.kv_q4) basalt::kernels::kv_gather_q4_step(st.k_q4, st.v_q4, st.page_table, b.ids, st.step, cap, s, b.k_scratch, b.v_scratch, (hipStream_t) stream);
+    else if (st.kv_q4) basalt::kernels::kv_gather_q4_step(st.k_q4, st.v_q4, st.page_table, b.ids, st.step, cap, s, b.k_scratch, b.v_scratch, stream);
     else if (st.kv_int8) kv_gather_q8_step(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, b.ids, st.step, cap, s,                                 b.k_scratch, b.v_scratch, stream);
     else kv_gather_step(st.k_pool, st.v_pool, st.page_table, b.ids, st.step, cap, s, b.k_scratch, b.v_scratch,                   stream);
     qsa_attend_step(b.qcur, b.k_scratch, b.v_scratch, st.step, cap, s, b.attn, nullptr, stream);
@@ -1149,7 +1149,7 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
     const uint64_t group_offset = (uint64_t) token * row_groups;
     basalt::kernels::embedding_gather(codes + (uint64_t) token * row_codes, scales + group_offset,
                                        offsets ? offsets + group_offset : nullptr, w->ne0,
-                                       w->code_bits, w->code_bias, w->group_elems, out_dev, (hipStream_t) stream);
+                                       w->code_bits, w->code_bias, w->group_elems, out_dev, stream);
     return true;
 }
 bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
@@ -1186,7 +1186,7 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
         return false;
     }
     if (!lm_head_mix(tables, g, bb, stream, err)) return false;
-    basalt::kernels::quantize_q8_K(bb.mixed, bb.head_q8k, g.n_embd, (hipStream_t) stream);
+    basalt::kernels::quantize_q8_K(bb.mixed, bb.head_q8k, g.n_embd, stream);
     return gemv_quantized(*wo, planes, form, bb.head_q8k, bb.head_q8k, logits,
                           g.n_embd, wo->ne1, "output.weight", stream, err);
 }
@@ -1268,7 +1268,7 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
         // so reading and writing `R` at the same index is well-defined.
         po.result = bb.R;
         try {
-            basalt::kernels::ple_block(ple->emb_dev, bb.R, ple->hist, ple->w, po, ple->scratch, (hipStream_t) stream);
+            basalt::kernels::ple_block(ple->emb_dev, bb.R, ple->hist, ple->w, po, ple->scratch, stream);
         } catch (const std::exception& error) {
             err = std::string("block_layer_pre PLE: ") + error.what();
             return false;
@@ -1281,7 +1281,7 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
         // testable - so the shift is here.  The layout is ROW-FASTEST (`hist[row + NG_HIST*channel]`), so a row shift
         // is a STRIDED copy of NG_HIST-1 elements per channel and an append is a strided copy of one - not a flat
         // memmove, which would be the natural reading and would scramble the channels.
-        basalt::kernels::ple_history_advance(ple->hist, po.normalized, (hipStream_t) stream);
+        basalt::kernels::ple_history_advance(ple->hist, po.normalized, stream);
         if (hipPeekAtLastError() != hipSuccess) {
             err = "block_layer_pre: the PLE history shift failed";
             return false;
@@ -1311,7 +1311,7 @@ st_begin(layer, 0, stream);
         fa.w_norm = (const float*) w_norm[0]->data; fa.w_down = (const uint16_t*) w_down[0]->data;
         fa.w_up = (const uint16_t*) w_up[0]->data; fa.w_inject = (const uint16_t*) w_inject[0]->data;
         fa.eps = RMS_EPS; fa.lo = bb.gr.lo; fa.rs = bb.gr_rs; fa.inject_out = bb.inject; fa.mixed = bb.mixed;
-        basalt::kernels::fused_gr_read(fa, (hipStream_t) stream);
+        basalt::kernels::fused_gr_read(fa, stream);
     } else {
     gr_read(R, (const float*) w_norm[0]->data, (const uint16_t*) w_down[0]->data,            (const uint16_t*) w_up[0]->data, (const uint16_t*) w_inject[0]->data, RMS_EPS, gs, bb.gr, bb.mixed,            bb.inject, stream);
     }
@@ -1334,7 +1334,7 @@ st_begin(layer, 3, stream);
         fa.w_norm = (const float*) w_norm[1]->data; fa.w_down = (const uint16_t*) w_down[1]->data;
         fa.w_up = (const uint16_t*) w_up[1]->data; fa.w_inject = (const uint16_t*) w_inject[1]->data;
         fa.eps = RMS_EPS; fa.lo = bb.gr.lo; fa.rs = bb.gr_rs; fa.inject_out = bb.inject2; fa.mixed = bb.mixed;
-        basalt::kernels::fused_gr_read(fa, (hipStream_t) stream);
+        basalt::kernels::fused_gr_read(fa, stream);
     } else {
     gr_read(R, (const float*) w_norm[1]->data, (const uint16_t*) w_down[1]->data,            (const uint16_t*) w_up[1]->data, (const uint16_t*) w_inject[1]->data, RMS_EPS, gs, bb.gr, bb.mixed,            bb.inject, stream);
     }
@@ -1388,10 +1388,10 @@ st_begin(layer, 5, stream);
     try {
         if (!(g_fused_gr && basalt::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr))) {
             gr_write(bb.R, bb.block_out, bb.inject, gs, bb.R, stream);
-            if (steer) basalt::kernels::cvec_apply(bb.R, layer, 1, g.hc * g.n_embd, nullptr, 0, nullptr, 0, false, (hipStream_t) stream);
+            if (steer) basalt::kernels::cvec_apply(bb.R, layer, 1, g.hc * g.n_embd, nullptr, 0, nullptr, 0, false, stream);
         } else if (layer == g.n_layers - 1) {
             gr_write(bb.R, bb.block_out, bb.inject2, gs, bb.R, stream);   // materialise R for the head
-            if (steer) basalt::kernels::cvec_apply(bb.R, layer, 1, g.hc * g.n_embd, nullptr, 0, nullptr, 0, false, (hipStream_t) stream);
+            if (steer) basalt::kernels::cvec_apply(bb.R, layer, 1, g.hc * g.n_embd, nullptr, 0, nullptr, 0, false, stream);
         } else if (steer) {
             // the write the next layer's fused read would have folded, then the vector
             basalt::kernels::cvec_apply(bb.R, layer, 1, g.hc * g.n_embd, bb.block_out, g.n_embd, bb.inject2, g.hc,

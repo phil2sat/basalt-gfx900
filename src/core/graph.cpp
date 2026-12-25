@@ -1,14 +1,15 @@
 // src/core/graph.cpp - the GraphRegistry implementation.
+#include "basalt/core/graph.hpp"
+
+#include "basalt/platform/compiler.hpp"
+
 #include <chrono>
 #include <cstdio>
-
-#include "basalt/core/graph.hpp"
-#include "basalt/platform/compiler.hpp"
 
 namespace basalt::core {
 namespace {
 
-/// Fills `err` from the HIP runtime, naming the call that failed.  A bare "invalid argument" with no call
+/// Fills `err` from the CUDA runtime, naming the call that failed.  A bare "invalid argument" with no call
 /// site is the least useful error this API can produce and the easiest to avoid.
 bool fail(std::string& err, const char* what, hipError_t e) {
     err = std::string(what) + ": " + hipGetErrorString(e);
@@ -38,9 +39,9 @@ void CapturedGraph::reset() {
     // destroying it before the event is harmless but destroying it after a spin that was supposed to observe
     // completion would silently become the thing that caused it.  A test that destroys the exec first can
     // wrongly conclude that captured graphs make a doorbell visible and direct launches do not.
-    if (exec_) { (void) hipGraphExecDestroy(exec_); exec_ = nullptr; }
-    if (graph_) { (void) hipGraphDestroy(graph_); graph_ = nullptr; }
-    if (done_) { (void) hipEventDestroy(done_); done_ = nullptr; }
+    if (exec_) { hipGraphExecDestroy(exec_); exec_ = nullptr; }
+    if (graph_) { hipGraphDestroy(graph_); graph_ = nullptr; }
+    if (done_) { hipEventDestroy(done_); done_ = nullptr; }
     nodes_ = 0;
 }
 
@@ -62,7 +63,7 @@ bool CapturedGraph::end(void* stream, std::string& err) {
     // and no output - the silent kind of failure this project keeps paying for.
     if (nodes_ == 0) { err = "end: the capture recorded ZERO nodes - the body launched nothing"; reset(); return false; }
 
-    e = hipGraphInstantiate(&exec_, graph_, nullptr, nullptr, 0);
+    e = hipGraphInstantiateWithFlags(&exec_, graph_, 0);
     if (e != hipSuccess) { status_ = e; reset(); return fail(err, "hipGraphInstantiate", e); }
 
     // The completion event is recorded ONCE and reused: `launch` records it again after each replay, which is
@@ -114,9 +115,9 @@ bool GraphRegistry::record(LayerType type, int n_tokens, const std::function<voi
     if (body_err != hipSuccess) {
         // Abandon the capture without instantiating anything.
         hipGraph_t junk = nullptr;
-        (void) hipStreamEndCapture((hipStream_t) stream_, &junk);
-        if (junk) (void) hipGraphDestroy(junk);
-        return fail(err, "the capture body left a HIP error", body_err);
+        hipStreamEndCapture((hipStream_t) stream_, &junk);
+        if (junk) hipGraphDestroy(junk);
+        return fail(err, "the capture body left a CUDA error", body_err);
     }
     if (!g.end(stream_, err)) return false;
 

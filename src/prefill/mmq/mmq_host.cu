@@ -5,8 +5,6 @@
 #include "basalt/core/on_device.hpp"
 
 #include <hip/hip_runtime.h>
-#include "basalt/kernels/wave32.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -56,7 +54,7 @@ const ggml_cuda_device_info & ggml_cuda_info() {
         n = n > GGML_CUDA_MAX_DEVICES ? GGML_CUDA_MAX_DEVICES : n;
         in.device_count = n;
         for (int id = 0; id < n; ++id) {
-            // hipDeviceGetAttribute is ABI-stable across runtime versions, a hipDeviceProp is not.
+            // hipDeviceGetAttribute is ABI-stable across runtime versions, a hipDeviceProp_t is not.
             auto attr = [id](hipDeviceAttribute_t a) {
                 int v = 0;
                 CUDA_CHECK(hipDeviceGetAttribute(&v, a, id));

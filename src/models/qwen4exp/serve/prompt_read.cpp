@@ -5,39 +5,6 @@
 namespace basalt::models::qwen4exp::serve {
 
 bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
-    // The persistent HIP prefill path bypasses PrefillRequest's PL/PP callbacks. Bridge its
-    // per-layer progress here and tick the console while this thread owns the prompt read.
-    const bool batch_overlap = runtime_.batch_on() && runtime_.stages.empty() && beside_;
-    const auto previous_on_layer = runtime_.sp.on_layer;
-    auto last_live = Clock::time_point{};
-    runtime_.sp.on_layer = [&, previous_on_layer](int64_t layer, int64_t layers, int64_t tokens, int64_t pos0) {
-        if (previous_on_layer) previous_on_layer(layer, layers, tokens, pos0);
-        const auto now = Clock::now();
-        if (layers > 0 && tokens > 0 && now - last_live >= std::chrono::milliseconds(500)) {
-            const int64_t reached = pos0 + tokens * layer / layers;
-            const double ms = std::chrono::duration<double, std::milli>(now - runtime_.pp_t0).count();
-            if (reached > runtime_.pp_from && ms > 0.0) {
-                std::printf("PL %lld %lld %.0f %.1f\n", (long long) reached, (long long) runtime_.pp_total, ms,
-                            1000.0 * (double) (reached - runtime_.pp_from) / ms);
-                std::fflush(stdout);
-                last_live = now;
-            }
-        }
-        // In the overlapped batch path, the window thread owns stats_tick().
-        if (!batch_overlap) runtime_.stats_tick();
-    };
-    struct RestoreOnLayer {
-        basalt::prefill::Prefill& prefill;
-        std::function<void(int64_t, int64_t, int64_t, int64_t)> previous;
-        ~RestoreOnLayer() { prefill.on_layer = std::move(previous); }
-    } restore_on_layer{runtime_.sp, previous_on_layer};
-    const auto report_complete = [&](int64_t done) {
-        runtime_.pp_reached = std::max(runtime_.pp_reached, done);
-        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - runtime_.pp_t0).count();
-        std::printf("PP %lld %lld %.0f %.1f\n", (long long) done, (long long) runtime_.pp_total, ms,
-                    ms > 0.0 ? 1000.0 * (double) (done - runtime_.pp_from) / ms : 0.0);
-        std::fflush(stdout);
-    };
     // (a layer split reads its stages as a pipeline over one run's chunks, and always exclusively: a read beside
     // decoding slots evicts experts at every boundary, so on a split a read owns the cards and the windows wait)
     // lend() decides whether the part is read beside the decoding slots; one it does not share the card with reads
@@ -48,7 +15,6 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
         if (lend_pool) { runtime_.sp.set_cpu_pool(&runtime_.pool); runtime_.sp.set_cpu_share(runtime_.o.prefill_cpu_share); }
         const bool ok = runtime_.sp.run(ids.data() + a0, b0 - a0, a0, e);
         if (lend_pool) runtime_.sp.set_cpu_pool(nullptr);
-        if (ok) report_complete(b0);
         return ok;
     }
     if (runtime_.batch_on() && runtime_.stages.empty()) {
@@ -162,7 +128,6 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e) {
                      (long long) ov_jobs, ov_jobs ? ov_job_ms / (double) ov_jobs : 0.0, ov_job_max);
         runtime_.sp.on_chunk = std::move(orig_chunk);
         runtime_.sp.should_stop = std::move(orig_stop);
-        if (ok) report_complete(b0);
         if (yield_q >= 0 && !fatal) {   // the read stopped at a chunk boundary to give way (BYIELD)
             std::string ye;
             const auto ty = Clock::now();

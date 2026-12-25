@@ -4,7 +4,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <hip/hip_runtime_api.h>
+#include <hip/hip_runtime.h>
 
 #include <atomic>
 #include <cerrno>
@@ -50,7 +50,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
     backing = region_backing == basalt::platform::RegionBacking::LargePages ? PageBacking::LargePages
                                                                              : PageBacking::NormalPages;
 
-    // Register with HIP BEFORE any page is touched: hipHostRegister pins what is resident now, and a region
+    // Register with CUDA BEFORE any page is touched: hipHostRegister pins what is resident now, and a region
     // that has already been faulted in page by page is far more expensive to register and may fail outright.
     if (base) {
         const RamPin p = pin_ram(base, bytes, bytes, bounds, /*mapped=*/true);
@@ -80,9 +80,9 @@ PinnedArena::~PinnedArena() {
     if (base) {
         if (locked_bytes) basalt::platform::unlock_resident((uint8_t*) base + (slice_bytes ? registered_bytes : 0), locked_bytes);
         if (slice_bytes) {
-            for (uint64_t off : slice_starts) (void) hipHostUnregister((uint8_t*) base + off);
+            for (uint64_t off : slice_starts) hipHostUnregister((uint8_t*) base + off);
         } else if (!platform::kBoundHostRegistration || registered_bytes > 0) {
-            (void) hipHostUnregister(base);
+            hipHostUnregister(base);
         }
         basalt::platform::free_region(mapping_base ? mapping_base : base, mapping_bytes ? mapping_bytes : capacity);
         base = nullptr;
@@ -92,57 +92,36 @@ PinnedArena::~PinnedArena() {
 }
 
 StreamStats stream_bandwidth(const uint8_t* src, uint64_t bytes, uint64_t chunk, int iters) {
-    StreamStats stats;
-    stats.bytes = bytes * (uint64_t) iters;
-    stats.chunk = chunk;
-    stats.seconds = -1.0;
-    if (chunk == 0 || iters <= 0 || src == nullptr) return stats;
-
+    StreamStats st;
+    st.bytes = bytes * (uint64_t) iters;
+    st.chunk = chunk;
     uint8_t* dst = nullptr;
-    hipStream_t stream = nullptr;
-    hipError_t status = hipMalloc(&dst, (size_t) chunk);
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "stream_bandwidth: hipMalloc failed: %s", hipGetErrorString(status));
-        return stats;
+    hipStream_t s{};
+    if (hipMalloc(&dst, (size_t) chunk) != hipSuccess) {
+        basalt::log::error("basalt", "stream_bandwidth: hipMalloc failed for %llu B", (unsigned long long) chunk);
+        st.seconds = -1.0;
+        return st;
     }
+    hipStreamCreate(&s);
 
-    status = hipStreamCreate(&stream);
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "stream_bandwidth: hipStreamCreate failed: %s", hipGetErrorString(status));
-        (void) hipFree(dst);
-        return stats;
+    // one untimed pass so the first transfer's page-fault and setup cost is not in the measurement
+    for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
+        hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
     }
+    hipStreamSynchronize(s);
 
-    const auto copy_pass = [&](int repetitions) {
-        for (int iteration = 0; iteration < repetitions; ++iteration) {
-            for (uint64_t offset = 0; offset + chunk <= bytes; offset += chunk) {
-                const hipError_t copy_status =
-                    hipMemcpyAsync(dst, src + offset, (size_t) chunk, hipMemcpyHostToDevice, stream);
-                if (copy_status != hipSuccess) return copy_status;
-            }
-        }
-        return hipSuccess;
-    };
-
-    // Warm up the context and copy engine before measuring.
-    status = copy_pass(1);
-    if (status == hipSuccess) status = hipStreamSynchronize(stream);
-    if (status == hipSuccess) {
-        const auto start = std::chrono::steady_clock::now();
-        status = copy_pass(iters);
-        if (status == hipSuccess) status = hipStreamSynchronize(stream);
-        if (status == hipSuccess) {
-            stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int it = 0; it < iters; ++it) {
+        for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
+            hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
         }
     }
+    hipStreamSynchronize(s);
+    st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "stream_bandwidth: HIP transfer failed: %s", hipGetErrorString(status));
-        (void) hipStreamSynchronize(stream);
-    }
-    (void) hipStreamDestroy(stream);
-    (void) hipFree(dst);
-    return stats;
+    hipStreamDestroy(s);
+    hipFree(dst);
+    return st;
 }
 
 }  // namespace basalt::core

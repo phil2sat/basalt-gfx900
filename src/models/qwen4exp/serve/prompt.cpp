@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 // src/models/qwen4exp/serve/prompt.cpp - prompt operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -41,7 +39,7 @@ int QfnRuntime::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: fai
         }
         if (!st.sp.init(st.wt, g, st.ss, srcp, &st.cache, host_res.data(), o.prefill_chunk, (void*) st.stream,
                         err, sb, sbb)) {
-            err = "layer split, HIP" + std::to_string(st.dev) + " prompt path: " + err;
+            err = "layer split, CUDA" + std::to_string(st.dev) + " prompt path: " + err;
             return err.find("do not fit") != std::string::npos ? 2 : 1;
         }
     }
@@ -77,8 +75,8 @@ bool QfnRuntime::split_region(PromptStage& st, int64_t cells, int64_t chunk, int
 // (split in two halves so a layer split can queue every stage's copies before it waits for any)
 void RefillBounce::free() {
     for (int i = 0; i < kRing; ++i) {
-        if (ev[i]) { (void) hipEventDestroy(ev[i]); ev[i] = nullptr; }
-        if (buf[i]) { (void) hipHostFree(buf[i]); buf[i] = nullptr; }
+        if (ev[i]) { hipEventDestroy(ev[i]); ev[i] = nullptr; }
+        if (buf[i]) { hipFreeHost(buf[i]); buf[i] = nullptr; }
     }
     cap = 0;
     next = 0;
@@ -112,7 +110,7 @@ void QfnRuntime::prepare_refill_bounces() {
     const size_t room = (size_t) basalt::kernels::cpu::expert_layout().max_blob +
                         2 * (size_t) basalt::platform::kDirectAlign;
     int cur = 0;
-    (void) hipGetDevice(&cur);
+    hipGetDevice(&cur);
     for (RefillBounce* b : {&refill_bounce, &refill_vis_bounce}) {
         std::string be;
         if (b->fit(room, cur, be)) continue;
@@ -130,7 +128,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
     const basalt::core::OnDevice on(p.dev);
     std::lock_guard<std::mutex> lock(bounce.mu);
     int cur = 0;
-    (void) hipGetDevice(&cur);
+    hipGetDevice(&cur);
     const int direct = srcp->file_direct_fd();
     for (const auto& [i, slot] : p.lent) {   // queued, one wait
         const int64_t layer = i / g.n_expert, expert = i % g.n_expert;
@@ -153,7 +151,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
         }
         if (direct >= 0 && !bounce.unavailable && srcp->file_extent(layer, expert, fd, off)) {
             k = (int) (bounce.next++ % (unsigned) RefillBounce::kRing);
-            (void) hipEventSynchronize(bounce.ev[k]);   // the copy queued from this buffer before
+            hipEventSynchronize(bounce.ev[k]);   // the copy queued from this buffer before
             const int64_t lead = basalt::platform::pread_unbuffered(direct, bounce.buf[k], bounce.cap, off, (uint64_t) nb);
             if (lead >= 0) {
                 b = bounce.buf[k] + lead;
@@ -167,7 +165,7 @@ bool QfnRuntime::refill_lent(PfPart& p, RefillBounce& bounce, std::string& e, bo
         if (b == nullptr) b = srcp->blob(layer, expert);
         if (b == nullptr || !(p.cache->fill_slot_queued(slot, b, e, nb)))
             return false;
-        if (k >= 0) (void) hipEventRecord(bounce.ev[k], (hipStream_t) 0);
+        if (k >= 0) hipEventRecord(bounce.ev[k], (hipStream_t) 0);
         if (assign) host_res[(size_t) i] = slot;
     }
     return true;
@@ -398,7 +396,7 @@ int QfnRuntime::init_prompt() {
         pf_parts.push_back({&xcache, &ss, &sp, -1, 0, multi_gpu ? split_at[0] : g.n_layers, -1, -1, 0, {}});
         for (auto& st : stages)
             pf_parts.push_back({&st->cache, &st->ss, &st->sp, st->dev, st->lb, st->le, -1, -1, 0, {}});
-        // The two tests plan_lend makes for GPU0 alone, one participant at a time: a loan must leave the
+        // The two tests plan_lend makes for CUDA0 alone, one participant at a time: a loan must leave the
         // 128-slot floor.  The percentage cap is an auto-chunk rule and only the auto scan applies it - an
         // explicit --prefill is the operator's number, and a loan of it only has to fit.  With one participant
         // (no split) this reduces to plan_lend exactly, so the single-GPU loan is unchanged from main.
@@ -407,7 +405,7 @@ int QfnRuntime::init_prompt() {
             if (k <= 0 || k + 128 > p.cache->slots()) return false;
             return !(cap && k * 100 > auto_lend_pct * p.cache->slots());
         };
-        // `only`: GPU0's cache alone (what one GPU would choose, for the log below); null: every one
+        // `only`: CUDA0's cache alone (what one GPU would choose, for the log below); null: every one
         auto fits = [&](int64_t c, bool cap, const PfPart* only = nullptr) -> bool {
             if (only != nullptr) return fits_one(*only, c, cap);
             for (const PfPart& p : pf_parts)
@@ -426,7 +424,7 @@ int QfnRuntime::init_prompt() {
         };
         const int64_t chunk = scan(nullptr);
         // A small card in a layer split caps every stage's chunk.  Named when it bites, so the regression is one
-        // log line: each stage that cannot fund the chunk GPU0 alone would read in.
+        // log line: each stage that cannot fund the chunk CUDA0 alone would read in.
         const int64_t alone = pf_parts.size() > 1 ? scan(&pf_parts[0]) : chunk;
         if (chunk > 0 && alone > chunk) {
             for (size_t i = 1; i < pf_parts.size(); ++i) {
@@ -435,14 +433,14 @@ int QfnRuntime::init_prompt() {
                 const int dev = p.dev < 0 ? 0 : p.dev;
                 hipDeviceProp_t prop{};
                 if (hipGetDeviceProperties(&prop, dev) != hipSuccess) {
-                    (void) hipGetLastError();
+                    (void) (void) hipGetLastError();
                     prop.name[0] = 0;
                 }
                 const std::string pct =
                     o.prefill_auto ? ", and lend at most " + std::to_string(auto_lend_pct) + "%" : "";
-                basalt::log::warn("basalt serve", "prompt chunk %lld tokens, not %lld: HIP%d (%s) "
+                basalt::log::warn("basalt serve", "prompt chunk %lld tokens, not %lld: CUDA%d (%s) "
                                      "has %lld expert-cache slots, and a %lld-token chunk borrows %lld of them "
-                                     "(it must keep 128%s) - prompts read slower than on GPU0 alone",
+                                     "(it must keep 128%s) - prompts read slower than on CUDA0 alone",
                              (long long) chunk, (long long) alone, dev, prop.name,
                              (long long) p.cache->slots(), (long long) alone,
                              (long long) part_slots(p, alone), pct.c_str());
@@ -466,16 +464,16 @@ int QfnRuntime::init_prompt() {
             // a split stage whose card still has room for the chunk's buffers (its cache already holds every
             // expert of its layers, so auto stopped short of its VRAM) keeps them as its own instead of borrowing
             // cache slots: nothing of it is lent, streamed during the prompt or refilled after it.  Room = the
-            // buffers + 1.5 GiB (the verify windows, the draft head, the hipBLAS workspaces made after this).  Layer
+            // buffers + 1.5 GiB (the verify windows, the draft head, cuBLAS workspaces made after this).  Layer
             // splits only - one GPU keeps its loan.
             if (pf_parts.size() > 1) {
                 for (PfPart& p : pf_parts) {
                     const basalt::core::OnDevice on(p.dev);
                     size_t fb = 0, tb = 0;
-                    if (basalt::core::gpu_mem_info(&fb, &tb) != hipSuccess) { (void) hipGetLastError(); continue; }
+                    if (basalt::core::gpu_mem_info(&fb, &tb) != hipSuccess) { (void) (void) hipGetLastError(); continue; }
                     const uint64_t need = basalt::prefill::Prefill::bytes_needed(g, *p.ses, chunk);
                     if ((uint64_t) fb >= need + (3ull << 29)) {
-                        basalt::log::info("basalt serve", "  HIP%d keeps its own prompt buffers (%.2f GiB of "
+                        basalt::log::info("basalt serve", "  CUDA%d keeps its own prompt buffers (%.2f GiB of "
                                              "%.2f GiB free): no loan", p.dev < 0 ? 0 : p.dev,
                                      (double) need / 1073741824.0, (double) fb / 1073741824.0);
                         p.first = -1;
@@ -496,7 +494,7 @@ int QfnRuntime::init_prompt() {
             basalt::log::info("basalt serve", "no stage can lend the prompt path its %lld-token buffers, so "
                                  "each stage allocates its own:", (long long) o.prefill_chunk);
             for (const PfPart& p : pf_parts)
-                basalt::log::info("basalt serve", "  HIP%d has %lld slots, and a %lld-token chunk needs "
+                basalt::log::info("basalt serve", "  CUDA%d has %lld slots, and a %lld-token chunk needs "
                                      "the last %lld of them", p.dev < 0 ? 0 : p.dev,
                              (long long) p.cache->slots(), (long long) o.prefill_chunk,
                              (long long) part_slots(p, o.prefill_chunk));
@@ -508,10 +506,10 @@ int QfnRuntime::init_prompt() {
     for (size_t i = 1; i < pf_parts.size(); ++i) any_loan = any_loan || pf_parts[i].first >= 0;
     if (any_loan) {
         if (borrow != nullptr)
-            basalt::log::info("basalt serve", "the prompt path borrows %lld GPU0 cache slots (%.2f GiB)",
+            basalt::log::info("basalt serve", "the prompt path borrows %lld CUDA0 cache slots (%.2f GiB)",
                          (long long) (xcache.slots() - lend_first), (double) borrow_bytes / 1073741824.0);
         for (size_t i = 1; i < pf_parts.size(); ++i)   // one loan per stage, from that stage's own cache
-            if (pf_parts[i].first >= 0) basalt::log::info("basalt serve", "  HIP%d prompt path borrows %lld of its %lld slots (%.2f GiB)",
+            if (pf_parts[i].first >= 0) basalt::log::info("basalt serve", "  CUDA%d prompt path borrows %lld of its %lld slots (%.2f GiB)",
                          pf_parts[i].dev, (long long) (pf_parts[i].cache->slots() - pf_parts[i].first),
                          (long long) pf_parts[i].cache->slots(),
                          (double) part_bytes(pf_parts[i], pf_parts[i].first) / 1073741824.0);
@@ -531,7 +529,7 @@ int QfnRuntime::init_prompt() {
                 const int dev = i == 0 ? -1 : stages[i - 1]->dev;
                 const basalt::core::OnDevice on(dev);
                 size_t fb = 0, tb = 0;
-                (void) basalt::core::gpu_mem_info(&fb, &tb);
+                basalt::core::gpu_mem_info(&fb, &tb);
                 const int64_t need = (int64_t) basalt::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
                 if (need + kHeadroom > (int64_t) fb) {
                     dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;
@@ -550,7 +548,7 @@ int QfnRuntime::init_prompt() {
                 if (s < o.prefill_chunk && own_fits(s, d2, n2, f2)) { c = s; break; }
             }
             if (c > 0) {
-                basalt::log::warn("basalt serve", "a %lld-token chunk's prompt buffers need %lld MiB on HIP%d, "
+                basalt::log::warn("basalt serve", "a %lld-token chunk's prompt buffers need %lld MiB on CUDA%d, "
                                      "%lld MiB free: %lld-token chunks", (long long) o.prefill_chunk,
                              (long long) (need >> 20), dev, (long long) (fb >> 20), (long long) c);
                 o.prefill_chunk = c;
@@ -570,10 +568,10 @@ int QfnRuntime::init_prompt() {
             for (auto& stp : stages) {
                 const basalt::core::OnDevice on(stp->dev);
                 stp->sp.reset();
-                (void) hipGetLastError();
+                (void) (void) hipGetLastError();
             }
             sp.reset();
-            (void) hipGetLastError();
+            (void) (void) hipGetLastError();
             o.prefill_chunk = next;
             if (any_loan) {                  // smaller loans for the smaller chunk
                 for (PfPart& p : pf_parts)
@@ -604,7 +602,7 @@ int QfnRuntime::init_prompt() {
         split_peer_rows = sp.peer_routed_rows_max();
     }
 
-    // its buffers' and the hand-off buffers' size; a larger chunk reads on GPU0
+    // its buffers' and the hand-off buffers' size; a larger chunk reads on CUDA0
     split_chunk_max = read_cap();
     split_ready = split_stages >= 2 && !pstages.empty();
     // the longest chunk every stage's lent slots hold beside its weights and session: the prompt buffers of a chunk grow
@@ -633,7 +631,7 @@ int QfnRuntime::init_prompt() {
         PromptStage& st = *pstages[j];
         const basalt::core::OnDevice on(st.dev);
         size_t fb0 = 0, tb0 = 0;
-        (void) basalt::core::gpu_mem_info(&fb0, &tb0);
+        basalt::core::gpu_mem_info(&fb0, &tb0);
         uint8_t *w_at = nullptr, *s_at = nullptr, *b_at = nullptr;
         // (a read of the longest prompt the start sizes the regions for must fit; a longer one checks its own fit)
         bool ok = split_chunk_max >= 1024 &&
@@ -661,15 +659,15 @@ int QfnRuntime::init_prompt() {
         }
         if (ok) {
             st.sp.set_ring_remote(host_res.data(), &xcache, 0);
-            basalt::log::info("basalt serve", "prompt split: HIP%d can take layers %lld-%lld of a long prompt (chunks up "
+            basalt::log::info("basalt serve", "prompt split: CUDA%d can take layers %lld-%lld of a long prompt (chunks up "
                                  "to %lld tokens, links %.1f/%.1f GB/s); %zu MiB free on it (%zu before)", st.dev,
                               (long long) st.lo, (long long) st.hi - 1, (long long) split_chunk_max,
                               main_link_gbps, st.link_gbps, fb >> 20, fb0 >> 20);
         } else {
-            basalt::log::warn("basalt serve", "prompt split: off (HIP%d: %s)", st.dev,
+            basalt::log::warn("basalt serve", "prompt split: off (CUDA%d: %s)", st.dev,
                               err.empty() ? "too few tier slots" : err.c_str());
             err.clear();
-            (void) hipGetLastError();
+            (void) (void) hipGetLastError();
             split_ready = false;
         }
     }
@@ -682,7 +680,7 @@ int QfnRuntime::init_prompt() {
     }
     split_hist_tokens = 0;
     if (split_ready && pstages.size() >= 2)
-        basalt::log::info("basalt serve", "prompt split: up to %d stages over GPU0 and %zu tier cards", split_stages,
+        basalt::log::info("basalt serve", "prompt split: up to %d stages over CUDA0 and %zu tier cards", split_stages,
                           pstages.size());
     return 0;
 }

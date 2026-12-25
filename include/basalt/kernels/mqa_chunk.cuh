@@ -32,8 +32,9 @@
 // Loads come first and conversions at use, so a lane's reads of several rows are in flight together.
 #pragma once
 
-#include "basalt/kernels/hip_ops.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -119,7 +120,7 @@ __device__ __forceinline__ void halve_heads(float* v, int lane, int off) {
     for (int i = 0; i < N; ++i) {
         const float send = (lane & off) ? v[i] : v[i + N];
         const float keep = (lane & off) ? v[i + N] : v[i];
-        v[i] = keep + __shfl_xor_sync(0xffffffffull, send, off);
+        v[i] = keep + basalt::kernels::__shfl_xor_w32( send, off);
     }
 }
 
@@ -188,8 +189,8 @@ __device__ __forceinline__ void chunk(bool window, const uint8_t* base, float sc
             halve_heads<HB / 4>(v[u], lane, 8);
             halve_heads<HB / 8>(v[u], lane, 4);
             if constexpr (HB == 16) halve_heads<1>(v[u], lane, 2);
-            else v[u][0] += __shfl_xor_sync(0xffffffffull, v[u][0], 2);
-            v[u][0] += __shfl_xor_sync(0xffffffffull, v[u][0], 1);
+            else v[u][0] += basalt::kernels::__shfl_xor_w32( v[u][0], 2);
+            v[u][0] += basalt::kernels::__shfl_xor_w32( v[u][0], 1);
             // lane bits 4, 3, 2 (and 1 at 16 heads) name the head, high to low
             const int head = HB == 16 ? ((lane >> 4) & 1) * 8 + ((lane >> 3) & 1) * 4 + ((lane >> 2) & 1) * 2 + ((lane >> 1) & 1)
                                       : ((lane >> 4) & 1) * 4 + ((lane >> 3) & 1) * 2 + ((lane >> 2) & 1);
@@ -203,14 +204,14 @@ __device__ __forceinline__ void chunk(bool window, const uint8_t* base, float sc
         const float s0 = sc[h][lane], s1 = sc[h][lane + 32];
         float m = fmaxf(s0, s1);
 #pragma unroll
-        for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffull, m, o));
+        for (int o = 16; o; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32( m, o));
         const float p0 = s0 == -INFINITY ? 0.f : expf(s0 - m);
         const float p1 = s1 == -INFINITY ? 0.f : expf(s1 - m);
         sc[h][lane] = p0;
         sc[h][lane + 32] = p1;
         float l = p0 + p1;
 #pragma unroll
-        for (int o = 16; o; o >>= 1) l += __shfl_xor_sync(0xffffffffull, l, o);
+        for (int o = 16; o; o >>= 1) l += basalt::kernels::__shfl_xor_w32( l, o);
         if (lane == 0) {
             float* mlp = mlp0 + (size_t) h * ml_head;
             mlp[0] = m;
@@ -260,8 +261,8 @@ __host__ __device__ constexpr int merge_scratch_floats(int hb, int n_chunks) { r
 template <int HB, bool L2>
 __device__ __forceinline__ void merge(const float* o, size_t o_head, const float* mlp, size_t ml_head, int n_chunks, const float* sinks,
                                       float* scratch, float2 (&out)[HB]) {
-    auto ld = [](const float* p) { return L2 ? load_cg(p) : *p; };
-    auto ld2 = [](const float* p) { return L2 ? load_cg(reinterpret_cast<const float2*>(p)) : *reinterpret_cast<const float2*>(p); };
+    auto ld = [](const float* p) { return L2 ? basalt::kernels::load_cg(p) : *p; };
+    auto ld2 = [](const float* p) { return L2 ? basalt::kernels::load_cg(reinterpret_cast<const float2*>(p)) : *reinterpret_cast<const float2*>(p); };
     const int tid = threadIdx.x;
     if constexpr (HB == 1) {   // one head: the chunks stream through once, no scratch
         const float sink = sinks[0];

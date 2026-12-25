@@ -61,11 +61,11 @@ int weights(Context& context) {
         // missing is held by something else: say how much was free
         (void) hipGetLastError();
         size_t free_b = 0, total_b = 0;
-        (void) basalt::core::gpu_mem_info(&free_b, &total_b);
+        basalt::core::gpu_mem_info(&free_b, &total_b);
         basalt::log::error("basalt generate", "hipMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
                              "MiB VRAM free on this GPU. The arena is allocated first, before the KV and expert "
                              "caches: another program (or an engine that is still exiting) holds the rest - "
-                             "rocm-smi / rocm-smi lists them",
+                             "nvidia-smi / rocm-smi lists them",
                      (unsigned long long) pool_bytes, hipGetErrorString(ce), (unsigned long long) (free_b >> 20),
                      (unsigned long long) (total_b >> 20));
         return 1;
@@ -124,7 +124,7 @@ int weights(Context& context) {
     // needs the unfused layout of R.
     basalt::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
     // The vision path: every rope kernel reads a cell's (t, h, w) from this table (basalt/kernels/mrope.hpp).  It is
-    // the identity until an image request, and it is set here, before any HIP graph captures a rope kernel.
+    // the identity until an image request, and it is set here, before any CUDA graph captures a rope kernel.
     int32_t* d_mrope = nullptr;
     std::vector<int32_t> mrope_host;
     if (o.vision) {
@@ -156,7 +156,7 @@ int weights(Context& context) {
     }
 
     basalt::core::SessionState ss;
-    void* sbuf = nullptr;   // allocated after the layer-split search, sized to ROCM0's own layer range (the carve)
+    void* sbuf = nullptr;   // allocated after the layer-split search, sized to CUDA0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every
     // session call - `session_capture`, `session_replay`, `session_token` and `session_loop` - is handed that stream,
     // because a launch through stream 0 carries a large fixed per-launch cost.

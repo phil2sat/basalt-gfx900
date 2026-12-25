@@ -3,9 +3,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_cache.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
-#include "basalt/log.hpp"
 #include "basalt/core/vmm.hpp"
 
 #include <algorithm>
@@ -196,12 +194,7 @@ bool ExpertCache::open_segmented(uint64_t want, std::string& err) {
 }
 
 void ExpertCache::release_segmented() {
-    if (base_ != nullptr) {
-        const hipError_t sync_status = hipDeviceSynchronize();
-        if (sync_status != hipSuccess) {
-            basalt::log::error("basalt", "ExpertCache::release_segmented: %s", hipGetErrorString(sync_status));
-        }
-    }
+    if (base_ != nullptr) hipDeviceSynchronize();
     for (size_t i = 0; i < segs_.size(); ++i)
         if (segs_[i] != 0) vmm::unmap(base_ + seg_off_[i], (uint64_t) seg_size_[i], segs_[i]);
     if (base_ != nullptr && reserved_ > 0) vmm::release_range(base_, reserved_);
@@ -242,9 +235,8 @@ bool ExpertCache::shrink(int64_t keep_bytes, std::string& err) {
     int64_t keep = 0;   // the segments [0, keep) hold the first keep_bytes
     while (keep < (int64_t) segs_.size() && seg_off_[(size_t) keep] < keep_bytes) ++keep;
     if (keep >= mapped_segs_) return true;
-    const hipError_t sync_status = hipDeviceSynchronize();
-    if (sync_status != hipSuccess) {
-        err = std::string("the device failed before the cache shrank: ") + hipGetErrorString(sync_status);
+    if (hipDeviceSynchronize() != hipSuccess) {
+        err = std::string("the device failed before the cache shrank: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
     for (int64_t i = mapped_segs_ - 1; i >= keep; --i) {
@@ -270,6 +262,7 @@ bool ExpertCache::grow(int64_t want_bytes, std::string& err) {
         const size_t i = (size_t) mapped_segs_;
         segs_[i] = vmm::map(base_ + seg_off_[i], (uint64_t) seg_size_[i]);
         if (segs_[i] == 0) {
+            (void) (void) hipGetLastError();
             err = "the driver has no VRAM for another expert-cache segment";
             live_slots_ = slots_within(mapped_bytes());
             return false;
@@ -389,11 +382,7 @@ void ExpertCache::close() {
     if (!segs_.empty()) {
         release_segmented();
     } else if (base_ != nullptr) {
-        const hipError_t free_status = hipFree(base_);
-        if (free_status != hipSuccess) {
-            basalt::log::error("basalt", "ExpertCache::close: hipFree failed: %s", hipGetErrorString(free_status));
-            return;
-        }
+        hipFree(base_);
         base_ = nullptr;
     }
     residency_.clear();
