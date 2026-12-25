@@ -44,11 +44,29 @@ def notes(p: pathlib.Path):
             if cur: res.append(cur)
             cur = {"name": m.group(1)}
         elif cur is not None:
-            for k in ("vgpr_count", "vgpr_spill_count", "sgpr_count", "sgpr_spill_count", "wavefront_size"):
+            for k in ("vgpr_count", "vgpr_spill_count", "sgpr_count", "sgpr_spill_count", "wavefront_size", "private_segment_fixed_size", "group_segment_fixed_size"):
                 mm = re.search(r"\." + k + r":\s*(\d+)", line)
                 if mm: cur[k] = int(mm.group(1))
     if cur: res.append(cur)
     return res
+
+def dump(build, pattern):
+    """All kernels whose symbol matches pattern, with their resource numbers."""
+    import re as _re
+    rows = []
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        for obj in pathlib.Path(build).rglob("*.cu.o"):
+            for elf in device_elfs(obj, tmp):
+                for k in notes(elf):
+                    if "vgpr_count" in k and _re.search(pattern, k["name"]): rows.append(k)
+                elf.unlink(missing_ok=True)
+    for k in sorted(rows, key=lambda k: k["name"]):
+        print("  vgpr %3d sgpr %3d spill %3d/%2d priv %5d lds %5d  %s" % (
+            k["vgpr_count"], k.get("sgpr_count", 0), k.get("vgpr_spill_count", 0), k.get("sgpr_spill_count", 0),
+            k.get("private_segment_fixed_size", 0), k.get("group_segment_fixed_size", 0), k["name"][:120]))
+    return rows
+
 
 def main():
     build = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build-gfx900")
@@ -70,6 +88,9 @@ def main():
     spills = [k for k in rows if k.get("vgpr_spill_count", 0) > 0]
     spills.sort(key=lambda k: -k["vgpr_spill_count"])
     print("%d kernels, %d with spills" % (len(rows), len(spills)))
+    if len(sys.argv) > 2:
+        print("pattern %s:" % sys.argv[2])
+        dump(build, sys.argv[2])
     for k in spills[:40]:
         print("  spill %4d  vgpr %3d  sgpr %3d  %s" % (k["vgpr_spill_count"], k["vgpr_count"], k.get("sgpr_count", 0),
                                                     k["name"][:110]))
