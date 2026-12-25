@@ -154,3 +154,33 @@ Diagnose-Knöpfe: `BASALT_GR_GEMV`, `BASALT_GR_TIMING` (nur außerhalb von Graph
 7. `BASALT_HC8`-Parität: `hc8_parity` FAILED gegen die bf16-Referenz, seit der `BASALT_GR_GEMV`-Pfad die
    bf16-Aktivierungen rundet (Toleranz nachziehen oder Pfad default aus lassen).
 8. T=3/8: der `BASALT_GR_GEMV`-Pfad ist dort schlechter (259/666 µs gegen 159/343) → nur T=1 verwenden.
+
+## QSA decode attention on GFX900 (rocm-gfx900 resource/occupancy process)
+
+Sources: `src/models/qwen4exp/kernels/qsa_decode_attn_body.inc` (included twice by `qsa_decode_attn.cu`, `Q4_NS q4_flash`
+and `Q4_NS q4_moe`), logical warp mapping `include/basalt/kernels/wave32.hpp`.
+
+- **The wave32 fix is intact and is not to be touched**: `warp_sum()` / `warp_max()` use
+  `basalt::kernels::__shfl_xor_w32()` on 32-lane groups (`THREADS 256`, `WARPS THREADS/32`, `lane = t & 31`,
+  `warp = t >> 5`). `0xffffffffull` is a 32-lane mask, nothing about VGPRs; physical wave is 64.
+- **Resource metadata** (`tools/kernel_resources.py build-gfx900 '<pattern>'`, now also prints private segment and LDS):
+
+| kernel | VGPR | SGPR | spill | private | LDS |
+|---|---|---|---|---|---|
+| `q4_flash::attn_chunk_kernel<0..3>` | 34/36/38/36 | 39/42/43/40 | 0 | 0 | 10 752, 15 872, 15 872, 15 872 |
+| `q4_moe::attn_chunk_kernel<0..3>` | 34/36/38/36 | 38/42/42/40 | 0 | 0 | 10 752, 15 872, 15 872, 15 872 |
+| `attn_merge_kernel` | 10 | 26 | 0 | 0 | 15 872 |
+
+  ⇒ no register pressure, no scratch: `amdgpu_waves_per_eu` has nothing to win here; the occupancy limit of this kernel
+  family is the LDS footprint (10.7–15.9 KB per workgroup against 64 KB per CU). Register tuning candidates stay
+  `gdn_step_norm_multi_kernel` (128 VGPR, 30 spill stores) and the F8/`q6_k` staging kernels.
+- **Decode baseline** (model loaded, realistic prompt 108 tokens, 1024 generated): **31.5 t/s**, 31.7 ms/token,
+  prompt read 88.4 t/s, expert cache hit 95.0 %. With `--profile` on the engine command line: 29.1 t/s (the stamps cost
+  ~2.4 t/s).
+- **Stage profile**: `--profile` / `--decode-timing` are CLI flags of the engine (`flags.cpp:127/130`), there is no env
+  equivalent; the numbers do not appear in the llama-swap engine log, the print path still has to be located
+  (`prof_on_`, `collect_profile()` in `decode/verify`). Config change for it: `/etc/llama-swap/config.yaml` `cmd:`.
+- **CUDA residue**: log strings still said `CUDA0`, and `src/core/vmm.cpp` carried a dead CUDA driver-API `#else`
+  branch; both removed. Rule: no CUDA wording in core or qwen4exp, other model directories are out of scope.
+- Open: QSA attention-ms per decode step (needs the profile print path), and only then the launch-geometry /
+  occupancy sweep for `attn_chunk_kernel`.

@@ -66,8 +66,13 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
   parity run or benchmark; logs `http://127.0.0.1:5810/api/logs?limit=N`, engine log
   `/var/lib/llama-swap/.cache/basalt/7fe79dc3f44b1a53/engine.log`. `cmd:` runs without a shell, so env vars only via
   `/etc/systemd/system/llama-swap.service.d/*.conf`.
-- Long commands: background with output to a log file, then poll; always pass an explicit timeout and kill on overrun
-  (builds `cmake --build build-gfx900 -j8`, a parity run with `timeout 600`). No idle waits, no unbounded loops.
+- **The model is unloaded before every build job** (`POST http://192.168.1.100:12434/api/models/unload/qwen4`), first
+  thing, no exception: a build with the model loaded eats the RAM the pack needs.
+- **No `sleep`, no poll loop, no wait-for-nothing.** Never block on a background job, never `while ...; do sleep; done`.
+  Start the command, report it, and let the user or the next turn pick up the result. Waiting on a job is a rule
+  violation, not a style question.
+- Long commands: background with output to a log file and an explicit `timeout`; the user polls.
+- Answers to the user come first and immediately: no tool call before a direct answer when the user asks something.
 - Run a test or bench **once per configuration**; do not repeat suites that are already green, and do not run
   measurement passes that were not asked for. Cold rounds (10 per case, model unloaded, fresh process, 256 MB L2 flush)
   only when parity or timings are explicitly ordered.
