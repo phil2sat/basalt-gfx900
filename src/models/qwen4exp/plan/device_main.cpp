@@ -5,6 +5,7 @@
 // architecture, and this refuses to RUN on one.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/core/hip_arch.hpp"
 #include "basalt/models/qwen4exp/plan/plan.hpp"
 
 #include <cstdio>
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
     try {
         const basalt::core::DeviceInfo d = basalt::core::device_info(0);
         std::printf("device %d: %s\n", d.ordinal, d.name.c_str());
-        std::printf("  architecture        %s\n", d.arch.c_str());
+        std::printf("  architecture        %s\n", basalt::core::hip_arch_name().c_str());
         std::printf("  multiprocessors     %d\n", d.multi_processor_count);
         std::printf("  VRAM total / free   %s / %s\n", human(d.total_bytes).c_str(), human(d.free_bytes).c_str());
         std::printf("  driver / runtime    %d / %d\n", d.driver_version, d.runtime_version);

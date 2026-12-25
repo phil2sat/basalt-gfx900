@@ -126,4 +126,9 @@ void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* str
 void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t* d1, const int32_t* s1, int64_t n1,
                             int32_t* d2, const int32_t* s2, int64_t n2, void* stream);
 
+
+/// y = max(cap * tanh(x / cap), 0)^2 (mistral5's clamp + relu2 activation).
+void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream);
+/// y = a + b (the destination may alias an input).
+void add_values(const float* a, const float* b, float* y, int64_t n, void* stream);
 }  // namespace basalt::kernels

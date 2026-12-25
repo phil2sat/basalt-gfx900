@@ -49,7 +49,7 @@ __global__ void e2m1(unsigned* got, unsigned* alt) {
 }
 
 float e4m3f(unsigned b) {
-    __nv_fp8_e4m3 v;
+    __hip_fp8_e4m3 v;
     const uint8_t u = (uint8_t) b;
     std::memcpy(&v, &u, 1);
     return (float) v;
@@ -112,7 +112,7 @@ int main() {
     }
 
     std::printf("%s (%s): %d failures\n", fails ? "FAIL" : "OK",
-                BASALT_CVT_BF16X2_NARROW ? "the direct cvt against the f16 route" : "the f16 route on both sides",
+                "the f16 route on both sides",
                 fails);
     return fails ? 1 : 0;
 }

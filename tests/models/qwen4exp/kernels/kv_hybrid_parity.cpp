@@ -4,7 +4,7 @@
 // append and gather kernels invoked with the unused half's pointers folded onto the used pool, and the
 // fused decode attention's KV_MODE 3 (INT8 K, rotated Q4_0 V) followed by the output's inverse Hadamard.
 //   1. K: INT8 codes + FP16 scales bitwise vs the host reference (kv_q8.hpp's rules);
-//   2. V: after fwht256, Q4_0 blocks bitwise vs the host reference (kv_q4.hpp's rules);
+//   2. V: after fwht256_hip, Q4_0 blocks bitwise vs the host reference (kv_q4.hpp's rules);
 //   3. the composed gathers bitwise vs the host dequantization of those codes;
 //   4. qsa_decode_attn<3> + output fwht vs a host attention over the SAME dequantized K/V (fp32 math), and
 //      bounded against the fp32-true attention from the unquantized K/V.
@@ -141,7 +141,7 @@ int main() {
         k::qsa_step_fill(step, c, s);
         ck(hipMemcpy(d_step, step, sizeof step, hipMemcpyHostToDevice), "step");
         // exactly what qsa_layer's hybrid branch does
-        k::fwht256_inplace(d_vcur, H, nullptr);
+        k::fwht256_inplace_hip(d_vcur, H, nullptr);
         k::kv_append_q8_step(d_kq, d_kq, d_ks, d_ks, d_table, d_step, d_kcur, d_kcur, s, nullptr, nullptr);
         k::kv_append_q4_step(d_v4, d_v4, d_table, d_step, d_vcur, d_vcur, s, nullptr, nullptr);
         ck(hipGetLastError() != hipSuccess ? hipGetLastError() : hipSuccess, "append");
@@ -214,7 +214,7 @@ int main() {
     float* d_scr = dalloc<float>(k::qsa_decode_attn_scratch_floats(cells, s) + 16);
     float* d_attn = dalloc<float>((size_t) QH * D);
     k::qsa_decode_attn_step(d_q, pools, d_ids, d_step, cells, s, d_scr, d_attn, nullptr);
-    k::fwht256_inplace(d_attn, QH, nullptr);   // the engine's inverse rotation of the output
+    k::fwht256_inplace_hip(d_attn, QH, nullptr);   // the engine's inverse rotation of the output
     ck(hipDeviceSynchronize(), "attn sync");
     std::vector<float> h_attn((size_t) QH * D);
     ck(hipMemcpy(h_attn.data(), d_attn, h_attn.size() * 4, hipMemcpyDeviceToHost), "attn");
@@ -277,7 +277,7 @@ int main() {
         float* d_scr2 = dalloc<float>(k::qsa_decode_attn_scratch_floats(cells, s) * nq + 64);
         float* d_at2 = dalloc<float>((size_t) nq * QH * D);
         k::qsa_decode_attn_batch(d_q2, pools, d_ids2, d_steps2, cells, s, d_scr2, d_at2, nq, nullptr);
-        k::fwht256_inplace(d_at2, (int64_t) nq * QH, nullptr);
+        k::fwht256_inplace_hip(d_at2, (int64_t) nq * QH, nullptr);
         ck(hipDeviceSynchronize(), "attn2 sync");
         std::vector<float> h_at2((size_t) nq * QH * D);
         ck(hipMemcpy(h_at2.data(), d_at2, h_at2.size() * 4, hipMemcpyDeviceToHost), "at2");
@@ -333,7 +333,7 @@ int main() {
             std::printf("[5/5] qsa_prompt_attn mode 3: FAIL (refused the hybrid pools)\n");
             g_fail = 1;
         } else {
-            k::fwht256_inplace(d_at4, QH, nullptr);
+            k::fwht256_inplace_hip(d_at4, QH, nullptr);
             ck(hipDeviceSynchronize(), "at4 sync");
             std::vector<float> h_at4((size_t) QH * D);
             ck(hipMemcpy(h_at4.data(), d_at4, h_at4.size() * 4, hipMemcpyDeviceToHost), "at4");

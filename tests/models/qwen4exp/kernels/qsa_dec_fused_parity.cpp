@@ -131,8 +131,8 @@ int main(int argc, char** argv) {
                     ck(hipStreamSynchronize(cs), "before K rotation");
                     k_before_rotation = down(kc, (size_t) n * NKV * HD);
                 }
-                k::fwht256_inplace(kc, n * NKV, cs);
-                k::fwht256(vcur, vrot, n * NKV, cs);
+                k::fwht256_inplace_hip(kc, n * NKV, cs);
+                k::fwht256_hip(vcur, vrot, n * NKV, cs);
                 for (int t = 0; t < n; ++t)
                     k::kv_append_q4_step(x.k4, x.v4, d_table, steps + t * k::kStepCount, kc + t * NKV * HD,
                                          vrot + t * NKV * HD, s, cs, &hp);
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
                     ck(hipStreamSynchronize(cs), "before Q rotation");
                     q_before_rotation = down(qcur[0], (size_t) n * NH * HD);
                 }
-                k::fwht256_inplace(qcur[0], n * NH, cs);
+                k::fwht256_inplace_hip(qcur[0], n * NH, cs);
             }
             k::native_qsa_rms_norm_weighted(qidx[0], iqnorm, qidx[0], ID, n * IQ, 1e-6f, cs);
             k::native_rope_apply(qidx[0], qidx[0], n * IQ, ID, 64, sc, pos_i, cs);

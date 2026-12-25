@@ -15,6 +15,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+#include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 
@@ -195,7 +196,7 @@ int main(int argc, char** argv) {
             K::fused_gr_read_multi(a, T, x.xn, s);
             if (router) {
                 K::bf16_gemv_fp32_mmvf_multi(x.mix, N, dwr, x.logits, NE, N, NE, T, s);
-                K::native_router_top10_multi(x.logits, x.ids, x.w, T, s);
+                K::router_top10(x.logits, T, (int) NE, 8, x.ids, x.w, s);
             }
         } else {
             K::HcFusedArgs a;

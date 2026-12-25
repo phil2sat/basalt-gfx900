@@ -32,6 +32,32 @@ void cpu_q6_k(const uint8_t* b, float* o) { basalt::dequantize_q6_K(b, o); }
 
 }  // namespace
 
+
+namespace {
+// host fp16 conversions for the parity check (the GPU side uses the HIP intrinsics)
+uint16_t f32_to_f16_bits(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = (int32_t) ((x >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = x & 0x7fffffu;
+    if (exp <= 0) return (uint16_t) sign;
+    if (exp >= 31) return (uint16_t) (sign | 0x7c00u);
+    uint16_t h = (uint16_t) (sign | (uint32_t) (exp << 10) | (mant >> 13));
+    const uint32_t rem = mant & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u))) ++h;
+    return h;
+}
+float f16_bits_to_f32(uint16_t h) {
+    const uint32_t sign = (uint32_t) (h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1fu, mant = h & 0x3ffu;
+    if (exp == 0) { if (mant == 0) { uint32_t o = sign; float f; std::memcpy(&f, &o, 4); return f; } }
+    else if (exp == 31) { uint32_t o = sign | 0x7f800000u | (mant << 13); float f; std::memcpy(&f, &o, 4); return f; }
+    else { uint32_t o = sign | ((exp - 15 + 127) << 23) | (mant << 13); float f; std::memcpy(&f, &o, 4); return f; }
+    uint32_t o = sign; float f; std::memcpy(&f, &o, 4); return f;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     const int64_t rows = argc > 1 ? std::atoll(argv[1]) : 10240, cols = argc > 2 ? std::atoll(argv[2]) : 2560;
     const int iters = argc > 3 ? std::atoi(argv[3]) : 50;
@@ -71,7 +97,7 @@ int main(int argc, char** argv) {
         int64_t bad_f32 = 0, bad_scalar = 0, bad_cpu = 0;
         std::vector<float> ref(t.be);
         for (int64_t i = 0; i < n; ++i) {
-            if (__half_as_ushort(__float2half_rn(f[(size_t) i])) != h[(size_t) i]) ++bad_f32;
+            if (f32_to_f16_bits(f[(size_t) i]) != h[(size_t) i]) ++bad_f32;
             if (h[(size_t) i] != h2[(size_t) i]) ++bad_scalar;
         }
         const int64_t check_rows = std::min<int64_t>(rows, 64);
@@ -80,8 +106,8 @@ int main(int argc, char** argv) {
                 t.cpu(blk.data() + (size_t) (r * row_bytes + b * t.bb), ref.data());
                 for (int k = 0; k < t.be; ++k) {
                     const float v = ref[(size_t) k];
-                    const __half hv = __ushort_as_half(h[(size_t) (r * cols + b * t.be + k)]);
-                    const double e = std::fabs((double) __half2float(hv) - v);
+                    const float hv = f16_bits_to_f32(h[(size_t) (r * cols + b * t.be + k)]);
+                    const double e = std::fabs((double) hv - v);
                     if (e > 1e-3 * std::fabs((double) v) + 1e-6) ++bad_cpu;
                 }
             }

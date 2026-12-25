@@ -417,4 +417,47 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     sync_if_needed(stream, "rms_norm_weighted");
 }
 
+
+// A bounded launch: a zero-length grid is illegal, and `n == 0` is a real call (an empty selection).
+inline unsigned grid_for_strided(int64_t n) {
+    const int64_t want = (n + THREADS - 1) / THREADS;
+    return (unsigned) (want > 65535 ? 65535 : (want < 1 ? 1 : want));
+}
+
+__global__ void softcap_relu2_kernel(const float* __restrict__ x, float* __restrict__ y, int64_t n, float cap) {
+    const int64_t stride = (int64_t) gridDim.x * blockDim.x;
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        const float v = fmaxf(cap * tanhf(x[i] / cap), 0.0f);
+        y[i] = v * v;
+    }
+}
+
+__global__ void add_values_kernel(const float* __restrict__ a, const float* __restrict__ b,
+                                  float* __restrict__ y, int64_t n) {
+    const int64_t stride = (int64_t) gridDim.x * blockDim.x;
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        y[i] = a[i] + b[i];
+    }
+}
+
+void softcap_relu2(const float* x, float* y, int64_t n, float cap, void* stream_v) {
+    hipStream_t stream = (hipStream_t) stream_v;
+    if (n <= 0) return;
+    if (!(cap > 0.0f) || !std::isfinite(cap)) {
+        basalt::log::error("basalt", "softcap_relu2 requires a finite positive cap");
+        std::exit(1);
+    }
+    softcap_relu2_kernel<<<grid_for_strided(n), THREADS, 0, stream>>>(x, y, n, cap);
+    check_launch("softcap_relu2");
+    sync_if_needed(stream, "softcap_relu2");
+}
+
+void add_values(const float* a, const float* b, float* y, int64_t n, void* stream_v) {
+    hipStream_t stream = (hipStream_t) stream_v;
+    if (n <= 0) return;
+    add_values_kernel<<<grid_for_strided(n), THREADS, 0, stream>>>(a, b, y, n);
+    check_launch("add_values");
+    sync_if_needed(stream, "add_values");
+}
+
 }  // namespace basalt::kernels

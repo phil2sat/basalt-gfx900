@@ -117,8 +117,8 @@ int main() {
     float* d_dst = dalloc<float>(n_vectors * 256);
     ck(hipMemcpy(d_src, h_in.data(), h_in.size() * sizeof(float), hipMemcpyHostToDevice), "memcpy H2D");
 
-    k::fwht256(d_src, d_dst, n_vectors, nullptr);
-    ck(hipDeviceSynchronize(), "fwht256");
+    k::fwht256_hip(d_src, d_dst, n_vectors, nullptr);
+    ck(hipDeviceSynchronize(), "fwht256_hip");
 
     std::vector<float> h_out(n_vectors * 256);
     ck(hipMemcpy(h_out.data(), d_dst, h_out.size() * sizeof(float), hipMemcpyDeviceToHost), "memcpy D2H");
@@ -136,8 +136,8 @@ int main() {
     }
 
     // Self-inverse property: H * (H * x) == x
-    k::fwht256_inplace(d_dst, n_vectors, nullptr);
-    ck(hipDeviceSynchronize(), "fwht256_inplace");
+    k::fwht256_inplace_hip(d_dst, n_vectors, nullptr);
+    ck(hipDeviceSynchronize(), "fwht256_inplace_hip");
     ck(hipMemcpy(h_out.data(), d_dst, h_out.size() * sizeof(float), hipMemcpyDeviceToHost), "memcpy D2H");
 
     double max_inv_diff = 0.0;

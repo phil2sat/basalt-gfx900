@@ -12,6 +12,7 @@
 #include <cstddef>
 
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+#include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <chrono>
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
         hipMemcpy(d_l, lg.data(), lg.size() * 4, hipMemcpyHostToDevice);
         hipMemset(d_cnt, 0, 8 * 8);
         route_prior_top10(d_l, held, lambda, d_ids, d_w, nt, d_cnt, s);
-        native_router_top10_multi(d_l, d_ids0, d_w0, nt, s);
+        router_top10(d_l, nt, NE, K, d_ids0, d_w0, s);
         hipStreamSynchronize(s);
         std::vector<int32_t> gi(nt * K), gi0(nt * K);
         std::vector<float> gw(nt * K), gw0(nt * K);
@@ -131,15 +132,15 @@ int main(int argc, char** argv) {
         hipEventCreate(&a);
         hipEventCreate(&b);
         for (int pass = 0; pass < 2; ++pass) {
-            for (int i = 0; i < 100; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : native_router_top10_multi(d_l, d_ids, d_w, MAXT, s);
+            for (int i = 0; i < 100; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : router_top10(d_l, MAXT, NE, K, d_ids, d_w, s);
             hipStreamSynchronize(s);
             hipEventRecord(a, s);
-            for (int i = 0; i < kRuns; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : native_router_top10_multi(d_l, d_ids, d_w, MAXT, s);
+            for (int i = 0; i < kRuns; ++i) pass ? route_prior_top10(d_l, held, 1.5f, d_ids, d_w, MAXT, d_cnt, s) : router_top10(d_l, MAXT, NE, K, d_ids, d_w, s);
             hipEventRecord(b, s);
             hipEventSynchronize(b);
             float ms = 0;
             hipEventElapsedTime(&ms, a, b);
-            std::printf("route_prior_parity: bench %d tokens, %s: %.2f us per launch\n", MAXT, pass ? "route_prior_top10 (4 tables, counters)" : "native_router_top10_multi", 1000.0 * ms / kRuns);
+            std::printf("route_prior_parity: bench %d tokens, %s: %.2f us per launch\n", MAXT, pass ? "route_prior_top10 (4 tables, counters)" : "router_top10", 1000.0 * ms / kRuns);
         }
     }
     return bad == 0 && swapped > 0 ? 0 : 1;

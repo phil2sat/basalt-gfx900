@@ -48,6 +48,21 @@ struct Pools {
 };
 }  // namespace
 
+
+namespace {
+inline double host_half_to_f32(uint16_t h) {
+    const uint32_t sign = (uint32_t) (h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu, mant = h & 0x3ffu;
+    uint32_t o;
+    if (exp == 0) o = sign | ((mant << 13) ? 0u : 0u);
+    else if (exp == 31) o = sign | 0x7f800000u | (mant << 13);
+    else o = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+    float f;
+    std::memcpy(&f, &o, 4);
+    return (double) f;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     const int iters = argc > 1 ? std::atoi(argv[1]) : 200;
     const k::QsaShapes s = k::qsa_real_shapes();
@@ -92,7 +107,7 @@ int main(int argc, char** argv) {
         const auto& b = q4[plane][row * q4_blocks + d / k::QK4_0];
         const int i = d % k::QK4_0;
         const int code = (b.qs[i % (k::QK4_0 / 2)] >> (i < k::QK4_0 / 2 ? 0 : 4)) & 15;
-        return (double) (code - 8) * __half2float(__ushort_as_half(b.d));
+        return (double) (code - 8) * host_half_to_f32(b.d);
     };
     std::vector<int32_t> table(pages);
     for (int i = 0; i < pages; ++i) table[i] = i;
@@ -296,7 +311,7 @@ int main(int argc, char** argv) {
         const auto hkq = down(p.kq, (size_t) rows * D), hvq = down(p.vq, (size_t) rows * D);
         const auto hks = down(p.ks, (size_t) rows * D / 64), hvs = down(p.vs, (size_t) rows * D / 64);
         const auto hq = down(q, (size_t) NH * D);
-        auto h2f = [](uint16_t b) { return (double) __half2float(__ushort_as_half(b)); };
+        auto h2f = [](uint16_t b) { return host_half_to_f32(b); };
         const int cap = 32768;
         const size_t sf = k::qsa_decode_attn_scratch_floats(cap, s);
         float* scr = dalloc<float>(sf);

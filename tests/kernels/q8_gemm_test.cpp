@@ -2,6 +2,7 @@
 #include "basalt/prefill/q8_gemm.hpp"
 
 #include <hip/hip_fp16.h>
+#include "basalt/kernels/hip_ops.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 

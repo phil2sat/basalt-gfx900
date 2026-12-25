@@ -131,38 +131,14 @@ public:
         double power_enforced_w = -1;   // the limit the driver applies now (the management limit when it cannot say)
         double vram_gib = -1;
         int sm_mhz = -1, mem_mhz = -1;
-        int pcie_gen = -1, pcie_width = -1;   // the link's maximum generation and its current width: the generation drops at idle, the width does not, and the
-                                          // maximum width is the card's, not the slot's
+        int pcie_gen = -1, pcie_width = -1;
     };
 
-    bool open() {
-        lib_ = basalt::platform::DynLib::open_nvml();
-        if (!lib_) return false;
-        init_ = lib_.sym<int (*)()>("nvmlInit_v2");
-        shut_ = lib_.sym<int (*)()>("nvmlShutdown");
-        drv_ = lib_.sym<int (*)(char*, unsigned)>("nvmlSystemGetDriverVersion");
-        cuda_ = lib_.sym<int (*)(int*)>("nvmlSystemGetCudaDriverVersion");
-        count_ = lib_.sym<int (*)(unsigned*)>("nvmlDeviceGetCount_v2");
-        handle_ = lib_.sym<int (*)(unsigned, void**)>("nvmlDeviceGetHandleByIndex_v2");
-        name_ = lib_.sym<int (*)(void*, char*, unsigned)>("nvmlDeviceGetName");
-        plim_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetPowerManagementLimit");
-        pcon_ = lib_.sym<int (*)(void*, unsigned*, unsigned*)>("nvmlDeviceGetPowerManagementLimitConstraints");
-        clk_ = lib_.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetClockInfo");
-        enf_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetEnforcedPowerLimit");
-        mem_ = lib_.sym<int (*)(void*, MemInfo*)>("nvmlDeviceGetMemoryInfo");
-        bus_ = lib_.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
-        maxgen_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
-        maxwid_ = lib_.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
-        if (!init_ || !count_ || !handle_ || init_() != 0) return false;
-        unsigned n = 0;
-        if (count_(&n) != 0) return false;
-        for (unsigned i = 0; i < n; ++i) {
-            void* d = nullptr;
-            if (handle_(i, &d) == 0) dev_.push_back(d);
-        }
-        ok_ = true;
-        return true;
-    }
+    // NVML is gone with the NVIDIA port: the card's power, clocks and link come from the amdgpu sysfs nodes
+    // (/sys/class/drm/card*/device/hwmon/*/power1_input, pp_dpm_sclk, current_link_width); until that reader is
+    // wired in the benchmark reports no telemetry.
+    bool open() { return false; }
+
     ~Nvml() {
         if (ok_ && shut_) shut_();
     }

@@ -1,3 +1,11 @@
+#if !defined(__HIPCC__) && !defined(__HIP_DEVICE_COMPILE__)
+// Host translation units (the parity tests) read reference halves with CUDA's names.
+#include <hip/hip_fp16.h>
+#include <cstring>
+inline __half __ushort_as_half(uint16_t bits) { __half h; std::memcpy(&h, &bits, 2); return h; }
+inline uint16_t __half_as_ushort(__half h) { uint16_t b; std::memcpy(&b, &h, 2); return b; }
+#endif
+
 // include/basalt/kernels/hip_ops.hpp - device operations HIP's own headers do not declare for gfx900.
 //
 // Packed-byte arithmetic, the cache-scoped loads the kernels ask for by intent, and the two device
@@ -6,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -16,6 +25,12 @@
 #endif
 
 #if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
+
+
+// CUDA's __floats2bfloat162_rn (two floats -> packed bf16x2, round to nearest even), as main's hip_shim defines it.
+__device__ __forceinline__ __hip_bfloat162 __floats2bfloat162_rn(float lo, float hi) {
+    return __float22bfloat162_rn(make_float2(lo, hi));
+}
 
 namespace basalt::kernels {
 
