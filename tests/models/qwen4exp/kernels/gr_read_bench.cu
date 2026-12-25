@@ -32,6 +32,8 @@ using basalt::models::qwen4exp::kA3b;
 #undef Q4_SHAPE
 }  // namespace basalt::kernels
 
+__global__ void empty_kernel() {}
+
 namespace {
 void ck(hipError_t e, const char* w) {
     if (e != hipSuccess) {
@@ -136,6 +138,7 @@ int main(int argc, char** argv) {
     };
 
     std::printf("hc read, kA3b (embd %d, hc %d, lr %d), T=1, cold, %d iterations\n", N, HC, LR, iters);
+    timeit("(calibration) empty kernel", [&](int) { empty_kernel<<<1, 32, 0, st>>>(); });
     timeit("whole read, kHcStaged (engine)", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcStaged, st, nullptr, 0); });
     timeit("whole read, kHcPlain", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcPlain, st, nullptr, 0); });
     timeit("whole read, kHcSplit", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcSplit, st, nullptr, 0); });
@@ -146,9 +149,17 @@ int main(int argc, char** argv) {
         (void) i;
         bn::gr_norm_split_kernel<<<dim3(1u, (unsigned) HC), bn::THREADS, 0, st>>>(m);
     });
-    timeit("down staged (blocks, 3 tiles in flight)", [&](int i) {
+    timeit("down staged 8 warps/block (33 blocks)", [&](int i) {
         set_w(i);
-        bn::launch_staged<basalt::kernels::kFusedGrMaxT>(3, m, dim3(dnb), smem, st);
+        bn::launch_staged<basalt::kernels::kFusedGrMaxT, 8>(3, m, dim3((unsigned) (LR / 8 + 1)), smem, st);
+    });
+    timeit("down staged 4 warps/block (65 blocks)", [&](int i) {
+        set_w(i);
+        bn::launch_staged<basalt::kernels::kFusedGrMaxT, 4>(3, m, dim3((unsigned) (LR / 4 + 1)), smem, st);
+    });
+    timeit("down staged 2 warps/block (129 blocks)", [&](int i) {
+        set_w(i);
+        bn::launch_staged<basalt::kernels::kFusedGrMaxT, 2>(3, m, dim3((unsigned) (LR / 2 + 1)), smem, st);
     });
     timeit("up multi (UPM_BLOCKS)", [&](int i) {
         set_w(i);

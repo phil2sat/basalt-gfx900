@@ -220,3 +220,30 @@ Verbesserung gegenüber 12-23 schon drin: `attention` **1.08 → 0.64 ms** (Head
 Werkzeuge: `tests/models/qwen4exp/kernels/qsa_decode_attn_bench.cu` (QSA, mit Bit-Vergleich),
 `tools/decode_parts_bench.cpp` (hc-Read-Varianten, shared-expert-Gate, kalte 256-MB-Messung),
 `tools/kernel_resources.py build-gfx900 '<regex>'` (VGPR/SGPR/Spill/Private/LDS je Kernel).
+
+## hc-Read isoliert gemessen (2025-12-25, `tests/models/qwen4exp/kernels/gr_read_bench.cu`)
+
+kA3b (embd 2048, hc 4, lr 256), T=1, 8 rotierte Gewichtskopien, 256 MB L2-Flush vor jedem Lauf,
+hipEvents, 40 Iterationen, Median:
+
+| Variante | µs |
+|---|---|
+| (Kalibrierung) leerer Kernel | **7.3** |
+| ganzer Read `kHcStaged` (was der Motor fährt) | 79.2 |
+| ganzer Read `kHcSplit` | 77.3 |
+| ganzer Read `kHcPlain` | 89.3 |
+| `gr_norm_split_kernel` (Grid 1×4) | 16.5 |
+| `gr_down_staged` 8 Warps/Block (33 Blöcke) | 42.1 |
+| `gr_down_staged` 4 Warps/Block (65 Blöcke) | 51.6 |
+| `gr_down_staged` 2 Warps/Block (129 Blöcke) | 56.8 |
+| `gr_up_multi_kernel` (UPM_COLS 8 → 256 Blöcke) | 35.9 |
+
+- **Der leere Kernel misst 7.3 µs** — jede Einzelmessung hier trägt ~7 µs Launch/Schluss-Overhead, und der
+  Profiler-Stempel (`gpu_stamp` = 1-Block-Kernel) kostet dasselbe. Deshalb zeigt das Motorprofil 18+40+35 = 93 µs
+  für einen Read, während die drei Kernel zusammen nur ~72 µs Arbeit sind.
+- Echte Arbeit: norm ~9 µs, down ~35 µs (5.3 MB → 150 GB/s), up ~29 µs (5.2 MB → 180 GB/s).
+  Der Read läuft 40 Layer × 2 = 80× pro Token ⇒ **~5.8 ms/Token** bei 79 µs, Ziel 50 µs ⇒ −2.3 ms.
+- **Was nichts brachte:** 8-Zeilen-Gewichts-Prefetch im up-Kernel (42.7 → 65.4 µs, Registerdruck),
+  4 bzw. 2 Warps/Block im gestagten down (52 / 57 µs gegen 40).
+- **Was blieb:** Norm-Loop auf den eigenen Stream begrenzt (gleiche Elemente, gleiche Ordnung) und
+  `UPM_COLS` 16 → 8 (128 → 256 Blöcke): Read 79.4 → 72.5 µs, gepusht `2e9e4200`.

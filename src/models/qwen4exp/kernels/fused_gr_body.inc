@@ -315,6 +315,9 @@ __global__ void __launch_bounds__(THREADS) gr_up_multi_kernel(GrMulti m) {
 //    accumulates its chunks lane + 32 q in ascending order, as in the plain read with either tile.  Without cp.async
 //    support the staging is a plain copy: the same bits, only not asynchronous.
 constexpr int kHcPlain = 1, kHcSplit = 2, kHcStaged = 3;
+// 4 and 2 warps per block were measured too: 52 and 57 us against 40 us at 8 (more blocks, but each stages the
+// activation tiles over fewer threads and hides less latency)
+constexpr int kStagedWarps = WARPS;   // warps per block of the staged down projection
 constexpr int H_TILE = N / 2;                           // staged tile: half a stream
 constexpr int HQ = H_TILE / 8 / 32;
 constexpr int N_HTILES = D / H_TILE;                  // 8
@@ -415,21 +418,24 @@ __device__ __forceinline__ float dot8v(const uint4 w, const float4 x0, const flo
 }
 
 // Stage tile `h` of every token into `buf`: [T][2 planes][160 chunks] float4, plane 0 = floats 0-3 of a chunk.
-__device__ __forceinline__ void stage_htile(const GrMulti& m, int T, int h, float4* buf, int t) {
-    for (int i = t; i < T * (H_TILE / 4); i += THREADS) {
+__device__ __forceinline__ void stage_htile(const GrMulti& m, int T, int h, float4* buf, int t, int threads) {
+    for (int i = t; i < T * (H_TILE / 4); i += threads) {
         const int k = i / (H_TILE / 4), s4 = i - k * (H_TILE / 4);   // s4: float4 of the tile, chunk s4/2, half s4&1
         const float* src = m.xn + (size_t) k * D + (size_t) h * H_TILE + (size_t) s4 * 4;
         cp_async16(buf + (size_t) k * (H_TILE / 4) + (s4 & 1) * (H_TILE / 8) + (s4 >> 1), src);
     }
 }
 
-template <int MAX_T = kFusedGrMaxT>
-__global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
+// WPB warps per block: one warp per output row, the block count follows it (at 8 warps the shape's 260 rows
+// fill only half the card). Every lane's sums keep their order, so any WPB gives the same bits.
+template <int MAX_T = kFusedGrMaxT, int WPB = WARPS>
+__global__ void __launch_bounds__(WPB * 32) gr_down_staged_kernel(GrMulti m) {
     extern __shared__ __align__(16) float4 hbuf[];      // 2 buffers x [T][2][160] float4
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int T = m.T;
-    const bool inject_block = blockIdx.x == DOWN_BLOCKS;
-    const int row = inject_block ? warp : blockIdx.x * WARPS + warp;
+    constexpr int DBLOCKS = LR / WPB;
+    const bool inject_block = blockIdx.x == DBLOCKS;
+    const int row = inject_block ? warp : blockIdx.x * WPB + warp;
     const bool active = !(inject_block && (m.a[0].w_inject == nullptr || warp >= HC));
     const uint16_t* wrow = (inject_block ? m.a[0].w_inject : m.a[0].w_down) + (size_t) (active ? row : 0) * D;
     const uint4* w4 = reinterpret_cast<const uint4*>(wrow);
@@ -443,9 +449,9 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
         for (int q = 0; q < HQ; ++q) wv[q] = __ldg(w4 + lane + 32 * q);
     }
     pdl_wait();   // the weights above are constant; the activations below are the previous kernel's
-    stage_htile(m, T, 0, hbuf, t);
+    stage_htile(m, T, 0, hbuf, t, WPB * 32);
     cp_async_commit();
-    stage_htile(m, T, 1, hbuf + buf_f4, t);
+    stage_htile(m, T, 1, hbuf + buf_f4, t, WPB * 32);
     cp_async_commit();
 #pragma unroll 1
     for (int h = 0; h < N_HTILES; ++h) {
@@ -471,7 +477,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
             }
         }
         __syncthreads();                                // every warp is done with buffer h & 1
-        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t);
+        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t, WPB * 32);
         cp_async_commit();                              // an empty group at the end keeps the wait counts simple
         if (h + 1 < N_HTILES) {
 #pragma unroll
@@ -497,13 +503,14 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
 
 // gr_down_staged_kernel with PD weight tiles in flight ahead of the one being summed (a register ring; the loop is
 // unrolled so the ring's slots are registers).  Each lane's sums keep their order, so every PD gives the same bits.
-template <int MAX_T, int PD>
-__global__ void __launch_bounds__(THREADS) gr_down_staged_deep_kernel(GrMulti m) {
+template <int MAX_T, int PD, int WPB = WARPS>
+__global__ void __launch_bounds__(WPB * 32) gr_down_staged_deep_kernel(GrMulti m) {
     extern __shared__ __align__(16) float4 hbuf[];      // 2 buffers x [T][2][160] float4
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int T = m.T;
-    const bool inject_block = blockIdx.x == DOWN_BLOCKS;
-    const int row = inject_block ? warp : blockIdx.x * WARPS + warp;
+    constexpr int DBLOCKS = LR / WPB;
+    const bool inject_block = blockIdx.x == DBLOCKS;
+    const int row = inject_block ? warp : blockIdx.x * WPB + warp;
     const bool active = !(inject_block && (m.a[0].w_inject == nullptr || warp >= HC));
     const uint16_t* wrow = (inject_block ? m.a[0].w_inject : m.a[0].w_down) + (size_t) (active ? row : 0) * D;
     const uint4* w4 = reinterpret_cast<const uint4*>(wrow);
@@ -521,9 +528,9 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_deep_kernel(GrMulti m)
             for (int q = 0; q < HQ; ++q) w[p][q] = __ldg(w4 + p * (H_TILE / 8) + lane + 32 * q);
     }
     pdl_wait();   // the weights above are constant; the activations below are the previous kernel's
-    stage_htile(m, T, 0, hbuf, t);
+    stage_htile(m, T, 0, hbuf, t, WPB * 32);
     cp_async_commit();
-    stage_htile(m, T, 1, hbuf + buf_f4, t);
+    stage_htile(m, T, 1, hbuf + buf_f4, t, WPB * 32);
     cp_async_commit();
 #pragma unroll
     for (int h = 0; h < N_HTILES; ++h) {
@@ -549,7 +556,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_deep_kernel(GrMulti m)
             }
         }
         __syncthreads();                                // every warp is done with buffer h & 1
-        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t);
+        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t, WPB * 32);
         cp_async_commit();                              // an empty group at the end keeps the wait counts simple
     }
     if (!active) return;
@@ -569,14 +576,14 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_deep_kernel(GrMulti m)
     }
 }
 
-template <int MT>
+template <int MT, int WPB = WARPS>
 void launch_staged(int depth, const GrMulti& c, dim3 grid, size_t smem, hipStream_t st) {
-    const dim3 block(THREADS);
-    if (depth >= 5) launch_pdl(gr_down_staged_deep_kernel<MT, 5>, grid, block, smem, st, c);
-    else if (depth == 4) launch_pdl(gr_down_staged_deep_kernel<MT, 4>, grid, block, smem, st, c);
-    else if (depth == 3) launch_pdl(gr_down_staged_deep_kernel<MT, 3>, grid, block, smem, st, c);
-    else if (depth == 2) launch_pdl(gr_down_staged_deep_kernel<MT, 2>, grid, block, smem, st, c);
-    else launch_pdl(gr_down_staged_kernel<MT>, grid, block, smem, st, c);
+    const dim3 block(WPB * 32);
+    if (depth >= 5) launch_pdl(gr_down_staged_deep_kernel<MT, 5, WPB>, grid, block, smem, st, c);
+    else if (depth == 4) launch_pdl(gr_down_staged_deep_kernel<MT, 4, WPB>, grid, block, smem, st, c);
+    else if (depth == 3) launch_pdl(gr_down_staged_deep_kernel<MT, 3, WPB>, grid, block, smem, st, c);
+    else if (depth == 2) launch_pdl(gr_down_staged_deep_kernel<MT, 2, WPB>, grid, block, smem, st, c);
+    else launch_pdl(gr_down_staged_kernel<MT, WPB>, grid, block, smem, st, c);
 }
 
 // A failed opt-in is fatal on a card that reports one; a card that reports none is sliced by capacity instead.
@@ -658,9 +665,13 @@ void launch_multi(const GrMulti& m, int variant, hipStream_t st, unsigned long l
             for (int k = 0; k < ct; ++k) c.a[k] = m.a[c0 + k];
         }
         const size_t smem = (size_t) ct * per_tok;
-        const dim3 dg(DOWN_BLOCKS + 1), db(THREADS);
+        // staged: four warps per block, so one warp per row still, but twice the blocks (the plain read's eight
+        // warps leave half the card idle on this shape's 260 rows)
+        const dim3 dg(staged ? (LR / kStagedWarps + 1) : (DOWN_BLOCKS + 1)),
+                   db(staged ? kStagedWarps * 32 : THREADS);
         if (staged) {
-            launch_staged<kFusedGrMaxT>(3, c, dg, smem, st);   // three weight tiles in flight per warp
+            // three weight tiles in flight per warp
+            launch_staged<kFusedGrMaxT, kStagedWarps>(3, c, dg, smem, st);
         } else {
             launch_pdl(gr_down_multi_kernel<N>, dg, db, smem, st, c);
         }
