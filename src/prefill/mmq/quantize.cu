@@ -1,9 +1,10 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // SPDX-License-Identifier: MIT
 // Quantizes float activation rows to the block_q8_1_mmq layout, gathering rows through an index map.
 // llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp),
-// ggml MMQ quantizer.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
+// ggml/src/ggml-cuda/quantize.cu.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #include "quantize.cuh"
-#include <hip/hip_runtime.h>
 #include "basalt/kernels/q8_1_finite.hpp"
 #include <cstdint>
 
@@ -31,7 +32,7 @@ static __global__ void quantize_mmq_q8_1(
     }
 
     const int64_t i00 = i0;
-    ggml_mmq_pdl_sync();
+    ggml_cuda_pdl_sync();
 
     const int64_t i2  = blockIdx.z % ne2;
     const int64_t i3  = blockIdx.z / ne2;
@@ -54,7 +55,7 @@ static __global__ void quantize_mmq_q8_1(
     // Exchange max. abs. value between vals_per_scale/4 threads.
 #pragma unroll
     for (int offset = vals_per_scale/8; offset > 0; offset >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffull, amax, offset, WARP_SIZE));
+        amax = fmaxf(amax, basalt::kernels::__shfl_xor_w32( amax, offset, WARP_SIZE));
     }
 
     float d = 0.0f;
@@ -80,7 +81,7 @@ static __global__ void quantize_mmq_q8_1(
         int isum = (int) q.x + (int) q.y + (int) q.z + (int) q.w;
 #pragma unroll
         for (int offset = vals_per_sum/8; offset > 0; offset >>= 1) {
-            isum += __shfl_xor_sync(0xffffffffull, isum, offset, WARP_SIZE);
+            isum += basalt::kernels::__shfl_xor_w32( isum, offset, WARP_SIZE);
         }
         sum = d * (float) isum;
     }
@@ -108,17 +109,17 @@ static __global__ void quantize_mmq_q8_1(
     }
 }
 
-void quantize_mmq_q8_1(
+void quantize_mmq_q8_1_cuda(
         const float * x, const int32_t * ids, void * vy, const ggml_type type_x,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
         const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3, hipStream_t stream) {
     GGML_ASSERT(ne00 % 4 == 0);
     GGML_ASSERT(ne0 % QK8_1_MMQ == 0);
 
-    // ne1 tends to assume the highest values, therefore use it as the "x" dimension of the HIP grid:
-    const int64_t block_num_y = (ne0 + 4*MMQ_QUANTIZE_BLOCK_SIZE - 1) / (4*MMQ_QUANTIZE_BLOCK_SIZE);
+    // ne1 tends to assume the highest values, therefore use it as the "x" dimension of the CUDA grid:
+    const int64_t block_num_y = (ne0 + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
     const dim3 num_blocks(ne1, block_num_y, ne2*ne3);
-    const dim3 block_size(MMQ_QUANTIZE_BLOCK_SIZE, 1, 1);
+    const dim3 block_size(CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 1, 1);
     switch (mmq_get_q8_1_ds_layout(type_x)) {
         case MMQ_Q8_1_DS_LAYOUT_D4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D4><<<num_blocks, block_size, 0, stream>>>(

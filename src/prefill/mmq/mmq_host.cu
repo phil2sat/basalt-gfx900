@@ -1,119 +1,110 @@
-// Native HIP host support for the GFX900 MMQ kernels.
+// The host side of the MMQ kernels: error reporting, the properties of each device and the cache of scratch buffers
+// that the stream-k fixup of a launch takes from, and the explicit load of a kernel.
 #include "mmq_common.cuh"
-
 #include "basalt/core/device.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/log.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <vector>
+#include "basalt/log.hpp"
 
-[[noreturn]] void ggml_mmq_error(const char* statement, const char* function, const char* file, int line,
-                                 const char* message) {
-    basalt::log::error("basalt", "mmq: %s: %s\n  in %s at %s:%d", message, statement, function, file, line);
+[[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
+    basalt::log::error("basalt", "mmq: %s: %s\n  in %s at %s:%d", msg, stmt, func, file, line);
     std::abort();
 }
 
-int ggml_mmq_get_device() {
-    int device = 0;
-    HIP_CHECK(hipGetDevice(&device));
-    return device;
+int ggml_cuda_get_device() {
+    int id = 0;
+    CUDA_CHECK(hipGetDevice(&id));
+    return id;
 }
 
-void ggml_mmq_func_load(const void* symbol) {
-    // HIP modules resolve kernel symbols when loaded; no separate driver load is needed.
+void ggml_cuda_func_load(const void * symbol) {
+#if defined(__HIP_PLATFORM_AMD__)
     (void) symbol;
+#else
+    using Load = CUresult (CUDAAPI *)(CUfunction);
+    static const Load load = [] {
+        void * p = nullptr;
+        hipDriverEntryPointQueryResult q{};
+        if (hipGetDriverEntryPointByVersion("cuFuncLoad", &p, 12040, hipEnableDefault, &q) != hipSuccess ||
+            q != hipDriverEntryPointSuccess) {
+            (void) (void) hipGetLastError();
+            p = nullptr;
+        }
+        return (Load) p;
+    }();
+    hipFunction_t f = nullptr;
+    CUDA_CHECK(hipGetFuncBySymbol(&f, symbol));
+    if (load == nullptr || load((CUfunction) f) != CUDA_SUCCESS)
+        GGML_ABORT("cannot load a kernel (cuFuncLoad)");
+#endif
 }
 
-const ggml_mmq_device_info& ggml_mmq_info() {
-    static const ggml_mmq_device_info info = [] {
-        ggml_mmq_device_info result{};
-        int device_count = 0;
-        const hipError_t count_status = hipGetDeviceCount(&device_count);
-        if (count_status != hipSuccess) {
-            (void) hipGetLastError();
-            return result;
-        }
-
-        result.device_count = std::min(device_count, GGML_MMQ_MAX_DEVICES);
-        for (int device = 0; device < result.device_count; ++device) {
-            const auto get_attribute = [device](hipDeviceAttribute_t attribute) {
-                int value = 0;
-                HIP_CHECK(hipDeviceGetAttribute(&value, attribute, device));
-                return value;
+const ggml_cuda_device_info & ggml_cuda_info() {
+    static ggml_cuda_device_info info = [] {
+        ggml_cuda_device_info in = {};
+        int n = 0;
+        if (hipGetDeviceCount(&n) != hipSuccess) n = 0;
+        n = n > GGML_CUDA_MAX_DEVICES ? GGML_CUDA_MAX_DEVICES : n;
+        in.device_count = n;
+        for (int id = 0; id < n; ++id) {
+            // hipDeviceGetAttribute is ABI-stable across runtime versions, a hipDeviceProp is not.
+            auto attr = [id](hipDeviceAttribute_t a) {
+                int v = 0;
+                CUDA_CHECK(hipDeviceGetAttribute(&v, a, id));
+                return v;
             };
-
-            auto& properties = result.devices[device];
-            properties.smpbo = static_cast<size_t>(
-                get_attribute(hipDeviceAttributeMaxSharedMemoryPerBlock));
-            properties.nsm = basalt::core::plan_sms(device);
-            properties.warp_size = get_attribute(hipDeviceAttributeWarpSize);
+            auto & d = in.devices[id];
+            d.smpbo = (size_t) attr(hipDeviceAttributeMaxSharedMemoryPerBlock);
+            d.nsm = basalt::core::plan_sms(id);   // the stream-k split: the planning card's, so a stage computes its bits
+            d.warp_size = attr(hipDeviceAttributeWarpSize);
         }
-        return result;
+        return in;
     }();
     return info;
 }
 
 namespace {
-
-// Scratch buffers are cached because MMQ stream-k fixup repeatedly requests the same sizes.
-struct CachingPool final : ggml_mmq_pool {
-    explicit CachingPool(int device) : device_(device) {}
-
-    struct Buffer {
-        void* pointer;
-        size_t size;
-        bool used;
-    };
-
-    int device_;
-    std::vector<Buffer> buffers_;
-    std::mutex mutex_;
-
-    void* alloc(size_t size, size_t* actual_size) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& buffer : buffers_) {
-            if (!buffer.used && buffer.size >= size) {
-                buffer.used = true;
-                *actual_size = buffer.size;
-                return buffer.pointer;
-            }
-        }
-
-        const basalt::core::OnDevice on_device(device_);
-        void* pointer = nullptr;
-        HIP_CHECK(hipMalloc(&pointer, size));
-        buffers_.push_back({pointer, size, true});
+// Buffers are kept and reused: MMQ asks for the same few sizes every launch (its stream-k fixup tiles).
+struct CachingPool : ggml_cuda_pool {
+    int device;
+    explicit CachingPool(int dev) : device(dev) {}
+    struct Buf { void * p; size_t size; bool used; };
+    std::vector<Buf> bufs;
+    std::mutex mu;
+    void * alloc(size_t size, size_t * actual_size) override {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto & b : bufs)
+            if (!b.used && b.size >= size) { b.used = true; *actual_size = b.size; return b.p; }
+        const basalt::core::OnDevice od(device);
+        void * p = nullptr;
+        CUDA_CHECK(hipMalloc(&p, size));
+        bufs.push_back({p, size, true});
         *actual_size = size;
-        return pointer;
+        return p;
     }
-
-    void free(void* pointer, size_t) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& buffer : buffers_) {
-            if (buffer.pointer == pointer) {
-                buffer.used = false;
-                return;
-            }
-        }
+    void free(void * ptr, size_t) override {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto & b : bufs)
+            if (b.p == ptr) { b.used = false; return; }
     }
-
     ~CachingPool() override {
-        const basalt::core::OnDevice on_device(device_);
-        for (auto& buffer : buffers_) {
-            if (buffer.pointer) (void) hipFree(buffer.pointer);
-        }
+        const basalt::core::OnDevice od(device);
+        for (auto & b : bufs) (void) hipFree(b.p);
     }
 };
-
 }  // namespace
 
-std::unique_ptr<ggml_mmq_pool> ggml_mmq_context::new_pool_for_device(int device) {
-    return std::make_unique<CachingPool>(device);
+std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(int device) {
+    return std::unique_ptr<ggml_cuda_pool>(new CachingPool(device));
 }
 
-ggml_mmq_context::~ggml_mmq_context() = default;
+ggml_backend_cuda_context::~ggml_backend_cuda_context() {}

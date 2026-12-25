@@ -20,8 +20,9 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -234,7 +235,7 @@ struct PeerShare::Impl {
                 if (e) hipEventDestroy(e);
             if (dxq) hipFree(dxq);
         }
-        for (void* p : host) hipHostFree(p);
+        for (void* p : host) hipFreeHost(p);
     }
 };
 
@@ -347,7 +348,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         }
     }
     if (!ok) {
-        (void) hipGetLastError();
+        (void) (void) hipGetLastError();
         err = "out of memory for the second card's prompt share";
         return false;
     }
