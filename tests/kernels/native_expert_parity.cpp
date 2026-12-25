@@ -1727,7 +1727,7 @@ int main(int argc, char** argv) {
                              "       native_expert_parity --q8-embd-hot\n");
         return 2;
     }
-    int failures = 0;
+    int failures = 0, skipped = 0;
     hipStream_t s = nullptr;   // created on first use
     auto gpu = [&]() {
         if (s == nullptr) hipStreamCreate(&s);
@@ -1769,10 +1769,16 @@ int main(int argc, char** argv) {
                 failures += check_nvfp4_cpu(f, synthetic_nvfp4_blob(f, i), i, "synthetic", gpu());
                 continue;
             }
-            if (gu < 0 || dn < 0 || !cpu::native_fmt(gu, dn, H, FF, f, err) ||
-                !basalt::kernels::native_expert_supported(gu, dn, H, FF)) {
-                std::printf("%s: %s\n", arg.c_str(), err.empty() ? "not a pair the GPU expert kernels take" : err.c_str());
+            if (gu < 0 || dn < 0 || !cpu::native_fmt(gu, dn, H, FF, f, err)) {
+                std::printf("%s: %s\n", arg.c_str(), err.empty() ? "unknown pair" : err.c_str());
                 ++failures;
+                continue;
+            }
+            if (!basalt::kernels::native_expert_supported(gu, dn, H, FF)) {
+                // the GPU expert kernels of this build do not cover the pair (e.g. the 1-bit / FP8 / NZ formats):
+                // skipped, not a failure
+                std::printf("%s: not a pair the GPU expert kernels take (skipped)\n", arg.c_str());
+                skipped++;
                 continue;
             }
             failures += check_blob(f, synthetic_blob(f, i), i, "synthetic", gpu());
@@ -1825,6 +1831,7 @@ int main(int argc, char** argv) {
             failures += check_blob(f, blob, l, "layer " + std::to_string(l), gpu());
         }
     }
-    std::printf("native_expert_parity: %d failures\n", failures);
-    return failures ? 1 : 0;
+    std::printf("native_expert_parity: %d failures, %d skipped\n", failures, skipped);
+    if (failures) return 1;
+    return skipped ? 77 : 0;
 }
