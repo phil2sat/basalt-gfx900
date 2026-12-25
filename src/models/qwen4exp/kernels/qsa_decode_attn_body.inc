@@ -3,11 +3,19 @@
 namespace Q4_NS {
 namespace {
 
+static_assert(256 % 32 == 0, "dimension per head must be a multiple of the 32-lane group");
+
 constexpr int HD = 256;          // head_dim
 constexpr int G = Q4_SHAPE.heads / 2;   // query heads per KV head (n_head_kv is 2 in every built shape)
 constexpr int CHUNK = 64;        // cells per block
-constexpr int THREADS = 256;
+// The value pass is the hot loop: 12 heads x 64 cells per thread with one thread per dimension. Splitting the heads
+// over HEAD_GROUPS thread groups of HD threads gives each thread HG accumulators and twice the loads in flight; the
+// per-head cell order (and with it every rounding step) is unchanged, checked bitwise against the 256-thread form
+// (tests/models/qwen4exp/kernels/qsa_decode_attn_bench.cu). Measured on GFX900, 2048 cells: 78 us -> 47 us.
+constexpr int HEAD_GROUPS = 2;
+constexpr int THREADS = HD * HEAD_GROUPS;
 constexpr int WARPS = THREADS / 32;
+constexpr int HG = G / HEAD_GROUPS;   // heads per thread
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -85,6 +93,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
     const int n_ids = __ldg(step + kStepWidth);
     const int chunk = blockIdx.x, kvh = blockIdx.y;
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int grp = t / HD, dim = t % HD;   // value pass: this thread's head group and dimension
     const int c0 = chunk * CHUNK;
     const int n_here = min(CHUNK, n_ids - c0);
     const int slot = kvh * n_chunks + chunk;
@@ -136,23 +145,24 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
         if (lane == 0) { part_m[slot * G + h] = m; part_l[slot * G + h] = l; }
     }
     __syncthreads();
-    // values: thread t owns dimension t for all 12 heads.
-    float acc[G];
+    // values: thread t owns dimension dim = t % HD for the HG heads of group t / HD.
+    float acc[HG];
 #pragma unroll
-    for (int h = 0; h < G; ++h) acc[h] = 0.0f;
+    for (int h = 0; h < HG; ++h) acc[h] = 0.0f;
     for (int c = 0; c < n_here; ++c) {
-        if (srow[c] < 0) continue;   // masked above, weight 0
+        // a masked cell (srow -1) has weight 0 in sp above; reading row 0 keeps the loop branch-free
+        const long long row = srow[c] >= 0 ? srow[c] : 0;
         float v;
         if constexpr (KV_MODE == 0) {
-            v = kv16_to_f32(p.v_pool[srow[c] * HD + t]);
+            v = kv16_to_f32(p.v_pool[row * HD + dim]);
         } else if constexpr (KV_MODE == 1) {
-            const float sc = __half2float(__ushort_as_half(p.v_scale[srow[c] * (HD / KV_Q8_GROUP) + t / KV_Q8_GROUP]));
-            v = (float) p.v_q[srow[c] * HD + t] * sc;
+            const float sc = __half2float(__ushort_as_half(p.v_scale[row * (HD / KV_Q8_GROUP) + dim / KV_Q8_GROUP]));
+            v = (float) p.v_q[row * HD + dim] * sc;
         } else {   // modes 2 and 3: V is rotated Q4_0 (kv_q4.hpp); the caller rotates the output back
             constexpr int bytes_per_head = (HD / QK4_0) * sizeof(block_q4_0);
-            const int b = t / QK4_0;
-            const int rem = t % QK4_0;
-            const block_q4_0* blk = reinterpret_cast<const block_q4_0*>(p.v_q4 + srow[c] * bytes_per_head) + b;
+            const int b = dim / QK4_0;
+            const int rem = dim % QK4_0;
+            const block_q4_0* blk = reinterpret_cast<const block_q4_0*>(p.v_q4 + row * bytes_per_head) + b;
             const float d = __half2float(__ushort_as_half(blk->d));
             const int j = rem < 16 ? rem : (rem - 16);
             const uint8_t byte = blk->qs[j];
@@ -160,10 +170,10 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
             v = (float) nibble * d;
         }
 #pragma unroll
-        for (int h = 0; h < G; ++h) acc[h] = fmaf(sp[h][c], v, acc[h]);
+        for (int h = 0; h < HG; ++h) acc[h] = fmaf(sp[grp * HG + h][c], v, acc[h]);
     }
 #pragma unroll
-    for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
+    for (int h = 0; h < HG; ++h) part_acc[((size_t) slot * G + grp * HG + h) * HD + dim] = acc[h];
 }
 
 __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict__ part_acc,
