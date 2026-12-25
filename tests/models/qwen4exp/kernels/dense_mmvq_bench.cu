@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -49,17 +50,19 @@ int main(int argc, char** argv) {
     k::native_quantize_q8_1(dx, dq, NIN, 1, (void*) st);
     ck(hipStreamSynchronize(st), "sync");
 
-    const struct { const char* name; int n_out; } shapes[] = {
-        {"QSA q+gate 2048x8192", 8192},
-        {"GDN out    4096x2048", 4096},
-        {"GDN q/k    2048x2048", 2048},
-        {"indexer q  2048x128", 128},
+    const struct { const char* name; int n_in; int n_out; } shapes[] = {
+        {"QSA q+gate 2048x8192", 2048, 8192},
+        {"GDN out    4096x2048", 2048, 4096},
+        {"GDN q/k    2048x2048", 2048, 2048},
+        {"shared up  2048x512", 2048, 512},
+        {"shared dn  512x2048", 512, 2048},
+        {"indexer q  2048x128", 2048, 128},
     };
     const int NS = (int) (sizeof shapes / sizeof shapes[0]);
     std::vector<void*> w(NS * NL);
     std::vector<float*> y(NS * NL);
     for (int s = 0; s < NS; ++s) {
-        const size_t bytes = k::native_mmvq_weight_bytes(8, NIN, shapes[s].n_out);
+        const size_t bytes = k::native_mmvq_weight_bytes(8, shapes[s].n_in, shapes[s].n_out);
         std::vector<uint8_t> h(bytes);
         for (size_t i = 0; i < bytes; i += 34) {   // Q8_0 block: half d, then 32 int8 codes
             const uint16_t d = 0x2000;             // ~0.03125 in half
@@ -83,7 +86,7 @@ int main(int argc, char** argv) {
     auto timeit = [&](const char* name, auto&& fn) {
         for (int i = 0; i < 3; ++i) fn(i);
         ck(hipStreamSynchronize(st), "sync");
-        double tot = 0, best = 1e30;
+        std::vector<double> v;
         for (int i = 0; i < iters; ++i) {
             ck(hipMemsetAsync(evict, i & 0xff, eb, st), "flush");
             ck(hipEventRecord(e0, st), "rec");
@@ -92,11 +95,11 @@ int main(int argc, char** argv) {
             ck(hipEventSynchronize(e1), "sync");
             float ms = 0;
             ck(hipEventElapsedTime(&ms, e0, e1), "el");
-            const double us = ms * 1e3;
-            tot += us;
-            if (us < best) best = us;
+            v.push_back(ms * 1e3);
         }
-        std::printf("%-34s %8.2f us median, min %7.2f\n", name, tot / iters, best);
+        std::sort(v.begin(), v.end());
+        std::printf("%-34s p50 %8.2f  p90 %8.2f  min %7.2f us\n", name, v[v.size() / 2], v[v.size() * 9 / 10],
+                    v.front());
     };
 
     std::printf("dense Q8_0 projection, ncols=1, %zu MB flush, %d iterations, gfx900\n", flush_mb, iters);
@@ -110,48 +113,60 @@ int main(int argc, char** argv) {
     }
     for (int s = 0; s < NS; ++s) {
         const int n_out = shapes[s].n_out;
-        const double bytes = (double) k::native_mmvq_weight_bytes(8, NIN, n_out);
+        const double bytes = (double) k::native_mmvq_weight_bytes(8, shapes[s].n_in, n_out);
         double us = 0;
         {
-            double tot = 0, best = 1e30;
             for (int i = 0; i < 3; ++i)
-                k::native_mmvq(8, w[s * NL], dq, y[s * NL], NIN, n_out, 1, (void*) st);
+                k::native_mmvq(8, w[s * NL], dq, y[s * NL], shapes[s].n_in, n_out, 1, (void*) st);
             ck(hipStreamSynchronize(st), "sync");
+            std::vector<double> v;
             for (int i = 0; i < iters; ++i) {
                 ck(hipMemsetAsync(evict, i & 0xff, eb, st), "flush");
                 ck(hipEventRecord(e0, st), "rec");
-                k::native_mmvq(8, w[s * NL + (i % NL)], dq, y[s * NL], NIN, n_out, 1, (void*) st);
+                k::native_mmvq(8, w[s * NL + (i % NL)], dq, y[s * NL], shapes[s].n_in, n_out, 1, (void*) st);
                 ck(hipEventRecord(e1, st), "rec");
                 ck(hipEventSynchronize(e1), "sync");
                 float ms = 0;
                 ck(hipEventElapsedTime(&ms, e0, e1), "el");
-                tot += ms * 1e3;
-                if (ms * 1e3 < best) best = ms * 1e3;
+                v.push_back(ms * 1e3);
             }
-            us = tot / iters;
-            std::printf("%-34s %8.2f us median, min %7.2f  -> %6.1f GB/s (%.1f MB)\n", shapes[s].name, us, best,
-                        bytes / (us * 1e3), bytes / 1e6);
+            std::sort(v.begin(), v.end());
+            us = v[v.size() / 2];
+            // hash of the output of a fixed weight copy: equal across BASALT_Q80_ROWS settings if the change kept the bits
+            k::native_mmvq(8, w[s * NL], dq, y[s * NL], shapes[s].n_in, n_out, 1, (void*) st);
+            ck(hipStreamSynchronize(st), "sync");
+            std::vector<float> hy(n_out);
+            ck(hipMemcpy(hy.data(), y[s * NL], (size_t) n_out * 4, hipMemcpyDeviceToHost), "d2h");
+            uint64_t hsh = 1469598103934665603ull;
+            for (float x : hy) {
+                uint32_t b;
+                std::memcpy(&b, &x, 4);
+                hsh = (hsh ^ b) * 1099511628211ull;
+            }
+            std::printf("%-34s p50 %8.2f  p90 %8.2f  min %7.2f  -> %6.1f GB/s (%.1f MB)  out %016llx\n",
+                        shapes[s].name, us, v[v.size() * 9 / 10], v.front(), bytes / (us * 1e3), bytes / 1e6,
+                        (unsigned long long) hsh);
         }
         // bf16 GEMV of the same shape for reference
         void* wb = nullptr;
-        ck(hipMalloc(&wb, (size_t) NIN * n_out * 2), "wb");
-        ck(hipMemset(wb, 0x3c, (size_t) NIN * n_out * 2), "wb");
-        double tot = 0, best = 1e30;
+        ck(hipMalloc(&wb, (size_t) shapes[s].n_in * n_out * 2), "wb");
+        ck(hipMemset(wb, 0x3c, (size_t) shapes[s].n_in * n_out * 2), "wb");
+        std::vector<double> vb;
         for (int i = 0; i < iters; ++i) {
             ck(hipMemsetAsync(evict, i & 0xff, eb, st), "flush");
             ck(hipEventRecord(e0, st), "rec");
-            k::bf16_gemv_fp32_mmvf_multi(dx, NIN, (const uint16_t*) wb, y[s * NL], n_out, NIN, n_out, 1, (void*) st);
+            k::bf16_gemv_fp32_mmvf_multi(dx, shapes[s].n_in, (const uint16_t*) wb, y[s * NL], n_out, shapes[s].n_in, n_out, 1, (void*) st);
             ck(hipEventRecord(e1, st), "rec");
             ck(hipEventSynchronize(e1), "sync");
             float ms = 0;
             ck(hipEventElapsedTime(&ms, e0, e1), "el");
-            tot += ms * 1e3;
-            if (ms * 1e3 < best) best = ms * 1e3;
+            vb.push_back(ms * 1e3);
         }
-        const double usb = tot / iters;
-        const double bytesb = (double) NIN * n_out * 2;
-        std::printf("%-34s %8.2f us median, min %7.2f  -> %6.1f GB/s (bf16, %.1f MB)\n", shapes[s].name, usb, best,
-                    bytesb / (usb * 1e3), bytesb / 1e6);
+        std::sort(vb.begin(), vb.end());
+        const double usb = vb[vb.size() / 2];
+        const double bytesb = (double) shapes[s].n_in * n_out * 2;
+        std::printf("%-34s p50 %8.2f  p90 %8.2f  min %7.2f  -> %6.1f GB/s (bf16, %.1f MB)\n", shapes[s].name, usb,
+                    vb[vb.size() * 9 / 10], vb.front(), bytesb / (usb * 1e3), bytesb / 1e6);
         ck(hipFree(wb), "free");
     }
     return 0;

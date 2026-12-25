@@ -910,7 +910,9 @@ __global__ void native_small_mmvq_kernel(const Weight* __restrict__ w,
 // for all of them; each column's sums are the one-column kernel's in the same order, so it is BITWISE a one-column
 // call on that column, like native_mmvq_multi_kernel's exact layout (which this replaces for Q8_0).
 // The body takes the block's index `bx` (blockIdx.x in its own launch; a segment's own index in a segmented launch).
-template<bool SmallK, bool Stream, int NCOLS, bool Scatter = false>
+// ROWS_T > 0 overrides the rows a block owns (0 = the default layout); one warp still owns one output row at the end
+// and every lane's chain keeps its kbx order, so each row's bits are the default layout's whatever ROWS_T is.
+template<bool SmallK, bool Stream, int NCOLS, bool Scatter = false, int ROWS_T = 0>
 __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, const Q81Block* __restrict__ x,
                                                float* __restrict__ y, int n_in, int n_out, int bx,
                                                float softcap = 0.0f, int dst_stride = 0, int dst_off = 0) {
@@ -918,10 +920,11 @@ __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, c
     static_assert(NCOLS == 1 || !SmallK, "columns take the one-row layout");
 #endif
     constexpr int Qi = 8;
+    static_assert(ROWS_T == 0 || (!Scatter && ROWS_T <= WARPS), "a row override needs the plain write path");
 #if defined(__HIP_PLATFORM_AMD__)
-    constexpr int ROWS = SmallK ? (NCOLS <= 6 ? WARPS : 2) : 1;
+    constexpr int ROWS = ROWS_T > 0 ? ROWS_T : (SmallK ? (NCOLS <= 6 ? WARPS : 2) : 1);
 #else
-    constexpr int ROWS = SmallK ? WARPS : 1;
+    constexpr int ROWS = ROWS_T > 0 ? ROWS_T : (SmallK ? WARPS : 1);
 #endif
     constexpr int BLOCKS_PER_ITER = 2 * WARPS * WARP / Qi;
     constexpr int NPRE = 3;
@@ -964,6 +967,7 @@ __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, c
             for (int i = 0; i < ROWS; ++i) partial[threadIdx.y][i][threadIdx.x] = tmp[0][i];
             lds_barrier();
             const int r_i = int(threadIdx.y);
+            if (r_i >= ROWS) return;   // ROWS < WARPS: the extra warps only contributed their partials above
             float acc = partial[0][r_i][threadIdx.x];
             acc += partial[1][r_i][threadIdx.x];
             acc += partial[2][r_i][threadIdx.x];
@@ -1118,7 +1122,7 @@ __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, c
     }
 }
 
-template<bool SmallK, bool Stream = false, int NCOLS = 1>
+template<bool SmallK, bool Stream = false, int NCOLS = 1, int ROWS_T = 0>
 #if defined(__HIP_PLATFORM_AMD__)
 __launch_bounds__(WARPS * WARP, 4)
 #else
@@ -1127,7 +1131,7 @@ __launch_bounds__(WARPS * WARP, NCOLS > 1 ? 8 : 1)
 __global__ void native_small_q80_kernel(const Q80Block* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
-    small_q80_body<SmallK, Stream, NCOLS>(w, x, y, n_in, n_out, int(blockIdx.x));
+    small_q80_body<SmallK, Stream, NCOLS, false, ROWS_T>(w, x, y, n_in, n_out, int(blockIdx.x));
 }
 
 template<bool SmallK, int NCOLS = 1>
@@ -2502,8 +2506,23 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     const dim3 threads(WARP, WARPS);
 #if defined(__HIP_PLATFORM_AMD__)
     if constexpr (std::is_same_v<Weight, Q80Block>) {
-        const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
-        launch_pdl(native_small_q80_kernel<true>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+        // rows per block: one by default. Four (the layout ncols>1 uses) measured slower and unstable on the shapes
+        // this engine projects -- 4096 rows: 65 us p50 / 172 us p90 at four against 35 / 37 at one; 8192 rows:
+        // 56.6 / 96.7 against 54.1 / 55.6; 2048 rows equal. BASALT_Q80_ROWS=2|4 restores the wider block for A/B.
+        static const int rows = []() {
+            if (const char* e = std::getenv("BASALT_Q80_ROWS")) {
+                const int v = std::atoi(e);
+                if (v == 1 || v == 2 || v == 4) return v;
+            }
+            return 1;
+        }();
+        const unsigned blocks = unsigned((std::size_t(n_out) + rows - 1) / rows);
+        if (rows == 1)
+            launch_pdl(native_small_q80_kernel<true, false, 1, 1>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+        else if (rows == 2)
+            launch_pdl(native_small_q80_kernel<true, false, 1, 2>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+        else
+            launch_pdl(native_small_q80_kernel<true>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
         launch_check();
         return;
     }
