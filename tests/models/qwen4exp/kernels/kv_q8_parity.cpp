@@ -95,12 +95,13 @@ int main() {
                 }
     }
     if (bad_codes) { std::fprintf(stderr, "FAIL: %ld codes/scales differ from the host reference\n", bad_codes); ++g_fail; }
-    // 2 + 3. gather random selections from both paths
+    // 2 + 3. gather random selections from both paths; the reference is the FP32 source itself
+    // (kv16_* / f32_from_f16: the 16-bit pool is BF16 on this HIP build)
     const int max_ids = 200;
     int32_t* d_ids = dalloc<int32_t>(max_ids);
     uint16_t *k8 = dalloc<uint16_t>((size_t) max_ids * H * D), *v8 = dalloc<uint16_t>((size_t) max_ids * H * D);
     uint16_t *k16 = dalloc<uint16_t>((size_t) max_ids * H * D), *v16 = dalloc<uint16_t>((size_t) max_ids * H * D);
-    double worst = 0.0;
+    double worst_i8 = 0.0, worst_b16 = 0.0;
     for (int trial = 0; trial < 20; ++trial) {
         const int n_ids = 1 + (int) (rng() % max_ids);
         std::vector<int32_t> ids(n_ids);
@@ -116,27 +117,39 @@ int main() {
         ck(hipMemcpy(b8.data(), v8, b8.size() * 2, hipMemcpyDeviceToHost), "d2h");
         ck(hipMemcpy(a16.data(), k16, a16.size() * 2, hipMemcpyDeviceToHost), "d2h");
         ck(hipMemcpy(b16.data(), v16, b16.size() * 2, hipMemcpyDeviceToHost), "d2h");
-        for (int j = 0; j < n_ids; ++j)
+        for (int j = 0; j < n_ids; ++j) {
+            const int pos = ids[j];
             for (int h = 0; h < H; ++h) {
-                const long long row = ((long long) table[ids[j] / P] * H + h) * P + ids[j] % P;
+                const long long row = ((long long) table[pos / P] * H + h) * P + pos % P;
                 for (int d = 0; d < D; ++d) {
                     const size_t o = ((size_t) j * H + h) * D + d;
                     for (int kvsel = 0; kvsel < 2; ++kvsel) {
+                        const float src = (kvsel ? hv[pos] : hk[pos])[(size_t) h * D + d];
                         const float sf = k::f32_from_f16((kvsel ? hvs : hks)[row * G + d / 64]);
                         const int8_t q = (kvsel ? hvq : hkq)[row * D + d];
                         const uint16_t want = k::kv16_from_f32((float) q * sf);   // the gather writes the KV pool's bf16
                         const uint16_t got = (kvsel ? b8 : a8)[o];
                         if (got != want) { if (g_fail < 5) std::fprintf(stderr, "FAIL: gather id %d h %d d %d\n", j, h, d); ++g_fail; }
-                        const float ref = k::f32_from_f16((kvsel ? b16 : a16)[o]);
-                        const double err = std::fabs(k::f32_from_f16(got) - ref) / (sf > 0 ? sf : 1.0);
-                        worst = std::max(worst, err);
+                        // the int8 path against the FP32 source: <= 0.5 steps + the bf16 rounding of the stored value
+                        const double e8 = std::fabs((double) k::kv16_to_f32(got) - (double) src) / (sf > 0 ? (double) sf : 1.0);
+                        // the 16-bit pool path (bf16 on HIP) against the same source: only its bf16 rounding
+                        const double e16 = std::fabs((double) k::kv16_to_f32((kvsel ? b16 : a16)[o]) - (double) src) /
+                                           (sf > 0 ? (double) sf : 1.0);
+                        if (e8 > worst_i8) worst_i8 = e8;
+                        if (e16 > worst_b16) worst_b16 = e16;
                     }
                 }
             }
+        }
     }
-    // |x - q*sf| <= sf/2 (the stored scale keeps |x|/sf <= 127.06, so no clamping), plus the fp16 rounding of each
-    // side: at most 2^-11 relative of a value up to 127*sf, i.e. 127/2048 = 0.062 steps each -> 0.5 + 0.124
-    if (!(worst <= 0.5 + 2.0 * 127.0 / 2048.0 + 1e-3)) { std::fprintf(stderr, "FAIL: INT8 vs FP16 error %.3f steps\n", worst); ++g_fail; }
-    std::printf("kv_q8_parity: %s (worst INT8-vs-FP16 error %.3f quantization steps)\n", g_fail ? "FAILED" : "OK", worst);
+    // |x - q*sf| <= sf/2, plus the bf16 rounding of the stored value (2^-8 relative of up to 127*sf -> 127/256)
+    const double tol_i8 = 0.5 + 127.0 / 256.0 + 1e-3;
+    const double tol_b16 = 127.0 / 256.0 + 1e-3;
+    if (!(worst_i8 <= tol_i8) || !(worst_b16 <= tol_b16)) {
+        std::fprintf(stderr, "FAIL: int8 vs FP32 %.3f steps (tol %.3f), bf16 pool vs FP32 %.3f steps (tol %.3f)\n",
+                     worst_i8, tol_i8, worst_b16, tol_b16);
+        ++g_fail;
+    }
+    std::printf("kv_q8_parity: %s (worst int8-vs-FP32 %.3f steps, bf16 pool-vs-FP32 %.3f steps)\n", g_fail ? "FAILED" : "OK", worst_i8, worst_b16);
     return g_fail ? 1 : 0;
 }
