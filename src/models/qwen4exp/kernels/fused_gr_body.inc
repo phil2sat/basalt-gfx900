@@ -239,7 +239,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_multi_kernel(GrMulti m) {
     }
 }
 
-constexpr int UPM_COLS = 16;                      // columns per block (x 4 streams = 64 rows, 8 per warp)
+constexpr int UPM_COLS = 8;                      // columns per block (x 4 streams = 32 rows, 4 per warp)
 constexpr int UPM_BLOCKS = N / UPM_COLS;          // 160
 
 // `gr_up_kernel` for T tokens: each row of w_up read once; the T dots reduced by xor so every lane holds every
@@ -331,9 +331,13 @@ __global__ void __launch_bounds__(THREADS) gr_norm_split_kernel(GrMulti m) {
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const float gw = a.apply ? 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC) : 0.0f;
     float ss = 0.0f;
-    for (int i = t * 4; i < D; i += THREADS * 4) {
-        if (i / N != c) continue;                       // another stream's element: another block's
-        const int d = i - c * N;
+    // this block's stream only: the elements thread t had in the plain read's stride (4t + 1024k) that fall into
+    // stream c, in the same ascending order, so the sum of squares and rs are the same bits
+    const int i_start = c * N, i_end = i_start + N;
+    int i_first = t * 4;
+    if (i_first < i_start) i_first += ((i_start - i_first + THREADS * 4 - 1) / (THREADS * 4)) * (THREADS * 4);
+    for (int i = i_first; i < i_end; i += THREADS * 4) {
+        const int d = i - i_start;
         float4 r = *reinterpret_cast<const float4*>(a.R + i);
         if (a.apply) {
             const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + d);
@@ -354,9 +358,8 @@ __global__ void __launch_bounds__(THREADS) gr_norm_split_kernel(GrMulti m) {
     }
     __syncthreads();
     const float rs = s_rs;
-    for (int i = t * 4; i < D; i += THREADS * 4) {
-        if (i / N != c) continue;
-        const int d = i - c * N;
+    for (int i = i_first; i < i_end; i += THREADS * 4) {
+        const int d = i - i_start;
         float4 r = *reinterpret_cast<const float4*>(a.R + i);
         if (a.apply) {
             const float4 b = *reinterpret_cast<const float4*>(a.bo_prev + d);

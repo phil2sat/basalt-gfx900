@@ -1,0 +1,158 @@
+// tests/models/qwen4exp/kernels/gr_read_bench.cu - the hyper-connection read (fused_gr_body.inc, kA3b) on gfx900:
+// the whole read per variant, then its three kernels on their own. Cold weights (8 rotated copies, 256 MB flush
+// before every timed call), hipEvents, T=1 as in decode.
+#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/kernels/pdl.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "smem_opt_in.cuh"
+
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <string>
+#include <vector>
+#include "basalt/log.hpp"
+
+#include "basalt/models/qwen4exp/shape.hpp"
+
+namespace basalt::kernels {
+using basalt::models::qwen4exp::kA3b;
+#define Q4_NS bench_a3b
+#define Q4_SHAPE kA3b
+#include "fused_gr_body.inc"
+#undef Q4_NS
+#undef Q4_SHAPE
+}  // namespace basalt::kernels
+
+namespace {
+void ck(hipError_t e, const char* w) {
+    if (e != hipSuccess) {
+        std::fprintf(stderr, "HIP error in %s: %s\n", w, hipGetErrorString(e));
+        std::exit(2);
+    }
+}
+template <typename T>
+T* dalloc(size_t n) {
+    T* p = nullptr;
+    ck(hipMalloc(&p, n * sizeof(T)), "malloc");
+    return p;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    namespace bn = basalt::kernels::bench_a3b;
+    const int iters = argc > 1 ? std::atoi(argv[1]) : 40;
+    const int NL = 8;
+    const int N = bn::N, D = bn::D, HC = bn::HC, LR = bn::LR;
+
+    std::mt19937 rng(7);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    std::vector<uint16_t> h_down((size_t) LR * D), h_up((size_t) D * LR), h_inj((size_t) HC * D);
+    for (auto& w : h_down) w = basalt::kernels::bf16_from_f32(0.02f * nd(rng));
+    for (auto& w : h_up) w = basalt::kernels::bf16_from_f32(0.05f * nd(rng));
+    for (auto& w : h_inj) w = basalt::kernels::bf16_from_f32(0.02f * nd(rng));
+    std::vector<float> h_norm(D), h_R(D), h_bo(N), h_ip(HC);
+    for (auto& x : h_norm) x = 1.0f + 0.1f * nd(rng);
+    for (auto& x : h_R) x = nd(rng);
+    for (auto& x : h_bo) x = 0.5f * nd(rng);
+    for (auto& x : h_ip) x = 2.0f * nd(rng);
+
+    uint16_t* wd[NL];
+    uint16_t* wu[NL];
+    uint16_t* wi[NL];
+    for (int i = 0; i < NL; ++i) {
+        wd[i] = dalloc<uint16_t>(h_down.size());
+        wu[i] = dalloc<uint16_t>(h_up.size());
+        wi[i] = dalloc<uint16_t>(h_inj.size());
+        ck(hipMemcpy(wd[i], h_down.data(), h_down.size() * 2, hipMemcpyHostToDevice), "cp");
+        ck(hipMemcpy(wu[i], h_up.data(), h_up.size() * 2, hipMemcpyHostToDevice), "cp");
+        ck(hipMemcpy(wi[i], h_inj.data(), h_inj.size() * 2, hipMemcpyHostToDevice), "cp");
+    }
+    float* d_norm = dalloc<float>(D);
+    float* d_R = dalloc<float>(D);
+    float* d_bo = dalloc<float>(N);
+    float* d_ip = dalloc<float>(HC);
+    float* d_Rout = dalloc<float>(D);
+    float* d_lo = dalloc<float>(LR);
+    float* d_rs = dalloc<float>(HC);
+    float* d_inj = dalloc<float>(HC);
+    float* d_mixed = dalloc<float>(N);
+    float* d_xn = dalloc<float>(D);
+    ck(hipMemcpy(d_norm, h_norm.data(), D * 4, hipMemcpyHostToDevice), "cp");
+    ck(hipMemcpy(d_R, h_R.data(), D * 4, hipMemcpyHostToDevice), "cp");
+    ck(hipMemcpy(d_bo, h_bo.data(), N * 4, hipMemcpyHostToDevice), "cp");
+    ck(hipMemcpy(d_ip, h_ip.data(), HC * 4, hipMemcpyHostToDevice), "cp");
+
+    basalt::kernels::FusedGrArgs a{};
+    a.R = d_R; a.w_norm = d_norm; a.w_down = wd[0]; a.w_up = wu[0]; a.w_inject = wi[0];
+    a.bo_prev = d_bo; a.inj_prev = d_ip; a.inject_out = d_inj; a.R_out = d_Rout;
+    a.lo = d_lo; a.rs = d_rs; a.mixed = d_mixed;
+    a.apply = 1;
+    a.eps = 1e-6f;
+    bn::GrMulti m{};
+    m.a[0] = a;
+    m.xn = d_xn;
+    m.T = 1;
+
+    hipStream_t st = nullptr;
+    void* evict = nullptr;
+    const size_t eb = (size_t) 256 << 20;
+    ck(hipMalloc(&evict, eb), "evict");
+    hipEvent_t e0, e1;
+    ck(hipEventCreate(&e0), "ev");
+    ck(hipEventCreate(&e1), "ev");
+
+    auto timeit = [&](const char* name, auto&& fn) {
+        for (int i = 0; i < 3; ++i) fn(i);
+        ck(hipStreamSynchronize(st), "sync");
+        double tot = 0, best = 1e30;
+        for (int i = 0; i < iters; ++i) {
+            ck(hipMemsetAsync(evict, i & 0xff, eb, st), "flush");
+            ck(hipEventRecord(e0, st), "rec");
+            fn(i);
+            ck(hipEventRecord(e1, st), "rec");
+            ck(hipEventSynchronize(e1), "sync");
+            float ms = 0;
+            ck(hipEventElapsedTime(&ms, e0, e1), "el");
+            const double us = ms * 1e3;
+            tot += us;
+            if (us < best) best = us;
+        }
+        std::printf("%-38s %8.2f us median, min %7.2f\n", name, tot / iters, best);
+    };
+
+    auto set_w = [&](int i) {
+        m.a[0].w_down = wd[i % NL];
+        m.a[0].w_up = wu[i % NL];
+        m.a[0].w_inject = wi[i % NL];
+    };
+
+    std::printf("hc read, kA3b (embd %d, hc %d, lr %d), T=1, cold, %d iterations\n", N, HC, LR, iters);
+    timeit("whole read, kHcStaged (engine)", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcStaged, st, nullptr, 0); });
+    timeit("whole read, kHcPlain", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcPlain, st, nullptr, 0); });
+    timeit("whole read, kHcSplit", [&](int i) { set_w(i); bn::launch_multi(m, bn::kHcSplit, st, nullptr, 0); });
+
+    const unsigned dnb = (unsigned) ((LR + HC) + bn::WARPS - 1) / bn::WARPS;
+    const size_t smem = (size_t) 2 * bn::H_TILE * sizeof(float);
+    timeit("norm split (grid 1x4)", [&](int i) {
+        (void) i;
+        bn::gr_norm_split_kernel<<<dim3(1u, (unsigned) HC), bn::THREADS, 0, st>>>(m);
+    });
+    timeit("down staged (blocks, 3 tiles in flight)", [&](int i) {
+        set_w(i);
+        bn::launch_staged<basalt::kernels::kFusedGrMaxT>(3, m, dim3(dnb), smem, st);
+    });
+    timeit("up multi (UPM_BLOCKS)", [&](int i) {
+        set_w(i);
+        bn::gr_up_multi_kernel<<<dim3(bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
+    });
+    return 0;
+}
