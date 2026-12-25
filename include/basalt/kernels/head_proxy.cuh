@@ -7,34 +7,28 @@
 
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdint>
 
 namespace basalt::kernels::px {
 namespace {
 
-constexpr int kWaveSize = 64;
-constexpr unsigned long long kWaveMask = 0xffffffffffffffffull;
-constexpr int kTileRows = kWaveSize;
-constexpr int kFinalThreads = 512;
-constexpr int kFinalWaves = kFinalThreads / kWaveSize;
-constexpr int kPer = 4;
-constexpr int kMaxCand = 64;
-constexpr float kDelta = 5.0f;
+constexpr int kPer = 4;           // candidates kept per tile of 32 rows
+constexpr int kMaxCand = 64;      // rows rescored exactly
+constexpr float kDelta = 5.0f;    // a row is rescored when its approximate score is within this of the best
 
-__host__ __device__ inline int64_t tiles(int64_t n_cap) { return (n_cap + kTileRows - 1) / kTileRows; }
-__host__ __device__ constexpr int nw4(int n_in) { return n_in / 64; }
+__host__ __device__ inline int64_t tiles(int64_t n_cap) { return (n_cap + 31) / 32; }
+__host__ __device__ constexpr int nw4(int n_in) { return n_in / 64; }   // uint4 of weight words per row
 
-inline size_t bytes(int64_t n_cap, int n_in) {
-    return (size_t) tiles(n_cap) * nw4(n_in) * kTileRows * (16 + 4);
-}
+inline size_t bytes(int64_t n_cap, int n_in) { return (size_t) tiles(n_cap) * nw4(n_in) * 32 * (16 + 4); }
 inline size_t scratch_bytes(int64_t n_cap) { return (size_t) tiles(n_cap) * (kPer + 1) * sizeof(float2); }
 inline uint16_t* scales(void* proxy, int64_t n_cap, int n_in) {
-    return (uint16_t*) ((char*) proxy + (size_t) tiles(n_cap) * nw4(n_in) * kTileRows * 16);
+    return (uint16_t*) ((char*) proxy + (size_t) tiles(n_cap) * nw4(n_in) * 32 * 16);
 }
 
 struct X81 {
@@ -86,15 +80,15 @@ __device__ __forceinline__ void pack_group(const float* w, int64_t row, int g, u
     constexpr int kNw4 = nw4(N_IN);
     float sh;
     const __half hs = fit_group<UNSHRINK>(w, sh);
-    const int tile = (int) (row / kTileRows), lane = (int) (row % kTileRows), w4 = g / 2, h = g & 1;
+    const int tile = (int) (row >> 5), lane = (int) (row & 31), w4 = g / 2, h = g & 1;
     uint32_t words[2] = {0u, 0u};
     for (int c = 0; c < 2; ++c)
         for (int ii = 0; ii < 4; ++ii)
             for (int bb = 0; bb < 4; ++bb) words[c] |= (uint32_t) level(w[c * 16 + 4 * ii + bb], sh) << (8 * bb + 2 * ii);
-    uint32_t* wd = reinterpret_cast<uint32_t*>(wq) + (((size_t) tile * kNw4 + w4) * kTileRows + lane) * 4 + 2 * h;
+    uint32_t* wd = reinterpret_cast<uint32_t*>(wq) + (((size_t) tile * kNw4 + w4) * 32 + lane) * 4 + 2 * h;
     wd[0] = words[0];
     wd[1] = words[1];
-    sc[(((size_t) tile * kNw4 + w4) * kTileRows + lane) * 2 + h] = __half_as_ushort(hs);
+    sc[(((size_t) tile * kNw4 + w4) * 32 + lane) * 2 + h] = __half_as_ushort(hs);
 }
 
 // The scoring stage's shared state (a kernel declares it __shared__): the activation's codes, its blocks' scales and
@@ -103,12 +97,11 @@ template <int N_IN>
 struct alignas(16) ScoreShared {
     int xi[N_IN / 4];
     float xs[N_IN / 32], xdd[N_IN / 32];
-    float red[4][kTileRows];
+    float red[4][32];
 };
 
 // Tile `tile` (32 rows) by a block of 128 threads: four warps split the row length, lane = row.  Writes the tile's best
 // kPer approximate scores and the tile's softmax partial (max, sum of exp(score - max)).
-// Tile `tile` (64 rows) by a block of 256 threads: four waves split the row length, lane = row.
 template <int N_IN, bool MAPPED>
 __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, const uint4* __restrict__ wq,
                                            const uint32_t* __restrict__ sc, const X81* __restrict__ x, int n_rows,
@@ -118,13 +111,14 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     static_assert(N_IN % 256 == 0 && NB <= 128, "rows of whole uint4 quarters, one q8_1 block a thread");
     int* xi = sh.xi;
     float *xs = sh.xs, *xdd = sh.xdd;
-    float (*red)[kTileRows] = sh.red;
-    const int tid = threadIdx.x, wave = tid / kWaveSize, lane = tid % kWaveSize;
-    const size_t base = ((size_t) tile * kNw4 + wave * NW) * kTileRows + lane;
-    const int row = tile * kTileRows + lane;
-    const int32_t id = (MAPPED && wave == 0 && row < n_rows) ? __ldg(map + row) : 0;
+    float (*red)[32] = sh.red;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const size_t base = ((size_t) tile * kNw4 + warp * NW) * 32 + lane;
+#if defined(__HIP_PLATFORM_AMD__)
+    const int row = tile * 32 + lane;
+    const int32_t id = (MAPPED && warp == 0 && row < n_rows) ? __ldg(map + row) : 0;
     pdl_wait();
-    for (int i = tid; i < N_IN / 4; i += 256) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
+    for (int i = tid; i < N_IN / 4; i += 128) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
     if (tid < NB) {
         const int* q = reinterpret_cast<const int*>(x[tid].qs);
         int sum = 0;
@@ -137,18 +131,18 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
     __syncthreads();
     float acc = 0.0f;
     for (int j = 0; j < NW; ++j) {
-        const uint4 wj = load_cs(wq + base + (size_t) j * kTileRows);
-        const uint32_t sj = load_cs(sc + base + (size_t) j * kTileRows);
-        const int w4 = wave * NW + j;
+        const uint4 wj = basalt::kernels::load_cs(wq + base + (size_t) j * 32);
+        const uint32_t sj = basalt::kernels::load_cs(sc + base + (size_t) j * 32);
+        const int w4 = warp * NW + j;
         const uint32_t ww[4] = {wj.x, wj.y, wj.z, wj.w};
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int g = 2 * w4 + h;
             int P = 0;
 #pragma unroll
-            for (int cc = 0; cc < 2; ++cc) {
-                const uint32_t v = ww[2 * h + cc];
-                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + cc * 4]);
+            for (int c = 0; c < 2; ++c) {
+                const uint32_t v = ww[2 * h + c];
+                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + c * 4]);
                 P = DP4A((int) (v & 0x03030303u), x0.x, P);
                 P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
                 P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
@@ -158,35 +152,80 @@ __device__ __forceinline__ void score_tile(ScoreShared<N_IN>& sh, int tile, cons
             acc += sg * (xdd[g] * (float) P - 1.5f * xs[g]);
         }
     }
-    red[wave][lane] = acc;
+#else
+    uint4 w[NW];
+    uint32_t s[NW];
+#pragma unroll
+    for (int j = 0; j < NW; ++j) {   // constant data: read before the wait
+        w[j] = basalt::kernels::load_cs(wq + base + (size_t) j * 32);
+        s[j] = basalt::kernels::load_cs(sc + base + (size_t) j * 32);
+    }
+    const int row = tile * 32 + lane;
+    const int32_t id = (MAPPED && warp == 0 && row < n_rows) ? __ldg(map + row) : 0;
+    pdl_wait();
+    for (int i = tid; i < N_IN / 4; i += 128) xi[i] = reinterpret_cast<const int*>(x[i / 8].qs)[i % 8];
+    if (tid < NB) {
+        const int* q = reinterpret_cast<const int*>(x[tid].qs);
+        int sum = 0;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) sum = DP4A(0x01010101, q[i], sum);
+        const float d8 = __low2float(x[tid].ds);
+        xdd[tid] = d8;
+        xs[tid] = d8 * (float) sum;
+    }
     __syncthreads();
-    if (wave != 0) return;
+    float acc = 0.0f;
+#pragma unroll
+    for (int j = 0; j < NW; ++j) {
+        const int w4 = warp * NW + j;
+        const uint32_t ww[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int g = 2 * w4 + h;
+            int P = 0;
+#pragma unroll
+            for (int c = 0; c < 2; ++c) {
+                const uint32_t v = ww[2 * h + c];
+                const int4 x0 = *reinterpret_cast<const int4*>(&xi[g * 8 + c * 4]);
+                P = DP4A((int) (v & 0x03030303u), x0.x, P);
+                P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
+                P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
+                P = DP4A((int) ((v >> 6) & 0x03030303u), x0.w, P);
+            }
+            const float sg = __half2float(__ushort_as_half((unsigned short) (h ? (s[j] >> 16) : (s[j] & 0xffff))));
+            acc += sg * (xdd[g] * (float) P - 1.5f * xs[g]);
+        }
+    }
+#endif
+    red[warp][lane] = acc;
+    __syncthreads();
+    if (warp != 0) return;
     float v = red[0][lane] + red[1][lane] + red[2][lane] + red[3][lane];
     if (row >= n_rows || id < 0) v = __int_as_float(0xff800000);
     float m = v;
 #pragma unroll
-    for (int o = kWaveSize / 2; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(kWaveMask, m, o, kWaveSize));
+    for (int o = 16; o; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32( m, o));
     float e = v > __int_as_float(0xff800000) ? __expf(v - m) : 0.0f;
 #pragma unroll
-    for (int o = kWaveSize / 2; o; o >>= 1) e += __shfl_xor_sync(kWaveMask, e, o, kWaveSize);
+    for (int o = 16; o; o >>= 1) e += basalt::kernels::__shfl_xor_w32( e, o);
     if (lane == 0) part[tile] = make_float2(m, e);
     for (int k = 0; k < kPer; ++k) {
         float bv = v;
         int bi = lane;
 #pragma unroll
-        for (int o = kWaveSize / 2; o; o >>= 1) {
-            const float ov = __shfl_xor_sync(kWaveMask, bv, o, kWaveSize);
-            const int oi = __shfl_xor_sync(kWaveMask, bi, o, kWaveSize);
+        for (int o = 16; o; o >>= 1) {
+            const float ov = basalt::kernels::__shfl_xor_w32( bv, o);
+            const int oi = basalt::kernels::__shfl_xor_w32( bi, o);
             if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
         }
-        if (lane == 0) cand[tile * kPer + k] = make_float2(bv, __int_as_float(tile * kTileRows + bi));
+        if (lane == 0) cand[tile * kPer + k] = make_float2(bv, __int_as_float(tile * 32 + bi));
         if (lane == bi) v = __int_as_float(0xff800000);
     }
 }
 
 // The final kernel's shared state (one block of 512 threads).
 struct Final {
-    float wmax[kFinalWaves];
+    float wmax[16];
     int list[kMaxCand];
     float lp[kMaxCand], ex[kMaxCand];
     int cnt;
@@ -205,7 +244,7 @@ __device__ __forceinline__ unsigned long long cand_key(float2 c) {
 // The kMaxCand-th largest key among the nc candidates within kDelta of m (more than kMaxCand of them): a radix
 // select over the key's bytes, most significant first.
 __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const float2* __restrict__ cand, float m) {
-    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const float ninf = __int_as_float(0xff800000);
     if (tid == 0) { f.want = 0ull; f.need = kMaxCand; }
     unsigned long long mask = 0ull;
@@ -213,32 +252,29 @@ __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const fl
         if (tid < 256) f.hist[tid] = 0;
         __syncthreads();
         const unsigned long long want = f.want;
-        for (int i = tid; i < nc; i += kFinalThreads) {
-            const float2 candidate = load_cg(&cand[i]);
-            if (!(candidate.x > ninf && candidate.x >= m - kDelta)) continue;
-            const unsigned long long key = cand_key(candidate);
-            if ((key & mask) == want) atomicAdd(&f.hist[(int) ((key >> shift) & 255u)], 1);
+        for (int i = tid; i < nc; i += 512) {
+            const float2 c = basalt::kernels::load_cg(&cand[i]);
+            if (!(c.x > ninf && c.x >= m - kDelta)) continue;
+            const unsigned long long k = cand_key(c);
+            if ((k & mask) == want) atomicAdd(&f.hist[(int) ((k >> shift) & 255u)], 1);
         }
         __syncthreads();
-        if (wave == 0) {
-            int bins[4], count = 0;
+        if (warp == 0) {   // lane l holds bins 255 - 8l .. 248 - 8l; the digit is the bin where the count from the top reaches need
+            int b[8], s = 0;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                bins[j] = f.hist[255 - 4 * lane - j];
-                count += bins[j];
-            }
-            int inclusive = count;
+            for (int j = 0; j < 8; ++j) { b[j] = f.hist[255 - 8 * lane - j]; s += b[j]; }
+            int incl = s;
 #pragma unroll
-            for (int offset = 1; offset < kWaveSize; offset <<= 1) {
-                const int value = __shfl_up_sync(kWaveMask, inclusive, offset, kWaveSize);
-                if (lane >= offset) inclusive += value;
+            for (int o = 1; o < 32; o <<= 1) {
+                const int v = basalt::kernels::__shfl_up_w32( incl, o);
+                if (lane >= o) incl += v;
             }
-            const int need = f.need, exclusive = inclusive - count;
-            if (exclusive < need && inclusive >= need) {
-                int accumulated = exclusive, j = 0;
-                while (accumulated + bins[j] < need) accumulated += bins[j++];
-                f.want = want | ((unsigned long long) (255 - 4 * lane - j) << shift);
-                f.need = need - accumulated;
+            const int need = f.need, excl = incl - s;
+            if (excl < need && incl >= need) {
+                int acc = excl, j = 0;
+                while (acc + b[j] < need) acc += b[j++];
+                f.want = want | ((unsigned long long) (255 - 8 * lane - j) << shift);
+                f.need = need - acc;
             }
         }
         mask |= 255ull << shift;
@@ -246,6 +282,7 @@ __device__ __forceinline__ unsigned long long kth_key(Final& f, int nc, const fl
     }
     return f.want;
 }
+
 // After pdl_wait, with f.cnt zeroed by thread 0: the best approximate score, then the rows within kDelta of it into
 // f.list in ascending row order; when more than kMaxCand qualify, the kMaxCand best by approximate score (the lower row
 // on a tie).  The list depends on the scores alone, never on the order threads arrive in.  Returns the number listed;
@@ -254,19 +291,18 @@ template <bool MAPPED, bool PROB>
 __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __restrict__ map,
                                        const float2* __restrict__ cand, int* __restrict__ out_id,
                                        float* __restrict__ out_prob) {
-    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int nc = n_tiles * kPer;
     float m = __int_as_float(0xff800000);
-    for (int i = tid; i < nc; i += kFinalThreads) m = fmaxf(m, load_cg(&cand[i].x));
+    for (int i = tid; i < nc; i += 512) m = fmaxf(m, basalt::kernels::load_cg(&cand[i].x));
 #pragma unroll
-    for (int offset = kWaveSize / 2; offset; offset >>= 1)
-        m = fmaxf(m, __shfl_xor_sync(kWaveMask, m, offset, kWaveSize));
-    if (lane == 0) f.wmax[wave] = m;
+    for (int o = 16; o; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32( m, o));
+    if (lane == 0) f.wmax[warp] = m;
     __syncthreads();
     m = f.wmax[0];
-    for (int i = 1; i < kFinalWaves; ++i) m = fmaxf(m, f.wmax[i]);
+    for (int i = 1; i < 16; ++i) m = fmaxf(m, f.wmax[i]);
     const float ninf = __int_as_float(0xff800000);
-    if (m == ninf) {
+    if (m == ninf) {   // every row is masked
         if (tid == 0) {
             if constexpr (MAPPED) *out_id = map[0] < 0 ? 0 : map[0];
             else *out_id = 0;
@@ -274,11 +310,11 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         }
         return 0;
     }
-    for (int i = tid; i < nc; i += kFinalThreads) {
-        const float2 candidate = load_cg(&cand[i]);
-        if (candidate.x > ninf && candidate.x >= m - kDelta) {
+    for (int i = tid; i < nc; i += 512) {
+        const float2 c = basalt::kernels::load_cg(&cand[i]);
+        if (c.x > ninf && c.x >= m - kDelta) {
             const int p = atomicAdd(&f.cnt, 1);
-            if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
+            if (p < kMaxCand) { f.list[p] = __float_as_int(c.y); f.lp[p] = c.x; }
         }
     }
     __syncthreads();
@@ -287,11 +323,11 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
         const unsigned long long kth = kth_key(f, nc, cand, m);
         if (tid == 0) f.cnt = 0;
         __syncthreads();
-        for (int i = tid; i < nc; i += kFinalThreads) {
-            const float2 candidate = load_cg(&cand[i]);
-            if (candidate.x > ninf && candidate.x >= m - kDelta && cand_key(candidate) >= kth) {
+        for (int i = tid; i < nc; i += 512) {
+            const float2 c = basalt::kernels::load_cg(&cand[i]);
+            if (c.x > ninf && c.x >= m - kDelta && cand_key(c) >= kth) {
                 const int p = atomicAdd(&f.cnt, 1);
-                if (p < kMaxCand) { f.list[p] = __float_as_int(candidate.y); f.lp[p] = candidate.x; }
+                if (p < kMaxCand) { f.list[p] = __float_as_int(c.y); f.lp[p] = c.x; }
             }
         }
         __syncthreads();
@@ -309,6 +345,7 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
     __syncthreads();
     return n;
 }
+
 // Warp 0, after f.ex holds the n listed rows' exact scores: the largest exact score (the lowest row on a tie) is the
 // pick; with PROB its probability is the tiles' softmax sums with the rescored rows' approximate terms swapped for exact
 // ones.
@@ -316,116 +353,100 @@ template <bool MAPPED, bool PROB>
 __device__ __forceinline__ void pick(const Final& f, int n, int n_tiles, const int32_t* __restrict__ map,
                                      const float2* __restrict__ part, int* __restrict__ out_id,
                                      float* __restrict__ out_prob) {
-    const int lane = threadIdx.x % kWaveSize;
+    const int lane = threadIdx.x & 31;
     const float ninf = __int_as_float(0xff800000);
-    float best_value = ninf;
-    int best_id = 0x7fffffff;
-    for (int c = lane; c < n; c += kWaveSize) {
-        if (f.ex[c] > best_value || (f.ex[c] == best_value && f.list[c] < best_id)) {
-            best_value = f.ex[c];
-            best_id = f.list[c];
-        }
-    }
+    float bv = ninf;
+    int bi = 0x7fffffff;
+    for (int c = lane; c < n; c += 32)
+        if (f.ex[c] > bv || (f.ex[c] == bv && f.list[c] < bi)) { bv = f.ex[c]; bi = f.list[c]; }
 #pragma unroll
-    for (int offset = kWaveSize / 2; offset; offset >>= 1) {
-        const float other_value = __shfl_xor_sync(kWaveMask, best_value, offset, kWaveSize);
-        const int other_id = __shfl_xor_sync(kWaveMask, best_id, offset, kWaveSize);
-        if (other_value > best_value || (other_value == best_value && other_id < best_id)) {
-            best_value = other_value;
-            best_id = other_id;
-        }
+    for (int o = 16; o; o >>= 1) {
+        const float ov = basalt::kernels::__shfl_xor_w32( bv, o);
+        const int oi = basalt::kernels::__shfl_xor_w32( bi, o);
+        if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
     }
     if constexpr (!PROB) {
         if (lane == 0) {
             if constexpr (MAPPED) {
-                const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
+                const int32_t id = map[bi < 0x7fffffff ? bi : 0];
                 *out_id = id < 0 ? 0 : id;
             } else {
-                *out_id = best_id < 0x7fffffff ? best_id : 0;
+                *out_id = bi < 0x7fffffff ? bi : 0;
             }
         }
         return;
     }
     float sum = 0.0f;
-    for (int t = lane; t < n_tiles; t += kWaveSize) {
-        const float2 partial = load_cg(&part[t]);
-        if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
+    for (int t = lane; t < n_tiles; t += 32) {
+        const float2 p = basalt::kernels::load_cg(&part[t]);
+        if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
     }
-    for (int item = lane; item < n; item += kWaveSize)
-        sum += __expf(f.ex[item] - best_value) - __expf(f.lp[item] - best_value);
+    for (int c = lane; c < n; c += 32) sum += __expf(f.ex[c] - bv) - __expf(f.lp[c] - bv);
 #pragma unroll
-    for (int offset = kWaveSize / 2; offset; offset >>= 1)
-        sum += __shfl_xor_sync(kWaveMask, sum, offset, kWaveSize);
+    for (int o = 16; o; o >>= 1) sum += basalt::kernels::__shfl_xor_w32( sum, o);
     if (lane == 0) {
-        float one = 0.0f;
-        for (int item = 0; item < n; ++item) if (f.list[item] == best_id) one = 1.0f;
+        float one = 0.0f;   // the pick's own term is exactly 1
+        for (int c = 0; c < n; ++c) if (f.list[c] == bi) one = 1.0f;
         sum = fmaxf(sum, one);
         if constexpr (MAPPED) {
-            const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
+            const int32_t id = map[bi < 0x7fffffff ? bi : 0];
             *out_id = id < 0 ? 0 : id;
         } else {
-            *out_id = best_id < 0x7fffffff ? best_id : 0;
+            *out_id = bi < 0x7fffffff ? bi : 0;
         }
-        *out_prob = best_id < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
+        *out_prob = bi < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
     }
 }
+
 // pick<MAPPED, true> on the whole block (every thread calls it, after f.ex holds the n listed rows' exact scores): the same
 // pick, its probability's sum over the tiles spread over the block's 512 threads (a different order of addition).
 template <bool MAPPED>
 __device__ __forceinline__ void pick_block(Final& f, int n, int n_tiles, const int32_t* __restrict__ map,
                                            const float2* __restrict__ part, int* __restrict__ out_id, float* __restrict__ out_prob) {
-    const int tid = threadIdx.x, lane = tid % kWaveSize, wave = tid / kWaveSize;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const float ninf = __int_as_float(0xff800000);
-    if (wave == 0) {
-        float best_value = ninf;
-        int best_id = 0x7fffffff;
-        for (int item = lane; item < n; item += kWaveSize) {
-            if (f.ex[item] > best_value || (f.ex[item] == best_value && f.list[item] < best_id)) {
-                best_value = f.ex[item];
-                best_id = f.list[item];
-            }
-        }
+    if (warp == 0) {
+        float bv = ninf;
+        int bi = 0x7fffffff;
+        for (int c = lane; c < n; c += 32)
+            if (f.ex[c] > bv || (f.ex[c] == bv && f.list[c] < bi)) { bv = f.ex[c]; bi = f.list[c]; }
 #pragma unroll
-        for (int offset = kWaveSize / 2; offset; offset >>= 1) {
-            const float other_value = __shfl_xor_sync(kWaveMask, best_value, offset, kWaveSize);
-            const int other_id = __shfl_xor_sync(kWaveMask, best_id, offset, kWaveSize);
-            if (other_value > best_value || (other_value == best_value && other_id < best_id)) {
-                best_value = other_value;
-                best_id = other_id;
-            }
+        for (int o = 16; o; o >>= 1) {
+            const float ov = basalt::kernels::__shfl_xor_w32( bv, o);
+            const int oi = basalt::kernels::__shfl_xor_w32( bi, o);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
         }
-        if (lane == 0) { f.wmax[0] = best_value; f.cnt = best_id; }
+        if (lane == 0) { f.wmax[0] = bv; f.cnt = bi; }
     }
     __syncthreads();
-    const float best_value = f.wmax[0];
-    const int best_id = f.cnt;
+    const float bv = f.wmax[0];
+    const int bi = f.cnt;
     float sum = 0.0f;
-    for (int tile = tid; tile < n_tiles; tile += kFinalThreads) {
-        const float2 partial = load_cg(&part[tile]);
-        if (partial.y > 0.0f) sum += partial.y * __expf(partial.x - best_value);
+    for (int t = tid; t < n_tiles; t += 512) {
+        const float2 p = basalt::kernels::load_cg(&part[t]);
+        if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
     }
-    for (int item = tid; item < n; item += kFinalThreads)
-        sum += __expf(f.ex[item] - best_value) - __expf(f.lp[item] - best_value);
+    for (int c = tid; c < n; c += 512) sum += __expf(f.ex[c] - bv) - __expf(f.lp[c] - bv);
 #pragma unroll
-    for (int offset = kWaveSize / 2; offset; offset >>= 1)
-        sum += __shfl_xor_sync(kWaveMask, sum, offset, kWaveSize);
-    __syncthreads();
-    if (lane == 0) f.wmax[wave] = sum;
+    for (int o = 16; o; o >>= 1) sum += basalt::kernels::__shfl_xor_w32( sum, o);
+    __syncthreads();   // f.wmax is free again
+    if (lane == 0) f.wmax[warp] = sum;
     __syncthreads();
     if (tid == 0) {
         sum = 0.0f;
-        for (int w = 0; w < kFinalWaves; ++w) sum += f.wmax[w];
-        float one = 0.0f;
-        for (int item = 0; item < n; ++item) if (f.list[item] == best_id) one = 1.0f;
+        for (int w = 0; w < 16; ++w) sum += f.wmax[w];
+        float one = 0.0f;   // the pick's own term is exactly 1
+        for (int c = 0; c < n; ++c) if (f.list[c] == bi) one = 1.0f;
         sum = fmaxf(sum, one);
         if constexpr (MAPPED) {
-            const int32_t id = map[best_id < 0x7fffffff ? best_id : 0];
+            const int32_t id = map[bi < 0x7fffffff ? bi : 0];
             *out_id = id < 0 ? 0 : id;
         } else {
-            *out_id = best_id < 0x7fffffff ? best_id : 0;
+            *out_id = bi < 0x7fffffff ? bi : 0;
         }
-        *out_prob = best_id < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
+        *out_prob = bi < 0x7fffffff && sum > 0.0f ? 1.0f / sum : 1.0f;
     }
 }
+
 }  // namespace
 }  // namespace basalt::kernels::px

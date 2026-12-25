@@ -1,9 +1,13 @@
-// src/core/device.cu - the HIP side of the runtime core.
+// src/core/device.cu - the CUDA side of the runtime core.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/hip_arch.hpp"
+#include "basalt/core/hip_arch.hpp"
+#include "basalt/platform/dynlib.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -73,8 +77,13 @@ bool device_summary(int ordinal, std::string& name, std::string& detail) {
         return false;
     }
     char buf[160];
-std::snprintf(buf, sizeof(buf), "%s, %.1f GiB", p.gcnArchName,
+#if defined(BASALT_HIP)
+    std::snprintf(buf, sizeof(buf), "%s, %.1f GiB", p.gcnArchName,
                   (double) p.totalGlobalMem / (1024.0 * 1024 * 1024));
+#else
+    std::snprintf(buf, sizeof(buf), "compute capability %d.%d, %.1f GiB", p.major, p.minor,
+                  (double) p.totalGlobalMem / (1024.0 * 1024 * 1024));
+#endif
     name = p.name;
     detail = buf;
     return true;
@@ -91,8 +100,37 @@ bool device_pci_bus_id(int ordinal, std::string& id) {
 }
 
 DeviceRates device_rates(int ordinal) {
+    DeviceRates r;
+#if defined(BASALT_HIP)
     (void) ordinal;
-    return {};
+    return r;
+#else
+    std::string bus;
+    int sms = 0;
+    if (!device_pci_bus_id(ordinal, bus) || hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, ordinal) != hipSuccess) {
+        (void) hipGetLastError();
+        return r;
+    }
+    const platform::DynLib lib = platform::DynLib::open_nvml();
+    if (!lib) return r;
+    const auto init = lib.sym<int (*)()>("nvmlInit_v2");
+    const auto shut = lib.sym<int (*)()>("nvmlShutdown");
+    const auto by_bus = lib.sym<int (*)(const char*, void**)>("nvmlDeviceGetHandleByPciBusId_v2");
+    const auto gen = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetMaxPcieLinkGeneration");
+    const auto width = lib.sym<int (*)(void*, unsigned*)>("nvmlDeviceGetCurrPcieLinkWidth");
+    const auto clk = lib.sym<int (*)(void*, int, unsigned*)>("nvmlDeviceGetMaxClockInfo");
+    if (!init || !by_bus || init() != 0) return r;
+    void* h = nullptr;
+    unsigned g = 0, w = 0, mhz = 0;
+    if (by_bus(bus.c_str(), &h) == 0) {
+        // per lane and direction, after line encoding: 8b/10b to generation 2, 128b/130b from generation 3 on
+        static constexpr double kLaneBytes[] = {0, 0.25e9, 0.5e9, 0.985e9, 1.969e9, 3.938e9, 7.877e9};
+        if (gen && width && gen(h, &g) == 0 && width(h, &w) == 0 && g >= 1 && g <= 6) r.link_bytes = kLaneBytes[g] * w;
+        if (clk && clk(h, 1 /* NVML_CLOCK_SM */, &mhz) == 0) r.sm_hz = (double) sms * mhz * 1e6;
+    }
+    if (shut) shut();
+    return r;
+#endif
 }
 
 namespace {
@@ -101,61 +139,50 @@ std::string device_fault(const char* call, hipError_t e, int ordinal) {
     return std::string(call) + ": " + hipGetErrorString(e) + " (code " + std::to_string((int) e) + "), device " +
            std::to_string(ordinal) + " of " + std::to_string(device_count());
 }
+
 }  // namespace
 
 bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std::string& why) {
-    int previous = 0;
-    hipError_t status = hipGetDevice(&previous);
-    const int device = ordinal < 0 ? previous : ordinal;
-    const char* operation = "hipGetDevice";
-    if (status == hipSuccess && ordinal >= 0 && ordinal != previous) {
-        operation = "hipSetDevice";
-        status = hipSetDevice(ordinal);
+    int prev = 0;
+    hipError_t e = hipGetDevice(&prev);
+    const int at = ordinal < 0 ? prev : ordinal;
+    const char* call = "hipGetDevice";
+    if (e == hipSuccess && ordinal >= 0 && ordinal != prev) {
+        call = "hipSetDevice";
+        e = hipSetDevice(ordinal);
     }
-    size_t free_now = 0, total_now = 0;
-    if (status == hipSuccess) {
-        operation = "hipMemGetInfo";
-        status = basalt::core::gpu_mem_info(&free_now, &total_now);
-        if (ordinal >= 0 && ordinal != previous) {
-            const hipError_t restore = hipSetDevice(previous);
-            if (status == hipSuccess) status = restore;
-        }
+    size_t f = 0, t = 0;
+    if (e == hipSuccess) {
+        call = "hipMemGetInfo";
+        e = basalt::core::gpu_mem_info(&f, &t);
+        if (ordinal >= 0 && ordinal != prev) hipSetDevice(prev);
     }
-    if (status != hipSuccess) {
-        why = device_fault(operation, status, device);
+    if (e != hipSuccess) {
+        why = device_fault(call, e, at);
         (void) hipGetLastError();
         return false;
     }
-    free_bytes = free_now;
-    total_bytes = total_now;
+    free_bytes = f;
+    total_bytes = t;
     return true;
 }
 
 bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
     for (int ordinal : ordinals) {
-        uint64_t free_bytes = 0, total_bytes = 0;
-        if (!device_memory(ordinal, free_bytes, total_bytes, why)) return false;
-        int previous = 0;
-        hipError_t status = hipGetDevice(&previous);
-        if (status != hipSuccess) {
-            why = device_fault("hipGetDevice", status, ordinal);
-            (void) hipGetLastError();
-            return false;
+        uint64_t f = 0, t = 0;
+        if (!device_memory(ordinal, f, t, why)) return false;
+        int prev = 0;
+        hipGetDevice(&prev);
+        const int d = ordinal < 0 ? prev : ordinal;
+        void* p = nullptr;
+        hipError_t e = d == prev ? hipSuccess : hipSetDevice(d);
+        if (e == hipSuccess) {
+            e = hipMalloc(&p, 1ull << 20);
+            if (e == hipSuccess) hipFree(p);
+            if (d != prev) hipSetDevice(prev);
         }
-        const int device = ordinal < 0 ? previous : ordinal;
-        if (device != previous) status = hipSetDevice(device);
-        void* allocation = nullptr;
-        if (status == hipSuccess) status = hipMalloc(&allocation, 1ull << 20);
-        if (allocation != nullptr) {
-            const hipError_t free_status = hipFree(allocation);
-            if (status == hipSuccess) status = free_status;
-        }
-        if (device != previous) {
-            const hipError_t restore = hipSetDevice(previous);
-            if (status == hipSuccess) status = restore;
-        }
-        if (status != hipSuccess) {
-            why = device_fault("HIP allocation probe", status, device);
+        if (e != hipSuccess) {
+            why = device_fault("hipMalloc of 1 MiB", e, d);
             (void) hipGetLastError();
             return false;
         }
@@ -166,47 +193,41 @@ bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
 double device_h2d_gbps(int ordinal) {
     constexpr size_t kBytes = 256ull << 20;
     constexpr int kCopies = 6;
-    int previous = 0;
-    if (ordinal < 0 || ordinal >= device_count() || hipGetDevice(&previous) != hipSuccess ||
-        hipSetDevice(ordinal) != hipSuccess) {
+    int prev = 0;
+    if (ordinal < 0 || ordinal >= device_count() || hipGetDevice(&prev) != hipSuccess || hipSetDevice(ordinal) != hipSuccess) {
         (void) hipGetLastError();
         return 0;
     }
     void* host = nullptr;
-    void* device = nullptr;
-    hipStream_t stream = nullptr;
-    hipEvent_t events[kCopies + 1] = {};
+    void* dev = nullptr;
+    hipStream_t st = nullptr;
+    hipEvent_t ev[kCopies + 1] = {};
     bool ok = hipHostMalloc(&host, kBytes, hipHostMallocPortable) == hipSuccess;
-    ok = ok && hipMalloc(&device, kBytes) == hipSuccess;
-    ok = ok && hipStreamCreate(&stream) == hipSuccess;
-    for (hipEvent_t& event : events) {
-        if (!ok) break;
-        ok = hipEventCreate(&event) == hipSuccess;
-    }
+    ok = ok && hipMalloc(&dev, kBytes) == hipSuccess && hipStreamCreate(&st) == hipSuccess;
+    for (hipEvent_t& e : ev) ok = ok && hipEventCreate(&e) == hipSuccess;
     double best = 0;
     if (ok) {
-        ok = hipMemcpyAsync(device, host, kBytes, hipMemcpyHostToDevice, stream) == hipSuccess;
-        ok = ok && hipStreamSynchronize(stream) == hipSuccess;
-        ok = ok && hipEventRecord(events[0], stream) == hipSuccess;
-        for (int i = 0; i < kCopies && ok; ++i) {
-            ok = hipMemcpyAsync(device, host, kBytes, hipMemcpyHostToDevice, stream) == hipSuccess;
-            ok = ok && hipEventRecord(events[i + 1], stream) == hipSuccess;
+        hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st);   // the copy engine and the link up
+        hipStreamSynchronize(st);
+        hipEventRecord(ev[0], st);
+        for (int i = 0; i < kCopies; ++i) {
+            hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st);
+            hipEventRecord(ev[i + 1], st);
         }
-        if (ok) ok = hipEventSynchronize(events[kCopies]) == hipSuccess;
-        for (int i = 0; i < kCopies && ok; ++i) {
-            float milliseconds = 0.0f;
-            if (hipEventElapsedTime(&milliseconds, events[i], events[i + 1]) == hipSuccess &&
-                milliseconds > 0.01f) {
-                best = std::max(best, (double) kBytes / ((double) milliseconds * 1e-3) / 1e9);
+        if (hipEventSynchronize(ev[kCopies]) == hipSuccess)
+            for (int i = 0; i < kCopies; ++i) {
+                float ms = 0.f;
+                if (hipEventElapsedTime(&ms, ev[i], ev[i + 1]) == hipSuccess && ms > 0.01f)
+                    best = std::max(best, (double) kBytes / ((double) ms * 1e-3) / 1e9);
             }
-        }
     }
-    for (hipEvent_t event : events) if (event != nullptr) (void) hipEventDestroy(event);
-    if (stream != nullptr) (void) hipStreamDestroy(stream);
-    if (device != nullptr) (void) hipFree(device);
-    if (host != nullptr) (void) hipHostFree(host);
+    for (hipEvent_t e : ev)
+        if (e) hipEventDestroy(e);
+    if (st) hipStreamDestroy(st);
+    if (dev) hipFree(dev);
+    if (host) hipFreeHost(host);
     (void) hipGetLastError();
-    (void) hipSetDevice(previous);
+    hipSetDevice(prev);
     return best;
 }
 
@@ -216,9 +237,9 @@ double device_h2d_gbps(int ordinal) {
 namespace basalt::core {
 
 std::string device_code_error() {
-    // every .cu of the engine is compiled for the same CMAKE_HIP_ARCHITECTURES, so this kernel stands for all
+    // every .cu of the engine is compiled for the same CMAKE_CUDA_ARCHITECTURES, so this kernel stands for all
     hipFuncAttributes a{};
-    const hipError_t e = hipFuncGetAttributes(&a, reinterpret_cast<const void*>(poison_kernel));
+    const hipError_t e = hipFuncGetAttributes(&a, (const void*) poison_kernel);
     if (e == hipSuccess) return {};
     (void) hipGetLastError();
     return hipGetErrorString(e);
@@ -228,7 +249,11 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(hipGetDeviceCount(&count), "hipGetDeviceCount");
     if (count == 0) {
+#if defined(BASALT_HIP)
         throw HipError("no HIP device is present; this build needs an AMD GPU of architecture " + hip_arch_name(), -1);
+#else
+        throw HipError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + hip_arch_name(), -1);
+#endif
     }
     if (ordinal < 0 || ordinal >= count) {
         throw HipError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
@@ -242,7 +267,14 @@ DeviceInfo device_info(int ordinal) {
     hipDeviceProp_t p{};
     check(hipGetDeviceProperties(&p, ordinal), "hipGetDeviceProperties");
     d.name = p.name;
-    d.arch = p.gcnArchName;
+#if defined(BASALT_HIP)
+    // HIP's major/minor compatibility fields are not NVIDIA compute capabilities.
+    d.cc_major = 0;
+    d.cc_minor = 0;
+#else
+    d.cc_major = p.major;
+    d.cc_minor = p.minor;
+#endif
     d.multi_processor_count = p.multiProcessorCount;
 
     size_t free_b = 0, total_b = 0;
@@ -254,13 +286,21 @@ DeviceInfo device_info(int ordinal) {
     check(hipRuntimeGetVersion(&d.runtime_version), "hipRuntimeGetVersion");
 
     // The binary holds code for one GPU architecture only; reject a mismatch before the first kernel launch.
+#if defined(BASALT_HIP)
     const std::string actual_hip_arch = hip_arch_base(p.gcnArchName);
     if (!hip_arch_is_ours(actual_hip_arch)) {
         throw HipError("device " + d.name + " reports HIP arch " + actual_hip_arch +
                             "; this HIP build needs " + hip_arch_name(),
                         -1);
     }
-
+#else
+    if (!hip_arch_is_ours(d.cc_major, d.cc_minor)) {
+        throw HipError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
+                            std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +
+                            hip_arch_name(),
+                        -1);
+    }
+#endif
     return d;
 }
 
@@ -288,7 +328,7 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
 }
 
 DeviceArena::~DeviceArena() {
-    if (base_) (void) hipFree(base_);          // best effort: a destructor must not throw
+    if (base_) hipFree(base_);          // best effort: a destructor must not throw
 }
 
 void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {
