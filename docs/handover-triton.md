@@ -247,3 +247,27 @@ hipEvents, 40 Iterationen, Median:
   4 bzw. 2 Warps/Block im gestagten down (52 / 57 µs gegen 40).
 - **Was blieb:** Norm-Loop auf den eigenen Stream begrenzt (gleiche Elemente, gleiche Ordnung) und
   `UPM_COLS` 16 → 8 (128 → 256 Blöcke): Read 79.4 → 72.5 µs, gepusht `2e9e4200`.
+
+## Dense Q8_0-Projektionen und Launch-Kosten (2025-12-25, `tests/models/qwen4exp/kernels/dense_mmvq_bench.cu`)
+
+Produktions-`native_mmvq`, ncols=1, 8 rotierte Gewichtskopien, hipEvents, 40 Iterationen, Median (min):
+
+| Shape | 256 MB Flush | 4 MB Flush | Bytes |
+|---|---|---|---|
+| QSA q+gate 2048×8192 | 95.2 µs (57.2) = 187 GB/s | 77.7 µs (54.2) = **229 GB/s** | 17.8 MB |
+| GDN out 4096×2048 | 82.1 µs (65.6) = 108 GB/s | 64.5 µs (63.3) = 138 GB/s | 8.9 MB |
+| GDN q/k 2048×2048 | 27.0 µs (21.2) = 165 GB/s | 23.3 µs (21.5) = 191 GB/s | 4.5 MB |
+| indexer q 2048×128 | 12.4 µs = 22 GB/s | 10.3 µs = 27 GB/s | 0.3 MB |
+| (bf16-GEMV gleicher Shape) q+gate | 177.6 µs = 189 GB/s | 178.6 µs = 188 GB/s | 33.6 MB |
+
+- **Der 256-MB-Flush verteuuert den folgenden Kernel um ~20 %** (L2 ist 4 MB, ein 4-MB-Flush evictet genauso):
+  q+gate 95.2 → 77.7 µs. Große Flush-Mengen verzerren also die Messung nach oben.
+- **Leere Kernel, kumulativ**: 1 = 7.7 µs, 2 = 9.6, 4 = 13.5, 8 = 21.5, 16 = 39.3, 32 = 69.4 µs
+  ⇒ **~2.0 µs je zusätzlichem Kernel** (nicht 7.3; die 7.3 sind der Sockel eines einzelnen Events-Paars).
+  320 zusätzliche Launches pro Token (8 je Layer × 40) ≈ **0.64 ms/Token**.
+- **`q+q-idx` (91 GB/s im Motorprofil) ist kein Kernel-Problem**: derselbe GEMV erreicht isoliert 229 GB/s
+  (77.7 µs für 17.8 MB). Die Stage misst 196 µs/Layer, weil dort vier Ströme (wq, v, indexer k, indexer q, kv_post)
+  parallel laufen, jeder Stempel ~2 µs kostet und die kleinen Indexer-Projektionen (0.3 MB) mit ~10 µs fast
+  vollständig Launch-Sockel sind.
+- **Konsequenz**: der Hebel in den QSA-Layern ist nicht der GEMV, sondern weniger Kleinkernel/Stempel; in den
+  GDN-Layern lohnt `out`/`z` (138 GB/s statt 229 bei gleicher Bauart) eine Geometrie-Prüfung.
