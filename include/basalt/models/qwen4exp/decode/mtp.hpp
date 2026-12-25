@@ -25,7 +25,6 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <array>
@@ -61,7 +60,7 @@ struct MtpFiles {
 };
 
 /// The geometry the drafter loads with: the pack's own (`g`) when its draft layer is the pack's own next-n block
-/// (mtp/experts.layout present: the same widths and expert count), else the canonical kFlash MTP head (512
+/// (mtp/experts.layout present: the same widths and expert count), else the canonical Flash-Next MTP head (512
 /// experts of 2560/640), which a pruned target's geometry would not fit.
 const ModelGeometry& mtp_geometry(const MtpFiles& files, const ModelGeometry& g);
 
@@ -256,8 +255,8 @@ private:
     bool pf_open_ = false;
     void pf_fork(hipStream_t from);
     void prefetch_end(hipStream_t cs);
-    void fork(hipStream_t cs) { (void) hipEventRecord(ev_fork_, cs); (void) hipStreamWaitEvent(cs2_, ev_fork_, 0); }
-    void join(hipStream_t cs) { (void) hipEventRecord(ev_join_, cs2_); (void) hipStreamWaitEvent(cs, ev_join_, 0); }
+    void fork(hipStream_t cs) { hipEventRecord(ev_fork_, cs); hipStreamWaitEvent(cs2_, ev_fork_, 0); }
+    void join(hipStream_t cs) { hipEventRecord(ev_join_, cs2_); hipStreamWaitEvent(cs, ev_join_, 0); }
     /// the round: the catch-up's K/V append runs on the second stream while the draft row's query projection runs (its
     /// q8_1 row in xqr_); joined before the draft row's attention
     bool kv_defer_ = false, kv_open_ = false;

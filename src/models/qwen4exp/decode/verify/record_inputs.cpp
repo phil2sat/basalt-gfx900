@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -21,13 +19,13 @@ using namespace verify_detail;
 bool Verifier::WindowRecorder::ple_fork() {
     using namespace basalt::kernels;
     try {
-        (void) hipEventRecord(v_.ev_ple_fork_, cs);
-        (void) hipStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0);
+        hipEventRecord(v_.ev_ple_fork_, cs);
+        hipStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0);
         wait_flag_ge(v_.m_flag_ + 8, 1, v_.ple_s_);
         copy_from_mapped(v_.ple_, v_.m_ple_, (int64_t) T * N, v_.ple_s_);
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.key_bf16, v_.ple_key_, HC * N, N, HC * N, T, v_.ple_s_);
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16, v_.ple_val_, N, N, N, T, v_.ple_s_);
-        (void) hipEventRecord(v_.ev_ple_join_, v_.ple_s_);
+        hipEventRecord(v_.ev_ple_join_, v_.ple_s_);
     } catch (const std::exception& e) {
         err = std::string("verify PLE side: ") + e.what();
         return false;

@@ -3,7 +3,6 @@
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -49,7 +48,7 @@ void KvArena::set_contents(size_t i, std::vector<uint8_t> bytes) {
 }
 
 void KvArena::close() {
-    if (!arrays_.empty()) (void) hipDeviceSynchronize();
+    if (!arrays_.empty()) hipDeviceSynchronize();
     for (Array& a : arrays_) {
         for (const Extent& x : a.extents) vmm::unmap(a.base + x.off, x.bytes, x.handle);
         vmm::release_range(a.base, a.reserved);
@@ -102,7 +101,7 @@ bool KvArena::map(int64_t cells, std::string& err) {
                 if (need(a, c) > at) { end = std::min(end, need(a, c)); break; }
             const unsigned long long h = vmm::map(a.base + at, end - at);
             if (h == 0) {
-                (void) hipGetLastError();
+                (void) (void) hipGetLastError();
                 recount();
                 err = "the driver has no VRAM for the KV pools";
                 return false;

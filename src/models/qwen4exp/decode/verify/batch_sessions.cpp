@@ -13,8 +13,6 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
-#include <chrono>
-#include <hip/hip_runtime_api.h>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -92,9 +90,8 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     const uint64_t HSb = (uint64_t) NG_HIST * ple_hc_dim() * sizeof(float);
     const uint64_t b4 = (b3 + (uint64_t) S * sizeof(float*) + 255) & ~255ull;
     const uint64_t b5 = (b4 + (uint64_t) max_t_ * HSb + 255) & ~255ull;
-    const hipError_t alloc_status = hipMalloc(&d, b5 + (uint64_t) std::max<int64_t>(nQ, 1) * S * sizeof(QsaSegSlot));
-    if (alloc_status != hipSuccess) {
-        err = std::string("verify: allocating batch buffers: ") + hipGetErrorString(alloc_status);
+    if (hipMalloc(&d, b5 + (uint64_t) std::max<int64_t>(nQ, 1) * S * sizeof(QsaSegSlot)) != hipSuccess) {
+        err = "verify: the batch buffers do not fit";
         return false;
     }
     arena_b_ = d;
@@ -108,12 +105,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     {   // static per-slot pointers: the PLE histories and, per QSA layer, the slots' caches and indexer state
         std::vector<float*> ph((size_t) S);
         for (int64_t i = 0; i < S; ++i) ph[(size_t) i] = slots[(size_t) i]->ple_hist;
-        const hipError_t ple_copy_status =
-            basalt::core::device_copy(d_ple_slots_, ph.data(), (size_t) S * sizeof(float*), hipMemcpyHostToDevice);
-        if (ple_copy_status != hipSuccess) {
-            err = std::string("verify: copying PLE slot pointers: ") + hipGetErrorString(ple_copy_status);
-            return false;
-        }
+        basalt::core::device_copy(d_ple_slots_, ph.data(), (size_t) S * sizeof(float*), hipMemcpyHostToDevice);
         d_qslots_.assign((size_t) nQ, nullptr);
         QsaSegSlot* dev = (QsaSegSlot*) ((uint8_t*) d + b5);
         for (int64_t l = lb_; l < le_; ++l) {
@@ -131,12 +123,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                 e.tail_snap = tail_snap_b_ + ((size_t) i * nQ + qi) * TS;
                 e.block_pos = st.idx_block_pos; e.max_cells = (int32_t) st.max_cells;
             }
-            const hipError_t qsa_copy_status =
-                basalt::core::device_copy(dev, hs.data(), (size_t) S * sizeof(QsaSegSlot), hipMemcpyHostToDevice);
-            if (qsa_copy_status != hipSuccess) {
-                err = std::string("verify: copying QSA segment slots: ") + hipGetErrorString(qsa_copy_status);
-                return false;
-            }
+            basalt::core::device_copy(dev, hs.data(), (size_t) S * sizeof(QsaSegSlot), hipMemcpyHostToDevice);
             d_qslots_[(size_t) qi] = dev;
             dev += S;
         }
@@ -148,7 +135,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                  (long long) lb_, (long long) le_, batch_stream_ ? ", the slots' K/V streamed from RAM" : "");
     if (dm_ != nullptr && dm_->stage_src != nullptr)
         basalt::log::info("basalt verify", "batch windows: a layer with %d+ CPU misses sends a share of them over PCIe to "
-                          "HIP device 0", dm_->stage_min);
+                          "CUDA0", dm_->stage_min);
     return true;
 }
 

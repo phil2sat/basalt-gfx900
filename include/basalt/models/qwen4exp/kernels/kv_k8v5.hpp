@@ -4,7 +4,7 @@
 // value as Q5_1 blocks (`block_q5_1` = 24 bytes), both after a Walsh-Hadamard rotation of the head's 256 values (so
 // the quantizer sees a near-Gaussian row and the outlier energy spreads), the queries and the attention output rotated
 // with the same transform.  The byte arithmetic of the format is here (it is what the KV planner sizes a pool with);
-// the kernels that rotate and quantize are the HIP/HIP attention files' business.
+// the kernels that rotate and quantize are the HIP/CUDA attention files' business.
 //
 // THE FORMAT IS NOT WIRED TO A KERNEL IN THIS BUILD: `qsa_set_kv_k8v5(true)` refuses (the kernels/an `--kv k8v5`
 // request would otherwise size a pool for a layout nothing writes).  The arithmetic below stays because the state

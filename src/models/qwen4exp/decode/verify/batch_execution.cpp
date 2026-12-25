@@ -127,13 +127,9 @@ bool Verifier::dm_stage_places(std::string& err) {
         d->stage_host[i] = v;
     }
     d->stage_gen = gen;
-    if (changed) {
-        const hipError_t copy_status =
-            hipMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, hipMemcpyHostToDevice, cs_);
-        if (copy_status != hipSuccess) {
-            err = std::string("verify: the staged share's addresses: ") + hipGetErrorString(copy_status);
-            return false;
-        }
+    if (changed && hipMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, hipMemcpyHostToDevice, cs_) != hipSuccess) {
+        err = std::string("verify: the staged share's addresses: ") + hipGetErrorString(hipGetLastError());
+        return false;
     }
     return true;
 }
@@ -150,7 +146,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     const bool dm = dm_ != nullptr && batch_dm_;
     if (dm && !dm_begin(err, nullptr)) return false;
     if (dm && !dm_stage_places(err)) return false;
-    if (!order_after_commit(err)) return false;
+    order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     const hipError_t le = hipGraphLaunch(exec_bm_[bkey(R)], cs_);
@@ -251,7 +247,7 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
         }
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (!order_after_commit(err)) return false;
+    order_after_commit();
     const hipError_t le = hipGraphLaunch(commit_bm_[last_t_], cs_);
     if (le != hipSuccess) { err = std::string("verify: batch commit launch: ") + hipGetErrorString(le); return false; }
     // (the PLE history the commit leaves is known from the tokens: it advances now, the graph runs beside the caller)
@@ -295,13 +291,7 @@ bool Verifier::sample_rows(int S, std::string& err) {
                                        m_out_ + t, cs_);
         any = true;
     }
-    if (any) {
-        const hipError_t sync_status = hipStreamSynchronize(cs_);
-        if (sync_status != hipSuccess) {
-            err = std::string("verify batch: the row sampling failed: ") + hipGetErrorString(sync_status);
-            return false;
-        }
-    }
+    if (any && hipStreamSynchronize(cs_) != hipSuccess) { err = "verify batch: the row sampling failed"; return false; }
     return true;
 }
 

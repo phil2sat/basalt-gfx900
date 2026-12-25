@@ -19,7 +19,6 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
@@ -365,7 +364,7 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 /// **`session_loop` IS CALLED ONCE PER TOKEN, SO ANYTHING IT ALLOCATES IS A PER-TOKEN ALLOCATION**, and these two
 /// must not be:
 ///
-///   * `hipHostAlloc` for the pool's pinned staging, freed by an RAII destructor at the end of the call - and
+///   * `hipHostMalloc` for the pool's pinned staging, freed by an RAII destructor at the end of the call - and
 ///     `hipFreeHost` IMPLICITLY SYNCHRONISES THE DEVICE, so every token would end with a device sync;
 ///   * `hipEventCreate` / `hipEventDestroy` for the doorbell probe.
 ///

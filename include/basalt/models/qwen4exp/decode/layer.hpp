@@ -254,7 +254,7 @@ struct QsaState {
     int32_t* pos_dev = nullptr;
 
     /// PINNED HOST STAGING AT FIXED ADDRESSES, and they are not an optimisation.  The uploads in `qsa_layer`
-    /// copy FROM these, so a HIP graph captures the SOURCE POINTER - and the first version of the layer filled
+    /// copy FROM these, so a CUDA graph captures the SOURCE POINTER - and the first version of the layer filled
     /// a stack array and a local `std::vector` instead.  Those addresses are dead by the time the graph is
     /// replayed, which is this project's own recorded pitfall ("graph inputs live at fixed addresses") walked
     /// straight into: the replay would read whatever the stack held, and the step counts would be wrong in a way

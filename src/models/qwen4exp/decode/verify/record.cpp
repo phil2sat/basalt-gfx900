@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -16,8 +14,8 @@ using namespace verify_detail;
 // The decode window's overlap structure (all always on): in windows of 2+ tokens the shared expert's side kernels run
 // at the greatest stream priority, so their blocks are scheduled ahead of the routed experts' queued blocks; in windows
 // of 1-2 tokens a GDN layer's z projection is forked at that priority beside the qkv projection; the MoE route is
-// split (HIP device 0's plan and q8_1 rows on the main stream, the ring for the peer card and the CPU pool on a stream of its
-// own) with the hc read's router items writing the FFN input's q8_1 rows and the gate/up launch building HIP device 0's plan
+// split (CUDA0's plan and q8_1 rows on the main stream, the ring for the peer card and the CPU pool on a stream of its
+// own) with the hc read's router items writing the FFN input's q8_1 rows and the gate/up launch building CUDA0's plan
 // itself; the combine runs as the wait kernel's programmatic dependent.  A QSA layer's K, V and the indexer key/query
 // run on branches of their own beside the query projection; its block scores skip a window whose selections are all
 // the identity; the head's hyper-connection read does every column in one launch; layer 1's PLE takes two launches;
@@ -43,7 +41,7 @@ bool Verifier::WindowRecorder::run() {
         if (!post(l)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
-    if (lz_open) (void) hipStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) hipStreamWaitEvent(cs, v_.lz_join_, 0);
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);

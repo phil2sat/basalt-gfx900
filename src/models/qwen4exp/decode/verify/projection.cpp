@@ -3,8 +3,6 @@
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
-#include <chrono>
-#include <hip/hip_runtime_api.h>
 #include <cmath>
 #include <mutex>
 #include <set>

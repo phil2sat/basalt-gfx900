@@ -13,10 +13,10 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
-#include <chrono>
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -220,7 +220,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (kind[i] < 0) { any_cpu = true; break; }
     const auto c1 = std::chrono::steady_clock::now();
     if (any_cpu) {
-        // a token whose experts all run on a GPU (HIP device 0 or the peer) needs no CPU activation
+        // a token whose experts all run on a GPU (CUDA0 or the peer) needs no CPU activation
         for (int64_t t = 0; t < n_tok; ++t) {
             bool cpu = false;   // an id of -1 (dropped by the route tail skip) needs no activation
             for (int64_t j = t * k; j < (t + 1) * k; ++j) cpu |= kind[j] < 0 && ids[j] >= 0;
@@ -252,7 +252,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 return;
             }
             d.map.note((int) d.layers, (int) e);
-            if (kind[i] >= 0) {             // HIP device 0, PCIe, or a peer result staged into this row below
+            if (kind[i] >= 0) {             // CUDA0, PCIe, or a peer result staged into this row below
                 if (kind[i] == 0) ++d.cache_hits;
                 else ++d.offload_entries;   // PCIe or another GPU
                 if (kind[i] == 2 && d.peer != nullptr) ++d.peer_entries;
@@ -400,7 +400,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
-            (void) hipEventRecord((hipEvent_t) d.hit_done, cs);
+            hipEventRecord((hipEvent_t) d.hit_done, cs);
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
             (void) hipEventQuery((hipEvent_t) d.hit_done);

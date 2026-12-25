@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // include/basalt/models/qwen4exp/kernels/rope.hpp - NEOX partial RoPE, host-callable.
 //
 // Pairing is NEOX: (i, i + n_rot/2), NOT the adjacent pair (2i, 2i+1).  The rotation is PARTIAL - only the
@@ -15,11 +17,10 @@
 #pragma once
 
 #include <cstdint>
-#include <hip/hip_runtime.h>
 
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
 
-#if defined(____HIPCC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define ROPE_HD __host__ __device__
 #else
 #define ROPE_HD
@@ -57,7 +58,7 @@ void build_rope_table(int n_rot, const RopeScaling& scaling, int max_pos, float*
 // different sequence positions is one call.  `cos_tab`/`sin_tab` are (max_pos, n_rot/2).  `out` may equal `x`.
 //
 // **`pos` IS A DEVICE ARRAY, NOT A HOST SCALAR**, and that is a graph-capture requirement rather than a style
-// choice: a HIP graph bakes kernel arguments in at capture time, so a host scalar position would replay the
+// choice: a CUDA graph bakes kernel arguments in at capture time, so a host scalar position would replay the
 // first token's value forever.  See the same note on `indexer_key_append` in `qsa.hpp`.
 void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int n_rot, const float* cos_tab,
                      const float* sin_tab, const int* pos, void* stream);

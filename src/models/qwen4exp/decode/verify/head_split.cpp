@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -20,10 +18,10 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-// The head's rows are split by the time each card takes for its share: HIP device 0 streams its rows, the peer streams
-// its rows and its logits cross PCIe twice (to the host, to HIP device 0).  A split that leaves HIP device 0 most of the rows
+// The head's rows are split by the time each card takes for its share: CUDA0 streams its rows, the peer streams
+// its rows and its logits cross PCIe twice (to the host, to CUDA0).  A split that leaves CUDA0 most of the rows
 // does not pay for its two hand-offs, so it is taken only when the peer's share is large.
-// HIP device 0's rows of the head split by vocabulary (0: no split), from the cards' bandwidths.
+// CUDA0's rows of the head split by vocabulary (0: no split), from the cards' bandwidths.
 static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1) {
     if (type == 13 ? !basalt::kernels::q5k_head_supported(N, T) : type == 14) return 0;
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
@@ -38,7 +36,7 @@ static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1)
 
 // The two-stage head's split on a slower peer: each card screens its rows' top six bits at its own bandwidth, and the
 // peer's share also pays its input's and its list's trips over the host, so it takes a little less than its bandwidth's
-// share.  HIP device 0's rows (0: no split).
+// share.  CUDA0's rows (0: no split).
 static int hs_plan_two(int V, int dev0, int dev1) {
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
     if (bw0 <= 0.0 || bw1 <= 0.0 || bw1 >= bw0) return 0;
@@ -102,7 +100,7 @@ void Verifier::hs_init() {
         if (!ok) {
             (void) hipGetLastError();
             hs_free();
-            basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: no room for the peer's share");
+            basalt::log::warn("basalt verify", "the head stays whole on CUDA0: no room for the peer's share");
             return;
         }
         hs_rows_ = rows;
@@ -120,11 +118,11 @@ void Verifier::hs_init() {
             if (hipStreamSynchronize(dm_->ps) != hipSuccess) {
                 (void) hipGetLastError();
                 hs_free();
-                basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: the peer's share did not run");
+                basalt::log::warn("basalt verify", "the head stays whole on CUDA0: the peer's share did not run");
                 return;
             }
         }
-        basalt::log::info("basalt verify", "the head is split by vocabulary: HIP device 0 screens %d rows, the peer %d", rows, r1);
+        basalt::log::info("basalt verify", "the head is split by vocabulary: CUDA0 screens %d rows, the peer %d", rows, r1);
         return;
     }
     const int rows = hs_plan(rb, head_->type(), V, N, T, device_, dm_->pdev);
@@ -151,30 +149,30 @@ void Verifier::hs_init() {
     if (!ok) {
         (void) hipGetLastError();
         hs_free();
-        basalt::log::warn("basalt verify", "the head stays whole on HIP device 0: no room for the peer's share");
+        basalt::log::warn("basalt verify", "the head stays whole on CUDA0: no room for the peer's share");
         return;
     }
     hs_rows_ = rows;
     hs_dev_ = dm_->pdev;
-    basalt::log::info("basalt verify", "the head is split by vocabulary: HIP device 0 %d rows, the peer %d rows", rows, r1);
+    basalt::log::info("basalt verify", "the head is split by vocabulary: CUDA0 %d rows, the peer %d rows", rows, r1);
 }
 
 void Verifier::hs_free() {
     if (hs_dev_ >= 0 || hs_w_ != nullptr || hs_s_ != nullptr) {
         const OnDevice on(dm_ != nullptr && dm_->pdev >= 0 ? dm_->pdev : hs_dev_);
-        if (hs_s_) { (void) hipStreamSynchronize(hs_s_); (void) hipStreamDestroy(hs_s_); }
-        if (dm_ != nullptr && dm_->ps != nullptr) (void) hipStreamSynchronize(dm_->ps);   // the peer's share of a window
-        if (hs_out_) (void) hipEventDestroy(hs_out_);
-        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) (void) hipFree(p);
+        if (hs_s_) { hipStreamSynchronize(hs_s_); hipStreamDestroy(hs_s_); }
+        if (dm_ != nullptr && dm_->ps != nullptr) hipStreamSynchronize(dm_->ps);   // the peer's share of a window
+        if (hs_out_) hipEventDestroy(hs_out_);
+        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) hipFree(p);
     }
     {
         const OnDevice on(device_);
-        if (hs_cs_) { (void) hipStreamSynchronize(hs_cs_); (void) hipStreamDestroy(hs_cs_); }
-        if (hs_y0_) (void) hipFree(hs_y0_);
-        if (hs_in_) (void) hipEventDestroy(hs_in_);
-        if (hs_fork_) (void) hipEventDestroy(hs_fork_);
-        if (hs_post_) (void) hipEventDestroy(hs_post_);
-        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) (void) hipHostFree(p);
+        if (hs_cs_) { hipStreamSynchronize(hs_cs_); hipStreamDestroy(hs_cs_); }
+        if (hs_y0_) hipFree(hs_y0_);
+        if (hs_in_) hipEventDestroy(hs_in_);
+        if (hs_fork_) hipEventDestroy(hs_fork_);
+        if (hs_post_) hipEventDestroy(hs_post_);
+        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) hipFreeHost(p);
     }
     hs_rows_ = 0; hs_dev_ = -1;
     hs_two_ = false;

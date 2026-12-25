@@ -1,6 +1,7 @@
 // src/vision/vision_kernels.cu - see vision_kernels.cuh.
 #include "vision_kernels.cuh"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
 
 #include <cstdint>
 #if defined(BASALT_HIP) && !defined(BASALT_HIP_GFX900) && !defined(__gfx900__)
@@ -83,13 +84,13 @@ __global__ void layernorm_k(float* x, const float* w, const float* b, __hip_bflo
 #pragma unroll
     for (int i = 0; i < V; ++i) { v[i] = xr[i * 32 + lane]; s += v[i]; }
 #pragma unroll
-    for (int o = 16; o; o >>= 1) s += __shfl_xor_sync(0xffffffffull, s, o);
+    for (int o = 16; o; o >>= 1) s += kernels::__shfl_xor_w32( s, o);
     const float mean = s / W;
     float q = 0;
 #pragma unroll
     for (int i = 0; i < V; ++i) { const float d = v[i] - mean; q += d * d; }
 #pragma unroll
-    for (int o = 16; o; o >>= 1) q += __shfl_xor_sync(0xffffffffull, q, o);
+    for (int o = 16; o; o >>= 1) q += kernels::__shfl_xor_w32( q, o);
     const float inv = 1.0f / sqrtf(q / W + eps);
 #pragma unroll
     for (int i = 0; i < V; ++i) {
@@ -209,8 +210,8 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
             }
 #pragma unroll
         for (int o2 = 1; o2 <= 2; o2 <<= 1) {
-            mx0 = fmaxf(mx0, __shfl_xor_sync(0xffffffffull, mx0, o2));
-            mx1 = fmaxf(mx1, __shfl_xor_sync(0xffffffffull, mx1, o2));
+            mx0 = fmaxf(mx0, kernels::__shfl_xor_w32( mx0, o2));
+            mx1 = fmaxf(mx1, kernels::__shfl_xor_w32( mx1, o2));
         }
         const float mn0 = fmaxf(m0, mx0), mn1 = fmaxf(m1, mx1);
         const float al0 = exp2f(m0 - mn0), al1 = exp2f(m1 - mn1);
@@ -255,8 +256,8 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
     }
 #pragma unroll
     for (int o2 = 1; o2 <= 2; o2 <<= 1) {
-        l0 += __shfl_xor_sync(0xffffffffull, l0, o2);
-        l1 += __shfl_xor_sync(0xffffffffull, l1, o2);
+        l0 += kernels::__shfl_xor_w32( l0, o2);
+        l1 += kernels::__shfl_xor_w32( l1, o2);
     }
     const float i0 = 1.0f / l0, i1 = 1.0f / l1;
     const int ra = q0 + warp * 16 + gq, rb = ra + 8;
@@ -335,7 +336,7 @@ __global__ void rmsnorm_k(const float* x, const float* w, __hip_bfloat16* y, int
 #pragma unroll
     for (int i = 0; i < 36; ++i) { v[i] = xr[i * 32 + lane]; q += v[i] * v[i]; }
 #pragma unroll
-    for (int o = 16; o; o >>= 1) q += __shfl_xor_sync(0xffffffffull, q, o);
+    for (int o = 16; o; o >>= 1) q += kernels::__shfl_xor_w32( q, o);
     const float inv = 1.0f / sqrtf(q / E + eps);
 #pragma unroll
     for (int i = 0; i < 36; ++i) {
@@ -681,7 +682,7 @@ __global__ void __launch_bounds__(128) attention_simt_k(const __half* __restrict
             float dot = 0.f;
 #pragma unroll
             for (int i = 0; i < HALF; ++i) dot = fmaf(qreg[i], sK[kk][c0 + i], dot);
-            dot += __shfl_xor_sync(0xffffffffull, dot, 1);
+            dot += kernels::__shfl_xor_w32( dot, 1);
             const float s = dot * scale_log2;
             if (s > m) {
                 const float a = exp2f(m - s);

@@ -31,86 +31,53 @@ bool Verifier::capture(int T, std::string& err) {
     hipGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     if (exec_t != nullptr) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
-    // A window that cannot be captured or instantiated with PDL is captured again without it.
+    // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
     auto retry_plain = [&](const std::string& why) {
-        basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without",
-                          T, why.c_str());
-        (void) hipGetLastError();
+        basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
+                     why.c_str());
+        (void) (void) hipGetLastError();
         pdl_off_ = true;
         exec_t = nullptr;
         return capture(T, err);
     };
-
-    const hipError_t begin_status = hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal);
-    if (begin_status != hipSuccess) {
-        err = std::string("verify: begin capture: ") + hipGetErrorString(begin_status);
+    if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) {
+        err = "verify: begin capture failed";
         return false;
     }
-
-    std::string record_error;
+    std::string rerr;
     pdl_rec_ = pdl_try;
     basalt::kernels::pdl_count() = 0;
-    const bool recorded = record_window(T, cs_, record_error);
+    const bool ok = record_window(T, cs_, rerr);
     pdl_rec_ = false;
-    const long pdl_count = basalt::kernels::pdl_count();
-
+    const long pdl_n = basalt::kernels::pdl_count();
     hipGraph_t graph = nullptr;
-    const hipError_t end_status = hipStreamEndCapture(cs_, &graph);
-    if (!recorded || end_status != hipSuccess) {
-        if (graph != nullptr) {
-            const hipError_t cleanup_status = hipGraphDestroy(graph);
-            if (cleanup_status != hipSuccess && record_error.empty())
-                record_error = std::string("verify: destroying the failed graph: ") + hipGetErrorString(cleanup_status);
-        }
-        if (pdl_try) {
-            const std::string reason = !recorded ? record_error : hipGetErrorString(end_status);
-            return retry_plain(reason);
-        }
-        err = !recorded ? record_error : std::string("verify: end capture: ") + hipGetErrorString(end_status);
+    const hipError_t ce = hipStreamEndCapture(cs_, &graph);
+    if (!ok) {
+        if (graph) hipGraphDestroy(graph);
+        if (pdl_try) return retry_plain(rerr);
+        err = rerr;
         return false;
     }
-
-    // Use the portable HIP graph instantiation API without vendor-specific node-priority flags.
-    const hipError_t instantiate_status = hipGraphInstantiate(&exec_t, graph, nullptr, nullptr, 0);
-    const hipError_t graph_cleanup_status = hipGraphDestroy(graph);
-    if (instantiate_status != hipSuccess) {
-        exec_t = nullptr;
-        const std::string instantiate_error =
-            std::string("verify: instantiate: ") + hipGetErrorString(instantiate_status);
-        err = graph_cleanup_status == hipSuccess
-                  ? instantiate_error
-                  : instantiate_error + std::string("; graph cleanup: ") + hipGetErrorString(graph_cleanup_status);
-        if (pdl_try) return retry_plain(err);
+    if (ce != hipSuccess) {
+        if (pdl_try) return retry_plain(hipGetErrorString(ce));
+        err = std::string("verify: end capture: ") + hipGetErrorString(ce);
         return false;
     }
-    if (graph_cleanup_status != hipSuccess) {
-        const hipError_t exec_cleanup_status = hipGraphExecDestroy(exec_t);
-        exec_t = nullptr;
-        err = std::string("verify: destroying the captured graph: ") + hipGetErrorString(graph_cleanup_status);
-        if (exec_cleanup_status != hipSuccess)
-            err += std::string("; executable graph cleanup: ") + hipGetErrorString(exec_cleanup_status);
+    const hipError_t ie = hipGraphInstantiateWithFlags(&exec_t, graph, hipGraphInstantiateFlagUseNodePriority);
+    hipGraphDestroy(graph);
+    if (ie != hipSuccess) {
+        if (pdl_try) return retry_plain(hipGetErrorString(ie));
+        err = std::string("verify: instantiate: ") + hipGetErrorString(ie);
         return false;
     }
-
-    const hipError_t upload_status = hipGraphUpload(exec_t, cs_);
-    const hipError_t sync_status = hipStreamSynchronize(cs_);
-    if (upload_status != hipSuccess || sync_status != hipSuccess) {
-        err = upload_status != hipSuccess
-                  ? std::string("verify: graph upload: ") + hipGetErrorString(upload_status)
-                  : std::string("verify: graph upload synchronization: ") + hipGetErrorString(sync_status);
-        const hipError_t cleanup_status = hipGraphExecDestroy(exec_t);
-        exec_t = nullptr;
-        if (cleanup_status != hipSuccess)
-            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
-        return false;
-    }
-
-    if (pdl_try) {
-        basalt::log::info("basalt verify", "captured the %d-token window (%ld programmatic dependent launches)",
-                          T, pdl_count);
-    } else {
-        basalt::log::info("basalt verify", "captured the %d-token window", T);
-    }
+    const hipError_t ue = hipGraphUpload(exec_t, cs_);
+    const hipError_t us = hipStreamSynchronize(cs_);
+    if (pdl_try)
+        basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
+                             "dependent launches", T, hipGetErrorString(ue), hipGetErrorString(us), pdl_n);
+    else
+        basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s)", T,
+                     hipGetErrorString(ue), hipGetErrorString(us));
     return true;
 }
 

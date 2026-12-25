@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -95,10 +93,10 @@ bool Verifier::dm_init(std::string& err) {
         ok = hipMalloc((void**) &d->route_counts, 8 * 8) == hipSuccess && hipMemset(d->route_counts, 0, 8 * 8) == hipSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * K * N);
-    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the combine's
-    // dm_combine4_kernel<..., WAITC>, which this build has; the wait kernel (dec_moe_wait) runs on every build as
-    // in main.  Turning the tag path on here hangs at the first layer with CPU entries: the pool finishes its jobs
-    // and raises the host flag, the combine still spins -- main keeps it off for the same reason.
+    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the CUDA combine's
+    // dm_combine4_kernel<..., WAITC>: on HIP the combine is dm_combine_kernel, and record_moe.cpp hands it no
+    // peer_done/host_flag words, so tags on a HIP build means nothing waits for the CPU rows at all.  The wait
+    // kernel (dec_moe_wait, its spin path without --wait-stats) runs on every build.
     d->tags = false;
     d->shadow0.assign((size_t) LE, INT32_MIN);
     d->shadow1.assign((size_t) LE, -1);
@@ -163,7 +161,7 @@ bool Verifier::dm_init(std::string& err) {
             DecMoe::XPeer& x = d->xp.back();
             x.peer = xpe;
             x.dev = xpe->device();
-            {   // HIP device 0 reads its residency
+            {   // CUDA0 reads its residency
                 const OnDevice on0(device_);
                 ok = hipMalloc((void**) &x.res, (size_t) LE * 4) == hipSuccess &&
                      hipMemset(x.res, 0xff, (size_t) LE * 4) == hipSuccess &&
@@ -202,7 +200,7 @@ bool Verifier::dm_init(std::string& err) {
         w->logits.assign((size_t) kVerifyMaxT * g.n_expert, 0.0f);
         d->warm = w;
     }
-    // The staged share: on one card, a batch window's layer with enough CPU misses sends some of them to HIP device 0, copied
+    // The staged share: on one card, a batch window's layer with enough CPU misses sends some of them to CUDA0, copied
     // over PCIe from their RAM copies into staging while the pool reads the rest.  An expert without a mapped RAM copy
     // is never staged; the addresses are read again before a batch window when the source's places moved (a swap).
     // The count staged for m misses balances the pool's time for the rest against the copy's, both reading host
@@ -229,7 +227,7 @@ bool Verifier::dm_init(std::string& err) {
         int st_least = 0, st_greatest = 0;   // the copy's blocks go first as the FFN read's leave the SMs
         bool sok = hipMalloc((void**) &d->stage_src, (size_t) LE * 8) == hipSuccess &&
                    hipMemset(d->stage_src, 0, (size_t) LE * 8) == hipSuccess &&
-                   hipHostMalloc((void**) &d->stage_host, (size_t) LE * 8) == hipSuccess &&
+                   hipMallocHost((void**) &d->stage_host, (size_t) LE * 8) == hipSuccess &&
                    hipMalloc((void**) &d->stage_k, kt.size() * 4) == hipSuccess &&
                    basalt::core::device_copy(d->stage_k, kt.data(), kt.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
                    hipDeviceGetStreamPriorityRange(&st_least, &st_greatest) == hipSuccess &&
@@ -247,7 +245,7 @@ bool Verifier::dm_init(std::string& err) {
     std::string served;
     if (d->pdev >= 0) {
         served = ", the peer card served by a persistent kernel (" + std::to_string(d->pblocks) + " blocks";
-        for (const DecMoe::XPeer& x : d->xp) served += ", then " + std::to_string(x.pblocks) + " on HIP" + std::to_string(x.dev);
+        for (const DecMoe::XPeer& x : d->xp) served += ", then " + std::to_string(x.pblocks) + " on CUDA" + std::to_string(x.dev);
         served += ")";
     }
     basalt::log::info("basalt verify", "the MoE tail planned on the device%s", served.c_str());
@@ -267,34 +265,34 @@ void Verifier::dm_free() {
     }
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
-        if (d->ps) { (void) hipStreamSynchronize(d->ps); (void) hipStreamDestroy(d->ps); }
+        if (d->ps) { hipStreamSynchronize(d->ps); hipStreamDestroy(d->ps); }
         for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
-            if (p) (void) hipFree(p);
+            if (p) hipFree(p);
     }
     for (DecMoe::XPeer& x : d->xp) {
         {
             const OnDevice on(x.dev);
-            if (x.ps) { (void) hipStreamSynchronize(x.ps); (void) hipStreamDestroy(x.ps); }
+            if (x.ps) { hipStreamSynchronize(x.ps); hipStreamDestroy(x.ps); }
             for (void* p : {(void*) x.ptab, (void*) x.lay, x.pscr, (void*) x.parr, (void*) x.rq, (void*) x.rs})
-                if (p) (void) hipFree(p);
+                if (p) hipFree(p);
         }
-        if (x.res) (void) hipFree(x.res);
+        if (x.res) hipFree(x.res);
         for (void* h : {(void*) x.h_ring, (void*) x.h_w})
-            if (h) (void) hipHostFree(h);
+            if (h) hipFreeHost(h);
     }
-    if (d->st_s) { (void) hipStreamSynchronize(d->st_s); (void) hipStreamDestroy(d->st_s); }
+    if (d->st_s) { hipStreamSynchronize(d->st_s); hipStreamDestroy(d->st_s); }
     for (hipEvent_t e : {d->st_fork, d->st_join})
-        if (e) (void) hipEventDestroy(e);
+        if (e) hipEventDestroy(e);
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
                     (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts})
-        if (p) (void) hipFree(p);
-    if (d->stage_host) (void) hipHostFree(d->stage_host);
-    if (d->pin) (void) hipHostFree(d->pin);
-    if (d->landed_pin) (void) hipHostFree(d->landed_pin);
+        if (p) hipFree(p);
+    if (d->stage_host) hipFreeHost(d->stage_host);
+    if (d->pin) hipFreeHost(d->pin);
+    if (d->landed_pin) hipFreeHost(d->landed_pin);
     for (void* h : {(void*) d->h_ring, (void*) d->h_x, (void*) d->h_xq, (void*) d->h_w, (void*) d->h_rows})
-        if (h) (void) hipHostFree(h);
+        if (h) hipFreeHost(h);
     delete d;
     dm_ = nullptr;
 }

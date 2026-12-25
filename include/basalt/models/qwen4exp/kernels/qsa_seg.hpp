@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // include/basalt/models/qwen4exp/kernels/qsa_seg.hpp - the QSA decode chain over SEGMENTS: the rows of one window belong to several
 // sequences (slots), a segment being the consecutive rows of one slot, and the per-sequence state each kernel touches
 // comes from a device table instead of kernel arguments. Every row's result is bit for bit what the single-sequence
@@ -20,7 +22,6 @@
 #pragma once
 
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
-#include <hip/hip_runtime.h>
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
@@ -29,7 +30,7 @@
 
 #include <cstdint>
 
-#if defined(____HIPCC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define QSA_SEG_HD __host__ __device__
 #else
 #define QSA_SEG_HD

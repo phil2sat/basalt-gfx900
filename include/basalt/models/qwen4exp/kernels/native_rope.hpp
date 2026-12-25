@@ -4,7 +4,7 @@
 
 namespace basalt::kernels {
 
-// Pinned HIP text-only IMRoPE: F32 rows, 64 rotated channels, equal text positions in all four
+// Pinned CUDA text-only IMRoPE: F32 rows, 64 rotated channels, equal text positions in all four
 // IMRoPE sections. Each device position must be nonnegative. The position buffer remains live
 // through graph replay. Supports head_dim 128/256 and exact x==out; partial overlap is rejected.
 // Explicit stream required. No allocation or synchronization.

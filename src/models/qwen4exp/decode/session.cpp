@@ -13,11 +13,11 @@
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/platform/compiler.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -191,13 +191,13 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
         for (int64_t c = 0; c < g.hc; ++c)
-            (void) hipMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
-                                   hipMemcpyDeviceToDevice, cs);
+            hipMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
+                            hipMemcpyDeviceToDevice, cs);
     } else {
-        (void) hipMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
+        hipMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
     }
     // every owned GDN layer's recurrence and conv history
-    (void) hipMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    hipMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
     // and every owned QSA layer's cache and indexer
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_state_zero(s.qsa_states[s.qsa_ord0 + j], g, stream);
     // **AND THE PLE'S CONV HISTORY AND TOKEN WINDOW.**  A sequence that started with a warm history would
@@ -205,7 +205,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // so a stale one is a real contribution and not a zero.  The token window resets to `NG_HIST`-many nulls
     // for the same reason: `ngram_rows` treats a missing predecessor as the EOS cut, which is what a sequence
     // boundary IS.
-    (void) hipMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    hipMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -263,9 +263,9 @@ void prompt_session_carve(const ModelGeometry& g, int64_t max_cells, int64_t k, 
 
 void prompt_session_clear(SessionState& s, const ModelGeometry& g, void* stream) {
     hipStream_t cs = (hipStream_t) stream;
-    (void) hipMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    hipMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_clear(s.qsa_states[s.qsa_ord0 + j], g, stream);
-    (void) hipMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    hipMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -377,7 +377,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
             }
             hipGraph_t graph = nullptr;
             const hipError_t ce = hipStreamEndCapture(cs, &graph);
-            (void) hipStreamDestroy(cs);
+            hipStreamDestroy(cs);
             if (ce != hipSuccess) {
                 err = "session_capture: " + std::string(what) + " layer " + std::to_string(l) + ": " +
                       hipGetErrorString(ce) + " (a synchronous call in the layer?)";
@@ -387,7 +387,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
                 err = "session_capture: instantiate failed at layer " + std::to_string(l);
                 return false;
             }
-            (void) hipGraphDestroy(graph);
+            hipGraphDestroy(graph);
             return true;
         };
         if (!capture(/*post=*/false, &gr.execs[l], "pre")) return false;
@@ -469,17 +469,17 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     }
     struct Free {
         std::vector<hipEvent_t>* v;
-        ~Free() { for (auto& e : *v) (void) hipEventDestroy(e); }
+        ~Free() { for (auto& e : *v) hipEventDestroy(e); }
     } frees{&ev};
 
     for (int64_t l = 0; l < n; ++l) {
-        (void) hipEventRecord(ev[(size_t) (l * 4 + 0)], cs);
+        hipEventRecord(ev[(size_t) (l * 4 + 0)], cs);
         if (hipGraphLaunch(gr.preA[l], cs) != hipSuccess) { err = "stages: preA"; return false; }
-        (void) hipEventRecord(ev[(size_t) (l * 4 + 1)], cs);
+        hipEventRecord(ev[(size_t) (l * 4 + 1)], cs);
         if (hipGraphLaunch(gr.preB[l], cs) != hipSuccess) { err = "stages: preB"; return false; }
-        (void) hipEventRecord(ev[(size_t) (l * 4 + 2)], cs);
+        hipEventRecord(ev[(size_t) (l * 4 + 2)], cs);
         if (hipGraphLaunch(gr.posts[l], cs) != hipSuccess) { err = "stages: post"; return false; }
-        (void) hipEventRecord(ev[(size_t) (l * 4 + 3)], cs);
+        hipEventRecord(ev[(size_t) (l * 4 + 3)], cs);
     }
     if (hipStreamSynchronize(cs) != hipSuccess) { err = "stages: final sync"; return false; }
 
@@ -487,9 +487,9 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     ms_ffn = 0; ms_post = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0;
-        (void) hipEventElapsedTime(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]);
-        (void) hipEventElapsedTime(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]);
-        (void) hipEventElapsedTime(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]);
+        hipEventElapsedTime(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]);
+        hipEventElapsedTime(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]);
+        hipEventElapsedTime(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]);
         mixer_per_layer[(size_t) l] = (double) a;
         ms_ffn += b; ms_post += c;
     }
@@ -521,27 +521,27 @@ bool session_replay_stage_sweep(const ModelGeometry& g, int64_t pos, int32_t pos
         err = "session_replay_stage_sweep: event create";
         return false;
     }
-    (void) hipEventRecord(a, cs);
+    hipEventRecord(a, cs);
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const hipError_t e = hipGraphLaunch(gr.preP[k - 1][l], cs);
         if (e != hipSuccess) {
-            (void) hipEventDestroy(a);
-            (void) hipEventDestroy(b);
+            hipEventDestroy(a);
+            hipEventDestroy(b);
             err = std::string("session_replay_stage_sweep: launch: ") + hipGetErrorString(e);
             return false;
         }
     }
-    (void) hipEventRecord(b, cs);
+    hipEventRecord(b, cs);
     if (hipStreamSynchronize(cs) != hipSuccess) {
-        (void) hipEventDestroy(a);
-        (void) hipEventDestroy(b);
+        hipEventDestroy(a);
+        hipEventDestroy(b);
         err = "session_replay_stage_sweep: sync";
         return false;
     }
     float v = 0;
-    (void) hipEventElapsedTime(&v, a, b);
-    (void) hipEventDestroy(a);
-    (void) hipEventDestroy(b);
+    hipEventElapsedTime(&v, a, b);
+    hipEventDestroy(a);
+    hipEventDestroy(b);
     ms = (double) v;
     return true;
 }
@@ -567,25 +567,25 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     bool ev_ok = true;
     for (auto& e : ev) if (hipEventCreate(&e) != hipSuccess) { ev_ok = false; break; }
     if (!ev_ok) {
-        for (auto& e : ev) (void) hipEventDestroy(e);
-        (void) hipFree(saved);
+        for (auto& e : ev) hipEventDestroy(e);
+        hipFree(saved);
         err = "session_replay_stage_prefixes: event create";
         return false;
     }
     struct Cleanup {
         std::vector<hipEvent_t>* v;
         float* p;
-        ~Cleanup() { for (auto& e : *v) (void) hipEventDestroy(e); (void) hipFree(p); }
+        ~Cleanup() { for (auto& e : *v) hipEventDestroy(e); hipFree(p); }
     } cleanup{&ev, saved};
 
     double t[5] = {0, 0, 0, 0, 0};
     mixer_per_layer.assign((size_t) n, 0.0);
     for (int64_t l = 0; l < n; ++l) {
         // The residual as this layer receives it, before any prefix has advanced it.
-        (void) hipMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), hipMemcpyDeviceToDevice, cs);
+        hipMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), hipMemcpyDeviceToDevice, cs);
         for (int k = 1; k <= 5; ++k) {
-            if (k > 1) (void) hipMemcpyAsync(s.block.R, saved, r_floats * sizeof(float), hipMemcpyDeviceToDevice, cs);
-            (void) hipEventRecord(ev[(size_t) (l * 6 + k - 1)], cs);
+            if (k > 1) hipMemcpyAsync(s.block.R, saved, r_floats * sizeof(float), hipMemcpyDeviceToDevice, cs);
+            hipEventRecord(ev[(size_t) (l * 6 + k - 1)], cs);
             const hipGraphExec_t ge = (k == 5) ? gr.execs[l] : gr.preP[k - 1][l];
             const hipError_t e = hipGraphLaunch(ge, cs);
             if (e != hipSuccess) {
@@ -594,18 +594,18 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
                 return false;
             }
         }
-        (void) hipEventRecord(ev[(size_t) (l * 6 + 5)], cs);
+        hipEventRecord(ev[(size_t) (l * 6 + 5)], cs);
     }
     if (hipStreamSynchronize(cs) != hipSuccess) { err = "prefixes: final sync"; return false; }
 
     float t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0, d = 0, e = 0;
-        (void) hipEventElapsedTime(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]);
-        (void) hipEventElapsedTime(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]);
-        (void) hipEventElapsedTime(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]);
-        (void) hipEventElapsedTime(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]);
-        (void) hipEventElapsedTime(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]);
+        hipEventElapsedTime(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]);
+        hipEventElapsedTime(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]);
+        hipEventElapsedTime(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]);
+        hipEventElapsedTime(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]);
+        hipEventElapsedTime(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]);
         t1 += a; t2 += b; t3 += c; t4 += d; t5 += e;
         mixer_per_layer[(size_t) l] = (double) c;   // prefix 3 IS the mixer: stages 0..2
     }
@@ -620,28 +620,28 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
 
 void session_graphs_free(SessionGraphs& gr) {
     if (gr.execs) {
-        for (int64_t i = 0; i < gr.n; ++i) (void) hipGraphExecDestroy(gr.execs[i]);
+        for (int64_t i = 0; i < gr.n; ++i) hipGraphExecDestroy(gr.execs[i]);
         delete[] gr.execs;
     }
     if (gr.posts) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.posts[i] != nullptr) (void) hipGraphExecDestroy(gr.posts[i]);
+            if (gr.posts[i] != nullptr) hipGraphExecDestroy(gr.posts[i]);
         delete[] gr.posts;
     }
     if (gr.preA) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preA[i] != nullptr) (void) hipGraphExecDestroy(gr.preA[i]);
+            if (gr.preA[i] != nullptr) hipGraphExecDestroy(gr.preA[i]);
         delete[] gr.preA;
     }
     if (gr.preB) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preB[i] != nullptr) (void) hipGraphExecDestroy(gr.preB[i]);
+            if (gr.preB[i] != nullptr) hipGraphExecDestroy(gr.preB[i]);
         delete[] gr.preB;
     }
     for (int k = 0; k < 5; ++k) {
         if (gr.preP[k] == nullptr) continue;
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preP[k][i] != nullptr) (void) hipGraphExecDestroy(gr.preP[k][i]);
+            if (gr.preP[k][i] != nullptr) hipGraphExecDestroy(gr.preP[k][i]);
         delete[] gr.preP[k];
         gr.preP[k] = nullptr;
     }
@@ -676,8 +676,8 @@ bool SessionLoopScratch::init(size_t parts_bytes_in, std::string& err) {
 }
 
 void SessionLoopScratch::free() {
-    if (probe != nullptr) { (void) hipEventDestroy(probe); probe = nullptr; }
-    if (y_miss != nullptr) { (void) hipHostFree(y_miss); y_miss = nullptr; }
+    if (probe != nullptr) { hipEventDestroy(probe); probe = nullptr; }
+    if (y_miss != nullptr) { hipFreeHost(y_miss); y_miss = nullptr; }
     parts_bytes = 0;
 }
 
@@ -707,7 +707,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     //
     // Everything this loop needs on the host - the pinned staging for the pool's answer, the doorbell probe event, and
     // the host pin - lives in a `SessionLoopScratch` owned by the SESSION and passed in: created per token it would
-    // pay a `hipHostFree` at the end of every call, which IMPLICITLY SYNCHRONISES THE DEVICE.
+    // pay a `hipFreeHost` at the end of every call, which IMPLICITLY SYNCHRONISES THE DEVICE.
     //
     // Passing `nullptr` makes the loop build a local scratch and free it on every exit path below, including the
     // error returns.
@@ -740,7 +740,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 
     // the first layer has no previous layer's experts: `y_miss` starts at zero, which is what "hits are empty in this
     // phase" means once every miss has been computed
-    (void) hipMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, hipMemcpyHostToDevice, cs);
+    hipMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, hipMemcpyHostToDevice, cs);
     doorbell_reset(*s.db);
     uint32_t expected = 0;
 
@@ -765,7 +765,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             err = "session_loop: launch pre[0]: " + std::string(hipGetErrorString(le));
             return false;
         }
-        (void) hipEventRecord(probe, cs);
+        hipEventRecord(probe, cs);
         (void) t0;
     }
 
@@ -827,7 +827,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // `sum_j w_{l+1}[j] * expert_{ids_l,j}(x_l)` - both the selection and the input one layer stale while
         // the weights were current.  That produces finite, fluent, deterministic tokens that are not the
         // model's, and no timing test can see it.
-        (void) hipMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, hipMemcpyHostToDevice, cs);
+        hipMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, hipMemcpyHostToDevice, cs);
         // ---- **AND THEN THE COMBINE.**  Stream-ordered after the copy above, so `hit_out` is added to misses
         // that are already in `parts`, and before `post[l]`, whose `moe_combine` reads the sum.  A no-op when
         // there is no VRAM tier or nothing is resident, which is every layer until the cache warms.
@@ -869,7 +869,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
                 err = "session_loop: launch pre[" + std::to_string(l + 1) + "]: " + hipGetErrorString(ne);
                 return false;
             }
-            (void) hipEventRecord(probe, cs);
+            hipEventRecord(probe, cs);
         }
         // ---- **THE SECOND HALF OF THE ROUND TRIP.**
         //
@@ -954,7 +954,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
     hipStream_t cs = nullptr;
     if (hipStreamCreate(&cs) != hipSuccess) { err = "session_capture_token: stream create failed"; return false; }
     if (hipStreamBeginCapture(cs, hipStreamCaptureModeThreadLocal) != hipSuccess) {
-        (void) hipStreamDestroy(cs);
+        hipStreamDestroy(cs);
         err = "session_capture_token: begin capture failed";
         return false;
     }
@@ -971,31 +971,31 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
         if (hits != nullptr) {
             // After the ring (and the shared expert): the GPU's experts run while the CPU computes the misses.
             basalt::kernels::moe_hit_select(s.moe.ids, hits->d_res + l * hits->n_expert, (int) s.k,
-                                            (int) hits->n_expert, hits->d_slot, hits->d_dst, hits->d_count, (void*) cs);
-            basalt::kernels::quantize_q8_0_scaled(s.block.mixed, hits->x_q8, hits->x_scale, g.n_embd, (void*) cs);
+                                            (int) hits->n_expert, hits->d_slot, hits->d_dst, hits->d_count, (hipStream_t) cs);
+            basalt::kernels::quantize_q8_0_scaled(s.block.mixed, hits->x_q8, hits->x_scale, g.n_embd, (hipStream_t) cs);
             basalt::kernels::moe_hit_grouped_s2_dev(hits->cache_base, hits->d_slot, hits->d_dst, hits->d_count, s.k,
                                                     hits->blob, hits->x_q8, hits->scratch, hits->hit_out, (void*) cs,
                                                     hits->x_scale);
         }
-        basalt::kernels::doorbell_wait(s.db->d_flag, s.db->d_seq, cs);
+        basalt::kernels::doorbell_wait(s.db->d_flag, s.db->d_seq, (hipStream_t) cs);
         // A kernel, not a memcpy node: a copy-engine node splits the driver's submission into extra flushes.
-        basalt::kernels::copy_from_mapped(parts_dev, y_dev, (int64_t) (parts_bytes / sizeof(float)), cs);
+        basalt::kernels::copy_from_mapped(parts_dev, y_dev, (int64_t) (parts_bytes / sizeof(float)), (hipStream_t) cs);
         if (hits != nullptr)
-            basalt::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (void*) cs);
+            basalt::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (hipStream_t) cs);
         ok = block_layer_post(tables, g, l, s.k, s.moe, s.block, parts_dev, (void*) cs, err);
         if (!ok) { err = "session_capture_token: post layer " + std::to_string(l) + ": " + err; break; }
         if (qsa) ++qsa_index;
     }
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs, &graph);
-    (void) hipStreamDestroy(cs);
-    if (!ok) { if (graph) (void) hipGraphDestroy(graph); return false; }
+    hipStreamDestroy(cs);
+    if (!ok) { if (graph) hipGraphDestroy(graph); return false; }
     if (ce != hipSuccess) {
         err = std::string("session_capture_token: end capture: ") + hipGetErrorString(ce);
         return false;
     }
     const hipError_t ie = hipGraphInstantiateWithFlags(&tg.exec, graph, 0);
-    (void) hipGraphDestroy(graph);
+    hipGraphDestroy(graph);
     if (ie != hipSuccess) {
         err = std::string("session_capture_token: instantiate: ") + hipGetErrorString(ie);
         return false;
@@ -1068,7 +1068,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
 }
 
 void token_graph_free(TokenGraph& tg) {
-    if (tg.exec) (void) hipGraphExecDestroy(tg.exec);
+    if (tg.exec) hipGraphExecDestroy(tg.exec);
     tg = TokenGraph{};
 }
 

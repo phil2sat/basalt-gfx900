@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -133,7 +131,7 @@ bool Verifier::pl_commit_opt(int n_keep, std::string& err) {
         err = "verify: event create failed";
         return false;
     }
-    (void) hipEventRecord(ev_opt_, cs_);
+    hipEventRecord(ev_opt_, cs_);
     (void) hipStreamQuery(cs_);
     if (ple_stage())
         for (int t = 0; t < n_keep; ++t) {

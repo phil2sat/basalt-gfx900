@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -40,7 +38,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     float* gate = v_.gate_L_ + (size_t) gi * MT * HV;
     float* beta = v_.beta_L_ + (size_t) gi * MT * HV;
     PdlScope ps(pdl);   // the layer's GDN kernels, after the hc read
-    if (gs_split) {   // HIP device 0's key heads in place (dec_gdn_rec's head map); the peer's arrive in the combine
+    if (gs_split) {   // CUDA0's key heads in place (dec_gdn_rec's head map); the peer's arrive in the combine
         const GsLayer& GL = v_.gs_layers_[(size_t) gi];
         const int C0 = (int) (C / HK * v_.gs_nk0_), Z0 = (int) (ZV / HK * v_.gs_nk0_);
         kernels::dense_tc_pair(GL.tq, GL.wqkv0, v_.gs_qkv0_, C0, GL.tz, GL.wz0, v_.gs_z0_, Z0, v_.xq_, (int) N, n, cs);
@@ -70,11 +68,11 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     };
     const bool gdnf_fork = gdnf >= 2 && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
     auto gdnf_z_side = [&] {
-        (void) hipEventRecord(v_.ev_fork_, cs);
-        (void) hipStreamWaitEvent(v_.sh_cs_, v_.ev_fork_, 0);
+        hipEventRecord(v_.ev_fork_, cs);
+        hipStreamWaitEvent(v_.sh_cs_, v_.ev_fork_, 0);
         PdlScope pz(pdl, true);
         proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_cs_);
-        (void) hipEventRecord(v_.ev_join_, v_.sh_cs_);
+        hipEventRecord(v_.ev_join_, v_.sh_cs_);
     };
     if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
     // qkv and z in one dense_tc_pair launch for every window width, then the
@@ -107,13 +105,13 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     }
     const bool pk_z = gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
     if (pk_z) {   // z at the greatest priority beside qkv, then the one-launch recurrence
-        (void) hipEventRecord(v_.ev_fork_, cs);
-        (void) hipStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);
+        hipEventRecord(v_.ev_fork_, cs);
+        hipStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);
         {
             PdlScope pz(pdl, true);
             proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_hi_);
         }
-        (void) hipEventRecord(v_.ev_join_, v_.sh_hi_);
+        hipEventRecord(v_.ev_join_, v_.sh_hi_);
         proj_w(1, wqkv, v_.xq_, xm, qkv, (int) N, (int) C, n, cs);
         stamp(l, 2);
         DecRecArgs ra;
@@ -123,7 +121,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
-        (void) hipStreamWaitEvent(cs, v_.ev_join_, 0);
+        hipStreamWaitEvent(cs, v_.ev_join_, 0);
         for (int i = 3; i <= 5; ++i) stamp(l, i);
         {
             PdlScope pr(pdl, true);   // after the join
@@ -150,7 +148,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             ra.o = v_.y_;
             dec_gdn_rec_split(ra, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
-            (void) hipStreamWaitEvent(cs, v_.ev_join_, 0);
+            hipStreamWaitEvent(cs, v_.ev_join_, 0);
             PdlScope pn(pdl, true);   // the norm follows the join
             dec_gdn_rec_norm(ra, n, cs);
             stamp(l, 6);

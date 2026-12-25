@@ -6,7 +6,7 @@
 // takes the ordinary path (`fused_gr_read`'s 8-bit copies or the BF16 MMVF).
 //
 // THIS BUILD HAS NO FP8 CHAIN: nothing writes an `hc_fp8` section for a pack the converter of this fork builds (the
-// hyper-connection matrices are BF16 in the dense pool plus their `hc8` copies), and the FP8 fast path is GFX900
+// hyper-connection matrices are BF16 in the dense pool plus their `hc8` copies), and the FP8 fast path is NVIDIA
 // tensor-core code.  `hc_fp8_mix_has` is therefore always false and `hc_fp8_mix_read` refuses - the guard is what
 // keeps a pack that DID carry FP8 rows from running the chain silently on the wrong path.
 //

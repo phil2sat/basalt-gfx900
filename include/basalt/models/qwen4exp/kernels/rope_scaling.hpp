@@ -1,6 +1,6 @@
-// include/basalt/models/qwen4exp/kernels/rope_scaling.hpp - the qwen4exp engine's one rope scaling per process.
+// include/basalt/models/qwen4exp/kernels/rope_scaling.hpp - Flash-Next's one rope scaling for the process.
 //
-// The scaling itself (types, constants, validity) is shared: basalt/kernels/rope_scaling.hpp.  kFlash reaches it
+// The scaling itself (types, constants, validity) is shared: basalt/kernels/rope_scaling.hpp.  Flash-Next reaches it
 // two ways from one config:
 //
 //   - the TABLE path (the default decode path, the indexer's pooled key) never changes its kernels:
@@ -9,7 +9,7 @@
 //   - the ANALYTIC paths (the native rope, the native indexer, prefill) get the resolved constants
 //     as kernel arguments.
 //
-// **PROCESS CONSTANTS, SET ONCE BEFORE CAPTURE.**  A HIP graph bakes kernel ARGUMENTS at capture
+// **PROCESS CONSTANTS, SET ONCE BEFORE CAPTURE.**  A CUDA graph bakes kernel ARGUMENTS at capture
 // time, so the scaling must be fixed before `session_init` captures the layers - which is exactly
 // the constraint the per-token values already respect by living in device memory (`st.pos_dev`).
 // `rope_scaling_set()` is called once from the engine's startup, after CLI and GGUF defaults meet,

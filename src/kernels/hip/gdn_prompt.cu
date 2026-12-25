@@ -11,6 +11,7 @@
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp8.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -107,7 +108,7 @@ __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_grou
 template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
 __device__ __forceinline__ float sum16(float v) {
 #pragma unroll
-    for (int o = 8; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffull, v, o, 16);
+    for (int o = 8; o > 0; o >>= 1) v += basalt::kernels::__shfl_xor_w32( v, o, 16);
     return v;
 }
 
@@ -409,7 +410,7 @@ __global__ void __launch_bounds__(S) gdn_out_norm_kernel(const float* __restrict
     const float oc = y[at];
     float sp = oc * oc;
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffull, sp, o);
+    for (int o = 16; o > 0; o >>= 1) sp += basalt::kernels::__shfl_xor_w32( sp, o);
     if ((col & 31) == 0) wsum[col >> 5] = sp;
     __syncthreads();
     const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
@@ -449,7 +450,7 @@ __global__ void __launch_bounds__(kNormWarps * 32) gdn_out_norm_token_kernel(con
             oc[k] = y[base + lane + 32 * k];
             float sp = oc[k] * oc[k];
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffull, sp, o);
+            for (int o = 16; o > 0; o >>= 1) sp += basalt::kernels::__shfl_xor_w32( sp, o);
             w[k] = sp;
         }
         const float ss = w[0] + w[1] + w[2] + w[3];
@@ -470,7 +471,7 @@ __global__ void __launch_bounds__(kNormWarps * 32) gdn_out_norm_token_kernel(con
         }
     }
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffull, m, o));
+    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32( m, o));
     if (lane == 0) red[warp] = m;
     __syncthreads();
     float amax = 0.0f;

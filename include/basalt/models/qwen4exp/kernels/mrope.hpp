@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // basalt/kernels/mrope.hpp - multimodal rotary positions (the vision path).
 //
 // qwen4exp rotates with interleaved M-RoPE (llama.cpp LLAMA_ROPE_TYPE_IMROPE, rope.dimension_sections 11/11/10/0):
@@ -10,12 +12,11 @@
 // rotary position.  Set, it is a DEVICE int32 [cells][3] (t, h, w) and the position a caller passes is read as a
 // CELL index; pair i rotates by tab[cell * 3 + mrope_sector(i)].  Every caller in the engine passes cell indices
 // (pos_base is 0 everywhere), so the table covers the prompt path, the verify window and the MTP drafter at once.
-// The pointer must be set before any HIP graph is captured (kernels take it as an argument); the contents may
+// The pointer must be set before any CUDA graph is captured (kernels take it as an argument); the contents may
 // change between requests.
 #pragma once
 
 #include <cstdint>
-#include <hip/hip_runtime.h>
 
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
 
@@ -43,7 +44,7 @@ void rope_table_release(const float* cos_tab);
 /// kernels compute the angle exactly as before).
 RopeTab rope_table_for(const RopeScaling& scaling);
 
-#if defined(____HIPCC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 /// ggml rope_multi, is_imrope, sections {11, 11, 10, 0}: sector = pair % 32; sector % 3 == 1 -> h (sector < 33),
 /// == 2 -> w (sector < 30), == 0 -> t (sector < 33).  For pairs 0..31 all three bounds hold, so it is pair % 3.
 __device__ __forceinline__ int mrope_pos(const int32_t* tab, int pos, int pair) {

@@ -5,7 +5,7 @@ namespace basalt::kernels {
 
 struct SegRow;
 
-// qwen4exp single-token geometry: embd = the active shape's hidden size (2560 below, kFlash's; 2048 for the
+// qwen4exp single-token geometry: embd = the active shape's hidden size (2560 below, Flash-Next's; 2048 for the
 // shapes at that width), streams=4, history=9, convolution kernel=4/dilation=3. All buffers are caller-owned and
 // capture-safe.
 struct NativePlePostopsBuffers {
@@ -18,7 +18,7 @@ struct NativePlePostopsBuffers {
     float* result;     // 10240, may equal hidden exactly
 };
 
-// Matches pinned llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d HIP
+// Matches pinned llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d CUDA
 // build_ple AFTER the two projections. Only norm_key/query/conv and conv1d_f16
 // fields of weights are used. Gamma is full [2560,4]; history is row-fastest
 // [9,10240], and F16 taps are [4,10240]. Inputs must be finite.

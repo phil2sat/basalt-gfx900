@@ -101,7 +101,7 @@ int cache_size(Context& context) {
         if (o.peer_device >= 1) {
             int d0 = 0;
             (void) hipGetDevice(&d0);
-            late_b += basalt::core::Verifier::gs_rocm0_bytes(wt, g, d0, o.peer_device);
+            late_b += basalt::core::Verifier::gs_cuda0_bytes(wt, g, d0, o.peer_device);
         }
         // the deferred checkpoint copy's spare device buffer is allocated after the cache, so it comes out of the reserve
         if (o.serve && o.prompt_cache > 0 && !multi_gpu) {

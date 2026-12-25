@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -77,7 +75,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     return true;
 }
 
-// The peer window ends with HIP device 0's last ring.
+// The peer window ends with CUDA0's last ring.
 bool Verifier::dm_end(std::string& err) {
     if (dm_ == nullptr) return true;
     for (DecMoe::XPeer& x : dm_->xp) {

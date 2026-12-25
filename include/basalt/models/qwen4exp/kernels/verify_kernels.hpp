@@ -20,7 +20,7 @@
 
 namespace basalt::kernels {
 
-inline constexpr int kVerifyMaxT = 8;   // kFlash's verify window (at most kDecMaxT)
+inline constexpr int kVerifyMaxT = 8;   // Flash-Next's verify window (at most kDecMaxT)
 static_assert(kVerifyMaxT <= kDecMaxT, "the verify window fits the GDN window kernels");
 
 /// For token t of T: conv over [history(3) | qkv_0 .. qkv_t] -> SiLU -> L2 norm of the q/k heads -> h[t].
@@ -48,7 +48,7 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
 /// (device word; null: none).  A launch after the epoch's earlier ones finds their items done.
 /// `pf` (or null): what the launch also reads into L2 for the next layer while the layer it runs beside waits for a
 /// tier: once *stop holds stop_value with bit 31 (the combine waits for the CPU pool) or bit 30 (for the peers' rows)
-/// and while it still does, if the layer has entries off ROCM0 at all (ids against ptab, that layer's ROCM0 blob table).
+/// and while it still does, if the layer has entries off CUDA0 at all (ids against ptab, that layer's CUDA0 blob table).
 // record_window fills up to six projections, the FFN read's three 8-bit copies and two router rows; it warns once
 // when a layer has more ranges than this
 constexpr int kLazyPfRanges = 12;

@@ -1,3 +1,4 @@
+#include "basalt/kernels/wave32.hpp"
 // generated: the code once per shape (Q4_NS, Q4_SHAPE from the including file)
 namespace Q4_NS {
 namespace {
@@ -10,12 +11,12 @@ constexpr int WARPS = THREADS / 32;
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffull, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += basalt::kernels::__shfl_xor_w32( v, o);
     return v;
 }
 __device__ __forceinline__ float warp_max(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffull, v, o));
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, basalt::kernels::__shfl_xor_w32( v, o));
     return v;
 }
 

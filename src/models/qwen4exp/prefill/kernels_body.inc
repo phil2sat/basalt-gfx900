@@ -1,3 +1,4 @@
+#include "basalt/kernels/wave32.hpp"
 // The prompt chunk's kernels, once per shape.  The including file defines the shape's widths as macros (not through
 // the Shape struct: a __global__ function may not read a host constexpr object):
 //   Q4_NS   the namespace this copy lands in     Q4_N    hidden size
@@ -18,12 +19,12 @@ constexpr int NKV = 2;                // attention KV heads (every built shape)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffull, v, o);
+    for (int o = 16; o > 0; o >>= 1) v += basalt::kernels::__shfl_xor_w32( v, o);
     return v;
 }
 __device__ __forceinline__ float warp_max(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffull, v, o));
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, basalt::kernels::__shfl_xor_w32( v, o));
     return v;
 }
 __device__ __forceinline__ uint16_t bf(float f) {
@@ -354,7 +355,7 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
         return;
     }
     float a = fabsf(x);
-    for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffull, a, o));
+    for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, basalt::kernels::__shfl_xor_w32( a, o));
     __shared__ float wm[2];
     if ((threadIdx.x & 31) == 0) wm[threadIdx.x >> 5] = a;
     __syncthreads();

@@ -3,7 +3,7 @@
 
 namespace basalt::kernels {
 
-// Pinned HIP GDN preprocessing, called by the layer and by direct callers.
+// Pinned CUDA GDN preprocessing, called by the layer and by direct callers.
 // Require a nonnull ordered stream, finite inputs, and four-byte aligned spans.
 // No function allocates or synchronizes. All pointers are caller-owned.
 
@@ -22,7 +22,7 @@ void native_gdn_l2_norm(float* input, int64_t rows, int64_t cols, float epsilon,
 // In-place sigmoid over per-head beta; one token.
 void native_gdn_beta_gate(float* beta, int64_t heads, void* stream);
 
-// One token: gate[h] = softplus(alpha[h]+dt[h])*ssm_a[h], using the pinned HIP
+// One token: gate[h] = softplus(alpha[h]+dt[h])*ssm_a[h], using the pinned CUDA
 // log(1+exp(x)) expression and threshold 20. Output is disjoint from inputs.
 void native_gdn_gate(const float* alpha, const float* dt, const float* ssm_a,
                      float* gate, int64_t heads, void* stream);

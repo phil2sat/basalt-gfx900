@@ -1,5 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -82,8 +80,8 @@ bool Verifier::WindowRecorder::head() {
                         native_mmvq(v_.head_->type(), w, x, y, (int) N, n, T, s);
                 };
                 if (v_.hs_two_ && !v_.batch_rec_ && q80p_supported((int) N, T)) {
-                    // the peer's share (hs_launch) screens its rows against HIP device 0's thresholds and lists its scored
-                    // entries; HIP device 0 posts the input beside its own screen, then writes the list into its columns
+                    // the peer's share (hs_launch) screens its rows against CUDA0's thresholds and lists its scored
+                    // entries; CUDA0 posts the input beside its own screen, then writes the list into its columns
                     const int r0 = v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
                     bool ok = hipEventRecord(v_.hs_fork_, cs) == hipSuccess &&
                               hipStreamWaitEvent(v_.hs_cs_, v_.hs_fork_, 0) == hipSuccess;
@@ -95,7 +93,7 @@ bool Verifier::WindowRecorder::head() {
                     q80p_vhead_merge(v_.head_logits_, (int) v_.n_vocab_, r0, T, r1, v_.head_keep_d_, v_.hs_list_,
                                      v_.hs_link_, cs);
                     if (!ok) { err = "verify: the split head's fork failed"; return false; }
-                } else if (v_.hs_rows_ > 0 && !v_.hs_two_) {   // the exact head split: the peer's rows while HIP device 0 does its own
+                } else if (v_.hs_rows_ > 0 && !v_.hs_two_) {   // the exact head split: the peer's rows while CUDA0 does its own
                     const int r0 = v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
                     const size_t xb = native_q8_1_bytes((int) N, T);
                     bool ok = hipMemcpyAsync(v_.hs_hxq_, v_.xq_, xb, hipMemcpyDeviceToHost, cs) == hipSuccess &&
@@ -123,7 +121,7 @@ bool Verifier::WindowRecorder::head() {
                 else if (v_.head_->type() == 14 && q6k_head_supported((int) N, T))
                     q6k_head_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs);
                 // the exact list's rows, the rest bounded; a batch window's list length is 0, so with the two-stage
-                // split too every row is scored here on HIP device 0
+                // split too every row is scored here on CUDA0
                 else if (v_.head_->planes() && v_.head_keep_d_ != nullptr)
                     q80p_vhead(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T,
                                v_.head_keep_d_, v_.vhead_scratch_, cs);

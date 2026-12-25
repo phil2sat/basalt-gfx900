@@ -23,7 +23,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     auto retry_plain = [&](const std::string& why) {
         basalt::log::warn("basalt verify", "the %d-row batch window failed with programmatic dependent launch (%s): "
                              "capturing it without", R, why.c_str());
-        (void) hipGetLastError();
+        (void) (void) hipGetLastError();
         pdl_off_ = true;
         ex = nullptr;
         return capture_batch(R, err);
@@ -41,11 +41,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok || ce != hipSuccess) {
-        if (graph) {
-            const hipError_t cleanup_status = hipGraphDestroy(graph);
-            if (cleanup_status != hipSuccess && rerr.empty())
-                rerr = std::string("verify: destroying the failed batch graph: ") + hipGetErrorString(cleanup_status);
-        }
+        if (graph) hipGraphDestroy(graph);
         if (pdl_try) return retry_plain(!ok ? rerr : hipGetErrorString(ce));
         err = !ok ? rerr : std::string("verify: end batch capture: ") + hipGetErrorString(ce);
         return false;
@@ -59,44 +55,12 @@ bool Verifier::capture_batch(int R, std::string& err) {
 }
 
 bool Verifier::instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::string& err, bool priority) {
-    // GFX900 uses stream scheduling; HIP graph instantiation does not provide a usable per-node priority mode here.
-    (void) priority;
-    const hipError_t instantiate_status = hipGraphInstantiate(&ex, graph, nullptr, nullptr, 0);
-    const hipError_t destroy_status = hipGraphDestroy(graph);
-
-    if (instantiate_status != hipSuccess) {
-        ex = nullptr;
-        err = std::string("verify: batch instantiate: ") + hipGetErrorString(instantiate_status);
-        if (destroy_status != hipSuccess)
-            err += std::string("; graph cleanup: ") + hipGetErrorString(destroy_status);
-        return false;
-    }
-    if (destroy_status != hipSuccess) {
-        (void) hipGraphExecDestroy(ex);
-        ex = nullptr;
-        err = std::string("verify: destroying the captured graph: ") + hipGetErrorString(destroy_status);
-        return false;
-    }
-
-    const hipError_t upload_status = hipGraphUpload(ex, cs_);
-    if (upload_status != hipSuccess) {
-        err = std::string("verify: batch graph upload: ") + hipGetErrorString(upload_status);
-        const hipError_t cleanup_status = hipGraphExecDestroy(ex);
-        ex = nullptr;
-        if (cleanup_status != hipSuccess)
-            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
-        return false;
-    }
-
-    const hipError_t sync_status = hipStreamSynchronize(cs_);
-    if (sync_status != hipSuccess) {
-        err = std::string("verify: batch graph synchronization: ") + hipGetErrorString(sync_status);
-        const hipError_t cleanup_status = hipGraphExecDestroy(ex);
-        ex = nullptr;
-        if (cleanup_status != hipSuccess)
-            err += std::string("; executable graph cleanup: ") + hipGetErrorString(cleanup_status);
-        return false;
-    }
+    const hipError_t ie = priority ? hipGraphInstantiateWithFlags(&ex, graph, hipGraphInstantiateFlagUseNodePriority)
+                                    : hipGraphInstantiateWithFlags(&ex, graph, 0);
+    hipGraphDestroy(graph);
+    if (ie != hipSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + hipGetErrorString(ie); return false; }
+    hipGraphUpload(ex, cs_);
+    hipStreamSynchronize(cs_);
     return true;
 }
 
@@ -156,22 +120,12 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) {
-            const hipError_t cleanup_status = hipGraphDestroy(graph);
-            if (cleanup_status != hipSuccess && err.empty())
-                err = std::string("verify: destroying the failed batch commit graph: ") + hipGetErrorString(cleanup_status);
-        }
+        if (graph) hipGraphDestroy(graph);
         return false;
     }
     if (ce != hipSuccess) {
-        if (graph) {
-            const hipError_t cleanup_status = hipGraphDestroy(graph);
-            err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
-            if (cleanup_status != hipSuccess)
-                err += std::string("; graph cleanup: ") + hipGetErrorString(cleanup_status);
-        } else {
-            err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
-        }
+        if (graph) hipGraphDestroy(graph);
+        err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
         return false;
     }
     return instantiate_batch(cex, graph, err);

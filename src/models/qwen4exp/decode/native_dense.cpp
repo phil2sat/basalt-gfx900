@@ -8,7 +8,6 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <chrono>
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <climits>
@@ -39,7 +38,7 @@ bool eligible(const basalt::TensorInfo& tensor, bool include_ple_key) {
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
-struct DeviceFree { void operator()(void* p) const { if (p) (void) hipFree(p); } };
+struct DeviceFree { void operator()(void* p) const { if (p) hipFree(p); } };
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
@@ -160,8 +159,8 @@ bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const 
 }
 
 NativeDense::~NativeDense() {
-    if (scratch_) (void) hipFree(scratch_);
-    for (void* p : allocs_) (void) hipFree(p);
+    if (scratch_) hipFree(scratch_);
+    for (void* p : allocs_) hipFree(p);
 }
 
 namespace {
@@ -202,7 +201,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         if (slab_base == nullptr) {
             void* a = nullptr;
             if (plan_total > 0 && hipMalloc(&a, slab_bytes) == hipSuccess) slab.reset(a);
-            else (void) hipGetLastError();
+            else (void) (void) hipGetLastError();
             slab_base = slab.get();
         }
         uint64_t slab_used = 0;
