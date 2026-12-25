@@ -30,6 +30,7 @@ int main(int argc, char** argv) {
     namespace k = basalt::kernels;
     const int iters = argc > 1 ? std::atoi(argv[1]) : 40;
     const size_t flush_mb = argc > 2 ? (size_t) std::atoi(argv[2]) : 256;
+    const char* dump = argc > 3 ? argv[3] : nullptr;   // write every output buffer here for a bitwise diff
     const int NL = 8;
     hipStream_t st = nullptr;
     ck(hipStreamCreateWithFlags(&st, hipStreamNonBlocking), "stream");
@@ -146,6 +147,14 @@ int main(int argc, char** argv) {
             std::printf("%-34s p50 %8.2f  p90 %8.2f  min %7.2f  -> %6.1f GB/s (%.1f MB)  out %016llx\n",
                         shapes[s].name, us, v[v.size() * 9 / 10], v.front(), bytes / (us * 1e3), bytes / 1e6,
                         (unsigned long long) hsh);
+            if (dump) {
+                std::string path = std::string(dump) + "." + std::to_string(s);
+                FILE* f = std::fopen(path.c_str(), "wb");
+                if (f) {
+                    std::fwrite(hy.data(), 4, (size_t) n_out, f);
+                    std::fclose(f);
+                }
+            }
         }
         // bf16 GEMV of the same shape for reference
         void* wb = nullptr;
