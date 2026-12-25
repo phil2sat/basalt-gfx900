@@ -71,3 +71,21 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
 - Run a test or bench **once per configuration**; do not repeat suites that are already green, and do not run
   measurement passes that were not asked for. Cold rounds (10 per case, model unloaded, fresh process, 256 MB L2 flush)
   only when parity or timings are explicitly ordered.
+
+## Porting rules (learned the hard way)
+
+- **main is the reference; a port is not a rewrite.** Take the file from main, remove the CUDA branches
+  (`#if !defined(__HIPCC__)`), rename `cuda*`/`Cuda*` to HIP names, fix the unavoidable API differences
+  (`hipGraphInstantiateWithFlags`, `hipDeviceAttributeMemoryBusWidth`, `hipDeviceProp_t`, `hipDeviceAttribute_t`,
+  `GGML_COMMON_DECL_CUDA -> _HIP`, `gs_rocm0_bytes -> main's gs_cuda0_bytes`). Do not restructure, split or
+  "improve" the file while porting — a rewritten kernel is a different kernel.
+- **The 32-lane logical warp is the port mechanism.** main compiles CUDA-style 32-lane code on gfx900 through
+  `include/basalt/hip_shim/cuda_runtime.h` (`#define warpSize 32`, `__shfl*_sync(mask, v, x)` -> `__shfl*(v, x, 32)`,
+  half-wave ballot/match). Our equivalent is `include/basalt/kernels/wave32.hpp` (`__shfl_w32`, `__shfl_xor_w32`,
+  `__shfl_up_w32`, `__shfl_down_w32`, `wave32_ballot`, `wave32_any`, `wave32_all`, `wave32_match_any`).
+  A raw `__shfl_*_sync(0xffffffffull, ...)` on gfx900 is a bug: the wave is 64 lanes and the mask leaves the upper
+  half undefined. 64-lane shuffles keep the full `0xffffffffffffffffull` mask and width 64.
+- **Multi-GPU is part of the tree** (peer expert tier, layer split, GDN mixer split by key head, vocabulary head
+  split, `prefill::PeerShare`). Do not delete it; it only has to stay free of CUDA.
+- Parity/timing numbers from before a 1:1 restore are void: re-run `dec_moe_parity <pack>` after kernel restores.
+- The build uses ccache for HIP (CMakeLists) and for C/CXX in `build-gfx900`.

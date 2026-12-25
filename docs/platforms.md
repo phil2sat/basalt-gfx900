@@ -7,7 +7,7 @@ This branch supports exactly one host and accelerator combination:
 - TheRock ROCm/HIP 10.2 SDK installed by [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900).
 - An AVX2-capable host CPU.
 
-Windows, Windows on Arm, Linux Arm64, macOS, NVIDIA/CUDA, RDNA GPUs, other AMD GPU architectures and multi-GPU execution are not supported. CMake rejects non-Linux and non-x86-64 hosts and fixes the HIP target to `gfx900`.
+Windows, Windows on Arm, Linux Arm64, macOS, NVIDIA/CUDA, RDNA GPUs and other AMD GPU architectures are not supported. Multi-GPU is kept (peer expert tier, layer split, GDN mixer / vocabulary head split on a second GFX900 card). CMake rejects non-Linux and non-x86-64 hosts and fixes the HIP target to `gfx900`.
 
 ## Build
 

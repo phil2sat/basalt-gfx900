@@ -1,6 +1,6 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
-Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch supports only the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. NVIDIA GPUs, CUDA toolkits, RDNA targets and multi-GPU execution are not supported.
+Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch supports only the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. NVIDIA GPUs, CUDA toolkits and RDNA targets are not supported. Multi-GPU stays in the tree: a second GFX900 card can take the peer expert tier, a layer split (incl. the GDN mixer split by key head) or a vocabulary head split.
 
 The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`) and **Mistral 5** (`mistral5`). The server exposes the OpenAI and Anthropic APIs. Details: [ROCm / GFX900](docs/rocm-gfx900.md).
 

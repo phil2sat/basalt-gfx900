@@ -55,7 +55,7 @@ configure.
 Notes:
 
 - `BASALT_HIP_ARCH=gfx900` supports only **`BASALT_MODELS=qwen4exp;mistral5`**. Both are enabled by the preset; any other model id is rejected during configure.
-- The `gfx900` target selects native GCN5 Wave64 execution directly. This repository does not build Wave32, RDNA, NVIDIA or multi-GPU variants.
+- The `gfx900` target executes GCN5 Wave64. The 32-lane logical warp the sources are written in is mapped onto the two halves of the wave (`include/basalt/kernels/wave32.hpp`: width-32 shuffles, half-wave ballot/match) - the same mapping main's `hip_shim/cuda_runtime.h` used. RDNA and NVIDIA variants are not built.
 - The kernels use HIP's synchronized cross-lane builtins (`__shfl_*_sync`, `__ballot_sync`); CMake enables `HIP_ENABLE_WARP_SYNC_BUILTINS=1` for HIP headers where those builtins are opt-in (introduced in ROCm 6.2).
 - With `-DBUILD_TESTING=ON` the parity tests build: `gdn_parity`, `gr_parity`, `ple_parity`, `qsa_parity`,
   `hip_gfx900_compat`, `moe_mxfp8_test` (the CUDA-only prompt-attention parity tests are skipped by CMake on HIP).
@@ -468,7 +468,7 @@ half-implemented:
 |---|---|
 | int8 tensor-core GEMM plane, FP8 hyper-connection chain, K8V5 KV rotation, NVFP4/FP4 experts and prefill, MXFP8 prefill | **refused / stubbed**: `NVFP4 WMMA prefill is unavailable on GFX900`, `peer prompt sharing is disabled in the GFX900 baseline`; `hc8` int8 copies are not used by the kernels (`hc8_enabled()` false), the BF16 `dense` matrices are read instead |
 | GPU image encoder | **supported**: the encoder's CUDA/WMMA kernels have plain wave64 SIMT forms (`attention_simt_k`, `gemm_bf16_simt_k` in `src/vision/vision_kernels.cu`); the CPU encoder stays as the fallback |
-| Multi-GPU (peer card, split, tensor) | not available in this build (`peer prompt sharing is disabled in the GFX900 baseline`) |
+| Multi-GPU (peer card, layer split, GDN mixer split by key head, vocabulary head split) | **in the tree** (peer tier, `gdn_split` / `head_split`, `prefill::PeerShare`); one card is the default |
 | Video frame decoding on the GPU | CPU (FFmpeg) |
 | `--kv int8`, `k8v4`, `fp8`, `nvfp4` | refused by the pack/engine; use `bf16`, `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl` |
 | Expert formats | native GGUF blocks of the **I-quants and K-quants** the grouped kernels cover (Q2_0, Q4_0, Q5_0, Q8_0, Q3_K..Q6_K, IQ1..IQ4, NVFP4); a layer with another format stops with `format not supported for decode` |
@@ -559,7 +559,6 @@ Long prompt: 5 555 tokens read in 41.1 s (135 token/s) — linear in tokens, so 
 | Message | Meaning |
 |---|---|
 | `NVFP4 WMMA prefill is unavailable on GFX900` | an FP4/NVFP4 pack or flag; `gfx900` has no such kernels |
-| `peer prompt sharing is disabled in the GFX900 baseline` | multi-GPU (`gpu-mode peer` / `split` / `tensor`) is not built for `gfx900` |
 | `format not supported for decode` | a layer's expert format has no grouped kernels (see [§4.6](#46-what-the-engine-refuses-on-gfx900)) |
 | `mtp: … is missing or shorter than the draft layer's experts` | the pack has `mtp/*` of another geometry than the model (a Flash-Next 512-expert drafter beside a 256-expert model); use a pack whose drafter came from its own next-n block |
 | `prefill: geometry differs from the artifact's` / `verify: geometry differs from the artifact's` | the pack was built for another shape than the built kernels (`kFlash`/`kMoe`/`kA3b`); rebuild with the shape's model id or use the matching pack |
