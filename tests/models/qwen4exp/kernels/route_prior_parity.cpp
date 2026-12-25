@@ -41,19 +41,20 @@ int main(int argc, char** argv) {
     std::mt19937 rng(20261030);
     hipStream_t s;
     hipStreamCreate(&s);
-    float *d_l, *d_w, *d_w0;
-    int32_t *d_ids, *d_ids0, *d_tab[ResidentTabs::kMax];
+    float *d_l, *d_w, *d_w0, *d_wn;
+    int32_t *d_ids, *d_ids0, *d_idsn, *d_tab[ResidentTabs::kMax];
     unsigned long long* d_cnt;
     hipMalloc(&d_l, MAXT * NE * 4);
     hipMalloc(&d_w, MAXT * K * 4);
     hipMalloc(&d_w0, MAXT * K * 4);
     hipMalloc(&d_ids, MAXT * K * 4);
     hipMalloc(&d_ids0, MAXT * K * 4);
+    hipMalloc(&d_wn, MAXT * K * 4);
+    hipMalloc(&d_idsn, MAXT * K * 4);
     hipMalloc(&d_cnt, 8 * 8);
     for (auto& t : d_tab) hipMalloc(&t, NE * 4);
-    long bad = 0, windows = 0, skipped = 0, swapped = 0, entries = 0;
+    long bad = 0, bad_lam0 = 0, lam0_windows = 0, windows = 0, skipped = 0, swapped = 0, entries = 0;
     int dbg = 0;
-    float lam0_max = 0.0f;
     for (int it = 0; it < 3000; ++it) {
         const int nt = 1 + (int) (rng() % MAXT), ntab = 1 + (int) (rng() % ResidentTabs::kMax);
         const float lambda = it % 5 == 0 ? 0.0f : 0.25f + (float) (rng() % 400) / 100.0f;
@@ -72,29 +73,35 @@ int main(int argc, char** argv) {
         hipMemset(d_cnt, 0, 8 * 8);
         route_prior_top10(d_l, held, lambda, d_ids, d_w, nt, d_cnt, s);
         router_top10(d_l, nt, NE, K, d_ids0, d_w0, s);
+        native_router_multi(d_l, d_idsn, d_wn, nt, NE, K, s, true);
         hipStreamSynchronize(s);
-        std::vector<int32_t> gi(nt * K), gi0(nt * K);
-        std::vector<float> gw(nt * K), gw0(nt * K);
+        std::vector<int32_t> gi(nt * K), gi0(nt * K), gin(nt * K);
+        std::vector<float> gw(nt * K), gw0(nt * K), gwn(nt * K);
         unsigned long long c[8] = {};
         hipMemcpy(gi.data(), d_ids, nt * K * 4, hipMemcpyDeviceToHost);
         hipMemcpy(gw.data(), d_w, nt * K * 4, hipMemcpyDeviceToHost);
         hipMemcpy(gi0.data(), d_ids0, nt * K * 4, hipMemcpyDeviceToHost);
         hipMemcpy(gw0.data(), d_w0, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(gin.data(), d_idsn, nt * K * 4, hipMemcpyDeviceToHost);
+        hipMemcpy(gwn.data(), d_wn, nt * K * 4, hipMemcpyDeviceToHost);
         hipMemcpy(c, d_cnt, sizeof c, hipMemcpyDeviceToHost);
         ++windows;
         if (lambda == 0.0f) {
-            const bool ib = std::memcmp(gi.data(), gi0.data(), nt * K * 4) != 0;
-            float wmax = 0.0f;
-            for (int i = 0; i < nt * K; ++i) wmax = std::fmax(wmax, std::fabs(gw[i] - gw0[i]));
-            if (wmax > lam0_max) lam0_max = wmax;
-            // the two kernels normalise the same probabilities in a different order (1-ulp weight differences);
-            // the ids must be identical, the weights within the router's float noise
-            const bool wb = wmax > 1e-6f;
-            if ((ib || wb) && dbg < 6) {
-                ++dbg;
-                std::printf("  lam0 window nt=%d ntab=%d ids_diff=%d wmax %.3e\n", nt, ntab, (int) ib, (double) wmax);
+            // lambda 0 must equal the plain router's FP32 warp-reduction path bit for bit (native_router_multi
+            // with norm: the same expf/reciprocal arithmetic as route_prior).  router_top10 is a separate
+            // implementation with double arithmetic and cannot be the bitwise baseline.
+            ++lam0_windows;
+            const bool ib = std::memcmp(gi.data(), gin.data(), nt * K * 4) != 0;
+            const bool wb = std::memcmp(gw.data(), gwn.data(), nt * K * 4) != 0;
+            if (ib || wb) {
+                ++bad_lam0;
+                if (dbg < 6) {
+                    ++dbg;
+                    std::printf("  lam0 window nt=%d ntab=%d ids_diff=%d w_diff=%d\n", nt, ntab, (int) ib, (int) wb);
+                    for (int i = 0; i < nt * K && i < 10; ++i)
+                        std::printf("     [%d] prior id %d w %.9g | multi id %d w %.9g\n", i, gi[i], gw[i], gin[i], gwn[i]);
+                }
             }
-            bad += ib || wb;
             continue;
         }
         long want_swap = 0, want_out = 0;
@@ -149,7 +156,7 @@ int main(int argc, char** argv) {
         }
         bad += cbad;
     }
-    std::printf("route_prior_parity: lambda0 max weight diff %.3e\n", (double) lam0_max);
+    std::printf("route_prior_parity: lambda 0: %ld windows, %ld mismatches against native_router_multi (bitwise)\n", lam0_windows, bad_lam0);
     std::printf("route_prior_parity: %ld windows (%ld skipped as ties), %ld of %ld entries picked by the bias, %ld mismatches\n",
                 windows, skipped, swapped, entries, bad);
     if (bench) {
@@ -175,5 +182,5 @@ int main(int argc, char** argv) {
             std::printf("route_prior_parity: bench %d tokens, %s: %.2f us per launch\n", MAXT, pass ? "route_prior_top10 (4 tables, counters)" : "router_top10", 1000.0 * ms / kRuns);
         }
     }
-    return bad == 0 && swapped > 0 ? 0 : 1;
+    return bad == 0 && bad_lam0 == 0 && swapped > 0 ? 0 : 1;
 }

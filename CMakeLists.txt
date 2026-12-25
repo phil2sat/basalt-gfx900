@@ -123,32 +123,6 @@ endfunction()
     add_compile_definitions(BASALT_HIP_GFX900=1)
   endif()
   string(APPEND CMAKE_HIP_FLAGS " -DOCML_BASIC_ROUNDED_OPERATIONS")
-  # The arithmetic contract main pins for the same kernels on its CUDA backend (--use_fast_math there): the
-  # router, GDN, GR, QSA, PLE and head kernels are built with it here too, so their float rounding matches.
-  set(_basalt_fast_math_sources
-    src/kernels/hip/native_mmvq.cu
-    src/kernels/hip/native_bf16.cu
-    src/kernels/hip/q80_screen.cu
-    src/models/qwen4exp/kernels/native_gr_norm.cu
-    src/models/qwen4exp/kernels/native_moe.cu
-    src/models/qwen4exp/kernels/native_gdn.cu
-    src/models/qwen4exp/kernels/native_gr_postops.cu
-    src/models/qwen4exp/kernels/native_router.cu
-    src/models/qwen4exp/kernels/native_gdn_preprocess.cu
-    src/models/qwen4exp/kernels/native_qsa.cu
-    src/models/qwen4exp/kernels/native_rope.cu
-    src/models/qwen4exp/kernels/native_ple_postops.cu
-    src/models/qwen4exp/kernels/native_qsa_indexer.cu
-    src/models/qwen4exp/kernels/qsa_dec_fused.cu
-    src/models/qwen4exp/kernels/q5k_head.cu
-    src/models/qwen4exp/kernels/q6k_head.cu
-    src/models/qwen4exp/kernels/q80_proxy.cu
-    src/models/qwen4exp/kernels/q80_vhead.cu)
-  foreach(_f ${_basalt_fast_math_sources})
-    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_f})
-      set_source_files_properties(${_f} PROPERTIES COMPILE_OPTIONS "-ffast-math")
-    endif()
-  endforeach()
   # The host build flags the reference llama.cpp build uses on this machine (~/llama.cpp/rebuild): native code
   # generation for this CPU (Haswell: AVX2 + FMA) and fast math with the finite-math-only part off.
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
