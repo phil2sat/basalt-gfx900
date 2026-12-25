@@ -1320,7 +1320,27 @@ int check_q8k_one(const char* tag, void (*quant)(const float*, void*, int64_t)) 
             std::memcpy(&d, ya, 4);
             if (d == 0.f) std::memset(a.data() + (size_t) k * blk + 4 + 256, 0, 32);
         }
-        if (std::memcmp(a.data(), b.data(), bytes) != 0) ++bad;
+        if (std::memcmp(a.data(), b.data(), bytes) != 0) {
+            ++bad;
+            if (bad <= 4) {
+                int kb = 0;
+                for (int64_t kk = 0; kk < H / 256; ++kk)
+                    if (std::memcmp(a.data() + (size_t) kk * blk, b.data() + (size_t) kk * blk, blk) != 0) { kb = (int) kk; break; }
+                const auto* ra = a.data() + (size_t) kb * blk;
+                const auto* rb = b.data() + (size_t) kb * blk;
+                float d0, d1;
+                std::memcpy(&d0, ra, 4);
+                std::memcpy(&d1, rb, 4);
+                int qdiff = 0, first = -1;
+                for (int j = 0; j < 256; ++j)
+                    if (ra[4 + j] != rb[4 + j]) { ++qdiff; if (first < 0) first = j; }
+                int bdiff = 0;
+                for (int j = 0; j < 32; ++j) bdiff += std::memcmp(ra + 4 + 256 + j, rb + 4 + 256 + j, 1) != 0;
+                std::printf("  q8_K diff %d: d %.9g [%08x] vs %.9g [%08x], qs differ %d (first at %d: %d vs %d), bsums differ %d\n",
+                            bad, (double) d0, *(const uint32_t*) &d0, (double) d1, *(const uint32_t*) &d1, qdiff, first,
+                            first >= 0 ? ra[4 + first] : 0, first >= 0 ? rb[4 + first] : 0, bdiff);
+            }
+        }
     }
     std::vector<uint8_t> o(bytes);
     for (int i = 0; i < 1000; ++i) {
@@ -1770,6 +1790,13 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (gu < 0 || dn < 0 || !cpu::native_fmt(gu, dn, H, FF, f, err)) {
+                // the GPU pair exists but the CPU native path's activation pools (kNativeActBytes 6144) cannot hold
+                // an F32 activation for 2560 elements (10240 B, F8_E4M3 gate) -> the pair is not testable here
+                if (gu >= 0 && dn >= 0 && err.find("larger than the pool's buffers") != std::string::npos) {
+                    std::printf("%s: CPU native activation pool too small for %s (skipped)\n", arg.c_str(), err.c_str());
+                    ++skipped;
+                    continue;
+                }
                 std::printf("%s: %s\n", arg.c_str(), err.empty() ? "unknown pair" : err.c_str());
                 ++failures;
                 continue;

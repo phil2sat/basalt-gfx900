@@ -132,13 +132,10 @@ endfunction()
     message(STATUS "basalt: HIP device fast math ON (device pass only, -fno-finite-math-only)")
     string(APPEND CMAKE_HIP_FLAGS " -Xarch_device -ffast-math -Xarch_device -fno-finite-math-only")
   endif()
-  # The host build flags the reference llama.cpp build uses on this machine (~/llama.cpp/rebuild): native code
-  # generation for this CPU (Haswell: AVX2 + FMA) and fast math with the finite-math-only part off.
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    add_compile_options(
-      "$<$<COMPILE_LANGUAGE:C>:SHELL:-march=native -mtune=native -O3 -ffast-math -fno-finite-math-only -mavx2 -mfma>"
-      "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-march=native -mtune=native -O3 -ffast-math -fno-finite-math-only -mavx2 -mfma>")
-  endif()
+  # Host code stays strict IEEE and generic x86-64: -ffast-math / -march=native are NOT added globally (they would
+  # also hit the ggml reference quantizers and the parity tests' reference maths, and -march=native can undercut the
+  # runtime AVX2/AVX-512 dispatch).  CPU kernels keep their per-source ISA flags (q2_avx2.cpp, iq_avx512.cpp, ...);
+  # GFX900 device fast math is the separate, opt-in BASALT_HIP_DEVICE_FAST_MATH option above.
   set(_gpu_runtime_target basalt_hip_runtime)
   find_library(BASALT_HIPBLAS_LIBRARY NAMES hipblas PATHS ${BASALT_ROCM_PATH}/lib ${BASALT_ROCM_PATH}/lib64 REQUIRED NO_DEFAULT_PATH)
   set(_gpu_blas_target ${BASALT_HIPBLAS_LIBRARY})
