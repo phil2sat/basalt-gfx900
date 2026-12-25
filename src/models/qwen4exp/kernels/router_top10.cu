@@ -41,6 +41,8 @@
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -62,8 +64,8 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     unsigned char* s_taken = s_raw;
     double* s_ex = (double*) (s_raw + taken_bytes);
-    __shared__ float s_red[RT_MAX_THREADS / 64];
-    __shared__ int s_rid[RT_MAX_THREADS / 64];
+    __shared__ float s_red[RT_MAX_THREADS / 32];
+    __shared__ int s_rid[RT_MAX_THREADS / 32];
     __shared__ double s_sum;
 
     const int t = blockIdx.x;
@@ -76,13 +78,13 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     // so this is bit-identical to the serial scan.
     float mx = -INFINITY;
     for (int e = tid; e < n_expert; e += nt) mx = fmaxf(mx, l[e]);
-    for (int off = 32; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_down_sync(0xffffffffffffffffull, mx, off, 64));
-    if ((tid & 63) == 0) s_red[tid >> 6] = mx;
+    for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, basalt::kernels::__shfl_down_w32( mx, off));
+    if ((tid & 31) == 0) s_red[tid >> 5] = mx;
     __syncthreads();
-    if (tid < 64) {
-        const int nw = (nt + 63) >> 6;
+    if (tid < 32) {
+        const int nw = (nt + 31) >> 5;
         float v = (tid < nw) ? s_red[tid] : -INFINITY;
-        for (int off = 32; off > 0; off >>= 1) v = fmaxf(v, __shfl_down_sync(0xffffffffffffffffull, v, off, 64));
+        for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, basalt::kernels::__shfl_down_w32( v, off));
         if (tid == 0) s_red[0] = v;
     }
     __syncthreads();
@@ -137,20 +139,20 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
             const float pe = s_p[e];
             if (pe > bv) { bv = pe; bi = e; }
         }
-        for (int off = 32; off > 0; off >>= 1) {
-            const float ov = __shfl_down_sync(0xffffffffffffffffull, bv, off, 64);
-            const int oi = __shfl_down_sync(0xffffffffffffffffull, bi, off, 64);
+        for (int off = 16; off > 0; off >>= 1) {
+            const float ov = basalt::kernels::__shfl_down_w32( bv, off);
+            const int oi = basalt::kernels::__shfl_down_w32( bi, off);
             if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
         }
-        if ((tid & 63) == 0) { s_red[tid >> 6] = bv; s_rid[tid >> 6] = bi; }
+        if ((tid & 31) == 0) { s_red[tid >> 5] = bv; s_rid[tid >> 5] = bi; }
         __syncthreads();
-        if (tid < 64) {
-            const int nw = (nt + 63) >> 6;
+        if (tid < 32) {
+            const int nw = (nt + 31) >> 5;
             float v = (tid < nw) ? s_red[tid] : -INFINITY;
             int ix = (tid < nw) ? s_rid[tid] : n_expert;
-            for (int off = 32; off > 0; off >>= 1) {
-                const float ov = __shfl_down_sync(0xffffffffffffffffull, v, off, 64);
-                const int oi = __shfl_down_sync(0xffffffffffffffffull, ix, off, 64);
+            for (int off = 16; off > 0; off >>= 1) {
+                const float ov = basalt::kernels::__shfl_down_w32( v, off);
+                const int oi = basalt::kernels::__shfl_down_w32( ix, off);
                 if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
             }
             if (tid == 0 && ix < n_expert) {
@@ -191,13 +193,13 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         std::exit(1);
     }
     int threads = n_expert < RT_MAX_THREADS ? n_expert : RT_MAX_THREADS;
-    threads = (threads + 63) & ~63;                  // at least one full wave64, for the reductions
+    threads = (threads + 31) & ~31;                  // at least one full warp, for the reductions
     // the selection's taken-mask, then n_expert doubles for the exponentials, then n_expert floats for the
     // probabilities.  The mask is first so the two aligned arrays need no offset parameter.
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem =
         taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
-    router_top10_kernel<<<(unsigned) n_tokens, threads, smem, reinterpret_cast<hipStream_t>(stream)>>>(
+    router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (hipStream_t) stream>>>(
         logits, n_tokens, n_expert, k, ids, weights);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {

@@ -7,7 +7,7 @@ Qwen4Exp is the reference model for the AMD GFX900 port. The supported GPU path 
 - [Architecture and source map](docs/OVERVIEW.md)
 - [Build configuration](docs/BUILD.md)
 - [Kernel ownership and wave semantics](docs/KERNELS.md)
-- [Shared quantized dot kernels](../../kernels/cuda/IQ_KERNELS.md)
+- [Shared quantized dot kernels](../../kernels/hip/IQ_KERNELS.md)
 - [Decode MoE module map](docs/DECODE_MOE.md)
 - [Grouped S2 expert kernels](docs/S2_EXPERTS.md)
 - [Validation and parity tests](docs/TESTING.md)

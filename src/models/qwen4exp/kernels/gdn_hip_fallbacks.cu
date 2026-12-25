@@ -9,6 +9,8 @@
 #include "basalt/log.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -402,7 +404,7 @@ void gdn_recurrence_impl(float* state, const In* h, const float* gate, const flo
         unsupported_kernel("invalid GDN recurrence arguments");
     }
 
-    const hipStream_t gpu_stream = reinterpret_cast<hipStream_t>(stream);
+    const hipStream_t gpu_stream = static_cast<hipStream_t>(stream);
     const int value_heads = gdn_value_heads();
     const int channels = gdn_channels();
     const int value_dim = gdn_value_dim();
@@ -451,7 +453,7 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
     if (!ab || !dt || !ssm_a || !gate || !beta) unsupported_kernel("invalid GDN gate arguments");
     const int heads = gdn_value_heads();
     const unsigned blocks = static_cast<unsigned>((tokens * heads + 255) / 256);
-    gdn_gates_kernel<float><<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_gates_kernel<float><<<blocks, 256, 0, static_cast<hipStream_t>(stream)>>>(
         ab, dt, ssm_a, gate, beta, tokens, heads);
     check_kernel("gdn_gates");
 }
@@ -461,7 +463,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_weights, float
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid FP32 GDN convolution arguments");
     const int channels = gdn_channels();
-    gdn_conv_kernel<float><<<(channels + 255) / 256, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_conv_kernel<float><<<(channels + 255) / 256, 256, 0, static_cast<hipStream_t>(stream)>>>(
         history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
@@ -471,7 +473,7 @@ void gdn_conv(float* history, const uint16_t* qkv, const float* conv_weights, ui
     if (tokens <= 0) return;
     if (!history || !qkv || !conv_weights || !h) unsupported_kernel("invalid BF16 GDN convolution arguments");
     const int channels = gdn_channels();
-    gdn_conv_kernel<uint16_t><<<(channels + 255) / 256, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    gdn_conv_kernel<uint16_t><<<(channels + 255) / 256, 256, 0, static_cast<hipStream_t>(stream)>>>(
         history, qkv, conv_weights, h, tokens, channels);
     check_kernel("gdn_conv");
 }
@@ -499,7 +501,7 @@ void gdn_recurrence_bf16(float* state, const uint16_t* h, const float* gate, con
                                   activation, nullptr, output_e4m3, output_e4m3_scale, output_bf16, rowmax);
 }
 
-// The optimized HIP clustered GDN path is deliberately disabled on GFX900.
+// The optimized CUDA clustered GDN path is deliberately disabled on GFX900.
 // WindowRecorder uses gdn_conv_l2_multi, gdn_ab_multi and gdn_step_norm_multi instead.
 bool dec_gdn_rec_supported(int n_embd) {
     (void)n_embd;
@@ -525,7 +527,7 @@ void dec_gdn_rec(const DecRecArgs& args, int tokens, void* stream) {
     const int64_t output_elements = static_cast<int64_t>(tokens) * args.h_v * kState;
     if (args.y16) {
         copy_bf16_kernel<<<static_cast<unsigned>((output_elements + 255) / 256), 256, 0,
-                           reinterpret_cast<hipStream_t>(stream)>>>(output, args.y16, output_elements);
+                           static_cast<hipStream_t>(stream)>>>(output, args.y16, output_elements);
     }
     if (args.yq) {
         native_quantize_q8_1(output, args.yq, args.h_v * kState, tokens, stream);

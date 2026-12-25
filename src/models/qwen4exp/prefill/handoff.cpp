@@ -1,6 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
-
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"

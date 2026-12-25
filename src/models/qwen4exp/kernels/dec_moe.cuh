@@ -135,10 +135,10 @@ __device__ __forceinline__ void dm_group_keys(const int32_t* s_key, int n, int t
         int fi = f[0] + f[1] + f[2] + f[3], ci = c[0] + c[1] + c[2] + c[3];
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int fu = __shfl_up_w32( fi, d), cu = __shfl_up_w32( ci, d);
+            const int fu = basalt::kernels::__shfl_up_w32( fi, d), cu = basalt::kernels::__shfl_up_w32( ci, d);
             if (tid >= d) { fi += fu; ci += cu; }
         }
-        const int ng = __shfl_w32( fi, 31), ne = __shfl_w32( ci, 31);
+        const int ng = basalt::kernels::__shfl_w32( fi, 31), ne = basalt::kernels::__shfl_w32( ci, 31);
         int gi = fi - (f[0] + f[1] + f[2] + f[3]), es = ci - (c[0] + c[1] + c[2] + c[3]);
 #pragma unroll
         for (int q = 0; q < 4; ++q) {
@@ -250,7 +250,7 @@ __device__ void dm_poll_tiers(const DmPlan* plan, const volatile uint32_t* peer_
     while (!pd || !cd) {
         if (!pd && *peer_done >= ring) { pd = true; S[2] = dm_clock(); }
         if (!cd && *host_flag >= ring) { cd = true; S[4] = dm_clock(); }
-        if (!pd || !cd) sleep_short(32);
+        if (!pd || !cd) basalt::kernels::sleep_short(32);
     }
     __threadfence_system();
     S[3] = dm_clock();
@@ -323,17 +323,17 @@ __device__ void dm_glue_ring(const DmRouteArgs& a, const void* xq, int tid) {
     const int n = a.n_tok * a.k;
     if (tid < 3 + kDmMaxX) r_cnt[tid] = 0;
     const int n16 = a.n_tok * (a.n_embd / 32) * 36 / 16;
-    if (tid < n) r_ids[tid] = load_cg(a.ids + tid);
+    if (tid < n) r_ids[tid] = basalt::kernels::load_cg(a.ids + tid);
     __syncthreads();
     dm_ring_head(a, a.res0, a.res1, tid, r_ids, r_kind, r_pf, r_cnt);
     int npeers = r_cnt[1];
     for (int q = 0; q < a.n_x; ++q) npeers += r_cnt[3 + q];
     if (npeers > 0 || a.rows) {   // the q8_1 rows, 16 bytes at a time (a row is n_embd / 32 blocks of 36 bytes)
-        for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = load_cg((const uint4*) xq + i);
+        for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = basalt::kernels::load_cg((const uint4*) xq + i);
     }
     if (r_cnt[0] > 0) {
         const int n4 = a.n_tok * a.n_embd / 4;
-        for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = load_cg((const float4*) a.x + i);
+        for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = basalt::kernels::load_cg((const float4*) a.x + i);
     }
     __threadfence_system();
     __syncthreads();
@@ -361,7 +361,7 @@ __device__ __forceinline__ unsigned dm_ld_acquire(const unsigned* p) {
 // the layer's landed word, read at the kernel's start (`have`) and spun on only while it is short of `need`
 __device__ __forceinline__ void dm_landed_read(const DmGlueArgs& a, unsigned& need, unsigned& have) {
     if (a.landed == nullptr) return;
-    need = load_cg(a.landed_need);
+    need = basalt::kernels::load_cg(a.landed_need);
     have = dm_ld_acquire(a.landed);
 }
 // (the mapped stop word is read once in a while: every block polling it would crowd the link the copies come over)
@@ -369,7 +369,7 @@ __device__ __forceinline__ void dm_landed_wait(const DmGlueArgs& a, unsigned nee
     if (a.landed == nullptr || have >= need) return;
     for (unsigned i = 1; dm_ld_acquire(a.landed) < need; ++i) {
         if ((i & 1023u) == 0u && a.landed_stop != nullptr && *(const volatile unsigned*) a.landed_stop == 0xffffffffu) break;
-        sleep_short(128);
+        basalt::kernels::sleep_short(128);
     }
 }
 
@@ -389,17 +389,17 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
     }
     if (tid < 3 + kDmMaxX) r_cnt[tid] = 0;
     if (tid == 0)
-        while (dm_ld_acquire(a.pub_ctr + 2) == 0u) sleep_short(32);
+        while (dm_ld_acquire(a.pub_ctr + 2) == 0u) basalt::kernels::sleep_short(32);
     __syncthreads();
     const int n4 = a.n_tok * (a.n_embd / 4);   // the FFN input rows the CPU pool reads, 16 bytes at a time
-    for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = load_cg((const float4*) a.x + i);
+    for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = basalt::kernels::load_cg((const float4*) a.x + i);
     if (tid == 0)
-        while (dm_ld_acquire(a.pub_ctr) < a.pub_target) sleep_short(32);
+        while (dm_ld_acquire(a.pub_ctr) < a.pub_target) basalt::kernels::sleep_short(32);
     __syncthreads();
     const int n16 = a.n_tok * (a.n_embd / 32) * 36 / 16;   // the q8_1 rows, 16 bytes at a time
-    for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = load_cg((const uint4*) xq + i);
+    for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = basalt::kernels::load_cg((const uint4*) xq + i);
     if (tid == 0) {
-        while (dm_ld_acquire(a.pub_ctr + 1) == 0u) sleep_short(32);
+        while (dm_ld_acquire(a.pub_ctr + 1) == 0u) basalt::kernels::sleep_short(32);
         if (reset) {
             a.pub_ctr[0] = 0u;
             a.pub_ctr[1] = 0u;
@@ -407,7 +407,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
         }
     }
     __syncthreads();
-    if (tid < n) r_ids[tid] = load_cg(a.ids + tid);
+    if (tid < n) r_ids[tid] = basalt::kernels::load_cg(a.ids + tid);
     __syncthreads();
     dm_ring_head(a, res0, res1, tid, r_ids, r_kind, r_pf, r_cnt);
     __threadfence_system();
@@ -472,7 +472,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     pdl_wait();
     if (tid == 0) dm_landed_wait(a, lw_need, lw_have);   // before the plan: no launch after this one reads a blob early
     // the table entry is read at once; the marking and the barrier hide its latency
-    const int32_t e0 = tid < n ? load_cg(a.ids + tid) : -1;
+    const int32_t e0 = tid < n ? basalt::kernels::load_cg(a.ids + tid) : -1;
     const bool inr = e0 >= 0 && e0 < a.n_expert;
     const unsigned long long praw = inr ? a.ptab[e0] : 0ull;
     if (tid < n) s_ids[tid] = e0;
@@ -492,10 +492,10 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     if (warp < 4) {   // entries are at most kDmCap
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int v = __shfl_up_w32( cinc, d);
+            const int v = basalt::kernels::__shfl_up_w32( cinc, d);
             if (lane >= d) cinc += v;
         }
-        fb = wave32_ballot( is_first);
+        fb = basalt::kernels::wave32_ballot( is_first);
         if (lane == 31) s_wtot[warp] = make_int2(__popc(fb), cinc);
     }
     __syncthreads();
@@ -554,7 +554,7 @@ template<int TG, int TU = TG> int dm_glue_blocks() {
     if (b[dev] == 0) {
         int sms = 0, per = 0;
         if (hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_glue_gu_kernel<TG, TU>, 256, 0) != hipSuccess) {
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, (const void*) dm_glue_gu_kernel<TG, TU>, 256, 0) != hipSuccess) {
             (void) (void) hipGetLastError();
             return 0;
         }
@@ -694,8 +694,8 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     if (counted) {   // xq and the ids are out once both counts are in
         if (tid == 0) {
-            while (dm_ld_acquire(a.ring.pub_ctr) < a.ring.pub_target) sleep_short(32);
-            while (dm_ld_acquire(a.ring.pub_ctr + 1) == 0u) sleep_short(32);
+            while (dm_ld_acquire(a.ring.pub_ctr) < a.ring.pub_target) basalt::kernels::sleep_short(32);
+            while (dm_ld_acquire(a.ring.pub_ctr + 1) == 0u) basalt::kernels::sleep_short(32);
             dm_landed_wait(a, lw_need, lw_have);   // before the plan: no launch after this one reads a blob early
         }
         __syncthreads();
@@ -704,7 +704,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
         pdl_wait();
         if (tid == 0) dm_landed_wait(a, lw_need, lw_have);
     }
-    const int32_t e0 = tid < n ? load_cg(a.ids + tid) : -1;
+    const int32_t e0 = tid < n ? basalt::kernels::load_cg(a.ids + tid) : -1;
     const bool inr = e0 >= 0 && e0 < a.n_expert;
     const unsigned long long praw = inr ? a.ptab[e0] : 0ull;
     if (tid < n) s_ids[tid] = e0;
@@ -723,10 +723,10 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
     if (warp < 4) {
 #pragma unroll
         for (int d = 1; d < 32; d <<= 1) {
-            const int v = __shfl_up_w32( cinc, d);
+            const int v = basalt::kernels::__shfl_up_w32( cinc, d);
             if (lane >= d) cinc += v;
         }
-        fb = wave32_ballot( is_first);
+        fb = basalt::kernels::wave32_ballot( is_first);
         if (lane == 31) s_wtot[warp] = make_int2(__popc(fb), cinc);
     }
     __syncthreads();
@@ -790,7 +790,7 @@ template<int TG> int dm_glue1_blocks() {
     if (b[dev] == 0) {
         int sms = 0, per = 0;
         if (hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_glue_gu1_kernel<TG>, 256, 0) != hipSuccess) {
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, (const void*) dm_glue_gu1_kernel<TG>, 256, 0) != hipSuccess) {
             (void) (void) hipGetLastError();
             return 0;
         }
@@ -808,8 +808,8 @@ __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, con
     const int nv = (e1 - e0) * n_ff;
     const size_t base = (size_t) e0 * n_ff;
     for (int i = tid; i < nv; i += kDmThreads) {   // n_ff is a multiple of 32: whole warps
-        const float g = load_cg(gate + base + i);   // written by other blocks of this launch
-        const float h = __fmul_rn(g / (1.0f + __expf(-g)), load_cg(up + base + i));
+        const float g = basalt::kernels::load_cg(gate + base + i);   // written by other blocks of this launch
+        const float h = __fmul_rn(g / (1.0f + __expf(-g)), basalt::kernels::load_cg(up + base + i));
         q8_1_store(h, s_hq, i);
     }
 }
@@ -965,7 +965,7 @@ __device__ void dm_abort(const DmWatch& w, const DmShared* sm, uint32_t reason, 
     uint32_t h0 = 0, h1 = 0;
     for (int i = 0; sm != nullptr && i < w.n; ++i) {
         h0 = h0 * 16777619u ^ (uint32_t) sm->ids[i] ^ (uint32_t) sm->kind[i] << 20;
-        h1 = h1 * 16777619u ^ (uint32_t) load_cg(w.hdr_ids + i) ^ (uint32_t) load_cg(w.hdr_ids + kDmCap + i) << 20;
+        h1 = h1 * 16777619u ^ (uint32_t) basalt::kernels::load_cg(w.hdr_ids + i) ^ (uint32_t) basalt::kernels::load_cg(w.hdr_ids + kDmCap + i) << 20;
     }
     volatile uint32_t* d = w.diag_m;
     d[1] = w.ring; d[2] = (uint32_t) w.layer; d[3] = (uint32_t) w.n_tok; d[4] = blockIdx.x; d[5] = phase;
@@ -987,7 +987,7 @@ __device__ __forceinline__ bool dm_wait_ge(const DmWatch& w, const DmShared* sm,
     unsigned int v, spins = 0;
     unsigned long long t0 = 0;
     while ((v = *(const volatile unsigned int*) word) < want) {
-        sleep_short(20);
+        basalt::kernels::sleep_short(20);
         if ((++spins & 255u) != 0u) continue;
         if (*(volatile unsigned int*) w.abort != 0u) return false;
         if (blockIdx.x == 0 && *w.seq_m == 0xffffffffu) { dm_abort(w, sm, 3u, phase, g, v, want); return false; }
@@ -1052,7 +1052,7 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
         if (g != g_staged) {
             if (tid == 0) {
                 if (watch == nullptr) {
-                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) sleep_short(20);
+                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) basalt::kernels::sleep_short(20);
                     __threadfence();
                 } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb, 1u, g, true)) {
                     sm.stop = 1;   // the window is aborted: its rows are not needed
@@ -1182,7 +1182,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     const bool on = n_tok > 0 && ne <= kDmPredExperts && a.k <= 32 && n_tok * a.k <= kDmCap;
     if (tid == 0) {
         if (on && ring_arrivals != 0u)   // the router pass waits until every block has left the ring
-            while (dm_ld(a.arrive) < ring_arrivals && dm_ld(go) < next && dm_ld(a.arrive + 2) == 0u) sleep_short(100);
+            while (dm_ld(a.arrive) < ring_arrivals && dm_ld(go) < next && dm_ld(a.arrive + 2) == 0u) basalt::kernels::sleep_short(100);
         s_go = dm_ld(go) >= next;
     }
     __syncthreads();
@@ -1195,10 +1195,10 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
         float* sd = (float*) (sx + (size_t) pt * a.n_embd);
         for (int i = tid; i < pt * nblk; i += kDmThreads) {
             const int* xb = (const int*) (xq + i);   // tokens' rows back to back, nblk blocks each
-            sd[i] = __half2float(__ushort_as_half((unsigned short) (load_cg(xb) & 0xffff)));
+            sd[i] = __half2float(__ushort_as_half((unsigned short) (basalt::kernels::load_cg(xb) & 0xffff)));
             int* d = (int*) (sx + (size_t) i * 32);
 #pragma unroll
-            for (int j = 0; j < 8; ++j) d[j] = load_cg(xb + 1 + j);
+            for (int j = 0; j < 8; ++j) d[j] = basalt::kernels::load_cg(xb + 1 + j);
         }
         __syncthreads();
         const int8_t* rq = a.rq + (size_t) l1 * ne * a.n_embd;
@@ -1210,14 +1210,14 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
             for (int t = 0; t < kDmWarmTok; ++t) acc[t] = 0.0f;
             const int4* wr = (const int4*) (rq + (size_t) e * a.n_embd);
             for (int c = lane; c < nc; c += 32) {
-                const int4 w = load_cs(wr + c);
-                const float sw = load_cs(rs + (size_t) e * nblk + c / 2);
+                const int4 w = basalt::kernels::load_cs(wr + c);
+                const float sw = basalt::kernels::load_cs(rs + (size_t) e * nblk + c / 2);
 #pragma unroll
                 for (int t = 0; t < kDmWarmTok; ++t) {
                     if (t < pt) {
                         const int4 xv = ((const int4*) (sx + (size_t) t * a.n_embd))[c];
-                        int si = dp4a(w.x, xv.x, 0);
-                        si = dp4a(w.y, xv.y, si); si = dp4a(w.z, xv.z, si); si = dp4a(w.w, xv.w, si);
+                        int si = basalt::kernels::dp4a(w.x, xv.x, 0);
+                        si = basalt::kernels::dp4a(w.y, xv.y, si); si = basalt::kernels::dp4a(w.z, xv.z, si); si = basalt::kernels::dp4a(w.w, xv.w, si);
                         acc[t] += sw * sd[t * nblk + c / 2] * (float) si;
                     }
                 }
@@ -1248,7 +1248,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
 #pragma unroll
             for (int i = 0; i < kDmPredExperts / 32; ++i) {
                 const int e = lane + i * 32;
-                v[i] = e < ne ? load_cg(logits + warp * kDmPredExperts + e) : -INFINITY;
+                v[i] = e < ne ? basalt::kernels::load_cg(logits + warp * kDmPredExperts + e) : -INFINITY;
             }
             for (int r = 0; r < k; ++r) {
                 float best = v[0];
@@ -1258,8 +1258,8 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
                     if (v[i] > best) { best = v[i]; ex = lane + i * 32; }
 #pragma unroll
                 for (int m = 16; m; m >>= 1) {
-                    const float ob = __shfl_xor_w32( best, m);
-                    const int oe = __shfl_xor_w32( ex, m);
+                    const float ob = basalt::kernels::__shfl_xor_w32( best, m);
+                    const int oe = basalt::kernels::__shfl_xor_w32( ex, m);
                     if (ob > best || (ob == best && oe < ex)) { best = ob; ex = oe; }
                 }
 #pragma unroll
@@ -1282,7 +1282,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
             for (int c = 0; c < n; c += 32) {
                 const int i = c + lane;
                 const unsigned long long p = i < n ? sm.gptr[i] : 0ull;
-                const unsigned int bal = wave32_ballot( p != 0ull);
+                const unsigned int bal = basalt::kernels::wave32_ballot( p != 0ull);
                 if (p != 0ull) list[base + __popc(bal & ((1u << lane) - 1u))] = p;
                 base += __popc(bal);
             }
@@ -1298,7 +1298,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     if (tid == 0) {
         unsigned int spins = 0;
         while (dm_ld(a.arrive + kDmWarmRing) < next && dm_ld(go) < next) {
-            sleep_short(64);
+            basalt::kernels::sleep_short(64);
             if ((++spins & 63u) == 0u && dm_ld(a.arrive + 2) != 0u) break;
         }
         __threadfence();
@@ -1312,7 +1312,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     unsigned int x = 0;
     for (unsigned int u = (unsigned int) gw * 32u + (unsigned int) lane; u < total; u += (unsigned int) nw * 32u) {
         const unsigned int j = u / per;
-        const uint4 q = load_cg((const uint4*) load_cg(list + j) + (u - j * per));
+        const uint4 q = basalt::kernels::load_cg((const uint4*) basalt::kernels::load_cg(list + j) + (u - j * per));
         x ^= q.x ^ q.w;
         if (dm_ld(go) >= next) break;
     }
@@ -1550,7 +1550,7 @@ int dm_vram_blocks() {
     if (known[dev] == 0) {
         int sms = 0, per = 0;
         if (hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_kernel<TG, TD>, kDmThreads, 0) != hipSuccess) {
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, (const void*) dm_vram_kernel<TG, TD>, kDmThreads, 0) != hipSuccess) {
             (void) (void) hipGetLastError();
             per = 0;
         }

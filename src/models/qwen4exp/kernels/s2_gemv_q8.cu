@@ -18,6 +18,8 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -81,7 +83,7 @@ void s2_gemv_q8(const uint8_t* act, const uint8_t* codes, const float* scales, f
         std::exit(1);
     }
     const size_t smem = (size_t) threads_per_row * sizeof(float);
-    s2_gemv_q8_kernel<<<(unsigned) n_out, threads_per_row, smem, reinterpret_cast<hipStream_t>(stream)>>>(act, codes, scales, y,
+    s2_gemv_q8_kernel<<<(unsigned) n_out, threads_per_row, smem, (hipStream_t) stream>>>(act, codes, scales, y,
                                                                                          n_in, n_out,
                                                                                          threads_per_row);
     const hipError_t e = hipGetLastError();
@@ -89,13 +91,7 @@ void s2_gemv_q8(const uint8_t* act, const uint8_t* codes, const float* scales, f
         basalt::log::error("basalt", "s2_gemv_q8 launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) {
-        const hipError_t sync_status = hipDeviceSynchronize();
-        if (sync_status != hipSuccess) {
-            basalt::log::error("basalt", "s2_gemv_q8 synchronize: %s", hipGetErrorString(sync_status));
-            std::exit(1);
-        }
-    }
+    if (stream == nullptr) hipDeviceSynchronize();
 }
 
 }  // namespace basalt::kernels

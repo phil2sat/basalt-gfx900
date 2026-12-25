@@ -13,11 +13,7 @@ namespace basalt::kernels {
 
 inline int opt_in_device(const char* who) {
     int dev = 0;
-    const hipError_t status = hipGetDevice(&dev);
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "%s: hipGetDevice failed: %s", who, hipGetErrorString(status));
-        std::abort();
-    }
+    hipGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "%s: device %d out of range", who, dev);
         std::abort();

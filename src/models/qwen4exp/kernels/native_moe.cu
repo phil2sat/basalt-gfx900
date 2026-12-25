@@ -101,8 +101,8 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     __shared__ int s_kind[16];
     const int64_t tk = blockIdx.y;
     if (threadIdx.x == 0 && peer_done != nullptr) {
-        if (plan->counts[2] > 0) while (*peer_done < ring) sleep_short(100);
-        if (plan->counts[3] > 0) while (*host_flag < ring) sleep_short(100);
+        if (plan->counts[2] > 0) while (*peer_done < ring) basalt::kernels::sleep_short(100);
+        if (plan->counts[3] > 0) while (*host_flag < ring) basalt::kernels::sleep_short(100);
         __threadfence_system();
     }
     if (threadIdx.x < k) s_kind[threadIdx.x] = plan->kind[tk * k + threadIdx.x];
@@ -114,7 +114,7 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
         const int64_t off = (tk * k + j) * n_embd + col;
         const int kd = s_kind[j];
         if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // CUDA0's own and its staged share
-        return load_cv(kd >= 2 ? peer_rows + off : cpu_rows + off);
+        return basalt::kernels::load_cv(kd >= 2 ? peer_rows + off : cpu_rows + off);
     };
     float sum = row(0) * weights[0];
     for (int expert = 1; expert < k; ++expert) {

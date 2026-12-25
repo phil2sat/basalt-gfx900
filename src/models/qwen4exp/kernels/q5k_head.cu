@@ -40,7 +40,7 @@ static_assert(sizeof(Q5KBlock) == 176 && sizeof(Q81Block) == 36);
 
 __device__ __forceinline__ float warp_sum(float x) {
 #pragma unroll
-    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += __shfl_xor_w32( x, offset, WARP);
+    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += basalt::kernels::__shfl_xor_w32( x, offset, WARP);
     return x;
 }
 
@@ -87,7 +87,7 @@ __device__ __forceinline__ W5 q5_load(const Q5KBlock* __restrict__ bq5, int iqs)
     return r;
 }
 // a column in shared memory: per q8_1 block b and position p (0..3), {q[p], q[p + 4], the activation sum
-// dp4a(1, q[p], dp4a(1, q[p + 4], 0)) that q5_q8_dot_impl's dot2 computes, the block's scale as float}; blocks XS
+// basalt::kernels::dp4a(1, q[p], basalt::kernels::dp4a(1, q[p + 4], 0)) that q5_q8_dot_impl's dot2 computes, the block's scale as float}; blocks XS
 // int4 apart, so the blocks b and b + 2 a quarter warp reads sit in disjoint banks
 constexpr int XS = 6;
 __device__ __forceinline__ int xslot(int b) { return b * XS; }
@@ -318,16 +318,16 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
     g.init();
     for (int i = threadIdx.x; i < (int) gridDim.x; i += blockDim.x) {
         Top o;
-        o.m = load_cg(part + 3 * i);
-        o.idx = __float_as_int(load_cg(part + 3 * i + 1));
-        o.s = load_cg(part + 3 * i + 2);
+        o.m = basalt::kernels::load_cg(part + 3 * i);
+        o.idx = __float_as_int(basalt::kernels::load_cg(part + 3 * i + 1));
+        o.s = basalt::kernels::load_cg(part + 3 * i + 2);
         g.merge(o);
     }
     for (int off = 16; off > 0; off >>= 1) {
         Top o;
-        o.m = __shfl_xor_w32( g.m, off);
-        o.idx = __shfl_xor_w32( g.idx, off);
-        o.s = __shfl_xor_w32( g.s, off);
+        o.m = basalt::kernels::__shfl_xor_w32( g.m, off);
+        o.idx = basalt::kernels::__shfl_xor_w32( g.idx, off);
+        o.s = basalt::kernels::__shfl_xor_w32( g.s, off);
         g.merge(o);
     }
     if (lane == 0) wt[warp] = g;

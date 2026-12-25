@@ -36,7 +36,7 @@ __device__ __forceinline__ uint16_t bf(float f) {
 // W.hi + W.lo carries ~16 mantissa bits of the activation - the decode path's FP32 x to within ~1e-5.
 __device__ __forceinline__ uint16_t bf_lo(float f, uint16_t hi) { return bf(f - __uint_as_float((uint32_t) hi << 16)); }
 __device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
-__device__ __forceinline__ uint16_t hf(float f) { return hip_half_to_bits(__float2half_rn(f)); }
+__device__ __forceinline__ uint16_t hf(float f) { return __half_as_ushort(__float2half_rn(f)); }
 // A SwiGLU product for an FP16 GEMM: saturated, so a token with a massive activation cannot turn into inf and then
 // NaN in the down projection (decode's q8_1 has room to ~8e6; FP16 ends at 65504).  A NaN stays NaN (fminf/fmaxf
 // would make it -65504 and hide where it came from); finite values below 65504 round exactly as before.
@@ -228,7 +228,7 @@ __global__ void blob_dequant_kernel(const uint8_t* __restrict__ blob, uint16_t* 
         const int64_t row = i / (int64_t) GU_ROW, byte = i % (int64_t) GU_ROW;
         const uint8_t c = blob[row * GU_ROW + byte];
         const uint8_t* sp = blob + O_GU_SC + (size_t) (row * GU_SC + (byte * 4) / 64) * 2;
-        const float d = __half2float(hip_half_from_bits((uint16_t) (sp[0] | (sp[1] << 8))));
+        const float d = __half2float(__ushort_as_half((uint16_t) (sp[0] | (sp[1] << 8))));
         uint16_t* o = gu16 + row * N + byte * 4;
 #pragma unroll
         for (int k = 0; k < 4; ++k) { const float v = (float) (((c >> (2 * k)) & 3) - 1) * d; o[k] = HALF ? hf(v) : bf(v); }
@@ -236,7 +236,7 @@ __global__ void blob_dequant_kernel(const uint8_t* __restrict__ blob, uint16_t* 
         const int64_t j = i - n_gu, row = j / (int64_t) D_ROW, byte = j % (int64_t) D_ROW;
         const uint8_t c = blob[O_D_CODES + row * D_ROW + byte];
         const uint8_t* sp = blob + O_D_SC + (size_t) (row * D_SC + (byte * 4) / 64) * 2;
-        const float d = __half2float(hip_half_from_bits((uint16_t) (sp[0] | (sp[1] << 8))));
+        const float d = __half2float(__ushort_as_half((uint16_t) (sp[0] | (sp[1] << 8))));
         uint16_t* o = d16 + row * SFF + byte * 4;
 #pragma unroll
         for (int k = 0; k < 4; ++k) { const float v = (float) (((c >> (2 * k)) & 3) - 1) * d; o[k] = HALF ? hf(v) : bf(v); }
@@ -361,7 +361,7 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
     __syncthreads();
     const float amax = fmaxf(wm[0], wm[1]);
     const uint16_t sb = hf(amax / 127.0f);
-    const float sf = __half2float(hip_half_from_bits(sb));
+    const float sf = __half2float(__ushort_as_half(sb));
     int q = 0;
     if (sf > 0.0f) { q = __float2int_rn(x / sf); q = q < -127 ? -127 : (q > 127 ? 127 : q); }
     if (page >= 0) {

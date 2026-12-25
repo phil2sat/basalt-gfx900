@@ -72,7 +72,7 @@ __device__ void hc8_norm(const Hc8Gr& p, int c, int t) {
         }
         ss = fmaf(v, v, ss);
     }
-    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_w32( ss, o);
+    for (int o = 16; o > 0; o >>= 1) ss += basalt::kernels::__shfl_xor_w32( ss, o);
     if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = ss;
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -153,7 +153,7 @@ __device__ void hc8_down(const Hc8Gr& p, int blk) {
         for (int t = 0; t < MT; ++t) {
             if (t < p.T) {
                 float v = acc[r][t];
-                for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_w32( v, o);
+                for (int o = 16; o > 0; o >>= 1) v += basalt::kernels::__shfl_xor_w32( v, o);
                 if (lane == 0) red[warp][r][t] = v;
             }
         }
@@ -222,7 +222,7 @@ __device__ void hc8_up(const Hc8Gr& p, int blk) {
 #pragma unroll
         for (int t = 0; t < MT; ++t)
             if (c < p.hc && t < p.T)
-                for (int o = 16; o > 0; o >>= 1) part[c][t] += __shfl_xor_w32( part[c][t], o);
+                for (int o = 16; o > 0; o >>= 1) part[c][t] += basalt::kernels::__shfl_xor_w32( part[c][t], o);
 #pragma unroll
     for (int t = 0; t < MT; ++t) {
         if (t < p.T && lane == t) {

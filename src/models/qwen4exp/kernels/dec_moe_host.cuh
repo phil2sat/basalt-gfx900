@@ -156,7 +156,7 @@ __global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t 
         while (*done_m < ring) spin_pause();
     __syncthreads();
     __threadfence_system();
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) out[i] += load_cv(part_m + i);
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) out[i] += basalt::kernels::load_cv(part_m + i);
 }
 
 void dec_moe_mix_combine(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count,
@@ -451,7 +451,7 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     int dev = 0, sms = 0;
     hipError_t e = hipGetDevice(&dev);
     if (e != hipSuccess) {
-        basalt::log::error("basalt", "dec_moe_peer_math_test: cudaGetDevice: %s", hipGetErrorString(e));
+        basalt::log::error("basalt", "dec_moe_peer_math_test: hipGetDevice: %s", hipGetErrorString(e));
         return;
     }
     e = hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);

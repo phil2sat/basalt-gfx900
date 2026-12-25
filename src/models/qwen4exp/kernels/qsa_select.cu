@@ -51,7 +51,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const fl
         const float4 q4 = *reinterpret_cast<const float4*>(q + h * IDX_DIM);
         float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_w32( d, o);
+        for (int o = 16; o > 0; o >>= 1) d += basalt::kernels::__shfl_xor_w32( d, o);
         score += d > 0.0f ? d : 0.0f;
     }
     if (lane == 0) {
@@ -172,7 +172,7 @@ __device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
     int x = v;
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_up_w32( x, o);
+        const int y = basalt::kernels::__shfl_up_w32( x, o);
         if (lane >= o) x += y;
     }
     if (lane == 31) s_warp[warp] = x;
@@ -182,7 +182,7 @@ __device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
         int z = w;
 #pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
-            const int y = __shfl_up_w32( z, o);
+            const int y = basalt::kernels::__shfl_up_w32( z, o);
             if (lane >= o) z += y;
         }
         s_warp[lane] = z - w;               // exclusive per warp
@@ -207,7 +207,7 @@ __device__ __forceinline__ void choose_topk_digit(const int* bins, int64_t width
     int sfx = loc;                            // inclusive sum over lanes >= this one
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_down_w32( sfx, o);
+        const int y = basalt::kernels::__shfl_down_w32( sfx, o);
         if (lane + o < 32) sfx += y;
     }
     int cum = above + sfx - loc;              // above plus the bins over this lane's
@@ -217,11 +217,11 @@ __device__ __forceinline__ void choose_topk_digit(const int* bins, int64_t width
         if (d < 0 && cum + h[i] >= width) { d = lane * 8 + i; ca = cum; }
         cum += h[i];
     }
-    const unsigned hit = wave32_ballot( d >= 0);
+    const unsigned hit = basalt::kernels::wave32_ballot( d >= 0);
     if (hit) {
         const int src = 31 - __clz(hit);      // the highest lane with a hit holds the largest digit
-        d = __shfl_w32( d, src);
-        ca = __shfl_w32( ca, src);
+        d = basalt::kernels::__shfl_w32( d, src);
+        ca = basalt::kernels::__shfl_w32( ca, src);
     } else {
         d = 0;
         ca = above + sfx - h[0];                  // read on lane 0: every bin over 0
@@ -378,8 +378,8 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
     }
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        gt += __shfl_xor_w32( gt, o);
-        eq += __shfl_xor_w32( eq, o);
+        gt += basalt::kernels::__shfl_xor_w32( gt, o);
+        eq += basalt::kernels::__shfl_xor_w32( eq, o);
     }
     if (lane == 0) { s_gt[warp] = gt; s_eq[warp] = eq; }
     __syncthreads();
@@ -401,11 +401,11 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
         const int w = b < nb ? weight(b) : 0;
         const uint32_t k = w ? order_key(sc[b]) : 0u;
         const int my_gt = (w && k > thr) ? w : 0, my_eq = (w && k == thr) ? w : 0;
-        if (wave32_ballot( (my_gt | my_eq) != 0) == 0u) continue;   // a row without a selected block
+        if (basalt::kernels::wave32_ballot( (my_gt | my_eq) != 0) == 0u) continue;   // a row without a selected block
         int pe = my_eq;                               // tied cells up to and with this lane
 #pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
-            const int y = __shfl_up_w32( pe, o);
+            const int y = basalt::kernels::__shfl_up_w32( pe, o);
             if (lane >= o) pe += y;
         }
         const int left = eq_budget - (run_eq + pe - my_eq);
@@ -414,13 +414,13 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
         int ps = my_sel;
 #pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
-            const int y = __shfl_up_w32( ps, o);
+            const int y = basalt::kernels::__shfl_up_w32( ps, o);
             if (lane >= o) ps += y;
         }
         int32_t* dst = out + run_sel + ps - my_sel;
         for (int c = 0; c < my_sel; ++c) dst[c] = (int32_t) (b * R + c);
-        run_eq += __shfl_w32( pe, 31);
-        run_sel += __shfl_w32( ps, 31);
+        run_eq += basalt::kernels::__shfl_w32( pe, 31);
+        run_sel += basalt::kernels::__shfl_w32( ps, 31);
     }
 }
 
@@ -474,7 +474,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_seg_kernel(QsaS
                 const float4 q4 = *reinterpret_cast<const float4*>(q + h * IDX_DIM);
                 float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
 #pragma unroll
-                for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_w32( d, o);
+                for (int o = 16; o > 0; o >>= 1) d += basalt::kernels::__shfl_xor_w32( d, o);
                 score += d > 0.0f ? d : 0.0f;
             }
             if (lane == 0) {
@@ -490,17 +490,17 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_seg_kernel(QsaS
 // Lane 0 returns the relu-sum over the heads in head order.
 __device__ __forceinline__ float heads_score(float a0, float a1, float a2, float a3, int lane) {
     const bool hi = (lane & 16) != 0, b = (lane & 8) != 0;
-    const float r0 = __shfl_xor_w32( hi ? a0 : a2, 16);
-    const float r1 = __shfl_xor_w32( hi ? a1 : a3, 16);
+    const float r0 = basalt::kernels::__shfl_xor_w32( hi ? a0 : a2, 16);
+    const float r1 = basalt::kernels::__shfl_xor_w32( hi ? a1 : a3, 16);
     const float e0 = (hi ? a2 : a0) + r0, e1 = (hi ? a3 : a1) + r1;
-    const float r2 = __shfl_xor_w32( b ? e0 : e1, 8);
+    const float r2 = basalt::kernels::__shfl_xor_w32( b ? e0 : e1, 8);
     float f = (b ? e1 : e0) + r2;
-    f += __shfl_xor_w32( f, 4);
-    f += __shfl_xor_w32( f, 2);
-    f += __shfl_xor_w32( f, 1);
+    f += basalt::kernels::__shfl_xor_w32( f, 4);
+    f += basalt::kernels::__shfl_xor_w32( f, 2);
+    f += basalt::kernels::__shfl_xor_w32( f, 1);
     const float r = f > 0.0f ? f : 0.0f;
-    const float g1 = __shfl_w32( r, 8), g2 = __shfl_w32( r, 16),
-                g3 = __shfl_w32( r, 24);
+    const float g1 = basalt::kernels::__shfl_w32( r, 8), g2 = basalt::kernels::__shfl_w32( r, 16),
+                g3 = basalt::kernels::__shfl_w32( r, 24);
     return ((r + g1) + g2) + g3;
 }
 
@@ -616,7 +616,7 @@ __device__ __forceinline__ unsigned long long cl_excl_scan64(unsigned long long 
     unsigned long long x = v;
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
-        const unsigned long long y = __shfl_up_w32( x, o);
+        const unsigned long long y = basalt::kernels::__shfl_up_w32( x, o);
         if (lane >= o) x += y;
     }
     if (lane == 31) s_warp[warp] = x;
@@ -626,7 +626,7 @@ __device__ __forceinline__ unsigned long long cl_excl_scan64(unsigned long long 
         unsigned long long z = w;
 #pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
-            const unsigned long long y = __shfl_up_w32( z, o);
+            const unsigned long long y = basalt::kernels::__shfl_up_w32( z, o);
             if (lane >= o) z += y;
         }
         s_warp[lane] = z - w;
@@ -743,7 +743,7 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
                 const uint32_t k = keys[i];
                 if ((k & hmask) == prefix) bin = (int) ((k >> shift) & 255);
             }
-            const unsigned same = wave32_match_any( bin);
+            const unsigned same = basalt::kernels::wave32_match_any( bin);
             if (bin >= 0 && lane == __ffs(same) - 1) atomicAdd(&hl[bin], __popc(same));
         }
         __syncthreads();
@@ -773,7 +773,7 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
                 tj += wtail - R;
             int stotal = tj;
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) stotal += __shfl_xor_w32( stotal, o);
+            for (int o = 16; o > 0; o >>= 1) stotal += basalt::kernels::__shfl_xor_w32( stotal, o);
             if (lane < CL_N)
                 st_async1(cl_map32(smem_u32(&stot[pass][rank]), (unsigned) lane), stotal,
                           cl_map32(smem_u32(&mbar[3 * pass + 1]), (unsigned) lane));
@@ -784,29 +784,29 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
             int incl = sv;
 #pragma unroll
             for (int o = 1; o < 32; o <<= 1) {
-                const int y = __shfl_up_w32( incl, o);
+                const int y = basalt::kernels::__shfl_up_w32( incl, o);
                 if (lane >= o) incl += y;
             }
             const int excl = incl - sv;
-            const unsigned hit = wave32_ballot( lane < CL_N && excl < need && incl >= need);
+            const unsigned hit = basalt::kernels::wave32_ballot( lane < CL_N && excl < need && incl >= need);
             // no hit cannot happen (the cells total n_kv > width); the reference would then take digit 0
             const int who = hit ? __ffs(hit) - 1 : CL_N - 1;
             const int owner = CL_N - 1 - who;
-            const int excl_s = __shfl_w32( excl, who);
+            const int excl_s = basalt::kernels::__shfl_w32( excl, who);
             if ((int) rank == owner) {
                 // within the slice: bin j of the slice, from the top
                 const int needc = need - excl_s;
                 int x = tj;
 #pragma unroll
                 for (int o = 1; o < 32; o <<= 1) {
-                    const int y = __shfl_down_w32( x, o);
+                    const int y = basalt::kernels::__shfl_down_w32( x, o);
                     if (lane + o < 32) x += y;
                 }
                 const int ex = x - tj;
-                const unsigned h2 = wave32_ballot( ex < needc && x >= needc);
+                const unsigned h2 = basalt::kernels::wave32_ballot( ex < needc && x >= needc);
                 const int w2 = h2 ? __ffs(h2) - 1 : 0;
                 const int dig = 32 * owner + w2;
-                const int add = excl_s + __shfl_w32( ex, w2);
+                const int add = excl_s + basalt::kernels::__shfl_w32( ex, w2);
                 if (lane < CL_N)
                     st_async2(cl_map32(smem_u32(&sdig[pass][0]), (unsigned) lane),
                               (unsigned long long) (uint32_t) dig | ((unsigned long long) (uint32_t) add << 32),

@@ -1,4 +1,4 @@
-// Numerical contract: pinned ggml/src/ggml/rope.cu, rope_multi/rope_yarn.
+// Numerical contract: pinned ggml/src/ggml-cuda/rope.cu, rope_multi/rope_yarn.
 // Text positions are equal across the four IMRoPE sections, so section routing
 // reduces to the one position associated with each contiguous row.
 // MIT License
@@ -25,6 +25,8 @@
 #include "basalt/models/qwen4exp/kernels/native_rope.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -117,10 +119,10 @@ void native_rope_apply(const float* x, float* out, int rows, int head_dim,
     const RopeTab rt = rope_table_for(scaling);
     const dim3 grid((head_dim / 2 + 127) / 128, rows);
     if (rt.cos != nullptr)
-        apply<true><<<grid, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
+        apply<true><<<grid, 128, 0, static_cast<hipStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
             k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
     else
-        apply<false><<<grid, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
+        apply<false><<<grid, 128, 0, static_cast<hipStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
             k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));

@@ -20,6 +20,6 @@ Qwen4Exp is organized around model lifecycle boundaries. Model-independent execu
 
 ## GPU source ownership
 
-The shared GPU sources remain under `src/kernels/cuda/` for historical reasons. In the GFX900 build, selected `.cu` files are compiled as HIP language sources. CPU reference implementations and host fallbacks live under `src/kernels/cpu/`.
+The shared GPU sources remain under `src/kernels/hip/` for historical reasons. In the GFX900 build, selected `.cu` files are compiled as HIP language sources. CPU reference implementations and host fallbacks live under `src/kernels/cpu/`.
 
 Keep shared quantization formats and math independent of Qwen4Exp structures. Move an algorithm into shared code only when its data contract is model-independent and covered by tests.

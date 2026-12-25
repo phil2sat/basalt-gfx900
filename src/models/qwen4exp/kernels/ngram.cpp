@@ -265,7 +265,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         return false;
     }
     // [160, 320001536]: ne0 = 160 is the FAST axis, so the ROW index is shape[1] and a row is contiguous.  The row width is
-    // the model's (n_embd / 16): whole 32-value blocks, at most kFlash's 160.
+    // the model's (n_embd / 16): whole 32-value blocks, at most Flash-Next's 160.
     if (t->shape.size() != 2 || t->shape[0] % 32 != 0 || t->shape[0] == 0 || t->shape[0] > (uint64_t) PLE_HEAD_DIM) {
         err = "per_layer_token_embd.weight has an unexpected shape (rows of whole 32-value blocks, at most 160)";
         close();

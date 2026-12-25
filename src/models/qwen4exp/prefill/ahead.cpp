@@ -1,6 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
-
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -47,17 +44,17 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     std::vector<int32_t>& slot_of = m.ahead_slot[b];
     std::fill(slot_of.begin(), slot_of.end(), -1);
     m.ahead_layer[b] = L;
-    (void) hipEventRecord(m.ahead_ev, m.cs);
-    (void) hipStreamWaitEvent(m.copy, m.ahead_ev, 0);
+    hipEventRecord(m.ahead_ev, m.cs);
+    hipStreamWaitEvent(m.copy, m.ahead_ev, 0);
     int k = 0;
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
         const uint8_t* bl = m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
-        if (m.stage_live[sl]) (void) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        (void) hipMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_bytes(L), hipMemcpyHostToDevice, m.copy);
-        (void) hipEventRecord(m.copied[sl], m.copy);
+        if (m.stage_live[sl]) hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        hipMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_bytes(L), hipMemcpyHostToDevice, m.copy);
+        hipEventRecord(m.copied[sl], m.copy);
         m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;

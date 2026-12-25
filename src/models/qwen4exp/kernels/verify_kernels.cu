@@ -68,7 +68,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_multi_kernel(const float* __res
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_w32( sq, o);
+        for (int o = 16; o > 0; o >>= 1) sq += basalt::kernels::__shfl_xor_w32( sq, o);
         if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
         const float ss = part[0] + part[1] + part[2] + part[3];
@@ -98,7 +98,7 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_seg_kernel(const SegRow* __rest
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_w32( sq, o);
+        for (int o = 16; o > 0; o >>= 1) sq += basalt::kernels::__shfl_xor_w32( sq, o);
         if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
         const float ss = part[0] + part[1] + part[2] + part[3];
@@ -144,7 +144,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_w32( a, o);
+        for (int o = 16; o > 0; o >>= 1) a += basalt::kernels::__shfl_xor_w32( a, o);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -199,7 +199,7 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
     for (int t = 0; t < MAX_T; ++t) {
         if (t >= T) break;
         float a = acc[t];
-        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_w32( a, o);
+        for (int o = 16; o > 0; o >>= 1) a += basalt::kernels::__shfl_xor_w32( a, o);
         if (lane != 0) continue;
         if (is_beta) {
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
@@ -314,7 +314,7 @@ __device__ __forceinline__ void spin_until_eq(const GdnCommitLayers& a, const ui
     if (threadIdx.x == 0 && threadIdx.y == 0) {
         const unsigned long long t0 = globaltimer();
         while (ld_acquire(p) != want) {
-            sleep_short(64);
+            basalt::kernels::sleep_short(64);
             const unsigned long long el = timer_elapsed_ns(t0, globaltimer(), a.wall_clock_rate_khz);
             if (el > kWaitPollNs &&
                 wait_give_up(abort, el, kFinisherBoundNs, wait_abort_code_of(kWaitCommitFinisher, (unsigned) what, 0u, blockIdx.x)))
@@ -418,7 +418,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
     if (e == s_f) return;
     const int set = (int) (e & 1u);
     spin_until_eq(a, ctl_word(ctl, set, 2), e, abort, 1);
-    const int n = min(load_cg(a.n_keep), kVerifyMaxT);
+    const int n = min(basalt::kernels::load_cg(a.n_keep), kVerifyMaxT);
     commit_drain(a, n, conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
     const int total = (a.h_v * (S / 32) + conv_blocks) * a.n_layers;
     spin_until_eq(a, ctl_word(ctl, set, 1), (uint32_t) total, abort, 2);
@@ -443,10 +443,10 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
-    const int n = min(load_cg(a.n_keep), kVerifyMaxT);
+    const int n = min(basalt::kernels::load_cg(a.n_keep), kVerifyMaxT);
     for (;;) {
         if (lead) {
-            const int c = (int) min(load_cg(claim), (uint32_t) total);
+            const int c = (int) min(basalt::kernels::load_cg(claim), (uint32_t) total);
             const bool more = c < must || (stop != nullptr && ld_acquire(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
@@ -470,10 +470,10 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (threadIdx.y == 0) {
         bool off = false;
         for (int i = threadIdx.x; i < pf.n_ids; i += 32) {
-            const int id = load_cg(pf.ids + i);
-            off |= id >= 0 && id < pf.n_expert && load_cg(pf.ptab + id) == 0ull;
+            const int id = basalt::kernels::load_cg(pf.ids + i);
+            off |= id >= 0 && id < pf.n_expert && basalt::kernels::load_cg(pf.ptab + id) == 0ull;
         }
-        off = wave32_any( off);
+        off = basalt::kernels::wave32_any( off);
         if (threadIdx.x == 0) s_i = off ? 1 : 0;
     }
     __syncthreads();
@@ -481,7 +481,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // the combine marks its wait: the ring with bit 31 (the CPU pool) or bit 30 (only the peers' rows)
     auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u); };
     uint32_t v;
-    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) sleep_short(256);
+    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) basalt::kernels::sleep_short(256);
     if (!tier_wait(v)) return;
     // step k of every block covers [k * blocks + b, +1) * step of the ranges laid end to end; after its requests a block
     // reads the step's last word (it lands once that part is in L2), then looks at the stop word again
@@ -558,7 +558,7 @@ __device__ __forceinline__ void gdn_step_norm_body(float* __restrict__ state, co
             oc = (red[0][col] + red[1][col] + red[2][col] + red[3][col]) * rsqrtf((float) S);
             sq_part = oc * oc;
         }
-        for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += __shfl_xor_w32( sq_part, o2);
+        for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += basalt::kernels::__shfl_xor_w32( sq_part, o2);
         if ((tid & 31) == 0) wsum[tid >> 5] = sq_part;
         __syncthreads();
         if (rg == 0) {
@@ -717,7 +717,7 @@ __global__ void row_top_prob_kernel(const float* __restrict__ logits, int n_voca
     const float m = l[ids[t]];
     float s = 0.0f;
     for (int i = threadIdx.x; i < n_vocab; i += blockDim.x) s += __expf(l[i] - m);
-    for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_w32( s, o);
+    for (int o = 16; o > 0; o >>= 1) s += basalt::kernels::__shfl_xor_w32( s, o);
     if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = s;
     __syncthreads();
     if (threadIdx.x == 0) {

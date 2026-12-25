@@ -7,6 +7,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -25,9 +27,6 @@ void check(const char* what) {
 }
 
 constexpr int RT = 1024;   // the resolve block
-constexpr int kKvWaveSize = 64;
-constexpr int kKvWaves = RT / kKvWaveSize;
-constexpr unsigned long long kKvWaveMask = 0xffffffffffffffffull;
 
 // The per-block byte runs of the (up to four) pool arrays: block b of array i is bytes [b * len, (b + 1) * len).
 struct Runs {
@@ -70,36 +69,35 @@ Runs runs_of(const QsaAttnPools& slots, const KvHostPools& host, int fmt, const 
 }
 
 // Block-wide exclusive prefix sum of one int per thread (RT threads); `total` is the sum over the block.
-__device__ int block_scan(int v, int* wave_sums, int& total) {
-    const int lane = threadIdx.x % kKvWaveSize;
-    const int wave = threadIdx.x / kKvWaveSize;
+__device__ int block_scan(int v, int* warp_sums, int& total) {
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
     int x = v;
-    for (int offset = 1; offset < kKvWaveSize; offset <<= 1) {
-        const int y = __shfl_up_sync(kKvWaveMask, x, offset, kKvWaveSize);
-        if (lane >= offset) x += y;
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = basalt::kernels::__shfl_up_w32( x, o);
+        if (lane >= o) x += y;
     }
-    if (lane == kKvWaveSize - 1) wave_sums[wave] = x;
+    if (lane == 31) warp_sums[w] = x;
     __syncthreads();
-    if (wave == 0) {
-        int prefix = lane < kKvWaves ? wave_sums[lane] : 0;
-        for (int offset = 1; offset < kKvWaveSize; offset <<= 1) {
-            const int y = __shfl_up_sync(kKvWaveMask, prefix, offset, kKvWaveSize);
-            if (lane >= offset) prefix += y;
+    if (w == 0) {
+        int t = warp_sums[lane];
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = basalt::kernels::__shfl_up_w32( t, o);
+            if (lane >= o) t += y;
         }
-        if (lane < kKvWaves) wave_sums[lane] = prefix;
+        warp_sums[lane] = t;
     }
     __syncthreads();
-    total = wave_sums[kKvWaves - 1];
-    const int exclusive = x - v + (wave > 0 ? wave_sums[wave - 1] : 0);
+    total = warp_sums[31];
+    const int excl = x - v + (w > 0 ? warp_sums[w - 1] : 0);
     __syncthreads();
-    return exclusive;
+    return excl;
 }
 
 // One map's resolve by the whole block (RT threads): resolve_kernel's body, and each block's of resolve_seg_kernel.
 __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
                               int n_q, int cap, int page_size) {
     __shared__ int s_nmiss, s_lookups, s_cut;
-    __shared__ int wave_sums[kKvWaves];
+    __shared__ int warp_sums[32];
     const int epoch = m.ctl[0] + 1;
     if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; }
     __syncthreads();
@@ -132,7 +130,7 @@ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ 
         const bool mine = m.slot_stamp[j] == epoch;
         const bool cand = !mine && (m.slot_block[j] < 0 || m.slot_ref[j] == 0);
         int total = 0;
-        const int rank = block_scan(cand ? 1 : 0, wave_sums, total);
+        const int rank = block_scan(cand ? 1 : 0, warp_sums, total);
         const int want = need - got;
         if (threadIdx.x == 0) s_cut = RT;
         __syncthreads();
@@ -246,7 +244,7 @@ uint64_t kv_block_bytes(const QsaShapes& s, int fmt) {
 }
 
 void kv_stream_reset(const KvStreamMap& m, void* stream) {
-    reset_kernel<<<128, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(m);
+    reset_kernel<<<128, 256, 0, (hipStream_t) stream>>>(m);
     check("reset");
 }
 
@@ -266,9 +264,9 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
                              "slot twice", (long long) m.n_slots, RT);
         std::exit(1);
     }
-    resolve_kernel<<<1, RT, 0, reinterpret_cast<hipStream_t>(stream)>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
+    resolve_kernel<<<1, RT, 0, (hipStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
     check("resolve");
-    copy_kernel<<<96, 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(m, runs_of(slots, host, fmt, s));
+    copy_kernel<<<96, 128, 0, (hipStream_t) stream>>>(m, runs_of(slots, host, fmt, s));
     check("copy");
 }
 
@@ -281,14 +279,14 @@ void kv_stream_resolve_seg(const QsaSegTable& t, const int32_t* ids, const int32
         std::exit(1);
     }
     // the slots' pool sizes live in the device table: the caller holds every streamed slot to kKvStreamMinSlots
-    resolve_seg_kernel<<<t.n_seg, RT, 0, reinterpret_cast<hipStream_t>(stream)>>>(t, ids, steps, (int) cap, (int) s.page_size);
+    resolve_seg_kernel<<<t.n_seg, RT, 0, (hipStream_t) stream>>>(t, ids, steps, (int) cap, (int) s.page_size);
     check("resolve seg");
-    copy_seg_kernel<<<dim3(96, (unsigned) t.n_seg), 128, 0, reinterpret_cast<hipStream_t>(stream)>>>(t, s);
+    copy_seg_kernel<<<dim3(96, (unsigned) t.n_seg), 128, 0, (hipStream_t) stream>>>(t, s);
     check("copy seg");
 }
 
 void kv_ring_table(int32_t* page_table, int64_t n_blocks, int64_t n_slots, void* stream) {
-    ring_kernel<<<64, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(page_table, n_blocks, n_slots);
+    ring_kernel<<<64, 256, 0, (hipStream_t) stream>>>(page_table, n_blocks, n_slots);
     check("ring table");
 }
 
@@ -299,7 +297,7 @@ void kv_ring_restore(const QsaAttnPools& slots, const KvHostPools& host, int fmt
         const int64_t sl = b % n_slots, run = std::min<int64_t>(b1 - b, n_slots - sl);   // up to the ring's end
         for (int a = 0; a < r.n; ++a)
             if (hipMemcpyAsync(r.dst[a] + sl * r.len[a], r.src[a] + b * r.len[a], (size_t) (run * r.len[a]),
-                                hipMemcpyDefault, reinterpret_cast<hipStream_t>(stream)) != hipSuccess)
+                                hipMemcpyDefault, (hipStream_t) stream) != hipSuccess)
                 check("ring restore");
         b += run;
     }
@@ -312,7 +310,7 @@ void kv_ring_save(const QsaAttnPools& slots, const KvHostPools& host, int fmt, i
         const int64_t sl = b % n_slots, run = std::min<int64_t>(b1 - b, n_slots - sl);   // up to the ring's end
         for (int a = 0; a < r.n; ++a)
             if (hipMemcpyAsync((void*) (r.src[a] + b * r.len[a]), r.dst[a] + sl * r.len[a], (size_t) (run * r.len[a]),
-                                hipMemcpyDefault, reinterpret_cast<hipStream_t>(stream)) != hipSuccess)
+                                hipMemcpyDefault, (hipStream_t) stream) != hipSuccess)
                 check("ring save");
         b += run;
     }
@@ -324,7 +322,7 @@ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int 
     const Runs r = runs_of(stage, host, fmt, s);
     for (int a = 0; a < r.n; ++a)
         if (hipMemcpyAsync(r.dst[a], r.src[a], (size_t) (n_blocks * r.len[a]), hipMemcpyDefault,
-                            reinterpret_cast<hipStream_t>(stream)) != hipSuccess)
+                            (hipStream_t) stream) != hipSuccess)
             check("stage");
 }
 

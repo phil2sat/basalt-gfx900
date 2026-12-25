@@ -1,10 +1,10 @@
 // src/models/inkling2/kernels/experts.cu - Inkling 2's routed experts on tensor cores (the tile kernels of
-// kernels/cuda/expert_tile.cuh) with the experts' finish in the down's blocks: each segment's experts' sum, its
+// kernels/hip/expert_tile.cuh) with the experts' finish in the down's blocks: each segment's experts' sum, its
 // convolution over the rows before it in the window (the ring before the window) and the residual, run by the down block
 // that completes the segment's ticket for a range of channels: the same arithmetic whichever block runs it.
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
-#include "kernels/cuda/expert_tile.cuh"
+#include "kernels/hip/expert_tile.cuh"
 
 #include <cuda_runtime.h>
 

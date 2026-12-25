@@ -107,7 +107,7 @@ __device__ __forceinline__ float row_dot_s2_q8(const uint8_t* __restrict__ codes
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_down_w32( v, off);
+    for (int off = 16; off > 0; off >>= 1) v += basalt::kernels::__shfl_down_w32( v, off);
     return v;
 }
 
@@ -515,7 +515,7 @@ __global__ void hit_select_kernel(const int32_t* __restrict__ ids, const int32_t
         const int e = ids[lane];
         if (e >= 0 && e < n_expert) s = res_row[e];
     }
-    const unsigned hit = wave32_ballot( s >= 0);
+    const unsigned hit = basalt::kernels::wave32_ballot( s >= 0);
     if (s >= 0) {
         const int at = __popc(hit & ((1u << lane) - 1u));
         slot[at] = s;

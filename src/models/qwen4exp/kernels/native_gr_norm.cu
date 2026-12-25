@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml/{norm.cu,common.cuh}. Scope: contiguous weighted F32 RMSNorm.
+// ggml/src/ggml-cuda/{norm.cu,common.cuh}. Scope: contiguous weighted F32 RMSNorm.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -25,6 +25,8 @@
 #include "basalt/models/qwen4exp/kernels/native_gr_norm.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -34,13 +36,10 @@
 namespace basalt::kernels {
 namespace {
 
-constexpr int kNormWave = 64;
-constexpr unsigned long long kNormMask = 0xffffffffffffffffull;
-
 __device__ __forceinline__ float norm_warp_sum(float value) {
 #pragma unroll
-    for (int offset = kNormWave / 2; offset > 0; offset >>= 1) {
-        value += __shfl_xor_sync(kNormMask, value, offset, kNormWave);
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        value += basalt::kernels::__shfl_xor_w32( value, offset, 32);
     }
     return value;
 }
@@ -62,14 +61,13 @@ __global__ void weighted_rms_norm(const float* __restrict__ input,
 
     // Pinned block_reduce<SUM,BlockSize>: every warp repeats the final XOR
     // reduction. There is no warp-0-only broadcast or downward-shuffle tree.
-    __shared__ float sums[BlockSize / kNormWave];
+    __shared__ float sums[32];
     partial = norm_warp_sum(partial);
-    const int lane = tid % kNormWave;
-    const int wave = tid / kNormWave;
-    if (lane == 0) sums[wave] = partial;
+    const int lane = tid % 32;
+    if (lane == 0) sums[tid / 32] = partial;
     __syncthreads();
     partial = 0.0f;
-    if (lane < BlockSize / kNormWave) partial = sums[lane];
+    if (lane < BlockSize / 32) partial = sums[lane];
     partial = norm_warp_sum(partial);
 
     const float mean = partial / n_cols;
@@ -93,11 +91,11 @@ void native_gr_rms_norm_weighted(const float* input, const float* gamma, float* 
     check_pointer(input);
     check_pointer(gamma);
     check_pointer(output);
-    const auto hip_stream = reinterpret_cast<hipStream_t>(stream);
+    const auto cuda_stream = static_cast<hipStream_t>(stream);
     if (n_cols < 1024)
-        weighted_rms_norm<256><<<unsigned(n_rows), 256, 0, hip_stream>>>(input, gamma, output, n_cols, epsilon);
+        weighted_rms_norm<256><<<unsigned(n_rows), 256, 0, cuda_stream>>>(input, gamma, output, n_cols, epsilon);
     else
-        weighted_rms_norm<1024><<<unsigned(n_rows), 1024, 0, hip_stream>>>(input, gamma, output, n_cols, epsilon);
+        weighted_rms_norm<1024><<<unsigned(n_rows), 1024, 0, cuda_stream>>>(input, gamma, output, n_cols, epsilon);
     const auto error = hipGetLastError();
     if (error != hipSuccess)
         throw std::runtime_error(std::string("native GR RMSNorm launch: ") + hipGetErrorString(error));

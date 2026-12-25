@@ -3,6 +3,8 @@
 #include "basalt/kernels/f16_bits.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,12 +40,13 @@ __global__ void kv_append_q8_kernel(int8_t* __restrict__ k_q, int8_t* __restrict
     const bool is_v = blockIdx.z == 1;
     const int groups = head_dim / KV_Q8_GROUP;
     const float x = (is_v ? vcur : kcur)[h * head_dim + g * KV_Q8_GROUP + t];
-    // Max |x| across one native wave64; one lane writes the shared scale for the 64-value group.
+    // max |x| over the 64 values: two warps, then combine through shared memory in a fixed order
     float a = fabsf(x);
-#pragma unroll
-    for (int o = 32; o > 0; o >>= 1)
-        a = fmaxf(a, __shfl_xor_sync(0xffffffffffffffffull, a, o, 64));
-    const float amax = a;
+    for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, basalt::kernels::__shfl_xor_w32( a, o));
+    __shared__ float warp_max[2];
+    if ((t & 31) == 0) warp_max[t >> 5] = a;
+    __syncthreads();
+    const float amax = fmaxf(warp_max[0], warp_max[1]);
     const uint16_t sbits = f16_from_f32(amax / 127.0f);
     const float sf = f32_from_f16(sbits);                          // quantize against the STORED scale
     int q = 0;
@@ -105,7 +108,7 @@ void kv_append_q8_step(int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_
                        const KvHostPools* host) {
     validate(s, "kv_append_q8");
     const dim3 grid((unsigned) s.n_head_kv, (unsigned) (s.head_dim / KV_Q8_GROUP), 2);
-    kv_append_q8_kernel<<<grid, KV_Q8_GROUP, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    kv_append_q8_kernel<<<grid, KV_Q8_GROUP, 0, (hipStream_t) stream>>>(
         k_q, v_q, k_scale, v_scale, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim,
         (int) s.page_size, host ? *host : KvHostPools{});
     check("kv_append_q8 launch");
@@ -118,7 +121,7 @@ void kv_gather_q8_step(const int8_t* k_q, const int8_t* v_q, const uint16_t* k_s
     if (max_ids <= 0) return;
     const long long total = max_ids * s.n_head_kv * (s.head_dim / 4);
     const unsigned blocks = (unsigned) ((total + 255) / 256);
-    kv_gather_q8_kernel<<<blocks, 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    kv_gather_q8_kernel<<<blocks, 256, 0, (hipStream_t) stream>>>(
         k_q, v_q, k_scale, v_scale, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size,
         k_scratch, v_scratch);
     check("kv_gather_q8 launch");

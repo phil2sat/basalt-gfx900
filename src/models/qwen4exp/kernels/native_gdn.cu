@@ -1,7 +1,7 @@
 // Arithmetic adapted from gated_delta_net.cu at pinned llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d. Only state addressing differs:
-// each native wave owns two (head,column) pairs and retains two rows per lane.
-// Compile with --use_fast_math to match the pinned HIP implementation.
+// each warp owns one (head,column) and retains its four rows in registers.
+// Compile with --use_fast_math to match the pinned CUDA implementation.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -25,6 +25,8 @@
 // SOFTWARE.
 #include "basalt/models/qwen4exp/kernels/native_gdn.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,13 +35,11 @@
 namespace basalt::kernels {
 namespace {
 constexpr int S = 128;
-constexpr int kGdnWave = 64;
-constexpr unsigned long long kGdnMask = 0xffffffffffffffffull;
 
-__device__ __forceinline__ float wave_sum(float value) {
+__device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for (int offset = kGdnWave / 2; offset > 0; offset >>= 1)
-        value += __shfl_xor_sync(kGdnMask, value, offset, kGdnWave);
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value += basalt::kernels::__shfl_xor_w32( value, offset, 32);
     return value;
 }
 
@@ -51,10 +51,10 @@ step(float* __restrict__ state, const float* __restrict__ q, const float* __rest
     const int lane = threadIdx.x;
     const int col = blockIdx.z * blockDim.y + threadIdx.y;
     const int q_head = head % h_k;
-    float s_shard[2], k_reg[2], q_reg[2];
+    float s_shard[4], k_reg[4], q_reg[4];
 #pragma unroll
-    for (int r = 0; r < 2; ++r) {
-        const int i = r * kGdnWave + lane;
+    for (int r = 0; r < 4; ++r) {
+        const int i = r * 32 + lane;
         s_shard[r] = state[(size_t(i) * h_v + head) * S + col];
         k_reg[r] = k[q_head * S + i];
         q_reg[r] = q[q_head * S + i];
@@ -62,20 +62,20 @@ step(float* __restrict__ state, const float* __restrict__ q, const float* __rest
     const float g_val = expf(gate[head]);
     float kv_shard = 0.0f;
 #pragma unroll
-    for (int r = 0; r < 2; ++r) kv_shard += s_shard[r] * k_reg[r];
-    const float kv_col = wave_sum(kv_shard);
+    for (int r = 0; r < 4; ++r) kv_shard += s_shard[r] * k_reg[r];
+    const float kv_col = warp_sum(kv_shard);
     const float delta_col = (v[head * S + col] - g_val * kv_col) * beta[head];
     float attn_partial = 0.0f;
 #pragma unroll
-    for (int r = 0; r < 2; ++r) {
+    for (int r = 0; r < 4; ++r) {
         s_shard[r] = g_val * s_shard[r] + k_reg[r] * delta_col;
         attn_partial += s_shard[r] * q_reg[r];
     }
-    const float attn_col = wave_sum(attn_partial);
+    const float attn_col = warp_sum(attn_partial);
     if (lane == 0) output[head * S + col] = attn_col * scale;
 #pragma unroll
-    for (int r = 0; r < 2; ++r) {
-        const int i = r * kGdnWave + lane;
+    for (int r = 0; r < 4; ++r) {
+        const int i = r * 32 + lane;
         state[(size_t(i) * h_v + head) * S + col] = s_shard[r];
     }
 }
@@ -112,7 +112,7 @@ void native_gdn_step(float* state, const float* q, const float* k, const float* 
             throw std::invalid_argument("native GDN requires aligned input spans disjoint from state and output");
     }
     const float scale = 1.0f / sqrtf(float(S));
-    step<<<dim3(unsigned(shape.h_v), 1, S / 2), dim3(kGdnWave, 2), 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    step<<<dim3(unsigned(shape.h_v), 1, S / 4), dim3(32, 4), 0, static_cast<hipStream_t>(stream)>>>(
         state, q, k, v, gate, beta, output, int(shape.h_k), int(shape.h_v), scale);
     const auto error = hipGetLastError();
     if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));

@@ -6,6 +6,8 @@
 #include <hipblas/hipblas.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -41,10 +43,10 @@ void convert_to_f32(const uint16_t* src, float* dst, int64_t n, bool bf16, hipSt
     const unsigned blocks = (unsigned) ((n + 255) / 256);
     if (bf16) bf16_to_f32_kernel<<<blocks, 256, 0, stream>>>(src, dst, n);
     else f16_to_f32_kernel<<<blocks, 256, 0, stream>>>(src, dst, n);
-    const hipError_t status = hipGetLastError();
-    if (status != hipSuccess) {
-        basalt::log::error("basalt", "prefill gemm: input conversion: %s", hipGetErrorString(status));
-        std::exit(EXIT_FAILURE);
+    const hipError_t e = hipGetLastError();
+    if (e != hipSuccess) {
+        basalt::log::error("basalt", "prefill gemm: input conversion: %s", hipGetErrorString(e));
+        std::exit(1);
     }
 }
 
@@ -66,23 +68,11 @@ bool Gemm::prepare_handle(std::string& err) {
 }
 
 Gemm::~Gemm() {
-    if (handle_) {
-        const hipblasStatus_t status = hipblasDestroy(static_cast<hipblasHandle_t>(handle_));
-        if (status != HIPBLAS_STATUS_SUCCESS) {
-            basalt::log::error("basalt", "prefill gemm: hipblasDestroy status %d", static_cast<int>(status));
-        }
-    }
-    auto release = [](void* pointer, const char* name) {
-        if (pointer == nullptr) return;
-        const hipError_t status = hipFree(pointer);
-        if (status != hipSuccess) {
-            basalt::log::error("basalt", "prefill gemm: hipFree(%s): %s", name, hipGetErrorString(status));
-        }
-    };
-    release(convert_, "conversion buffers");
+    if (handle_) hipblasDestroy((hipblasHandle_t) handle_);
+    if (convert_) hipFree(convert_);
     if (!external_) {
-        release(scratch_, "dequant scratch");
-        release(workspace_, "workspace");
+        if (scratch_) hipFree(scratch_);
+        if (workspace_) hipFree(workspace_);
     }
 }
 
@@ -154,20 +144,15 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
     }
     if (scratch_elems > convert_elems_) {
         if (convert_ != nullptr) {
-            const hipError_t free_status = hipFree(convert_);
-            if (free_status != hipSuccess) {
-                basalt::log::error("basalt", "prefill gemm: hipFree before conversion-buffer growth: %s",
-                                   hipGetErrorString(free_status));
-                std::exit(EXIT_FAILURE);
-            }
+            (void) hipFree(convert_);
             convert_ = nullptr;
         }
         const size_t bytes = (size_t) scratch_elems * 2 * sizeof(float);
-        const hipError_t status = bytes == 0 ? hipSuccess : hipMalloc(&convert_, bytes);
-        if (status != hipSuccess) {
+        const hipError_t e = bytes == 0 ? hipSuccess : hipMalloc(&convert_, bytes);
+        if (e != hipSuccess) {
             basalt::log::error("basalt", "prefill gemm: could not grow FP32 conversion buffers in rebind: %s",
-                               hipGetErrorString(status));
-            std::exit(EXIT_FAILURE);
+                               hipGetErrorString(e));
+            std::exit(1);
         }
         convert_elems_ = scratch_elems;
     }

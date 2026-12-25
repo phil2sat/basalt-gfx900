@@ -3,7 +3,7 @@
 ## Ownership
 
 - `kernels/`: Qwen4Exp-specific device kernels and small host launch wrappers.
-- `src/kernels/cuda/`: shared GPU kernel sources with a legacy directory name; selected sources compile as HIP for GFX900.
+- `src/kernels/hip/`: shared GPU kernel sources with a legacy directory name; selected sources compile as HIP for GFX900.
 - `src/kernels/cpu/`: CPU reference implementations and host fallback operations.
 - `qwen4exp_hip_fallbacks.cpp`: explicit unsupported implementations for optional NVIDIA-only operations not built on GFX900.
 - `gdn_hip_fallbacks.cu`: HIP fallback operations for GDN.
@@ -23,4 +23,4 @@ The decode MoE path intentionally uses two independent 32-lane subwaves because 
 
 Do not replace these operations with an unmasked Wave64 reduction: adjacent logical rows would mix. Do not apply this 32-lane subwave pattern to router or grouped S2 kernels that use physical Wave64.
 
-Shared format operations are implemented in [the IQ kernel modules](../../../kernels/cuda/IQ_KERNELS.md). See [Decode MoE module map](DECODE_MOE.md) and [Grouped S2 expert kernels](S2_EXPERTS.md) for model-specific module boundaries and include contracts.
+Shared format operations are implemented in [the IQ kernel modules](../../../kernels/hip/IQ_KERNELS.md). See [Decode MoE module map](DECODE_MOE.md) and [Grouped S2 expert kernels](S2_EXPERTS.md) for model-specific module boundaries and include contracts.

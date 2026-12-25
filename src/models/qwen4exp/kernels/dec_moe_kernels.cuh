@@ -1,11 +1,12 @@
-// src/models/qwen4exp/kernels/dec_moe_kernels.cuh - the decode MoE tail's route, stage, wait and test kernels (one TU: dec_moe.cu), on dec_moe.cuh's device code.
+#include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
+// src/models/qwen4exp/kernels/dec_moe_kernels.cuh - the decode MoE tail's route, stage, wait and test kernels (one TU: dec_moe.cu), on dec_moe.cuh's device code.
 #pragma once
 
 namespace basalt::kernels {
 namespace {
 
-// Block 0 plans ROCM0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
+// Block 0 plans CUDA0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
 // each) into the device q8_1 rows and, for the tiers that need them, into mapped memory.  The last block to finish
 // rings both doorbells.  Mode 1 keeps only the plan and the device rows, mode 2 only the ring (DmRouteArgs::mode).
 __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
@@ -123,16 +124,16 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             if (pub && s_ncpu > 0) a.x_m[i] = xi;
         }
         if (plan && a.sh_gw != nullptr) {   // the shared expert's gate: this block's 256 products, warps summed in order
-            __shared__ float s_gp[kDmThreads / 64];
+            __shared__ float s_gp[kDmThreads / 32];
             float pr = 0.0f;
             if (i < nv) pr = __fmul_rn(a.x[i], __uint_as_float((uint32_t) a.sh_gw[i % a.n_embd] << 16));
-            pr = warp_sum(pr);                        // one full wave64
-            if ((tid & 63) == 0) s_gp[tid >> 6] = pr;  // one partial per wave, not per half wave
+            pr = warp_sum(pr);
+            if ((tid & 31) == 0) s_gp[tid >> 5] = pr;
             __syncthreads();
             if (tid == 0) {
                 float gs = s_gp[0];
 #pragma unroll
-                for (int w = 1; w < kDmThreads / 64; ++w) gs += s_gp[w];
+                for (int w = 1; w < kDmThreads / 32; ++w) gs += s_gp[w];
                 a.sh_part[blockIdx.x - 1] = gs;
             }
         }
@@ -177,7 +178,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
     __shared__ int32_t s_ng, s_ne;
     __shared__ unsigned long long s_src[kDmStageMax];
     const int tid = threadIdx.x, n = a.n_tok * a.k;
-    if (tid < n) s_ids[tid] = load_cg(a.ids + tid);
+    if (tid < n) s_ids[tid] = basalt::kernels::load_cg(a.ids + tid);
     __syncthreads();
     if (tid < n) {
         const int32_t e = s_ids[tid];
@@ -214,11 +215,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
         for (; i + (kDmStageUnroll - 1) * step < chunks; i += kDmStageUnroll * step) {
             uint4 v[kDmStageUnroll];
 #pragma unroll
-            for (int u = 0; u < kDmStageUnroll; ++u) v[u] = load_cv(s + i + u * step);
+            for (int u = 0; u < kDmStageUnroll; ++u) v[u] = basalt::kernels::load_cv(s + i + u * step);
 #pragma unroll
             for (int u = 0; u < kDmStageUnroll; ++u) d[i + u * step] = v[u];
         }
-        for (; i < chunks; i += step) d[i] = load_cv(s + i);
+        for (; i < chunks; i += step) d[i] = basalt::kernels::load_cv(s + i);
     }
 }
 

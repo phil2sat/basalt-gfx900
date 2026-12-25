@@ -1,6 +1,3 @@
-#include <chrono>
-#include <hip/hip_runtime.h>
-
 #include "experts.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -12,10 +9,10 @@ using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::finish() {
     if (cpu_fut.valid()) {   // CPU share: its rows into Dm's tail
-        (void) hipEventRecord(m.cpu_gev[1], m.cs);   // after the GPU's expert work
+        hipEventRecord(m.cpu_gev[1], m.cs);   // after the GPU's expert work
         if (!cpu_fut.get()) { err = "prefill: a CPU expert has no blob"; return false; }
-        (void) hipMemcpyAsync(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows, (size_t) rows_cpu * N * sizeof(float),
-                               hipMemcpyHostToDevice, m.cs);
+        hipMemcpyAsync(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows, (size_t) rows_cpu * N * sizeof(float),
+                        hipMemcpyHostToDevice, m.cs);
         owner.stats_.experts_cpu += n_cpu;
         owner.stats_.cpu_share = m.cpu_share_now;
     }

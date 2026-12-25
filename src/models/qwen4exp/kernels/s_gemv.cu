@@ -8,6 +8,8 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -15,9 +17,6 @@
 
 namespace basalt::kernels {
 namespace {
-
-constexpr int kSgemvWave = 64;
-constexpr unsigned long long kSgemvMask = 0xffffffffffffffffull;
 
 // `kvalues_iq4nl`: the non-linear codebook, verbatim from ggml-common.h / ggml-quants.c.
 //
@@ -145,16 +144,16 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
                                         float* __restrict__ y, long long n_in, long long n_out, int bias,
                                         int codebook, int group_shift, int has_offset) {
     constexpr int PER_BYTE = 8 / CODE_BITS;
-    const int waves_per_block = (int) (blockDim.x / kSgemvWave);
-    const long long o = (long long) blockIdx.x * waves_per_block + (threadIdx.x / kSgemvWave);
-    const int lane = threadIdx.x % kSgemvWave;
+    const int warps_per_block = (int) (blockDim.x >> 5);
+    const long long o = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31;
 
     // THE CODEBOOK, IN SHARED MEMORY.  16 bytes, loaded once per block by the first 16 threads, instead of a
     // divergent constant read per element - about twice this whole kernel (see the note on `kIq4Nl`).
     //
     // THE LOAD AND THE BARRIER COME BEFORE THE EARLY RETURN, as in `s_gemv_q8k_kernel`.  The return must not
     // sit above them: whenever `n_out % 8 != 0` the last block's surplus warps would leave before a barrier the
-    // others still wait at - undefined behaviour.  `o` is per-wave, so the return below keeps whole waves together and the shuffle reduction's
+    // others still wait at - undefined behaviour.  `o` is per-WARP, so the return below keeps whole warps together and the shuffle reduction's
     // full mask stays valid.
     __shared__ signed char s_iq4nl[16];
     if (threadIdx.x < 16) s_iq4nl[threadIdx.x] = kIq4Nl[threadIdx.x];
@@ -213,7 +212,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
     // 2-byte code word per iteration.  Widening QE to 8 or 16 changes the LOADS THEMSELVES - two or four
     // independent 16-bit words per lane - which an unroll cannot do because the extraction code is written for
     // exactly four codes.  That is the experiment that would settle it, and it is not this one.
-    for (; i + QE <= n_in; i += kSgemvWave * QE) {
+    for (; i + QE <= n_in; i += 32 * QE) {
         const long long g = i >> group_shift;          // the whole octet is in one group: group_elems % 8 == 0
         const float d = s[g];
         const float b = off ? off[g] : 0.0f;
@@ -281,7 +280,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
         acc15 += w15 * (xd * (float) xq[15]);
     }
     // the last, partial quad - at most one per lane
-    for (; i < n_in; i += kSgemvWave * QE) {
+    for (; i < n_in; i += 32 * QE) {
         for (int k = 0; k < QE && i + k < n_in; ++k) {
             const long long e = i + k;
             const long long g = e >> group_shift;
@@ -291,8 +290,7 @@ __global__ void s_gemv_q8_split_kernel(const uint8_t* __restrict__ x, const uint
     }
     float acc = (((acc0 + acc1) + (acc2 + acc3)) + ((acc4 + acc5) + (acc6 + acc7))) +
                 (((acc8 + acc9) + (acc10 + acc11)) + ((acc12 + acc13) + (acc14 + acc15)));
-    for (int step = kSgemvWave / 2; step > 0; step >>= 1)
-        acc += __shfl_down_sync(kSgemvMask, acc, step, kSgemvWave);
+    for (int step = 16; step > 0; step >>= 1) acc += basalt::kernels::__shfl_down_w32( acc, step);
     if (lane == 0) y[o] = acc;
 }
 
@@ -528,7 +526,7 @@ static void s_gemv_split_impl(const uint16_t* x, const uint8_t* codes, const flo
 
 void s_gemv_split(const uint16_t* x, const uint8_t* codes, const float* scales, const float* offset,
                   float* y, int64_t n_in, int64_t n_out, const SForm& form, int threads_per_row) {
-    s_gemv_split_impl(x, codes, scales, offset, y, n_in, n_out, form, threads_per_row, nullptr);
+    s_gemv_split_impl(x, codes, scales, offset, y, n_in, n_out, form, threads_per_row, (hipStream_t) 0);
 }
 
 // ---- the Q8_K entry points -----------------------------------------------------------------------------
@@ -576,11 +574,11 @@ void s_gemv_q8k(const uint8_t* x_q8k, const uint8_t* codes, const float* scales,
     const int ho = form.has_offset ? 1 : 0;
     switch (form.code_bits) {
         case 4:
-            s_gemv_q8k_kernel<4><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8k_kernel<4><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho);
             break;
         case 8:
-            s_gemv_q8k_kernel<8><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8k_kernel<8><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho);
             break;
         default:
@@ -613,17 +611,17 @@ void s_gemv_q8k_split(const uint8_t* x_q8k, const uint8_t* codes, const float* s
         std::exit(1);
     }
     const int threads = 256;
-    const int waves = threads / kSgemvWave;
-    const unsigned blocks = (unsigned) ((n_out + waves - 1) / waves);
+    const int warps = threads / 32;
+    const unsigned blocks = (unsigned) ((n_out + warps - 1) / warps);
     const int cb = (int) form.codebook;
     const int ho = form.has_offset ? 1 : 0;
     switch (form.code_bits) {
         case 4:
-            s_gemv_q8_split_kernel<4, true><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8_split_kernel<4, true><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
             break;
         case 8:
-            s_gemv_q8_split_kernel<8, true><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8_split_kernel<8, true><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
             break;
         default:
@@ -660,17 +658,17 @@ void s_gemv_q8_0_split(const uint8_t* x_q8_0, const uint8_t* codes, const float*
     while ((1 << group_shift) < form.group_elems) ++group_shift;
 
     const int threads = 256;
-    const int waves = threads / kSgemvWave;
-    const unsigned blocks = (unsigned) ((n_out + waves - 1) / waves);
+    const int warps = threads / 32;
+    const unsigned blocks = (unsigned) ((n_out + warps - 1) / warps);
     const int cb = (int) form.codebook;
     const int ho = form.has_offset ? 1 : 0;
     switch (form.code_bits) {
         case 4:
-            s_gemv_q8_split_kernel<4, false><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8_split_kernel<4, false><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
             break;
         case 8:
-            s_gemv_q8_split_kernel<8, false><<<blocks, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+            s_gemv_q8_split_kernel<8, false><<<blocks, threads, 0, (hipStream_t) stream>>>(
                 x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
             break;
         default:

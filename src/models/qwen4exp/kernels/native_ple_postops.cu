@@ -1,5 +1,5 @@
 // Arithmetic adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// the qwen4exp graph and ggml/{reduce_rows.cuh,sumrows.cu,unary.cu}.
+// the qwen4exp graph and ggml-cuda/{reduce_rows.cuh,sumrows.cu,unary.cu}.
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -34,7 +34,7 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 namespace basalt::kernels {
-// the code once for each hidden size a shape with per-layer embeddings has: kFlash's copy is the code it always had
+// the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had
 #define PLE_NS ple_2560
 #define PLE_N 2560
 #include "native_ple_postops_body.inc"

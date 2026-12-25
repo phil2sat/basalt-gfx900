@@ -2,6 +2,8 @@
 #include "basalt/models/qwen4exp/kernels/fused_gdn.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,8 +15,6 @@ namespace {
 constexpr int S = 128;          // state size (rows = cols = 128)
 constexpr int RG = 4;           // row groups
 constexpr int RPG = S / RG;     // 32 rows per thread
-constexpr int kGdnWave = 64;
-constexpr unsigned long long kGdnMask = 0xffffffffffffffffull;
 
 __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict__ state, const float* __restrict__ q,
                                                                const float* __restrict__ k, const float* __restrict__ v,
@@ -25,10 +25,10 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
                                                                float* __restrict__ y, int h_k, int h_v) {
     __shared__ float sk[S], sq[S];
     __shared__ float red[RG][S];
-    __shared__ float wsum[S / kGdnWave];
+    __shared__ float wsum[S * RG / 32];
     const int head = blockIdx.x;
-    const int col = threadIdx.x + (threadIdx.y & 1) * kGdnWave;  // 0..127
-    const int rg = threadIdx.y / 2;       // 0..3
+    const int col = threadIdx.x;          // 0..127
+    const int rg = threadIdx.y;           // 0..3
     const int tid = rg * S + col;
     const int qh = head % h_k;
     if (tid < S) { sk[tid] = k[qh * S + tid]; sq[tid] = q[qh * S + tid]; }
@@ -61,16 +61,12 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
         oc = (red[0][col] + red[1][col] + red[2][col] + red[3][col]) * rsqrtf((float) S);
         sq_part = oc * oc;
     }
-    // RMS over the head's 128 outputs: two native waves cover the columns of row group zero.
-    if (rg == 0) {
-#pragma unroll
-        for (int o2 = kGdnWave / 2; o2 > 0; o2 >>= 1)
-            sq_part += __shfl_xor_sync(kGdnMask, sq_part, o2, kGdnWave);
-        if (threadIdx.x == 0) wsum[threadIdx.y] = sq_part;
-    }
+    // RMS over the head's 128 outputs: warps of row group 0 are threads 0..127.
+    for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += basalt::kernels::__shfl_xor_w32( sq_part, o2);
+    if ((tid & 31) == 0) wsum[tid >> 5] = sq_part;
     __syncthreads();
     if (rg == 0) {
-        const float ss = wsum[0] + wsum[1];
+        const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
         const float scale = rsqrtf(ss / (float) S + eps);
         const float zz = z[head * S + col];
         y[head * S + col] = oc * scale * gamma[col] * (1.0f / (1.0f + __expf(-zz)));
@@ -80,7 +76,7 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
 __global__ void __launch_bounds__(S) gdn_conv_l2_kernel(float* __restrict__ hist, const float* __restrict__ qkv,
                                                         const float* __restrict__ w, float* __restrict__ h,
                                                         int qk_heads, float eps) {
-    __shared__ float part[S / kGdnWave];
+    __shared__ float part[S / 32];
     const int c = blockIdx.x * S + threadIdx.x;
     const float v0 = hist[c * 3], v1 = hist[c * 3 + 1], v2 = hist[c * 3 + 2], x = qkv[c];
     float sum = v0 * w[c * 4] + v1 * w[c * 4 + 1] + v2 * w[c * 4 + 2] + x * w[c * 4 + 3];
@@ -90,11 +86,10 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_kernel(float* __restrict__ hist
     float y = sum / (1.0f + __expf(-sum));
     if ((int) blockIdx.x < qk_heads) {
         float sq = y * y;
-        for (int o = kGdnWave / 2; o > 0; o >>= 1)
-            sq += __shfl_xor_sync(kGdnMask, sq, o, kGdnWave);
-        if ((threadIdx.x % kGdnWave) == 0) part[threadIdx.x / kGdnWave] = sq;
+        for (int o = 16; o > 0; o >>= 1) sq += basalt::kernels::__shfl_xor_w32( sq, o);
+        if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
-        const float ss = part[0] + part[1];
+        const float ss = part[0] + part[1] + part[2] + part[3];
         y *= rsqrtf(ss + eps);
     }
     h[c] = y;
@@ -104,13 +99,13 @@ __global__ void __launch_bounds__(256) gdn_ab_kernel(const float* __restrict__ x
                                                      const uint16_t* __restrict__ wb, const float* __restrict__ dt,
                                                      const float* __restrict__ ssm_a, float* __restrict__ gate,
                                                      float* __restrict__ beta, int n, int h_v) {
-    const int row = blockIdx.x * 4 + (threadIdx.x / kGdnWave), lane = threadIdx.x % kGdnWave;
+    const int row = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (row >= 2 * h_v) return;
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
     const uint4* w4 = reinterpret_cast<const uint4*>((is_beta ? wb : wa) + (size_t) r * n);
     float acc = 0.0f;
-    for (int j = lane; j < n / 8; j += kGdnWave) {
+    for (int j = lane; j < n / 8; j += 32) {
         const uint4 wv = __ldg(w4 + j);
         const float4 xa = *reinterpret_cast<const float4*>(x + j * 8);
         const float4 xb = *reinterpret_cast<const float4*>(x + j * 8 + 4);
@@ -119,9 +114,7 @@ __global__ void __launch_bounds__(256) gdn_ab_kernel(const float* __restrict__ x
         acc = fmaf(__uint_as_float(wv.z << 16), xb.x, acc); acc = fmaf(__uint_as_float(wv.z & 0xffff0000u), xb.y, acc);
         acc = fmaf(__uint_as_float(wv.w << 16), xb.z, acc); acc = fmaf(__uint_as_float(wv.w & 0xffff0000u), xb.w, acc);
     }
-#pragma unroll
-    for (int o = kGdnWave / 2; o > 0; o >>= 1)
-        acc += __shfl_xor_sync(kGdnMask, acc, o, kGdnWave);
+    for (int o = 16; o > 0; o >>= 1) acc += basalt::kernels::__shfl_xor_w32( acc, o);
     if (lane != 0) return;
     if (is_beta) {
         beta[r] = 1.0f / (1.0f + __expf(-acc));
@@ -140,7 +133,7 @@ void fused_gdn_conv_l2(float* history, const float* qkv, const float* conv_w, fl
         basalt::log::error("basalt", "fused_gdn_conv_l2: invalid arguments");
         std::exit(1);
     }
-    gdn_conv_l2_kernel<<<(unsigned) (channels / S), S, 0, reinterpret_cast<hipStream_t>(stream)>>>(history, qkv, conv_w, h, qk_heads, eps);
+    gdn_conv_l2_kernel<<<(unsigned) (channels / S), S, 0, (hipStream_t) stream>>>(history, qkv, conv_w, h, qk_heads, eps);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "fused_gdn_conv_l2: %s", hipGetErrorString(e)); std::exit(1); }
 }
@@ -151,7 +144,7 @@ void fused_gdn_ab(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
         basalt::log::error("basalt", "fused_gdn_ab: invalid arguments");
         std::exit(1);
     }
-    gdn_ab_kernel<<<(unsigned) ((2 * h_v + 3) / 4), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, w_alpha, w_beta, dt, ssm_a, gate,
+    gdn_ab_kernel<<<(unsigned) ((2 * h_v + 7) / 8), 256, 0, (hipStream_t) stream>>>(x, w_alpha, w_beta, dt, ssm_a, gate,
                                                                                      beta, n_embd, h_v);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) { basalt::log::error("basalt", "fused_gdn_ab: %s", hipGetErrorString(e)); std::exit(1); }
@@ -164,7 +157,7 @@ void fused_gdn_step_norm(float* state, const float* q, const float* k, const flo
         basalt::log::error("basalt", "fused_gdn_step_norm: invalid arguments");
         std::exit(1);
     }
-    gdn_step_norm_kernel<<<(unsigned) h_v, dim3(kGdnWave, RG * 2), 0, reinterpret_cast<hipStream_t>(stream)>>>(state, q, k, v, gate, beta, z,
+    gdn_step_norm_kernel<<<(unsigned) h_v, dim3(S, RG), 0, (hipStream_t) stream>>>(state, q, k, v, gate, beta, z,
                                                                                    gamma, eps, y, h_k, h_v);
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {

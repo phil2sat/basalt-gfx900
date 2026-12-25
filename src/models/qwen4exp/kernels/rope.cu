@@ -28,6 +28,8 @@
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -123,7 +125,7 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
     }
     const int threads = 128;
     const unsigned grid = (unsigned) ((rows + threads - 1) / threads);
-    rope_neox_kernel<<<grid, threads, 0, reinterpret_cast<hipStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, cos_tab,
+    rope_neox_kernel<<<grid, threads, 0, (hipStream_t) stream>>>(x, out, rows, head_dim, n_rot, cos_tab,
                                                                  sin_tab, pos, mrope_table());
     const hipError_t e = hipGetLastError();
     if (e != hipSuccess) {

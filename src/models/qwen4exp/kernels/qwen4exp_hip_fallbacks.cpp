@@ -1,5 +1,3 @@
-#include "basalt/kernels/wave32.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 // GFX900 fallbacks for Qwen4Exp optimizations that require NVIDIA tensor cores, TMA or warp-32 clusters.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"

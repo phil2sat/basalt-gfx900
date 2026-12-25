@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml/{norm.cu,common.cuh,unary.cu}.
+// ggml/src/ggml-cuda/{norm.cu,common.cuh,unary.cu}.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -24,6 +24,8 @@
 
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,13 +35,10 @@
 
 namespace basalt::kernels {
 namespace {
-constexpr int kQsaWave = 64;
-constexpr unsigned long long kQsaMask = 0xffffffffffffffffull;
-
-__device__ __forceinline__ float wave_sum(float value) {
+__device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for (int offset = kQsaWave / 2; offset; offset >>= 1)
-        value += __shfl_xor_sync(kQsaMask, value, offset, kQsaWave);
+    for (int offset = 16; offset; offset >>= 1)
+        value += basalt::kernels::__shfl_xor_w32( value, offset, 32);
     return value;
 }
 template<int BlockSize>
@@ -53,16 +52,15 @@ __global__ void norm(const float* input, const float* __restrict__ gamma, float*
         const float x = input[col];
         partial += x * x;
     }
-    __shared__ float sums[BlockSize / kQsaWave];
-    partial = wave_sum(partial);
-    const int lane = tid % kQsaWave;
-    const int wave = tid / kQsaWave;
-    if (lane == 0) sums[wave] = partial;
+    __shared__ float sums[32];
+    partial = warp_sum(partial);
+    const int lane = tid % 32;
+    if (lane == 0) sums[tid / 32] = partial;
     // All reads of input for the reduction precede this barrier. Afterwards,
     // each thread reads/writes only its own elements, allowing exact in-place use.
     __syncthreads();
-    partial = lane < BlockSize / kQsaWave ? sums[lane] : 0.0f;
-    partial = wave_sum(partial);
+    partial = lane < BlockSize / 32 ? sums[lane] : 0.0f;
+    partial = warp_sum(partial);
     const float mean = partial / n_cols;
     const float scale = rsqrtf(mean + epsilon);
     for (std::size_t col = tid; col < std::size_t(n_cols); col += BlockSize)
@@ -112,16 +110,16 @@ void native_qsa_rms_norm_weighted(const float* input, const float* gamma, float*
         throw std::invalid_argument("native QSA requires finite nonnegative epsilon");
     buffers(input, count * 4, gamma, std::size_t(n_cols) * 4, output, stream);
     if (n_cols < 1024)
-        norm<256><<<unsigned(n_rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
+        norm<256><<<unsigned(n_rows), 256, 0, static_cast<hipStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
     else
-        norm<1024><<<unsigned(n_rows), 1024, 0, reinterpret_cast<hipStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
+        norm<1024><<<unsigned(n_rows), 1024, 0, static_cast<hipStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
     check_launch();
 }
 void native_qsa_gate_apply(const float* attn, const float* q_full, float* output,
                            int n_head, int head_dim, void* stream) {
     const auto count = elements(head_dim, n_head);
     buffers(attn, count * 4, q_full, count * 8, output, stream);
-    gate<<<unsigned((count + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(attn, q_full, output, n_head, head_dim);
+    gate<<<unsigned((count + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(attn, q_full, output, n_head, head_dim);
     check_launch();
 }
 } // namespace basalt::kernels

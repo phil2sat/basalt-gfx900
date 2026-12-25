@@ -1,3 +1,5 @@
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 // src/models/qwen4exp/kernels/q80p.cuh - the bit-plane layout of a Q8_0 head row (include/basalt/models/qwen4exp/kernels/q80_vhead.hpp).
 //
 // A row of 80 blocks (n_in 2560) keeps its 2720 bytes: the 80 fp16 scales, then per block 16 bytes of bits 2..5 of
@@ -6,7 +8,6 @@
 // 16h + j, 16h + 4 + j, 16h + 8 + j, 16h + 12 + j from its low bits up).
 #pragma once
 
-#include "basalt/kernels/hip_ops.hpp"
 #include <hip/hip_fp16.h>
 #include <cstdint>
 
@@ -46,7 +47,7 @@ __device__ __forceinline__ Quarter load_quarter(const uint8_t* __restrict__ row,
     const half* d = reinterpret_cast<const half*>(row + kScales) + kb;
     Quarter q;
     if constexpr (Stream) {
-        q.nib = load_cs(n); q.top = load_cs(t); q.low = load_cs(l); q.d = __half2float(load_cs(d));
+        q.nib = basalt::kernels::load_cs(n); q.top = basalt::kernels::load_cs(t); q.low = basalt::kernels::load_cs(l); q.d = __half2float(basalt::kernels::load_cs(d));
     } else {
         q.nib = __ldg(n); q.top = __ldg(t); q.low = __ldg(l); q.d = __half2float(__ldg(d));
     }

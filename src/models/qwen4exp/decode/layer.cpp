@@ -83,7 +83,7 @@ constexpr int TPR = 32;
 void project_bf16(const float* x, const uint16_t* weights, float* out, int64_t n_in, int64_t n_out, void* stream) {
     basalt::kernels::bf16_gemv_fp32_mmvf(x, weights, out, n_in, n_out, (hipStream_t) stream);
 }
-// The doorbell ring kernel lives in src/kernels/cuda/elementwise.cu; this file is HOST code.
+// The doorbell ring kernel lives in src/kernels/hip/elementwise.cu; this file is HOST code.
 //
 // WHICH ACTIVATION A QUANTIZED WEIGHT WANTS is a property of the **TENSOR**, not of its role: the same name is
 // quantized per LAYER (attn_qkv: IQ4_XS, Q3_K, Q2_0, Q4_K; attn_gate: Q3_K, IQ4_XS, Q4_K, Q2_0; attn_q: Q3_K,

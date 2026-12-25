@@ -1,5 +1,5 @@
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml/{norm.cu,common.cuh,unary.cu,unary.cuh,ssm-conv.cu,scale.cu}.
+// ggml/src/ggml-cuda/{norm.cu,common.cuh,unary.cu,unary.cuh,ssm-conv.cu,scale.cu}.
 // Compile with --use_fast_math, as the pinned backend does.
 //
 // MIT License
@@ -24,6 +24,8 @@
 // SOFTWARE.
 #include "basalt/models/qwen4exp/kernels/native_gdn_preprocess.hpp"
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,23 +35,20 @@
 namespace basalt::kernels {
 namespace {
 constexpr int S = 128;
-constexpr int kGdnWave = 64;
-constexpr unsigned long long kGdnMask = 0xffffffffffffffffull;
 
-__device__ __forceinline__ float wave_sum(float value) {
+__device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for (int offset = kGdnWave / 2; offset > 0; offset >>= 1)
-        value += __shfl_xor_sync(kGdnMask, value, offset, kGdnWave);
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value += basalt::kernels::__shfl_xor_w32( value, offset, 32);
     return value;
 }
 __device__ __forceinline__ float norm_sum(float value, float* sums) {
-    const int lane = threadIdx.x % kGdnWave;
-    const int wave = threadIdx.x / kGdnWave;
-    value = wave_sum(value);
-    if (lane == 0) sums[wave] = value;
+    const int lane = threadIdx.x % 32;
+    value = warp_sum(value);
+    if (lane == 0) sums[threadIdx.x / 32] = value;
     __syncthreads();
-    value = lane < blockDim.x / kGdnWave ? sums[lane] : 0.0f;
-    return wave_sum(value);
+    value = lane < 8 ? sums[lane] : 0.0f;
+    return warp_sum(value);
 }
 __device__ __forceinline__ float sigmoid(float value) { return 1.0f / (1.0f + expf(-value)); }
 
@@ -76,7 +75,7 @@ __global__ void l2_norm(float* input, float epsilon, float scale_after) {
     const float value = col < S ? input[col] : 0.0f;
     float partial = 0.0f;
     if (col < S) partial += value * value;
-    __shared__ float sums[1024 / kGdnWave];
+    __shared__ float sums[32];
     partial = norm_sum(partial, sums);
     const float scale = rsqrtf(partial / S + epsilon);
     if (col < S) {
@@ -106,7 +105,7 @@ __global__ void out_norm(const float* __restrict__ input, const float* __restric
     const float value = col < S ? input[offset + col] : 0.0f;
     float partial = 0.0f;
     if (col < S) partial += value * value;
-    __shared__ float sums[1024 / kGdnWave];
+    __shared__ float sums[32];
     partial = norm_sum(partial, sums);
     const float scale = rsqrtf(partial / S + epsilon);
     if (col < S) {
@@ -156,20 +155,20 @@ void native_gdn_conv_silu(float* history, const float* input, const float* weigh
         for (int j = 0; j < i; ++j) disjoint(writable[i], writable[j]);
         for (auto span : inputs) disjoint(writable[i], span);
     }
-    conv_silu<<<unsigned((channels + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+    conv_silu<<<unsigned((channels + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(
         history, input, weights, raw_output, silu_output, int(channels));
     check_launch();
 }
 void native_gdn_l2_norm(float* input, int64_t rows, int64_t cols, float epsilon, void* stream) {
     norm_geometry(rows, cols, epsilon, stream);
     valid({input, size_t(rows) * S * sizeof(float)});
-    l2_norm<<<unsigned(rows), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(input, epsilon / S, 1.0f / sqrtf(float(S)));
+    l2_norm<<<unsigned(rows), 256, 0, static_cast<hipStream_t>(stream)>>>(input, epsilon / S, 1.0f / sqrtf(float(S)));
     check_launch();
 }
 void native_gdn_beta_gate(float* beta, int64_t heads, void* stream) {
     count_and_stream(heads, stream);
     valid({beta, size_t(heads) * sizeof(float)});
-    beta_sigmoid<<<unsigned((heads + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(beta, int(heads));
+    beta_sigmoid<<<unsigned((heads + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(beta, int(heads));
     check_launch();
 }
 void native_gdn_gate(const float* alpha, const float* dt, const float* ssm_a,
@@ -182,7 +181,7 @@ void native_gdn_gate(const float* alpha, const float* dt, const float* ssm_a,
         valid(input);
         disjoint(output, input);
     }
-    gate_softplus<<<unsigned((heads + 255) / 256), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(alpha, dt, ssm_a, gate, int(heads));
+    gate_softplus<<<unsigned((heads + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(alpha, dt, ssm_a, gate, int(heads));
     check_launch();
 }
 void native_gdn_out_norm(const float* output, const float* z, const float* gamma,
@@ -196,7 +195,7 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
         valid(input);
         disjoint(writable, input);
     }
-    out_norm<<<unsigned(heads), 256, 0, reinterpret_cast<hipStream_t>(stream)>>>(output, z, gamma, destination, epsilon);
+    out_norm<<<unsigned(heads), 256, 0, static_cast<hipStream_t>(stream)>>>(output, z, gamma, destination, epsilon);
     check_launch();
 }
 } // namespace basalt::kernels

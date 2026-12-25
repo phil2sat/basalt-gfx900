@@ -21,6 +21,8 @@
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 #include <algorithm>
 
 #include <cmath>
@@ -64,7 +66,7 @@ void ple_history_advance(float* hist, const float* normalized, void* stream) {
     if (overlap(hist, (size_t) NG_HIST * ple_hc_dim() * sizeof(float),
                 normalized, (size_t) ple_hc_dim() * sizeof(float)))
         throw std::invalid_argument("ple_history_advance: history and normalized input overlap");
-    history_advance_kernel<<<(ple_hc_dim() + THREADS - 1) / THREADS, THREADS, 0, reinterpret_cast<hipStream_t>(stream)>>>(hist, normalized, ple_hc_dim());
+    history_advance_kernel<<<(ple_hc_dim() + THREADS - 1) / THREADS, THREADS, 0, (hipStream_t) stream>>>(hist, normalized, ple_hc_dim());
     ck(hipGetLastError(), "history advance launch");
 }
 
@@ -92,7 +94,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     if (emb == nullptr || hidden == nullptr || hist_rows == nullptr || out.result == nullptr) return;
     const int n_embd = ple_n_embd(), hc = NG_HC, hc_dim = ple_hc_dim();
     const size_t float_bytes = (size_t) (5 * hc_dim + n_embd + hc) * sizeof(float);
-    hipStream_t st = reinterpret_cast<hipStream_t>(stream);
+    hipStream_t st = (hipStream_t) stream;
 
     // FIVE SEPARATE hc_dim BUFFERS, deliberately.  `key` and `normalized` are both needed at the end for the
     // oracle comparison, so aliasing one onto the other would silently return the WRONG `key`.  Two buffers of the same size look like an obvious saving and the only thing it saves is

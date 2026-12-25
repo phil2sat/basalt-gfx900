@@ -86,7 +86,7 @@ __host__ __device__ inline size_t list_bytes(int n_out) { return (size_t) kListH
 
 __device__ __forceinline__ float warp_sum(float x) {
 #pragma unroll
-    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += __shfl_xor_w32( x, offset, WARP);
+    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += basalt::kernels::__shfl_xor_w32( x, offset, WARP);
     return x;
 }
 
@@ -101,12 +101,12 @@ __device__ __forceinline__ float sum_scatter(float (&v)[M], int lane) {
 #pragma unroll
         for (int i = 0; i < h; ++i) {
             const float send = up ? v[i] : v[i + h];
-            v[i] = (up ? v[i + h] : v[i]) + __shfl_xor_w32( send, mask);
+            v[i] = (up ? v[i + h] : v[i]) + basalt::kernels::__shfl_xor_w32( send, mask);
         }
     }
     float r = v[0];
 #pragma unroll
-    for (int mask = 16 / M; mask >= 1; mask /= 2) r += __shfl_xor_w32( r, mask);
+    for (int mask = 16 / M; mask >= 1; mask /= 2) r += basalt::kernels::__shfl_xor_w32( r, mask);
     return r;
 }
 
@@ -264,12 +264,12 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
     {
         float thr[NC];
 #pragma unroll
-        for (int j = 0; j < NC; ++j) thr[j] = load_cg(&vs->thr[j]);
+        for (int j = 0; j < NC; ++j) thr[j] = basalt::kernels::load_cg(&vs->thr[j]);
         for (int i = tid; i < r1 - r0; i += blockDim.x) {
             uint32_t m = 0u;
 #pragma unroll
             for (int j = 0; j < NC; ++j)
-                if (!(load_cg(y + (size_t) j * n_out + r0 + i) < thr[j])) m |= 1u << j;   // NaN: scored
+                if (!(basalt::kernels::load_cg(y + (size_t) j * n_out + r0 + i) < thr[j])) m |= 1u << j;   // NaN: scored
             if (m != 0u) list[atomicAdd(&cnt, 1)] = (uint32_t) i | m << 16;
         }
     }
@@ -304,9 +304,9 @@ __device__ __forceinline__ void screen_load(const uint8_t* __restrict__ row, int
     for (int i = 0; i < 3; ++i) {
         const int b = lane + 32 * i;
         if (b < kBlocks) {
-            r.nib[i] = load_cs(reinterpret_cast<const uint4*>(row + q80p::kNib) + b);
-            r.top[i] = load_cs(reinterpret_cast<const uint2*>(row + q80p::kTop) + b);
-            r.d[i] = __half2float(load_cs(reinterpret_cast<const half*>(row + q80p::kScales) + b));
+            r.nib[i] = basalt::kernels::load_cs(reinterpret_cast<const uint4*>(row + q80p::kNib) + b);
+            r.top[i] = basalt::kernels::load_cs(reinterpret_cast<const uint2*>(row + q80p::kTop) + b);
+            r.d[i] = __half2float(basalt::kernels::load_cs(reinterpret_cast<const half*>(row + q80p::kScales) + b));
         }
     }
 }
@@ -354,7 +354,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         for (int t = 0; t < 8; ++t) {
             v[t] = __ldg(q + t);
             sum = DP4A(v[t], 0x01010101, sum);
-            sabs = dp4a((unsigned) abs_s8x4((unsigned) v[t]), 0x01010101u, sabs);   // |-128| counts 128
+            sabs = basalt::kernels::dp4a((unsigned) basalt::kernels::abs_s8x4((unsigned) v[t]), 0x01010101u, sabs);   // |-128| counts 128
         }
         const unsigned dsb = __ldg(reinterpret_cast<const unsigned*>(&blk->ds));
         const float d = __low2float(*reinterpret_cast<const half2*>(&dsb));
@@ -404,7 +404,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         }
         // lane L holds c of column (L / (16 / P)) % P when L < 16, and lane L + 16 its half-width
         const float cs = sum_scatter<2 * P>(v, lane);
-        const float ws = __shfl_xor_w32( cs, 16);
+        const float ws = basalt::kernels::__shfl_xor_w32( cs, 16);
         const int col = (lane / (16 / P)) % P;
         // the rounding of both sides is far inside the 1/16 margin (see the header)
         const float m = fmaf(ws, 1.0625f, 1e-6f);
@@ -418,7 +418,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
     for (int j = 0; j < NC; ++j) {   // the lanes holding column j share its maximum
         float m = lmax[j];
 #pragma unroll
-        for (int o = 16; o; o >>= 1) m = fmaxf(m, __shfl_xor_w32( m, o));
+        for (int o = 16; o; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32( m, o));
         if (lane == 0) wmax[warp][j] = m;
     }
     __syncthreads();
@@ -444,13 +444,13 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
     for (int c = warp; c < NC; c += WPB) {
         unsigned v[VHIST / 32], tot[VHIST / 32];   // lane l of row i: bin 32 i + l
 #pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) v[i] = load_cg(&vs->hist[c][i * 32 + lane]);
+        for (int i = 0; i < VHIST / 32; ++i) v[i] = basalt::kernels::load_cg(&vs->hist[c][i * 32 + lane]);
 #pragma unroll
         for (int i = 0; i < VHIST / 32; ++i) {
             unsigned sum = v[i];
 #pragma unroll
             for (int offset = 16; offset > 0; offset >>= 1)
-                sum += __shfl_xor_w32( sum, offset, 32);
+                sum += basalt::kernels::__shfl_xor_w32( sum, offset, 32);
             tot[i] = sum;
         }
         unsigned run = 0, row_v = 0;
@@ -466,10 +466,10 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
             unsigned suf = row_v;   // this bin's count and those of the bins above it in the row
 #pragma unroll
             for (int o = 1; o < 32; o <<= 1) {
-                const unsigned u = __shfl_down_w32( suf, o);
+                const unsigned u = basalt::kernels::__shfl_down_w32( suf, o);
                 if (lane + o < 32) suf += u;
             }
-            const unsigned m = wave32_ballot( run + suf >= want);
+            const unsigned m = basalt::kernels::wave32_ballot( run + suf >= want);
             bin = rw * 32 + 31 - __clz((int) m);
         }
         if (lane == 0)   // fewer than K maxima, the lowest bin, or a column without finite scales: every row
@@ -482,7 +482,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         if (tid == 0) {
             __threadfence();
             volatile unsigned* l = pub;
-            for (int c = 0; c < NC; ++c) l[kLinkPub + 1 + c] = __float_as_uint(load_cg(&vs->thr[c]));
+            for (int c = 0; c < NC; ++c) l[kLinkPub + 1 + c] = __float_as_uint(basalt::kernels::load_cg(&vs->thr[c]));
             __threadfence_system();
             l[kLinkPub] = l[kLinkSeq];
             __threadfence_system();
@@ -497,9 +497,9 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
             if (l[kLinkPub] == want) {
                 __threadfence_system();
                 const uint4* p = reinterpret_cast<const uint4*>(sub + kLinkPub);   // words 32..43
-                const uint4 a = load_cv(p), b = load_cv(p + 1), c3 = load_cv(p + 2);
+                const uint4 a = basalt::kernels::load_cv(p), b = basalt::kernels::load_cv(p + 1), c3 = basalt::kernels::load_cv(p + 2);
                 const unsigned t[8] = {a.y, a.z, a.w, b.x, b.y, b.z, b.w, c3.x};
-                for (int c = 0; c < NC; ++c) vs->thr[c] = fmaxf(load_cg(&vs->thr[c]), __uint_as_float(t[c]));
+                for (int c = 0; c < NC; ++c) vs->thr[c] = fmaxf(basalt::kernels::load_cg(&vs->thr[c]), __uint_as_float(t[c]));
                 break;
             }
             if ((i & 63u) == 0u) {
@@ -507,7 +507,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kPubWaitNs) break;   // its own thresholds: complete, only wider
             }
-            sleep_short(64);
+            basalt::kernels::sleep_short(64);
         }
     }
 }
@@ -551,7 +551,7 @@ __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n1
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) break;
             }
-            sleep_short(32);
+            basalt::kernels::sleep_short(32);
         }
         __threadfence_system();
         ok = got;
@@ -559,7 +559,7 @@ __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n1
     }
     __syncthreads();
     if (!ok) return;
-    for (int i = threadIdx.x; i < n16; i += blockDim.x) x[i] = load_cv(in + i);
+    for (int i = threadIdx.x; i < n16; i += blockDim.x) x[i] = basalt::kernels::load_cv(in + i);
     if (threadIdx.x == 0) *k = *(const volatile int*) ((const uint8_t*) in + ko);
 }
 
@@ -572,13 +572,13 @@ __global__ void __launch_bounds__(256) q80p_list_kernel(const float* __restrict_
     __shared__ float thr[NC];
     __shared__ bool last;
     const int keep = __ldg(k);
-    if (threadIdx.x < NC) thr[threadIdx.x] = load_cg(&vs->thr[threadIdx.x]);
+    if (threadIdx.x < NC) thr[threadIdx.x] = basalt::kernels::load_cg(&vs->thr[threadIdx.x]);
     __syncthreads();
     if (keep != 0) {
         uint2* pairs = reinterpret_cast<uint2*>(list + kListHead);
         for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NC * n_out; i += gridDim.x * blockDim.x) {
             const int j = i / n_out;
-            const float v = load_cg(y + i);
+            const float v = basalt::kernels::load_cg(y + i);
             if (!(v < thr[j])) {   // NaN: listed, as the exact pass scores it
                 const unsigned p = atomicAdd(&vs->lcnt[j], 1u);
                 pairs[(size_t) j * n_out + p] = make_uint2((unsigned) (i - j * n_out), __float_as_uint(v));
@@ -592,7 +592,7 @@ __global__ void __launch_bounds__(256) q80p_list_kernel(const float* __restrict_
     if (!last) return;
     __threadfence();
     if (threadIdx.x < 8) {
-        const unsigned c = keep != 0 && threadIdx.x < NC ? load_cg(&vs->lcnt[threadIdx.x]) : 0u;
+        const unsigned c = keep != 0 && threadIdx.x < NC ? basalt::kernels::load_cg(&vs->lcnt[threadIdx.x]) : 0u;
         *(volatile unsigned*) (list + threadIdx.x) = c;
         *(volatile unsigned*) (list + 8 + threadIdx.x) = threadIdx.x < NC ? __float_as_uint(thr[threadIdx.x]) : 0u;
         vs->lcnt[threadIdx.x] = 0u;
@@ -630,7 +630,7 @@ __global__ void __launch_bounds__(256) q80p_merge_kernel(float* __restrict__ y, 
                 if (t0 == 0) t0 = t;
                 else if (dm_elapsed_ns(t0, t, wall_clock_rate_khz) > kLinkWaitNs) { d = kLinkFail; break; }
             }
-            sleep_short(32);
+            basalt::kernels::sleep_short(32);
         }
         ok = (d & kLinkFail) == 0u;
         if (!ok) l[kLinkErr] = want;
@@ -639,12 +639,12 @@ __global__ void __launch_bounds__(256) q80p_merge_kernel(float* __restrict__ y, 
     __syncthreads();
     if (!ok || j >= ncols) return;
     const uint2* pairs = reinterpret_cast<const uint2*>(list + kListHead) + (size_t) j * list_rows;
-    const unsigned n0 = lane == 0 ? load_cv(list + j) : 0u;
-    const uint2 e0 = lane < list_rows ? load_cv(pairs + lane) : make_uint2(0u, 0u);
-    const unsigned n = __shfl_w32( n0, 0);
+    const unsigned n0 = lane == 0 ? basalt::kernels::load_cv(list + j) : 0u;
+    const uint2 e0 = lane < list_rows ? basalt::kernels::load_cv(pairs + lane) : make_uint2(0u, 0u);
+    const unsigned n = basalt::kernels::__shfl_w32( n0, 0);
     if ((unsigned) lane < n) y[(size_t) j * n_out + first + (int) e0.x] = __uint_as_float(e0.y);
     for (unsigned i = 32 + lane; i < n; i += 32) {
-        const uint2 e = load_cv(pairs + i);
+        const uint2 e = basalt::kernels::load_cv(pairs + i);
         y[(size_t) j * n_out + first + (int) e.x] = __uint_as_float(e.y);
     }
 }

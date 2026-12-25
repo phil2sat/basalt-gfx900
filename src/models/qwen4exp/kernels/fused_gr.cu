@@ -7,8 +7,6 @@
 #include "smem_opt_in.cuh"
 
 #include <hip/hip_runtime.h>
-#include "basalt/kernels/wave32.hpp"
-#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <atomic>

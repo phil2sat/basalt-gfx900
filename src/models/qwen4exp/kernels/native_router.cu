@@ -36,12 +36,12 @@ namespace basalt::kernels {
 namespace {
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
-    for (int mask = 16; mask; mask >>= 1) value += __shfl_xor_w32( value, mask, 32);
+    for (int mask = 16; mask; mask >>= 1) value += basalt::kernels::__shfl_xor_w32( value, mask, 32);
     return value;
 }
 __device__ __forceinline__ float warp_max(float value) {
 #pragma unroll
-    for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, __shfl_xor_w32( value, mask, 32));
+    for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, basalt::kernels::__shfl_xor_w32( value, mask, 32));
     return value;
 }
 // The warp's largest / smallest unsigned word.  The CUDA sm_80 `__reduce_{max,min}_sync` intrinsics have no HIP
@@ -50,7 +50,7 @@ __device__ __forceinline__ float warp_max(float value) {
 __device__ __forceinline__ uint32_t warp_max_u32(uint32_t value) {
 #pragma unroll
     for (int mask = 16; mask; mask >>= 1) {
-        const uint32_t other = __shfl_xor_w32( value, mask, 32);
+        const uint32_t other = basalt::kernels::__shfl_xor_w32( value, mask, 32);
         value = other > value ? other : value;
     }
     return value;
@@ -58,7 +58,7 @@ __device__ __forceinline__ uint32_t warp_max_u32(uint32_t value) {
 __device__ __forceinline__ uint32_t warp_min_u32(uint32_t value) {
 #pragma unroll
     for (int mask = 16; mask; mask >>= 1) {
-        const uint32_t other = __shfl_xor_w32( value, mask, 32);
+        const uint32_t other = basalt::kernels::__shfl_xor_w32( value, mask, 32);
         value = other < value ? other : value;
     }
     return value;
@@ -182,7 +182,7 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
     const int expert = route_row<REG, KT, NORM>(logits, ids, weights, lane);
     const int32_t slot = lane < KT && expert >= 0 && expert < p.n_expert ? p.res[expert] : -1;
     if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[expert], 1u);   // the expert map's routed counts
-    if (wave32_ballot( lane < KT && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
+    if (basalt::kernels::wave32_ballot( lane < KT && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
         if (lane == 0) {
             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
             if (p.plan_err != nullptr) { *p.plan_err = 1; __threadfence_system(); }
@@ -228,25 +228,25 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
     const int x = lane < n ? ids[lane] : -1;
     const int32_t slot = lane < n && x >= 0 && x < p.n_expert ? p.res[x] : -1;
     if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[x], 1u);   // the expert map's routed counts
-    if (wave32_ballot( lane < n && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
+    if (basalt::kernels::wave32_ballot( lane < n && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
         if (lane == 0) {
             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
             if (p.plan_err != nullptr) { *p.plan_err = 1; __threadfence_system(); }
         }
         return;
     }
-    unsigned same = wave32_ballot( lane < n);   // the lanes of x (resident_plan_block's ballots)
+    unsigned same = basalt::kernels::wave32_ballot( lane < n);   // the lanes of x (resident_plan_block's ballots)
 #pragma unroll
     for (int bit = 0; bit < 10; ++bit) {
-        const unsigned set = wave32_ballot( (x >> bit) & 1);
+        const unsigned set = basalt::kernels::wave32_ballot( (x >> bit) & 1);
         same &= (x >> bit) & 1 ? set : ~set;
     }
     const int first = lane < n ? __ffs(same) - 1 : 32;
     const bool is_first = lane < n && first == lane;
-    const unsigned firsts = wave32_ballot( is_first);
+    const unsigned firsts = basalt::kernels::wave32_ballot( is_first);
     int ent = 0;   // the entries of the experts whose first entry comes earlier
     for (int i = 0; i < 32; ++i) {
-        const int fi = __shfl_w32( first, i);
+        const int fi = basalt::kernels::__shfl_w32( first, i);
         ent += i < n && fi < first ? 1 : 0;
     }
     const long long capx = p.capx;
@@ -324,7 +324,7 @@ __global__ void route_prior(const float* logits, ResidentTabs held, float boost,
             int hit = 16;
 #pragma unroll
             for (int i = 15; i >= 0; --i) if (u[i] == best) hit = i;
-            const unsigned lanes = wave32_ballot( hit < 16);
+            const unsigned lanes = basalt::kernels::wave32_ballot( hit < 16);
             if (lane == __ffs(lanes) - 1) {
 #pragma unroll
                 for (int i = 0; i < 16; ++i) if (i == hit) u[i] = -INFINITY;
@@ -342,10 +342,10 @@ __global__ void route_prior(const float* logits, ResidentTabs held, float boost,
         }
 #pragma unroll
         for (int mask = 16; mask; mask >>= 1) {
-            const float other = __shfl_xor_w32( best, mask, 32);
-            const float other_prob = __shfl_xor_w32( prob, mask, 32);
-            const int other_id = __shfl_xor_w32( expert, mask, 32);
-            const int other_in = __shfl_xor_w32( in, mask, 32);
+            const float other = basalt::kernels::__shfl_xor_w32( best, mask, 32);
+            const float other_prob = basalt::kernels::__shfl_xor_w32( prob, mask, 32);
+            const int other_id = basalt::kernels::__shfl_xor_w32( expert, mask, 32);
+            const int other_in = basalt::kernels::__shfl_xor_w32( in, mask, 32);
             if (other > best || (other == best && other_id < expert)) { best = other; prob = other_prob; expert = other_id; in = other_in; }
         }
         if ((expert & 31) == lane) {
@@ -359,8 +359,8 @@ __global__ void route_prior(const float* logits, ResidentTabs held, float boost,
     const float inverse_selected_sum = 1.0f / selected_sum;
     if (lane < 10) weights[lane] = selected * inverse_selected_sum;
     if (counts != nullptr) {
-        const unsigned changed = wave32_ballot( lane < 10 && selected < tenth);
-        const unsigned outside = wave32_ballot( lane < 10 && selected_res == 0);
+        const unsigned changed = basalt::kernels::wave32_ballot( lane < 10 && selected < tenth);
+        const unsigned outside = basalt::kernels::wave32_ballot( lane < 10 && selected_res == 0);
         if (lane == 0) {
             atomicAdd(&counts[3], 10ull);
             atomicAdd(&counts[4], (unsigned long long) __popc(changed));

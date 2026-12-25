@@ -11,6 +11,8 @@
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -23,21 +25,6 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 namespace basalt::prefill {
-namespace {
-
-__device__ __forceinline__ uint16_t hip_half_to_bits(__half value) {
-    uint16_t bits;
-    __builtin_memcpy(&bits, &value, sizeof(bits));
-    return bits;
-}
-
-__device__ __forceinline__ __half hip_half_from_bits(uint16_t bits) {
-    __half value;
-    __builtin_memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
-}  // namespace
 using models::qwen4exp::kFlash;
 using models::qwen4exp::kMoe;
 using models::qwen4exp::kMoeShape;
@@ -47,7 +34,7 @@ using models::qwen4exp::kShapeCount;
 using models::qwen4exp::shape_index;
 static_assert(kShapeCount == 3, "each shape has its own copy of this file's code below and has a case in each entry point");
 
-// the kernels, once for each shape: kFlash's copy is the code it always had, the others have their own widths
+// the kernels, once for each shape: Flash-Next's copy is the code it always had, the others have their own widths
 #define Q4_NS prefill_flash
 #define Q4_N 2560
 #define Q4_LR 320
@@ -272,7 +259,7 @@ __global__ void h_to_f_kernel(const uint16_t* __restrict__ x, float* __restrict_
         *reinterpret_cast<float4*>(y + i) = make_float4(f[0], f[1], f[2], f[3]);
         *reinterpret_cast<float4*>(y + i + 4) = make_float4(f[4], f[5], f[6], f[7]);
     } else {
-        for (int64_t j = i; j < n; ++j) y[j] = __half2float(hip_half_from_bits(x[j]));
+        for (int64_t j = i; j < n; ++j) y[j] = __half2float(__ushort_as_half(x[j]));
     }
 }
 }  // namespace
@@ -291,17 +278,12 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
     prefill_flash::to_bf16(x, y, n, stream, ylo);
 }
 void warm_prompt_kernels() {
-    hipFuncAttributes attributes{};
-    const hipError_t a3b_status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(prefill_a3b::gr_broadcast_kernel));
-    if (a3b_status != hipSuccess) {
-        basalt::log::error("basalt", "prefill warmup a3b gr_broadcast: %s", hipGetErrorString(a3b_status));
-        std::exit(EXIT_FAILURE);
-    }
-    const hipError_t flash_status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(prefill_flash::gr_norm_kernel));
-    if (flash_status != hipSuccess) {
-        basalt::log::error("basalt", "prefill warmup flash gr_norm: %s", hipGetErrorString(flash_status));
-        std::exit(EXIT_FAILURE);
-    }
+    hipFuncAttributes a;
+    (void) hipFuncGetAttributes(&a, (const void*) prefill_a3b::gr_broadcast_kernel);   // this file's kernels, every shape's copy
+    (void) (void) hipGetLastError();
+    // the GDN prompt kernels and the indexer's are shared with the decode path and load with their first launch
+    (void) hipFuncGetAttributes(&a, (const void*) prefill_flash::gr_norm_kernel);
+    (void) (void) hipGetLastError();
 }
 
 }  // namespace basalt::prefill
