@@ -166,8 +166,8 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
     int count = 0;
     if (!ck(hipGetDeviceCount(&count), "hipGetDeviceCount", err)) return false;
     if (device < 1 || device >= count) {
-        err = "peer experts: CUDA device " + std::to_string(device) + " is not visible (" + std::to_string(count) +
-              " devices; set CUDA_VISIBLE_DEVICES)";
+        err = "peer experts: HIP device " + std::to_string(device) + " is not visible (" + std::to_string(count) +
+              " devices; set HIP_VISIBLE_DEVICES)";
         return false;
     }
     n_layers_ = n_layers;

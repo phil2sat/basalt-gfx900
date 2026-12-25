@@ -29,7 +29,7 @@
 #include <cstdint>
 #include <cstring>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__) || defined(__HIPCC__)
 #define F16_HD __host__ __device__
 #else
 #define F16_HD
@@ -105,7 +105,7 @@ F16_HD inline float f32_from_f16(uint16_t h) {
     return f;
 }
 
-/// The 16-bit KV pool's storage format.  CUDA: fp16, as llama.cpp stores it.  HIP (gfx900): BF16 - the same two
+/// The 16-bit KV pool's storage format.  HIP: fp16, as llama.cpp stores it.  HIP (gfx900): BF16 - the same two
 /// bytes, but fp16 saturates at 65504 (`f16_from_f32` returns inf beyond it, and a single large V row then poisons
 /// every attention read that touches its page), while bf16 keeps fp32's exponent range.
 F16_HD inline uint16_t kv16_from_f32(float f) {

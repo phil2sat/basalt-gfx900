@@ -31,7 +31,7 @@ static hipError_t copy_small(void* dst, const void* src, size_t bytes, hipStream
 }
 
 // The residency tables the window classifies with: host_res and the peer's, as they are now (between windows).
-// Each upload is queued on the stream that reads it (CUDA0's window, the peer's): a plain hipMemcpy from pageable
+// Each upload is queued on the stream that reads it (GPU0's window, the peer's): a plain hipMemcpy from pageable
 // memory may return before its DMA lands, and the window's route kernel would then read a table half old, half new
 // (an expert with two tiers in one ring).
 bool Verifier::dm_sync(std::string& err) {

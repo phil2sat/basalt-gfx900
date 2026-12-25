@@ -30,7 +30,7 @@
 
 #include <cstdint>
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__) || defined(__HIPCC__)
 #define QSA_SEG_HD __host__ __device__
 #else
 #define QSA_SEG_HD

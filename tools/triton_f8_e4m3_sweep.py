@@ -1,5 +1,5 @@
 """num_warps x waves_per_eu sweep of the F8_E4M3 x F32 Triton kernel on gfx900, with the VGPR/spill counts
-from the code object (llvm-readelf --notes).  Timed with a CUDA graph (no Python launch overhead).
+from the code object (llvm-readelf --notes).  Timed with a HIP graph (no Python launch overhead).
 
     python tools/triton_f8_e4m3_sweep.py
 """
@@ -17,7 +17,7 @@ out = torch.empty(ROWS, dtype=torch.float32, device="cuda")
 def graph_us(fn, reps=200):
     for _ in range(5): fn()
     torch.cuda.synchronize()
-    g = torch.cuda.CUDAGraph()
+    g = torch.cuda.HIPGraph()
     with torch.cuda.graph(g):
         for _ in range(reps): fn()
     torch.cuda.synchronize(); g.replay(); torch.cuda.synchronize()

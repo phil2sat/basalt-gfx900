@@ -118,7 +118,7 @@ void validate(const QsaShapes& s, const char* who) {
     }
 }
 
-// the 16-bit scratch/pool rows: fp16 on CUDA, bf16 on HIP (f16_bits.hpp)
+// the 16-bit scratch/pool rows: fp16 on HIP, bf16 on HIP (f16_bits.hpp)
 __device__ __forceinline__ float h2f(uint16_t bits) { return kv16_to_f32(bits); }
 
 // GFX900's OCML device library does not resolve the f64 RTE divide/sqrt entry points.
@@ -201,7 +201,7 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
         // intrinsics, and using them on doubles silently rounds every operation to float.  `ss` then carries
         // only float precision (121.82236480712891 against the reference's 121.82236342931094) and the spare
         // key comes out 0.4 f32 ulp away - close enough that only a BIT-EXACT assertion notices.
-        // qsa_div_rn/qsa_sqrt_rn keep the normalization in double on CUDA and GFX900 HIP.
+        // qsa_div_rn/qsa_sqrt_rn keep the normalization in double on HIP and GFX900 HIP.
         for (int i = 0; i < idx_dim; ++i) {
             const double v = (double) raw[i];
             ss = __dadd_rn(ss, __dmul_rn(v, v));
@@ -278,7 +278,7 @@ __global__ void qsa_index_kernel(const float* __restrict__ pooled,
     const long long b = blockIdx.x;
     // A BLOCK PAST THE COMPLETED-BLOCK COUNT MUST DO NOTHING.  This is what lets the LAYER launch a CONSTANT
     // grid of the maximum block count instead of this token's `n_bid + 1`: a grid sized from a per-token value
-    // is a per-token LAUNCH CONFIGURATION, and a CUDA graph bakes those in exactly as it bakes in an argument.
+    // is a per-token LAUNCH CONFIGURATION, and a HIP graph bakes those in exactly as it bakes in an argument.
     // Without this guard, a capacity-sized grid would score pooled rows that have not been written yet -
     // reading zeros and producing a plausible score for a block that does not exist.
     if (b > n_bid) return;
@@ -549,7 +549,7 @@ inline unsigned grid_for(long long n, int threads) {
 }  // namespace
 
 /// THE STEP STATE, UPLOADED.  Every kernel below reads its per-token counts from here rather than from a kernel
-/// argument, because a CUDA graph bakes arguments in at capture time - see the long note in `qsa.hpp`.  This
+/// argument, because a HIP graph bakes arguments in at capture time - see the long note in `qsa.hpp`.  This
 /// module-level buffer is what lets the OLD host-scalar signatures keep working unchanged while the kernels
 /// already read the device values; the layer will pass its own buffer once it captures.
 ///
@@ -756,7 +756,7 @@ void indexer_key_append(const float* raw, const int32_t* pos_dev, int32_t pos_ba
     const int threads = (int) s.idx_dim;
     const size_t smem = (size_t) s.idx_dim * sizeof(double);
     // **ONE LAUNCH, NO HOST BRANCH ON THE POSITION.**  The completion rotation is inside the kernel now.  The
-    // arguments here are identical for every token, which is the property a CUDA graph needs: this function can
+    // arguments here are identical for every token, which is the property a HIP graph needs: this function can
     // be captured and replayed, and the position arrives through `pos_dev` like every other kernel's data.
     indexer_key_append_kernel<<<1, threads, smem, (hipStream_t) stream>>>(
         raw, pos_dev, (int) pos_base, w_k_norm, eps, b.tail, b.dead, b.pooled, b.block_pos, (int) s.idx_dim,

@@ -890,17 +890,17 @@ void fused_gr_check() {
     else if (okv[kHcSplit]) use = kHcSplit;
     g_variant[dev].store(use);
     if (!ran)
-        basalt::log::warn("basalt hc", "CUDA%d: the check of split/staged could not run (%s)", dev, why[0].c_str());
+        basalt::log::warn("basalt hc", "HIP%d: the check of split/staged could not run (%s)", dev, why[0].c_str());
     static const char* const name[4] = {"", "plain", "split", "staged"};
     for (int v = kHcStaged; v >= kHcSplit; --v)
         if (v <= want && !okv[v] && ran)
-            basalt::log::warn("basalt hc", "CUDA%d: the %s read differs from the plain read on this card - not used: "
+            basalt::log::warn("basalt hc", "HIP%d: the %s read differs from the plain read on this card - not used: "
                                  "%s", dev, name[v], why[v].c_str());
     static const char* const what[4] = {
         "", "the plain read (the norm per token, the down projection on 41 blocks)",
         "split (the norm per token and stream, then the plain read's down projection)",
         "staged (the norm per token and stream, the down projection's activations staged ahead by cp.async)"};
-    basalt::log::info("basalt hc", "CUDA%d: the hyper-connection read runs as %s%s", dev, what[use],
+    basalt::log::info("basalt hc", "HIP%d: the hyper-connection read runs as %s%s", dev, what[use],
                  use >= kHcSplit ? "; checked bit for bit against the plain read on this card" : "");
 }
 

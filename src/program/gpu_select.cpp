@@ -218,7 +218,7 @@ std::string required_arch_name() {
 }  // namespace
 
 // The main GPU runs the model's decode kernels for the architecture this binary targets.
-// CUDA peer kernels may additionally support sm_89 (Ada) in a -DPEER_ADA=ON build.
+// HIP peer kernels may additionally support sm_89 (Ada) in a -DPEER_ADA=ON build.
 bool gpu_main_supported(const GpuCard& c) {
 #if defined(BASALT_HIP)
     if (!c.hip_arch.empty()) return core::hip_arch_is_ours(c.hip_arch);
@@ -312,7 +312,7 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
         for (double v : shares) sum += v;
         for (double v : shares) c.shares.push_back(v / sum);
     }
-    // The remaining cards must match the target architecture for split/tensor; CUDA peer may also use sm_89.
+    // The remaining cards must match the target architecture for split/tensor; HIP peer may also use sm_89.
     for (size_t idx = 1; known && idx < count; ++idx) {
         const GpuCard& g = visible[(size_t) c.cards[idx]];
         const std::string who = gpu_label(visible, c.cards[idx]);
@@ -346,7 +346,7 @@ std::string check_gpu_modes(const GpuChoice& c, const std::string& model, const 
         return head + " takes at most " + std::to_string(most) + " cards" +
                (c.mode == GpuMode::Peer ? " (the main card and " + std::to_string(most - 1) + (most == 2 ? " peer)" : " peers)") : std::string()) +
                "; gpu names " + std::to_string(c.cards.size());
-    // A CUDA sm_89 peer runs only when this build includes the corresponding peer kernels.
+    // A HIP sm_89 peer runs only when this build includes the corresponding peer kernels.
     for (size_t i = 1; c.mode == GpuMode::Peer && !m.peer_ada && i < c.cards.size(); ++i) {
         const int k = c.cards[i];
         if (k >= 0 && (size_t) k < visible.size() && visible[(size_t) k].cc_major == 8 && visible[(size_t) k].cc_minor == 9)
@@ -378,14 +378,14 @@ std::vector<GpuCard> visible_gpus(bool& known) {
     }
     return out;
 #else
-    const char* env = std::getenv("CUDA_VISIBLE_DEVICES");
+    const char* env = std::getenv("HIP_VISIBLE_DEVICES");
     if (env == nullptr) {
         known = nv.ok;
         return nv.cards;
     }
     known = true;
     std::vector<GpuCard> out;
-    // CUDA reads the list up to the first entry it cannot use; "-1" or an empty list hides every card
+    // HIP reads the list up to the first entry it cannot use; "-1" or an empty list hides every card
     for (const std::string& w : split_commas(env)) {
         if (w.empty() || w == "-1") break;
         GpuCard c;
@@ -418,9 +418,9 @@ void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& car
 #if defined(BASALT_HIP)
     basalt::platform::set_env("HIP_VISIBLE_DEVICES", list);
 #else
-    // numbers are nvidia-smi's, which is the PCI bus order; CUDA's own default order differs
-    basalt::platform::set_env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-    basalt::platform::set_env("CUDA_VISIBLE_DEVICES", list);
+    // numbers are nvidia-smi's, which is the PCI bus order; HIP's own default order differs
+    basalt::platform::set_env("HIP_DEVICE_ORDER", "PCI_BUS_ID");
+    basalt::platform::set_env("HIP_VISIBLE_DEVICES", list);
 #endif
 }
 

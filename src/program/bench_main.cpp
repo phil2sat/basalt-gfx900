@@ -58,8 +58,8 @@
 #ifndef BASALT_BENCH_BUILD_TYPE
 #define BASALT_BENCH_BUILD_TYPE "unknown"
 #endif
-#ifndef BASALT_BENCH_CUDA
-#define BASALT_BENCH_CUDA "unknown"
+#ifndef BASALT_BENCH_HIP
+#define BASALT_BENCH_HIP "unknown"
 #endif
 
 namespace fs = std::filesystem;
@@ -155,7 +155,7 @@ public:
         return "unknown";
     }
     Snap snap(size_t i) const { return i < dev_.size() ? snap_of(dev_[i]) : Snap{}; }
-    /// The card at a PCI bus id (as the CUDA runtime prints it); false when NVML does not know it.
+    /// The card at a PCI bus id (as the HIP runtime prints it); false when NVML does not know it.
     bool snap_bus(const std::string& id, Snap& out) const {
         void* h = nullptr;
         if (!ok_ || !bus_ || bus_(id.c_str(), &h) != 0) return false;
@@ -1389,7 +1389,7 @@ int main(int argc, char** argv) {
         j.key("engine_version"); j.str(BASALT_VERSION);
         j.key("commit"); j.str(BASALT_BENCH_GIT);
         j.key("build_type"); j.str(BASALT_BENCH_BUILD_TYPE);
-        j.key("cuda_toolkit"); j.str(BASALT_BENCH_CUDA);
+        j.key("cuda_toolkit"); j.str(BASALT_BENCH_HIP);
         j.key("power_limit"); j.str(power);
         j.key("repetitions"); j.integer(o.reps);
         j.key("driver"); j.str(nvml.driver());

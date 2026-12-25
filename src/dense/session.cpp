@@ -33,7 +33,7 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
         cudaStreamCreateWithFlags(&st.side, cudaStreamNonBlocking) != cudaSuccess ||
         cudaEventCreateWithFlags(&st.fork, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&st.join, cudaEventDisableTiming) != cudaSuccess) {
-        err = "cannot create a CUDA stream";
+        err = "cannot create a HIP stream";
         return false;
     }
     // the drafter's state, the logits and the picks on the card that holds layer 0

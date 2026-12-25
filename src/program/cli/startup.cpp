@@ -98,9 +98,9 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         basalt::log::warn("basalt", "full-speed scheduling refused: decode slows while the window is in the background");
     // Kernels load on first use: loading every kernel of the engine and of cuBLAS at context creation holds a few
     // hundred MiB of device memory for code that never runs.  The expert cache's sizing keeps back room for what loads
-    // later (`kLazyKernelsMib`).  CUDA_MODULE_LOADING=EAGER restores the up-front load; batched serving sets it (below).
-    const bool module_loading_set = std::getenv("CUDA_MODULE_LOADING") != nullptr;
-    if (!module_loading_set) basalt::platform::set_env("CUDA_MODULE_LOADING", "LAZY");
+    // later (`kLazyKernelsMib`).  HIP_MODULE_LOADING=EAGER restores the up-front load; batched serving sets it (below).
+    const bool module_loading_set = std::getenv("HIP_MODULE_LOADING") != nullptr;
+    if (!module_loading_set) basalt::platform::set_env("HIP_MODULE_LOADING", "LAZY");
     if (const auto code = find_model(argc, argv, adapter)) return *code;
     out = adapter != nullptr ? adapter->make_options() : std::make_unique<CommonOptions>();
     CommonOptions& o = *out;
@@ -126,8 +126,8 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     }
     // Batched serving reads a prompt on its own thread while verify windows run.  A lazy kernel load on that thread
     // synchronizes the context and can wait on a window kernel that waits on the load, so batched serving loads every
-    // kernel up front.  An explicit CUDA_MODULE_LOADING wins.
-    if (o.serve && o.batch >= 2 && !module_loading_set) basalt::platform::set_env("CUDA_MODULE_LOADING", "EAGER");
+    // kernel up front.  An explicit HIP_MODULE_LOADING wins.
+    if (o.serve && o.batch >= 2 && !module_loading_set) basalt::platform::set_env("HIP_MODULE_LOADING", "EAGER");
     return std::nullopt;
 }
 

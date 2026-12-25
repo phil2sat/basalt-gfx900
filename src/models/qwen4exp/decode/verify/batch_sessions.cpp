@@ -135,7 +135,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                  (long long) lb_, (long long) le_, batch_stream_ ? ", the slots' K/V streamed from RAM" : "");
     if (dm_ != nullptr && dm_->stage_src != nullptr)
         basalt::log::info("basalt verify", "batch windows: a layer with %d+ CPU misses sends a share of them over PCIe to "
-                          "CUDA0", dm_->stage_min);
+                          "GPU0", dm_->stage_min);
     return true;
 }
 

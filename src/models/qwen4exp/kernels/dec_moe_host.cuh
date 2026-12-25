@@ -191,14 +191,14 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         const double n = (double) c[0];
         tot_w += (double) c[2]; tot_l += n; tot_e += n * b;
         std::snprintf(buf, sizeof buf, "  peer %2d%s: %6.2f layers/window, %5.1f%% waited, wait %6.2f us/layer "
-                      "(past CUDA0: peer %5.2f, CPU %5.2f), peer done %6.2f us, CUDA0 done %6.2f us after the doorbell, "
+                      "(past GPU0: peer %5.2f, CPU %5.2f), peer done %6.2f us, GPU0 done %6.2f us after the doorbell, "
                       "%4.1f%% with CPU entries\n",
                       b, b == 15 ? "+" : " ", n / windows, 100.0 * c[1] / n, to_us(c[2] / n), to_us(c[6] / n),
                       to_us(c[7] / n), to_us(c[3] / n), to_us(c[4] / n), 100.0 * c[5] / n);
         tot_p += (double) c[6]; tot_c += (double) c[7];
         s += buf;
     }
-    std::snprintf(buf, sizeof buf, "  total: %.3f ms/window waited (the peer past CUDA0 %.3f, the CPU pool %.3f), %.2f "
+    std::snprintf(buf, sizeof buf, "  total: %.3f ms/window waited (the peer past GPU0 %.3f, the CPU pool %.3f), %.2f "
                   "peer entries/layer\n", to_ms(tot_w) / windows, to_ms(tot_p) / windows, to_ms(tot_c) / windows,
                   tot_l > 0 ? tot_e / tot_l : 0.0);
     s += buf;
@@ -230,7 +230,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows) {
         std::snprintf(buf, sizeof buf, " %.1f", to_us(c[4] / (double) c[1]));
         s += buf;
     }
-    s += "\n  first layers (CUDA0 done / peer done after the doorbell, us):";
+    s += "\n  first layers (GPU0 done / peer done after the doorbell, us):";
     for (int l = 0; l < 4; ++l) {
         const unsigned long long* c = w + kDmStatLayer + kDmStatPerLayer * l;
         if (c[1] == 0) continue;

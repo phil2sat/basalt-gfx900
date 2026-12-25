@@ -93,7 +93,7 @@ dense::Options run_options(const GgufFile& gg, int64_t max_context, int sessions
     return o;
 }
 
-// What a two-card split divides (dense::split_spec) from the pack's bytes per layer, with each card's room: what CUDA device 0
+// What a two-card split divides (dense::split_spec) from the pack's bytes per layer, with each card's room: what HIP device 0
 // and `peer` have free now, less the reserve and a margin.
 model::SplitSpec plan_pack(const GgufFile& gg, const dense::Geometry& g, const dense::Options& o, const dense::BlockDrafter& bd, int peer,
                            int reserve_mib) {
@@ -290,7 +290,7 @@ private:
                           "%.2f GiB free", n_tensors_, (double) dev_bytes_ / 1073741824.0, (double) tensor_payload_bytes(*te) / 1073741824.0,
                           (double) free_b / 1073741824.0);
         if (split_at_ > 0)
-            basalt::log::info("basalt qwen35", "layer split: %.2f GiB of layers %d-%d on CUDA%d", (double) peer_bytes_ / 1073741824.0, split_at_,
+            basalt::log::info("basalt qwen35", "layer split: %.2f GiB of layers %d-%d on HIP%d", (double) peer_bytes_ / 1073741824.0, split_at_,
                               g.n_layers - 1, req.gpus.cards[1].device);
         o.host_embedding_bytes = tensor_payload_bytes(*te);
         o.gpu_weight_bytes = dev_bytes_ + peer_bytes_;
@@ -375,7 +375,7 @@ private:
         }
         split_at_ = cut.first[1];
         split_need_ = cut.need;
-        basalt::log::info("basalt qwen35", "layer split: layers 0-%d (%.2f GiB) on CUDA0, %d-%d (%.2f GiB) on CUDA%d", split_at_ - 1,
+        basalt::log::info("basalt qwen35", "layer split: layers 0-%d (%.2f GiB) on GPU0, %d-%d (%.2f GiB) on HIP%d", split_at_ - 1,
                           (double) cut.need[0] / 1073741824.0, split_at_, geo_->n_layers - 1, (double) cut.need[1] / 1073741824.0,
                           devices[1]);
         return true;
@@ -533,7 +533,7 @@ private:
         if (cudaMalloc((void**) &b.base, bytes) != cudaSuccess) {
             (void) cudaGetLastError();
             blocks_.erase(dev);
-            err = "qwen35: out of device memory for " + std::to_string((unsigned long long) (bytes >> 20)) + " MiB of weights on CUDA" +
+            err = "qwen35: out of device memory for " + std::to_string((unsigned long long) (bytes >> 20)) + " MiB of weights on HIP" +
                   std::to_string(dev);
             return false;
         }
@@ -547,7 +547,7 @@ private:
         const auto it = blocks_.find(dev);
         const uint64_t need = (bytes + 255) & ~(uint64_t) 255;
         if (it == blocks_.end() || it->second.used + need > it->second.size) {
-            err = "qwen35: " + name + " does not fit the weights' block on CUDA" + std::to_string(dev);
+            err = "qwen35: " + name + " does not fit the weights' block on HIP" + std::to_string(dev);
             return nullptr;
         }
         void* d = it->second.base + it->second.used;
@@ -635,7 +635,7 @@ private:
         uint8_t* base = nullptr;
         uint64_t size = 0, used = 0;
     };
-    std::map<int, Block> blocks_;        // per CUDA device: its weights, one allocation
+    std::map<int, Block> blocks_;        // per HIP device: its weights, one allocation
     size_t n_tensors_ = 0;
     uint64_t dev_bytes_ = 0;
     void* embd_ = nullptr;

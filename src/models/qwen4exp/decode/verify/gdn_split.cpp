@@ -24,11 +24,11 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-// The GDN mixer splits by key head when the peer card streams the mixer's bytes faster than CUDA0.  The unit is the
+// The GDN mixer splits by key head when the peer card streams the mixer's bytes faster than GPU0.  The unit is the
 // fewest key heads whose value-head runs fill whole out-projection blocks; the peer's share of the units follows both
-// cards' memory bandwidth, rounded down, and is taken only from a quarter up, CUDA0 keeping at least one unit.  The
+// cards' memory bandwidth, rounded down, and is taken only from a quarter up, GPU0 keeping at least one unit.  The
 // peer holds its heads' weights and state in gdn_head_split.hpp's layout.
-// The key heads CUDA0 keeps when the GDN mixer splits by key head between CUDA0 (dev0) and the peer (dev1); 0 when the
+// The key heads GPU0 keeps when the GDN mixer splits by key head between GPU0 (dev0) and the peer (dev1); 0 when the
 // split is not taken.  Units of key heads whose out-projection columns fill whole 256-value blocks; the peer's units
 // follow the two cards' memory bandwidth, taken only from a quarter of them.
 static bool g_gs_off = false;   // set by Verifier::gs_decide when the split does not pay
@@ -90,7 +90,7 @@ bool Verifier::gs_decide(const WeightTable& wt, const ModelGeometry& g, int dev0
     g_gs_off = !take;
     basalt::log::info("basalt verify", "GDN mixer split by key head: saves %.2f ms per %.1f-token window, costs %.2f "
                          "(%.2f GB of experts off the peer, read as decode misses) -> %s",
-                 save, t_exp, miss, dgb, take ? "split" : "whole on CUDA0");
+                 save, t_exp, miss, dgb, take ? "split" : "whole on GPU0");
     return take;
 }
 
@@ -163,13 +163,13 @@ void Verifier::gs_init() {
             !blocked(s.out->native_type) || s.conv->bytes != (uint64_t) C * (HIST + 1) * 4 ||
             s.a->bytes != (uint64_t) HV * N * 2 || s.b->bytes != (uint64_t) HV * N * 2 ||
             s.dt->bytes != (uint64_t) HV * 4 || s.sa->bytes != (uint64_t) HV * 4 || s.norm->bytes != (uint64_t) S * 4) {
-            basalt::log::warn("basalt verify", "the GDN mixer stays whole on CUDA0: a layer the split does not cover");
+            basalt::log::warn("basalt verify", "the GDN mixer stays whole on GPU0: a layer the split does not cover");
             return;
         }
         src.push_back(s);
     }
     if (src.empty()) return;
-    // each tensor comes down from CUDA0, is sliced on the host and goes up to the peer
+    // each tensor comes down from GPU0, is sliced on the host and goes up to the peer
     std::vector<uint8_t> full, part;
     size_t peer_bytes = 0;
     bool ok = true;
@@ -203,7 +203,7 @@ void Verifier::gs_init() {
         up(part.size(), dst, dev);
     };
     const int P = dm_->pdev, D0 = device_;
-    // CUDA0 runs its own heads in place in the full state (dec_gdn_rec's head map) from packed qkv/z rows and out columns
+    // GPU0 runs its own heads in place in the full state (dec_gdn_rec's head map) from packed qkv/z rows and out columns
     const GdnHeadSlice sl0{HK, HV, S, 0, nk0};
     const std::vector<basalt::core::GdnRun> qr = basalt::core::gdn_qkv_runs(sl), v1 = basalt::core::gdn_vhead_runs(sl, 1),
                                            vs = basalt::core::gdn_vhead_runs(sl, S),
@@ -298,12 +298,12 @@ void Verifier::gs_init() {
     if (!ok) {
         (void) hipGetLastError();
         gs_free();
-        basalt::log::warn("basalt verify", "the GDN mixer stays whole on CUDA0: no room for the peer's share");
+        basalt::log::warn("basalt verify", "the GDN mixer stays whole on GPU0: no room for the peer's share");
         return;
     }
     gs_nk0_ = nk0;
     basalt::log::info("basalt verify",
-                      "the GDN mixer is split by key head: CUDA0 %d of %d key heads (%.0f MiB), the peer %d (%.0f MiB)",
+                      "the GDN mixer is split by key head: GPU0 %d of %d key heads (%.0f MiB), the peer %d (%.0f MiB)",
                       nk0, HK, own_bytes / 1048576.0, HK - nk0, peer_bytes / 1048576.0);
 }
 

@@ -124,7 +124,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && NE == 512 && K == 10;
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
-    // window CUDA0 runs the whole layer and the doorbell only passes
+    // window GPU0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
     const bool gs_split = gs_ring && !v_.batch_rec_;
     // a GDN layer's middle as one persistent kernel (mid_chain.hpp) between the layer's two hc reads: the qkv + z pair,
@@ -217,7 +217,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
     }
-    if (gs_split)   // the peer's key heads added after CUDA0's
+    if (gs_split)   // the peer's key heads added after GPU0's
         dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
@@ -230,7 +230,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // the ring on its own stream, forked after the router, joined where the side branch is
     const bool pk_ring = dm && sh_fork && sh_stream == v_.sh_hi_ && v_.ring_hi_ != nullptr;
     ring_fork = pk_ring;
-    // the read writes the q8_1 rows, post's gate/up launch plans CUDA0's share
+    // the read writes the q8_1 rows, post's gate/up launch plans GPU0's share
     glue_on = false;
     if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_multi && hc_fused_q8_rows_ok()) {
         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
@@ -311,7 +311,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
     }
-    if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
+    if (dm) {   // the tiers, GPU0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;
         ra.n_expert = (int) g.n_expert; ra.layer = (int) l;
@@ -344,7 +344,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             glue_ring.mode = 2; glue_ring.kinds = true;
             glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
-        } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
+        } else if (pk_ring) {   // the ring beside, GPU0's plan and rows here
             hipEventRecord(v_.ev_ring_, cs);
             hipStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
             DmRouteArgs rp = ra;
@@ -357,7 +357,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             ra.mode = 1;
         }
         if (!glue_on) dec_moe_route(ra, cs);
-        if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and CUDA0's own experts
+        if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and GPU0's own experts
             hipEventRecord(v_.dm_->st_fork, cs);
             hipStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
             PdlScope pst(false);

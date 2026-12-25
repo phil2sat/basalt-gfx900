@@ -30,7 +30,7 @@ struct DeviceInfo {
     int multi_processor_count = 0;
 };
 
-// How many devices the runtime enumerates, numbered as CUDA_VISIBLE_DEVICES numbers them; 0 when
+// How many devices the runtime enumerates, numbered as HIP_VISIBLE_DEVICES numbers them; 0 when
 // there is none (or no usable runtime).  `device_info` throws on a card this binary cannot run, so a caller that LISTS
 // every card (`basalt-device --list-devices`) counts them with this first.
 int device_count();
@@ -72,12 +72,12 @@ double device_h2d_gbps(int ordinal);
 void plan_sms_device(int ordinal);
 int plan_sms(int ordinal = -1);
 
-// Throws when there is no CUDA device.  The engine targets one architecture and must say so rather than
+// Throws when there is no HIP device.  The engine targets one architecture and must say so rather than
 // run slowly on something else: `CMakeLists.txt` refuses to COMPILE for another architecture, and
 // this is the matching check at run time (a binary can be carried to a different machine).
 DeviceInfo device_info(int ordinal = 0);
 
-/// "" when this build has device code for the current device, else CUDA's error: a build for other GPUs would
+/// "" when this build has device code for the current device, else HIP's error: a build for other GPUs would
 /// otherwise fail at its first kernel launch, with nothing that names the cause.
 std::string device_code_error();
 

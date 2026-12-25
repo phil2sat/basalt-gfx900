@@ -33,7 +33,7 @@ __device__ __forceinline__ void dm_prefetch_l2(const T* ptr) {
 #endif
 }
 
-// DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] CUDA0's work done, S[2] the peer landed, S[3] every
+// DM_WAIT_STATS: one layer's times (S[0] doorbell, S[1] GPU0's work done, S[2] the peer landed, S[3] every
 // tier landed, S[4] the CPU pool landed) into the counters; one thread, after every time is stored
 __device__ void dm_stat_record(unsigned long long* S, const DmPlan* plan, int layer) {
     const int np = plan->counts[2], nc = plan->counts[3];
@@ -206,8 +206,8 @@ __device__ void dm_stage_split(const DmRouteArgs& a, const int32_t* s_ids, int32
     __syncthreads();
 }
 
-// The tier of expert e from CUDA0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
-// peer) and the further peers' rows: CUDA0, the peer, a further peer (3 + q) or the CPU pool (-1).
+// The tier of expert e from GPU0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
+// peer) and the further peers' rows: GPU0, the peer, a further peer (3 + q) or the CPU pool (-1).
 __device__ __forceinline__ int dm_tier_rows(const DmRouteArgs& a, const int32_t* res0, const int32_t* res1, int32_t e) {
     if (res0[e] >= 0) return 0;
     if (res1 != nullptr && res1[e] >= 0) return 2;
@@ -423,7 +423,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
 }
 
 // native_gu2_kernel's rows with the VRAM plan built in the block (dm_route_kernel's kinds and dm_group for the VRAM
-// tier: an entry is CUDA0's when its id is valid, not repeated within its token and ptab holds its blob).  The blocks
+// tier: an entry is GPU0's when its id is valid, not repeated within its token and ptab holds its blob).  The blocks
 // are co-resident and loop over the (row block, group) items, so each plans once.  Two blocks an SM: the row loop
 // keeps its full register budget.
 //
@@ -958,7 +958,7 @@ __device__ void dm_abort(const DmWatch& w, const DmShared* sm, uint32_t reason, 
                          uint32_t want) {
     if (atomicCAS(w.abort, 0u, 1u) != 0u) return;
     __threadfence_system();
-    *(volatile uint32_t*) w.done_m = 0xffffffffu;   // CUDA0's waits on this window pass
+    *(volatile uint32_t*) w.done_m = 0xffffffffu;   // GPU0's waits on this window pass
     if (w.mdone_m != nullptr) *(volatile uint32_t*) w.mdone_m = 0xffffffffu;
     __threadfence_system();
     if (w.diag_m == nullptr) return;
@@ -1387,7 +1387,7 @@ __device__ __forceinline__ void dm_mix_rows_m(int type, const void* w, int rows,
     }
 }
 
-// CUDA0's VRAM share in one launch over the device plan (a co-resident grid; `sync`: [0] arrivals, [1..] per group).
+// GPU0's VRAM share in one launch over the device plan (a co-resident grid; `sync`: [0] arrivals, [1..] per group).
 template<int TG, int TD>
 __global__ void __launch_bounds__(kDmThreads) dm_vram_kernel(const DmPlan* __restrict__ plan,
                                                              const block_q8_1* __restrict__ xq, NativeExpertLayout L,

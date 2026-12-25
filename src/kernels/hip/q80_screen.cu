@@ -128,7 +128,7 @@ __global__ void __launch_bounds__(512) q80_screen_final_kernel(const Q80B* __res
         __syncthreads();
     }
     // the top-1 path has no probabilities: px::pick<false,false> never touches `part` (px::pick_block would
-    // dereference the null `part` in its tile loop); main's CUDA kernel calls the same pick from warp 0
+    // dereference the null `part` in its tile loop); main's HIP kernel calls the same pick from warp 0
     if (tid < 32) px::pick<false, false>(f, n, n_tiles, nullptr, nullptr, out_id, nullptr);
     if (out_logit && tid == 0) {
         float best = __int_as_float(0xff800000);

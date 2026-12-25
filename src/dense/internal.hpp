@@ -157,7 +157,7 @@ public:
     StagePtr prompt_split;                       // the prompt split: a second card reading long prompts' last layers (null: none)
     StagePtr split;                              // the layer split's second card: layers [le, n) (null: none)
     SplitHand* hand = nullptr;                   // the layer split's decode hand-off, on both cards' models (null: none)
-    Model* split_model = nullptr;                // the split's second card's model, and its CUDA device
+    Model* split_model = nullptr;                // the split's second card's model, and its HIP device
     int split_dev = -1;
     ~Model();
     bool ensure_chunk(std::string& err);
@@ -275,7 +275,7 @@ bool chunk_finish(Model& m, SessionState& st, int T, int64_t pos, std::string& e
 /// The block drafter's context cells at positions pos .. pos + n - 1 from n rows of features `dacc` (device).
 void block_ctx_chunk(Model& m, SessionState& st, const float* dacc, int n, int64_t pos);
 
-/// The stage on CUDA device `dev` with layers [l_min, n_layers) of `w` (their weights on `dev`, the other layers empty):
+/// The stage on HIP device `dev` with layers [l_min, n_layers) of `w` (their weights on `dev`, the other layers empty):
 /// its memory, before the weights land.
 StagePtr make_prompt_split(Model& main, int dev, int l_min, const Weights& w, std::string& err);
 /// Reads tokens [pos, pos + n) of the session `st` (of model `main`) across the cards, true; false with empty `err` when the

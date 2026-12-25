@@ -95,12 +95,12 @@ def main():
                 except Exception as e:
                     print("  BN=%4d warps=%d: %s" % (bn, nw, str(e)[:60]))
 
-        # GPU-side timing without the Python launch overhead: capture the launch in a CUDA graph, replay it
+        # GPU-side timing without the Python launch overhead: capture the launch in a HIP graph, replay it
         def graph_us(fn, reps=200):
             for _ in range(5):
                 fn()
             torch.cuda.synchronize()
-            g = torch.cuda.CUDAGraph()
+            g = torch.cuda.HIPGraph()
             with torch.cuda.graph(g):
                 for _ in range(reps):
                     fn()

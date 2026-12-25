@@ -853,7 +853,7 @@ void FileExpertSource::pin_landed_complement() {
         RamPin rp = pin_ram(complement_allocation_, pc.bounds, /*mapped=*/true, &device);
         if (rp.allocation_backed) {
             partial_pin = bytes;
-            note = "CUDA-pinned through host VMM";
+            note = "HIP-pinned through host VMM";
         } else {
             partial_pin = std::min(bytes, rp.registered_bytes);
             lock_off = rp.lock_off;
@@ -864,7 +864,7 @@ void FileExpertSource::pin_landed_complement() {
                 note = "registered " + std::to_string(partial_pin >> 20) + " MiB in " +
                        std::to_string(slice_at.size()) + " ranges";
                 if (rp.capped) note += "; " + rp.cap_why;
-                if (!rp.refused.empty()) note += "; CUDA registration refused (" + rp.refused + ")";
+                if (!rp.refused.empty()) note += "; HIP registration refused (" + rp.refused + ")";
             } else if (device != nullptr) {
                 note = "page-locked and mapped";
             } else {

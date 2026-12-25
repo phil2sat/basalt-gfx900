@@ -56,7 +56,7 @@ int cache_size(Context& context) {
         const int64_t peer_room = (int64_t) f1 - (((int64_t) std::max(o.peer_reserve_mib, 128) << 20) +
                                                   (int64_t) basalt::core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) + hs +
                                                   (int64_t) peer_prompt_bytes());
-        // CUDA0's cache: its free memory less the reserve and what loads after the cache
+        // GPU0's cache: its free memory less the reserve and what loads after the cache
         const int64_t cache0 = std::max<int64_t>(0, (int64_t) f0 - (((int64_t) o.vram_reserve_mib + 1024) << 20));
         const int64_t outside = std::max<int64_t>(0, (int64_t) expert_total_bytes - cache0 - std::max<int64_t>(peer_room, 0));
         const int64_t split = basalt::core::Verifier::gs_peer_bytes(wt, g, d0, o.peer_device);
@@ -91,7 +91,7 @@ int cache_size(Context& context) {
         // reserve: the reserve is raised only when it cannot hold the room and still leave the floor free beside it.
         int64_t late_room = 0;
         {
-            const char* ml = std::getenv("CUDA_MODULE_LOADING");
+            const char* ml = std::getenv("HIP_MODULE_LOADING");
             constexpr int64_t kLazyKernelsMib = 96;
             constexpr int64_t kSlotWindowsMib = 24;   // one session's solo windows, or the batch windows
             if (o.serve || ml == nullptr || std::strcmp(ml, "EAGER") != 0) late_room += kLazyKernelsMib << 20;
@@ -99,7 +99,7 @@ int cache_size(Context& context) {
         }
         const int64_t reserve_b = std::max<int64_t>((int64_t) o.vram_reserve_mib << 20,
                                                     late_room + ((int64_t) vram_floor_mib() << 20));
-        // the GDN mixer split by key head loads CUDA0's share of the GDN layers after the cache is sized
+        // the GDN mixer split by key head loads GPU0's share of the GDN layers after the cache is sized
         if (o.peer_device >= 1) {
             int d0 = 0;
             hipGetDevice(&d0);
@@ -151,7 +151,7 @@ int cache_size(Context& context) {
             if (!profile.empty()) without = std::min<int64_t>(without, (int64_t) profile.size());
             const bool swaps = !profile.empty() && o.expert_cache < (int64_t) profile.size() && without >= (int64_t) profile.size();
             if (without > 0 && (swaps || o.expert_cache * 2 < without))
-                basalt::log::warn("basalt", "the %d batch slots' sessions (the first is the solo one) take %.1f GiB of CUDA0 beyond it, leaving an "
+                basalt::log::warn("basalt", "the %d batch slots' sessions (the first is the solo one) take %.1f GiB of GPU0 beyond it, leaving an "
                                      "expert cache of %d slots (%.1f GiB) where %lld would fit without them%s. Lower "
                                      "--max-context or drop --slot-full-context (or use fewer --parallel slots)",
                              o.batch, (double) slot_kv_rocm0 / 1073741824.0, o.expert_cache,
@@ -221,7 +221,7 @@ int cache_size(Context& context) {
         if (o.expert_cache > fit) {
             // a WARNING that names the knob: the user asked for this size, and gets fewer slots
             basalt::log::warn("basalt generate", "layer split: --expert-cache %d leaves no room for the "
-                                 "prompt path's buffers (%lld MiB) and the %d MiB reserve on CUDA0: %lld slots instead "
+                                 "prompt path's buffers (%lld MiB) and the %d MiB reserve on GPU0: %lld slots instead "
                                  "(a smaller --vram-reserve-mib leaves more of them)", o.expert_cache,
                          (long long) prefill_mib, o.vram_reserve_mib, (long long) fit);
             o.expert_cache = (int) fit;

@@ -35,7 +35,7 @@
 #define WARP_SIZE 32
 #endif
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
-#define GGML_CUDA_MAX_DEVICES 16
+#define GGML_HIP_MAX_DEVICES 16
 
 #define GGML_UNUSED(x) (void) (x)
 #define GGML_UNUSED_VARS(...) do { (void) sizeof((__VA_ARGS__, 0)); } while (0)
@@ -45,7 +45,7 @@
 
 [[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg);
 
-#define CUDA_CHECK(err)                                                                   \
+#define HIP_CHECK(err)                                                                   \
     do {                                                                                  \
         auto err_ = (err);                                                                \
         if (err_ != hipSuccess) {                                                        \
@@ -57,12 +57,12 @@ int ggml_cuda_get_device();
 // Loads kernel `symbol` into the current context now (the driver's cuFuncLoad).
 void ggml_cuda_func_load(const void * symbol);
 
-#define CUDA_SET_SHARED_MEMORY_LIMIT(kernel, nbytes)                                                       \
+#define HIP_SET_SHARED_MEMORY_LIMIT(kernel, nbytes)                                                       \
     do {                                                                                                   \
-        static bool shared_memory_limit_raised[GGML_CUDA_MAX_DEVICES] = { false };                         \
+        static bool shared_memory_limit_raised[GGML_HIP_MAX_DEVICES] = { false };                         \
         const int   id                                                = ggml_cuda_get_device();            \
         if (!shared_memory_limit_raised[id]) {                                                             \
-            CUDA_CHECK(hipFuncSetAttribute((const void*) kernel, hipFuncAttributeMaxDynamicSharedMemorySize, nbytes)); \
+            HIP_CHECK(hipFuncSetAttribute((const void*) kernel, hipFuncAttributeMaxDynamicSharedMemorySize, nbytes)); \
             shared_memory_limit_raised[id] = true;                                                         \
         }                                                                                                  \
     } while (0)
@@ -120,19 +120,19 @@ static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
 // Below sm_90 (an Ada peer tier) the intrinsics lower to griddepcontrol, which does not exist there: both
 // become no-ops and the host side launches these kernels the plain way.
 static __device__ __forceinline__ void ggml_cuda_pdl_sync() {
-#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
+#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__HIP_ARCH__) || __HIP_ARCH__ >= 900)
     hipGridDependencySynchronize();
 #endif
 }
 
 static __device__ __forceinline__ void ggml_cuda_pdl_lc() {
-#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
+#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__HIP_ARCH__) || __HIP_ARCH__ >= 900)
     hipTriggerProgrammaticLaunchCompletion();
 #endif
 }
 
 // Kernels that use programmatic dependent launch take no __restrict__ pointers.
-#define GGML_CUDA_RESTRICT
+#define GGML_HIP_RESTRICT
 
 // See https://gmplib.org/~tege/divcnst-pldi94.pdf figure 4.1.
 // Precompute mp (m' in the paper) and L such that division
@@ -266,7 +266,7 @@ struct ggml_cuda_device_info {
         int    warp_size;
     };
 
-    cuda_device_info devices[GGML_CUDA_MAX_DEVICES] = {};
+    cuda_device_info devices[GGML_HIP_MAX_DEVICES] = {};
 };
 
 const ggml_cuda_device_info & ggml_cuda_info();
@@ -325,7 +325,7 @@ struct ggml_cuda_pool_alloc {
 // Scratch memory for the launches of one device.
 struct ggml_backend_cuda_context {
     int device;
-    std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES];
+    std::unique_ptr<ggml_cuda_pool> pools[GGML_HIP_MAX_DEVICES];
 
     explicit ggml_backend_cuda_context(int device) : device(device) {}
     ~ggml_backend_cuda_context();

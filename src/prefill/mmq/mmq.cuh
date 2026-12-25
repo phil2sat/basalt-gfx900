@@ -153,45 +153,45 @@ static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml
 #undef MMQ_DP4A_TXS_Q5_K
 #undef MMQ_DP4A_TXS_Q6_K
 enum ggml_cuda_mmq_sram_layout {
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4,
+    GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0,
+    GGML_HIP_MMQ_SRAM_LAYOUT_Q8_1,
+    GGML_HIP_MMQ_SRAM_LAYOUT_Q2_K,
+    GGML_HIP_MMQ_SRAM_LAYOUT_Q3_K,
+    GGML_HIP_MMQ_SRAM_LAYOUT_Q6_K,
+    GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4,
 };
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout) {
     switch (sram_layout) {
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0:
             return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_0 + 4;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_Q8_1:
             return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_1 + 4;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_Q2_K:
             return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K         + 4;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_Q3_K:
             return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2       + 4;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_Q6_K:
             return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI6_K + MMQ_TILE_NE_K/8 + 7;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4:
+        case GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4:
             return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2 + 4;
         default:
             return -1;
     }
 }
 
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4) % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0)  % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_Q8_1)  % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_Q2_K)  % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_Q3_K)  % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_Q6_K)  % 8 == 4, "Wrong padding.");
+static_assert(ggml_cuda_mmq_get_sram_stride(GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4) % 8 == 4, "Wrong padding.");
 
 // Config options for the MMQ kernel.
 // Should not affect results, only speed/register pressure/shared memory use.
 struct ggml_cuda_mmq_config {
     ggml_type                 type;        // src0->type
-    int                       nthreads;    // Number of threads per CUDA block.
+    int                       nthreads;    // Number of threads per HIP block.
     int                       occupancy;   // Targeted occupancy for the MMA kernel.
     int                       I;           // SRAM tile width in src0->ne[1]/dst->ne[0] direction.
     int                       J;           // SRAM tile width in src1->ne[1]/dst->ne[1] direction.
@@ -223,22 +223,22 @@ struct ggml_cuda_mmq_config {
 
 #undef CASE
 
-#define GGML_CUDA_MMQ_ACCESSOR(ret, name, field)                                                   \
+#define GGML_HIP_MMQ_ACCESSOR(ret, name, field)                                                   \
     static constexpr __host__ __device__ ret ggml_cuda_mmq_get_##name(ggml_type type, int J, bool fallback) { \
         return ggml_cuda_mmq_get_config(type, J, fallback).field;                                  \
     }
 
-GGML_CUDA_MMQ_ACCESSOR(int, type, type)
-GGML_CUDA_MMQ_ACCESSOR(int, nthreads, nthreads)
-GGML_CUDA_MMQ_ACCESSOR(int, occupancy, occupancy)
-GGML_CUDA_MMQ_ACCESSOR(int, I, I)
-GGML_CUDA_MMQ_ACCESSOR(int, J, J)
-GGML_CUDA_MMQ_ACCESSOR(ggml_cuda_mmq_sram_layout, sram_layout, sram_layout)
-GGML_CUDA_MMQ_ACCESSOR(int, K_vram, K_vram)
-GGML_CUDA_MMQ_ACCESSOR(bool, stream_k, stream_k)
-GGML_CUDA_MMQ_ACCESSOR(int, fallback, fallback)
+GGML_HIP_MMQ_ACCESSOR(int, type, type)
+GGML_HIP_MMQ_ACCESSOR(int, nthreads, nthreads)
+GGML_HIP_MMQ_ACCESSOR(int, occupancy, occupancy)
+GGML_HIP_MMQ_ACCESSOR(int, I, I)
+GGML_HIP_MMQ_ACCESSOR(int, J, J)
+GGML_HIP_MMQ_ACCESSOR(ggml_cuda_mmq_sram_layout, sram_layout, sram_layout)
+GGML_HIP_MMQ_ACCESSOR(int, K_vram, K_vram)
+GGML_HIP_MMQ_ACCESSOR(bool, stream_k, stream_k)
+GGML_HIP_MMQ_ACCESSOR(int, fallback, fallback)
 
-#undef GGML_CUDA_MMQ_ACCESSOR
+#undef GGML_HIP_MMQ_ACCESSOR
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback) {
     return ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_get_sram_layout(type, J, fallback));
@@ -724,7 +724,7 @@ static __global__ void mul_mat_q_stream_k_fixup(
     bool any_fixup = false;
 
     // Iterate over previous blocks and sum up partial sums written to fixup buffer.
-    // All CUDA blocks that get here must have a previous block that needs a fixup.
+    // All HIP blocks that get here must have a previous block that needs a fixup.
     int bidx = bidx0 - 1;
     int kbc_stop = kbc0;
     while(true) {
@@ -849,8 +849,8 @@ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config) {
 // Raises the tile's dynamic shared memory limit once per device (the launches and `mul_mat_q_load` share the flags).
 template <ggml_type type, int J, bool fallback>
 static void mul_mat_q_raise_smem(const int nbytes_shared) {
-    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J, false>), nbytes_shared);
-    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J,  true>), nbytes_shared);
+    HIP_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J, false>), nbytes_shared);
+    HIP_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J,  true>), nbytes_shared);
 }
 
 template <ggml_type type, int J, bool fallback>
@@ -895,7 +895,7 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
         return;
     }
 
-    // For the stream-k kernel it is possible to run it with tiling by setting the number of CUDA blocks equal to the number of tiles.
+    // For the stream-k kernel it is possible to run it with tiling by setting the number of HIP blocks equal to the number of tiles.
     // This is worthwhile if the efficiency of tiling is high and skipping the fixup kernel is more important.
     const int ntiles_dst = ntx * nty * ntzw;
     const int tiles_nwaves = (ntiles_dst + nsm - 1) / nsm;
@@ -926,7 +926,7 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
         return;
     }
 
-    CUDA_CHECK(hipGetLastError());
+    HIP_CHECK(hipGetLastError());
     mul_mat_q_stream_k_fixup<type, J, fallback><<<block_nums_fixup, block_dims_fixup, 0, stream>>>
         (args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr, blocks_per_ne00_fd, args.nrows_x, args.ncols_dst,
          args.nrows_dst, nchannels_y_fd, args.stride_channel_dst, nsamples_y_fd, args.stride_sample_dst,

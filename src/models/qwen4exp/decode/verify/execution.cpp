@@ -57,7 +57,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
 
 // One window through every stage: all of them launch first (a later stage's graph waits on the hand-off flag its
 // predecessor's graph raises), then the host serves each stage's rings in turn.  Stages that share a card (a split's
-// reference with both on CUDA0, --diag-gpu-same) launch each once the one before has ended: a later stage's wait for
+// reference with both on GPU0, --diag-gpu-same) launch each once the one before has ended: a later stage's wait for
 // the hand-off would hold the card its predecessor's layers need, and the window would never reach its first ring.
 bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out,
                    std::string& err) {
@@ -117,7 +117,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     gm.mark(12);
     gs_split_ = dm_ != nullptr && gs_mixl_ != nullptr;
     if (gs_split_ && !gs_live_ && !gs_move(true, err)) return false;
-    if (dm_ != nullptr) {   // this window's residency, then the peer window ahead of CUDA0's
+    if (dm_ != nullptr) {   // this window's residency, then the peer window ahead of GPU0's
         if (!dm_begin(err, &gm)) return false;
     }
     ms_host += ms_since(t0);

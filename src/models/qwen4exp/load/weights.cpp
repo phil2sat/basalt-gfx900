@@ -124,7 +124,7 @@ int weights(Context& context) {
     // needs the unfused layout of R.
     basalt::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
     // The vision path: every rope kernel reads a cell's (t, h, w) from this table (basalt/kernels/mrope.hpp).  It is
-    // the identity until an image request, and it is set here, before any CUDA graph captures a rope kernel.
+    // the identity until an image request, and it is set here, before any HIP graph captures a rope kernel.
     int32_t* d_mrope = nullptr;
     std::vector<int32_t> mrope_host;
     if (o.vision) {
@@ -156,7 +156,7 @@ int weights(Context& context) {
     }
 
     basalt::core::SessionState ss;
-    void* sbuf = nullptr;   // allocated after the layer-split search, sized to CUDA0's own layer range (the carve)
+    void* sbuf = nullptr;   // allocated after the layer-split search, sized to GPU0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every
     // session call - `session_capture`, `session_replay`, `session_token` and `session_loop` - is handed that stream,
     // because a launch through stream 0 carries a large fixed per-launch cost.

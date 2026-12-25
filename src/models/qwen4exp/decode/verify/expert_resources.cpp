@@ -93,7 +93,7 @@ bool Verifier::dm_init(std::string& err) {
         ok = hipMalloc((void**) &d->route_counts, 8 * 8) == hipSuccess && hipMemset(d->route_counts, 0, 8 * 8) == hipSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * K * N);
-    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the CUDA combine's
+    // The tag path (the combine waits for the CPU pool's word itself, no wait launch) is the HIP combine's
     // dm_combine4_kernel<..., WAITC>: on HIP the combine is dm_combine_kernel, and record_moe.cpp hands it no
     // peer_done/host_flag words, so tags on a HIP build means nothing waits for the CPU rows at all.  The wait
     // kernel (dec_moe_wait, its spin path without --wait-stats) runs on every build.
@@ -161,7 +161,7 @@ bool Verifier::dm_init(std::string& err) {
             DecMoe::XPeer& x = d->xp.back();
             x.peer = xpe;
             x.dev = xpe->device();
-            {   // CUDA0 reads its residency
+            {   // GPU0 reads its residency
                 const OnDevice on0(device_);
                 ok = hipMalloc((void**) &x.res, (size_t) LE * 4) == hipSuccess &&
                      hipMemset(x.res, 0xff, (size_t) LE * 4) == hipSuccess &&
@@ -200,7 +200,7 @@ bool Verifier::dm_init(std::string& err) {
         w->logits.assign((size_t) kVerifyMaxT * g.n_expert, 0.0f);
         d->warm = w;
     }
-    // The staged share: on one card, a batch window's layer with enough CPU misses sends some of them to CUDA0, copied
+    // The staged share: on one card, a batch window's layer with enough CPU misses sends some of them to GPU0, copied
     // over PCIe from their RAM copies into staging while the pool reads the rest.  An expert without a mapped RAM copy
     // is never staged; the addresses are read again before a batch window when the source's places moved (a swap).
     // The count staged for m misses balances the pool's time for the rest against the copy's, both reading host
@@ -245,7 +245,7 @@ bool Verifier::dm_init(std::string& err) {
     std::string served;
     if (d->pdev >= 0) {
         served = ", the peer card served by a persistent kernel (" + std::to_string(d->pblocks) + " blocks";
-        for (const DecMoe::XPeer& x : d->xp) served += ", then " + std::to_string(x.pblocks) + " on CUDA" + std::to_string(x.dev);
+        for (const DecMoe::XPeer& x : d->xp) served += ", then " + std::to_string(x.pblocks) + " on HIP" + std::to_string(x.dev);
         served += ")";
     }
     basalt::log::info("basalt verify", "the MoE tail planned on the device%s", served.c_str());

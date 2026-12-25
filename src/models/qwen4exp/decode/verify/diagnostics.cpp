@@ -64,7 +64,7 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         *(volatile uint32_t*) (h_flag_ + 12) = UINT32_MAX;   // the hand-off a later stage's graph waits for
     }
     basalt::kernels::wait_abort_release();   // the bounded device waits (mid chain, commit finisher) fall through
-    if (dm_ != nullptr) {   // the peer window stops at its next ring; CUDA0's waits on it pass
+    if (dm_ != nullptr) {   // the peer window stops at its next ring; GPU0's waits on it pass
         *(volatile uint32_t*) (dm_->h_w + 0) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 16) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 48) = UINT32_MAX;   // the mixer's doorbell and done word
@@ -104,7 +104,7 @@ std::string Verifier::dm_note() const {
         s += " (entries: VRAM " + std::to_string(r.n_vram) + ", peer " + std::to_string(r.n_peer) + ", CPU " +
              std::to_string(r.n_cpu) + ")";
         // the ring the host read last: its layer, each token's routed experts and the tier each one was given
-        // (g CUDA0's VRAM, c the CPU pool, p<kind> a peer)
+        // (g GPU0's VRAM, c the CPU pool, p<kind> a peer)
         const int k = ss_ != nullptr ? (int) ss_->k : 0;
         const int n = std::min(r.n_tok * (k > 0 ? k : 1), basalt::kernels::kDmCap);
         s += "; ring " + std::to_string(seq - 1) + " (layer " + std::to_string(r.layer) + ", " + std::to_string(r.n_tok) +
@@ -176,7 +176,7 @@ std::string Verifier::dm_note() const {
     return s;
 }
 
-// After release_gpu_waits: whether the peer window ended once its doorbell was raised (it waited for CUDA0) or
+// After release_gpu_waits: whether the peer window ended once its doorbell was raised (it waited for GPU0) or
 // still runs (it is stuck inside a ring).
 std::string Verifier::peer_released() {
     DecMoe* d = dm_;

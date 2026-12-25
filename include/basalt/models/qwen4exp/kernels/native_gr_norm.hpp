@@ -2,7 +2,7 @@
 
 namespace basalt::kernels {
 
-// Pinned llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d CUDA weighted F32
+// Pinned llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d HIP weighted F32
 // RMSNorm for contiguous [n_cols, n_rows] data and equally shaped F32 gamma.
 // Every row has independent norm statistics. Output is (scale * input) * gamma.
 // Uses 256 threads below n_cols=1024, otherwise 1024, with the pinned XOR tree.
@@ -10,7 +10,7 @@ namespace basalt::kernels {
 // All buffers are caller-owned, nonoverlapping, and at least four-byte aligned.
 // Require positive dimensions and finite nonnegative epsilon. Inputs/gamma and
 // intermediate sums must be finite; epsilon=0 additionally requires nonzero rows.
-// Enqueues on the supplied CUDA stream. A null handle explicitly selects CUDA's
+// Enqueues on the supplied HIP stream. A null handle explicitly selects HIP's
 // default stream, preserving gr_read's existing API; this function never syncs.
 void native_gr_rms_norm_weighted(const float* input, const float* gamma, float* output,
                                  int n_cols, int n_rows, float epsilon, void* stream);

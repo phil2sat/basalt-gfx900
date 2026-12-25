@@ -18,9 +18,9 @@ int sources(Context& context) {
     // rate then depends on whether the page cache happens to hold the experts file.  The arena is anonymous memory the
     // engine owns, so the pool's rate does not depend on the page cache.
     //
-    // It is pinned (registered with CUDA) when the driver allows it, and the GPU's DMA out of it feeds the cache
+    // It is pinned (registered with HIP) when the driver allows it, and the GPU's DMA out of it feeds the cache
     // fills and the PCIe share of the misses.  When `hipHostRegister` fails the arena falls back to 4 KB anonymous
-    // pages, reported by `note()`.  A stale CUDA error left set by a failed `hipHostRegister` would be read later by
+    // pages, reported by `note()`.  A stale HIP error left set by a failed `hipHostRegister` would be read later by
     // `gr_read`'s launch check: see the note in `pinned.cu`.
     basalt::core::FileExpertSource src;
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
@@ -32,16 +32,16 @@ int sources(Context& context) {
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
         basalt::log::info("basalt generate", "GPU %d: %s, compute capability %d.%d", dev, name,
                      p.major, p.minor);
-#if defined(CUDART_VERSION)
-        {   // a build whose libcudart is older than its headers (a CUDA 13 kit with a dangling libcudart.so that
-            // CMake resolved to the system's CUDA 12 one) reads hipDeviceProp_t shifted - silently, and slowly
+#if defined(HIPRT_VERSION)
+        {   // a build whose libcudart is older than its headers (a HIP 13 kit with a dangling libcudart.so that
+            // CMake resolved to the system's HIP 12 one) reads hipDeviceProp_t shifted - silently, and slowly
             int rt = 0;
-            if (hipRuntimeGetVersion(&rt) == hipSuccess && rt / 1000 != CUDART_VERSION / 1000)
-                basalt::log::warn("basalt generate", "this engine was compiled with CUDA %d.%d headers but "
-                                     "loaded a CUDA %d.%d runtime (libcudart): GPU properties can read wrong and some "
-                                     "kernels go unused. Rebuild it against one toolkit (cmake -DCUDAToolkit_ROOT=<the "
+            if (hipRuntimeGetVersion(&rt) == hipSuccess && rt / 1000 != HIPRT_VERSION / 1000)
+                basalt::log::warn("basalt generate", "this engine was compiled with HIP %d.%d headers but "
+                                     "loaded a HIP %d.%d runtime (libcudart): GPU properties can read wrong and some "
+                                     "kernels go unused. Rebuild it against one toolkit (cmake -DHIPToolkit_ROOT=<the "
                                      "toolkit>, with its libcudart.so present)",
-                             CUDART_VERSION / 1000, CUDART_VERSION % 1000 / 10, rt / 1000, rt % 1000 / 10);
+                             HIPRT_VERSION / 1000, HIPRT_VERSION % 1000 / 10, rt / 1000, rt % 1000 / 10);
         }
 #endif
         const std::string e = basalt::core::device_code_error();

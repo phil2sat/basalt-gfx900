@@ -1,5 +1,5 @@
 #if !defined(__HIPCC__) && !defined(__HIP_DEVICE_COMPILE__)
-// Host translation units (the parity tests) read reference halves with CUDA's names.
+// Host translation units (the parity tests) read reference halves with HIP's names.
 #include <hip/hip_fp16.h>
 #include <cstring>
 inline __half __ushort_as_half(uint16_t bits) { __half h; std::memcpy(&h, &bits, 2); return h; }
@@ -19,7 +19,7 @@ inline uint16_t __half_as_ushort(__half h) { uint16_t b; std::memcpy(&b, &h, 2);
 #include <hip/hip_runtime.h>
 
 
-// CUDA's `__grid_constant__` parameter attribute has no AMD counterpart: the parameter is passed as it is.
+// HIP's `__grid_constant__` parameter attribute has no AMD counterpart: the parameter is passed as it is.
 #ifndef __grid_constant__
 #define __grid_constant__
 #endif
@@ -27,7 +27,7 @@ inline uint16_t __half_as_ushort(__half h) { uint16_t b; std::memcpy(&b, &h, 2);
 #if defined(__HIPCC__) || defined(__HIP_DEVICE_COMPILE__)
 
 
-// CUDA's __floats2bfloat162_rn (two floats -> packed bf16x2, round to nearest even), as main's hip_shim defines it.
+// HIP's __floats2bfloat162_rn (two floats -> packed bf16x2, round to nearest even), as main's hip_shim defines it.
 __device__ __forceinline__ __hip_bfloat162 __floats2bfloat162_rn(float lo, float hi) {
     return __float22bfloat162_rn(make_float2(lo, hi));
 }

@@ -672,7 +672,7 @@ __device__ __forceinline__ float nvfp4_scale_dev(uint32_t x) {
     const float f = __builtin_amdgcn_cvt_f32_fp8(v, 0);
     return (v == 0x7Fu) ? 0.0f : (f * 0.5f);
 #else
-    // Exact software UE4M3 conversion for GFX900 and CUDA targets without a packed FP8 conversion instruction.
+    // Exact software UE4M3 conversion for GFX900 and HIP targets without a packed FP8 conversion instruction.
     const uint32_t v = x & 0x7F;
     const uint32_t e = v >> 3, m = v & 7;
     const float r = e == 0 ? (float) m * (1.0f / 1024.0f) : __uint_as_float(((e + 119) << 23) | (m << 20));
@@ -816,7 +816,7 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 }
 
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
-// entry is a kernel template for each CUDA architecture of the build, hence two lists rather than one.
+// entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
 #define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
 #define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
 #define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
@@ -1998,7 +1998,7 @@ size_t gu_mma_smem(int64_t n_embd) {
            (size_t) kGmCols * (size_t) (9 * (n_embd / 32) + 4) * sizeof(uint32_t);
 }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
 __device__ __forceinline__ void gm_cp4(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src)
                  : "memory");
@@ -2082,7 +2082,7 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
                                                                const int32_t* __restrict__ ent_tok,
                                                                const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                float* __restrict__ gate, float* __restrict__ up) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     extern __shared__ __align__(16) uint8_t s_gm[];
@@ -2178,7 +2178,7 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
             __syncthreads();   // the ring and the entries are free for the next pass
         }
     }
-#elif defined(__CUDA_ARCH__)
+#elif defined(__HIP_ARCH__)
     __builtin_trap();   // the host launches it only where device code for the tensor-core instructions was built
 #endif
 }
@@ -2210,7 +2210,7 @@ static_assert(M3Cfg<1>::SLOT % 16 == 0 && M3Cfg<2>::SLOT % 16 == 0 && M3Cfg<1>::
 static_assert(kGmCols * M3Cfg<1>::R * 9 * 4 <= M3Cfg<1>::RING && kGmCols * M3Cfg<2>::R * 9 * 4 <= M3Cfg<2>::RING,
               "the partial sums reuse the ring");
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
 __device__ __forceinline__ void gm_cp16(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src) : "memory");
@@ -2272,7 +2272,7 @@ template<int MT>
 __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __restrict__ W, size_t rb,
                                                                const block_q8_1* __restrict__ X, float* __restrict__ y,
                                                                int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
     using C = M3Cfg<MT>;
     __shared__ __align__(16) uint8_t s_m3[C::SMEM];
     uint32_t* s_grid = (uint32_t*) (s_m3 + C::RING);
@@ -2367,7 +2367,7 @@ __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __
             y[(size_t) col * n_out + row0 + row] = d0 + d1;
         }
     }
-#elif defined(__CUDA_ARCH__)
+#elif defined(__HIP_ARCH__)
     __builtin_trap();   // the host launches it only where device code for the tensor-core instructions was built
 #endif
 }

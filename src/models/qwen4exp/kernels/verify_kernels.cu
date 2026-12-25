@@ -465,7 +465,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)
+    // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off GPU0)
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
         bool off = false;

@@ -106,7 +106,7 @@ void ple_key_rows(const float* emb, int T, const PleWeights& w, float* key, void
 /// Async on stream, allocation-free and capture-safe. Throws on null or overlapping regions.
 void ple_history_advance(float* hist, const float* normalized, void* stream);
 
-/// Whether the CUDA path is available.  The host hash and the table read work without it; the block does not.
+/// Whether the HIP path is available.  The host hash and the table read work without it; the block does not.
 bool ple_block_available();
 
 }  // namespace basalt::kernels

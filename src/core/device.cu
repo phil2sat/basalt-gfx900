@@ -1,4 +1,4 @@
-// src/core/device.cu - the CUDA side of the runtime core.
+// src/core/device.cu - the HIP side of the runtime core.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/hip_arch.hpp"
@@ -237,7 +237,7 @@ double device_h2d_gbps(int ordinal) {
 namespace basalt::core {
 
 std::string device_code_error() {
-    // every .cu of the engine is compiled for the same CMAKE_CUDA_ARCHITECTURES, so this kernel stands for all
+    // every .cu of the engine is compiled for the same CMAKE_HIP_ARCHITECTURES, so this kernel stands for all
     hipFuncAttributes a{};
     const hipError_t e = hipFuncGetAttributes(&a, (const void*) poison_kernel);
     if (e == hipSuccess) return {};
@@ -252,7 +252,7 @@ DeviceInfo device_info(int ordinal) {
 #if defined(BASALT_HIP)
         throw HipError("no HIP device is present; this build needs an AMD GPU of architecture " + hip_arch_name(), -1);
 #else
-        throw HipError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + hip_arch_name(), -1);
+        throw HipError("no HIP device is present; this build needs an NVIDIA GPU of compute capability " + hip_arch_name(), -1);
 #endif
     }
     if (ordinal < 0 || ordinal >= count) {

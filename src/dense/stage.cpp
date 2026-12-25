@@ -61,7 +61,7 @@ public:
     cudaEvent_t kv_free[kSlots] = {}, back = nullptr, kv_ready[kSlots] = {}, state_ready = nullptr;
     ~Stage();
 
-    /// The stage on CUDA device `d` with layers [l, n) of `w` (their weights already on `d`), its chunk scratch, the landing
+    /// The stage on HIP device `d` with layers [l, n) of `w` (their weights already on `d`), its chunk scratch, the landing
     /// buffers and the main card's outgoing ones; called with the main card current.
     /// `split`: the stage keeps its layers' cells and runs every window too (its model sized for decode windows of the main
     /// card's context and sessions), and its landing buffers are its own.
@@ -322,7 +322,7 @@ bool Stage::open(Model& main, int d, int l, const Weights& w, bool split, std::s
         for (int j = 0; j < 2; ++j) {
             cudaEvent_t e = nullptr;
             if (cudaEventCreate(&e) != cudaSuccess) {
-                err = "cannot create CUDA events";
+                err = "cannot create HIP events";
                 return false;
             }
             stage_ev.push_back(e);
@@ -339,7 +339,7 @@ StagePtr make_prompt_split(Model& main, int dev, int l_min, const Weights& w, st
     const Geometry& g = main.g;
     const size_t T = kChunk, H = (size_t) g.n_embd;
     const auto fail = [&](const std::string& what) {
-        err = "CUDA" + std::to_string(dev) + ": " + what;
+        err = "GPU" + std::to_string(dev) + ": " + what;
         return nullptr;
     };
     if (!L.open(main, dev, l_min, w, false, err)) return fail(err);
@@ -380,7 +380,7 @@ StagePtr make_prompt_split(Model& main, int dev, int l_min, const Weights& w, st
     }
     const size_t pinned = Stage::kSlots * (T * H * 2 + L.kv_bytes) + L.tap_rows.size() * T * H * 2 + L.state_bytes +
                           core::StagedCopy::kBufs * kStatePiece;
-    basalt::log::info("basalt dense", "prompt split: CUDA%d reads layers %d-%d of prompts over %d tokens; %.2f GiB of page-locked "
+    basalt::log::info("basalt dense", "prompt split: HIP%d reads layers %d-%d of prompts over %d tokens; %.2f GiB of page-locked "
                       "hand-off buffers", dev, l_min, g.n_layers - 1, 2 * kChunk, (double) pinned / 1073741824.0);
     return p;
 }
@@ -422,7 +422,7 @@ bool warm_prompt_split(Model& m, std::string& err) {
     chunk_layers(lm, L.st, kChunk, 0, L.lo, g.n_layers, nullptr);
     cudaMemsetAsync(L.st.gdn + (size_t) gi0 * L.st.gdn_floats, 0, (size_t) (g.gdn_layers() - gi0) * L.st.gdn_floats * 4, ls);
     if (cudaStreamSynchronize(ls) != cudaSuccess) {
-        err = "CUDA" + std::to_string(L.dev) + ": warming the prompt layers failed: " + cudaGetErrorString(cudaGetLastError());
+        err = "GPU" + std::to_string(L.dev) + ": warming the prompt layers failed: " + cudaGetErrorString(cudaGetLastError());
         return false;
     }
     return true;
@@ -482,7 +482,7 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
         while (L.stage_ev.size() < 2 * (size_t) lc) {
             cudaEvent_t e = nullptr;
             if (cudaEventCreate(&e) != cudaSuccess) {
-                err = "cannot create CUDA events";
+                err = "cannot create HIP events";
                 return false;
             }
             L.stage_ev.push_back(e);
@@ -625,7 +625,7 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
         return true;
     }
     if (progress) progress(n);
-    basalt::log::info("basalt dense", "prompt split: %d tokens, layers %d-%d of chunks 1-%d on CUDA%d", n, l0, g.n_layers - 1, lc,
+    basalt::log::info("basalt dense", "prompt split: %d tokens, layers %d-%d of chunks 1-%d on HIP%d", n, l0, g.n_layers - 1, lc,
                       L.dev);
     return true;
 }
@@ -647,7 +647,7 @@ bool attach_split(Model& m, int dev, int cut, const Weights& w, std::string& err
     StagePtr p(new Stage());
     Stage& L = *p;
     const auto fail = [&](const std::string& what) {
-        err = m.o.arch + ": the layer split on CUDA" + std::to_string(dev) + ": " + what;
+        err = m.o.arch + ": the layer split on HIP" + std::to_string(dev) + ": " + what;
         return false;
     };
     if (!L.open(m, dev, cut, w, true, err)) return fail(err);
@@ -676,8 +676,8 @@ bool attach_split(Model& m, int dev, int cut, const Weights& w, std::string& err
     L.model->hand = &h;
     m.split_model = L.model.get();
     m.split_dev = dev;
-    basalt::log::info("basalt dense", "layer split: CUDA%d runs layers %d-%d of every window and prompt chunk; its products planned as "
-                      "CUDA%d's", dev, cut, g.n_layers - 1, main_dev);
+    basalt::log::info("basalt dense", "layer split: HIP%d runs layers %d-%d of every window and prompt chunk; its products planned as "
+                      "HIP%d's", dev, cut, g.n_layers - 1, main_dev);
     m.split = std::move(p);
     return true;
 }
@@ -750,7 +750,7 @@ bool split_read(Model& m, SessionState& st, const int32_t* tokens, int n, int64_
         while (L.stage_ev.size() < 2 * (size_t) chunks) {
             cudaEvent_t e = nullptr;
             if (cudaEventCreate(&e) != cudaSuccess) {
-                err = "cannot create CUDA events";
+                err = "cannot create HIP events";
                 return false;
             }
             L.stage_ev.push_back(e);

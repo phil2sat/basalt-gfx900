@@ -9,7 +9,7 @@
 namespace basalt::core {
 namespace {
 
-/// Fills `err` from the CUDA runtime, naming the call that failed.  A bare "invalid argument" with no call
+/// Fills `err` from the HIP runtime, naming the call that failed.  A bare "invalid argument" with no call
 /// site is the least useful error this API can produce and the easiest to avoid.
 bool fail(std::string& err, const char* what, hipError_t e) {
     err = std::string(what) + ": " + hipGetErrorString(e);
@@ -117,7 +117,7 @@ bool GraphRegistry::record(LayerType type, int n_tokens, const std::function<voi
         hipGraph_t junk = nullptr;
         hipStreamEndCapture((hipStream_t) stream_, &junk);
         if (junk) hipGraphDestroy(junk);
-        return fail(err, "the capture body left a CUDA error", body_err);
+        return fail(err, "the capture body left a HIP error", body_err);
     }
     if (!g.end(stream_, err)) return false;
 

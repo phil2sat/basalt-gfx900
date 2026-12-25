@@ -57,7 +57,7 @@ static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, con
 
     return make_int2(res_x, res_y);
 #elif !defined(GGML_USE_MUSA)
-    // CUDA does not have an instruction for selecting bytes with 4 bit indices.
+    // HIP does not have an instruction for selecting bytes with 4 bit indices.
     // However, __byte_perm is an instruction that selects bytes with 3 bit indices that can be used instead.
     const uint32_t * table32 = (const uint32_t *) table;
 

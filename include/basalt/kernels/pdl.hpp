@@ -6,7 +6,7 @@
 // kernels before it on the stream have completed and their writes are visible, so the results are those of the plain
 // launch.  Only the launch overlaps.
 //
-// launch_pdl is the plain <<<>>> launch outside a PdlScope, before CUDA 12.3, and on a device or a kernel build below
+// launch_pdl is the plain <<<>>> launch outside a PdlScope, before HIP 12.3, and on a device or a kernel build below
 // compute capability 9.0 (where pdl_wait() compiles to nothing).  pdl_wait() in a
 // kernel launched the plain way returns at once.
 #pragma once
@@ -50,12 +50,12 @@ private:
 
 }  // namespace basalt::kernels
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__HIPCC__) || defined(__HIPCC__)
 #include <hip/hip_runtime.h>
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 
-#if !defined(__HIP_PLATFORM_AMD__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12030
+#if !defined(__HIP_PLATFORM_AMD__) && defined(HIPRT_VERSION) && HIPRT_VERSION >= 12030
 #define PDL_LAUNCH 1
 #include <map>
 #include <mutex>
@@ -65,7 +65,7 @@ private:
 namespace basalt::kernels {
 
 __device__ __forceinline__ void pdl_wait() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 900
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
@@ -73,7 +73,7 @@ __device__ __forceinline__ void pdl_wait() {
 /// Lets the next kernel on the stream (launched as a programmatic dependent) start once every block of this grid has
 /// called it or exited.  Scheduling only: the dependent still reads this grid's results after its pdl_wait().
 __device__ __forceinline__ void pdl_launch_dependents() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 900
     asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
 #endif
 }

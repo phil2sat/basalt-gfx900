@@ -50,13 +50,13 @@ struct VScratch {   // the screen's last block clears the histogram and the coun
 // The split's link (host memory both cards map, q80p_vhead_link_words words): the window's number (written by the
 // host), then each card's words, a 64-byte line each, carrying the number of the window they belong to.
 constexpr int kLinkSeq = 0;             // the host: this window
-constexpr int kLinkIn = 16;             // CUDA0: the window whose input is in the input block
-constexpr int kLinkPub = 32;            // CUDA0: the window whose thresholds follow (words 33..40)
+constexpr int kLinkIn = 16;             // GPU0: the window whose input is in the input block
+constexpr int kLinkPub = 32;            // GPU0: the window whose thresholds follow (words 33..40)
 constexpr int kLinkDone = 48;           // the peer: the window whose list is in the list block (bit 31: it gave up)
-constexpr int kLinkErr = 56;            // CUDA0: the window whose share did not answer
+constexpr int kLinkErr = 56;            // GPU0: the window whose share did not answer
 constexpr int kLinkWords = 64;
 constexpr unsigned kLinkFail = 0x80000000u;
-constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for CUDA0's thresholds
+constexpr unsigned long long kPubWaitNs = 2000000ull;     // a share waits this long for GPU0's thresholds
 constexpr unsigned long long kLinkWaitNs = 200000000ull;  // either card waits this long for the other's input or list
 __device__ __forceinline__ unsigned long long dm_timer_ticks() {
 #if defined(__HIP_PLATFORM_AMD__)
@@ -477,7 +477,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
         for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
     }
     if (tid == 0) vs->done = 0u;
-    if (pub != nullptr) {   // CUDA0: the thresholds, then the window they belong to
+    if (pub != nullptr) {   // GPU0: the thresholds, then the window they belong to
         __syncthreads();
         if (tid == 0) {
             __threadfence();
@@ -488,7 +488,7 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_screen_kernel(const uint8_t* 
             __threadfence_system();
         }
     }
-    if (sub != nullptr && tid == 0) {   // the share: CUDA0's thresholds of this window, when they come in time
+    if (sub != nullptr && tid == 0) {   // the share: GPU0's thresholds of this window, when they come in time
         __threadfence();
         const volatile unsigned* l = sub;
         const unsigned want = l[kLinkSeq];
@@ -519,7 +519,7 @@ __host__ __device__ inline size_t input_k_offset(int n_in, int ncols) {
     return ((size_t) ncols * (n_in / 32) * sizeof(Q81Block) + 15) / 16 * 16;
 }
 
-// CUDA0: the head's input and its list length into the input block, then the window they belong to.
+// GPU0: the head's input and its list length into the input block, then the window they belong to.
 __global__ void __launch_bounds__(256) q80p_post_kernel(const uint4* __restrict__ x, int n16, const int* __restrict__ k,
                                                         uint4* in, int ko, unsigned* link) {
     for (int i = threadIdx.x; i < n16; i += blockDim.x) in[i] = __ldg(x + i);
@@ -533,7 +533,7 @@ __global__ void __launch_bounds__(256) q80p_post_kernel(const uint4* __restrict_
     }
 }
 
-// The share: this window's input from the input block into x and k (its own memory), once CUDA0 posted it; an input
+// The share: this window's input from the input block into x and k (its own memory), once GPU0 posted it; an input
 // that does not come in kLinkWaitNs leaves the share's list empty and marked (k 0, fail).
 __global__ void __launch_bounds__(256) q80p_fetch_kernel(const uint4* in, int n16, int ko, const unsigned* link,
                                                          uint4* __restrict__ x, int* __restrict__ k,

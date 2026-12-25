@@ -75,7 +75,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     return true;
 }
 
-// The peer window ends with CUDA0's last ring.
+// The peer window ends with GPU0's last ring.
 bool Verifier::dm_end(std::string& err) {
     if (dm_ == nullptr) return true;
     for (DecMoe::XPeer& x : dm_->xp) {

@@ -6,8 +6,8 @@
 //   gpu-mode    peer, split or tensor: what the cards do together. Required with two or more cards, refused with one;
 //   gpu-share   one positive number per card, in the order of gpu: their relative shares. Refused with one card.
 // Nothing is picked for the user: a setting the run cannot honour is refused with the reason (design/multi-gpu.md).
-// Cards are numbered as nvidia-smi numbers them; under CUDA_VISIBLE_DEVICES the numbers count within that list. The
-// choice is made before any CUDA call and narrows CUDA_VISIBLE_DEVICES to the chosen cards, main first, so the engine
+// Cards are numbered as nvidia-smi numbers them; under HIP_VISIBLE_DEVICES the numbers count within that list. The
+// choice is made before any HIP call and narrows HIP_VISIBLE_DEVICES to the chosen cards, main first, so the engine
 // always runs on device 0 with the rest after it. The decisions are pure functions over a card table.
 #pragma once
 
@@ -19,13 +19,13 @@ namespace basalt::program {
 
 /// One card this process can see.
 struct GpuCard {
-    std::string token;              ///< its CUDA_VISIBLE_DEVICES spelling: an nvidia-smi number or a UUID
+    std::string token;              ///< its HIP_VISIBLE_DEVICES spelling: an nvidia-smi number or a UUID
     int smi = -1;                   ///< its nvidia-smi number; -1 when unknown
     std::string name;               ///< Device name; empty when unknown
     int cc_major = 0, cc_minor = 0; ///< NVIDIA compute capability; 0 when unknown
     double mem_gbps = 0;            ///< peak memory bandwidth; 0 when unknown
     uint64_t vram = 0;              ///< bytes; 0 when unknown
-    std::string hip_arch;             ///< HIP gcnArchName without feature suffixes; empty on CUDA / when unknown
+    std::string hip_arch;             ///< HIP gcnArchName without feature suffixes; empty on HIP / when unknown
 };
 
 /// What the cards do together: One is a single card (no gpu-mode).
@@ -66,7 +66,7 @@ struct GpuChoice {
 };
 
 /// The choice for the three settings over the visible cards (`mode` One and `share_text` "" when unset). `known` is false
-/// when the visible cards could not be listed (no management library and no CUDA_VISIBLE_DEVICES): numbers are then taken
+/// when the visible cards could not be listed (no management library and no HIP_VISIBLE_DEVICES): numbers are then taken
 /// as given and `all` is an error.
 GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& share_text, const std::vector<GpuCard>& visible,
                       bool known = true);
@@ -86,7 +86,7 @@ std::string check_gpu_modes(const GpuChoice& choice, const std::string& model, c
 /// interface lists, with the available device properties. `known` false: neither source was available.
 std::vector<GpuCard> visible_gpus(bool& known);
 
-/// Narrows this process's CUDA view to `cards` of `visible`, main first; children inherit it. Call before any CUDA call.
+/// Narrows this process's HIP view to `cards` of `visible`, main first; children inherit it. Call before any HIP call.
 void apply_gpus(const std::vector<GpuCard>& visible, const std::vector<int>& cards);
 
 /// The `gpu` value that means "every visible card, in order": what a launcher passes the engine once it narrowed the view.

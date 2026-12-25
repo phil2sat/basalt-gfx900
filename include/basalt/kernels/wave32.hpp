@@ -1,6 +1,6 @@
 // include/basalt/kernels/wave32.hpp - the 32-lane logical warp the GFX900 sources are written in.
 //
-// GFX900 is wave64.  main's include/basalt/hip_shim/cuda_runtime.h maps the CUDA-style 32-lane logical warp onto the
+// GFX900 is wave64.  main's include/basalt/hip_shim/cuda_runtime.h maps the HIP-style 32-lane logical warp onto the
 // two halves of the physical wave: HIP's shuffles take a width of 32, and the ballot and match read the wave's 64
 // bits and keep the half this lane is in.  Same mapping, in HIP's own names.
 #pragma once

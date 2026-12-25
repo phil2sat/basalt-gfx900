@@ -12,13 +12,13 @@ namespace {
 // memory must be set before the context exists.
 bool stage_preflight(int device, std::string& err) {
     const auto fail = [&](const char* what, hipError_t e) {
-        err = "CUDA" + std::to_string(device) + ": " + what + ": " + hipGetErrorString(e);
+        err = "GPU" + std::to_string(device) + ": " + what + ": " + hipGetErrorString(e);
         return false;
     };
     int count = 0;
     if (const hipError_t e = hipGetDeviceCount(&count); e != hipSuccess) return fail("hipGetDeviceCount", e);
     if (device < 1 || device >= count) {
-        err = "CUDA" + std::to_string(device) + ": CUDA device is not visible";
+        err = "GPU" + std::to_string(device) + ": HIP device is not visible";
         return false;
     }
     hipInitDevice(device, hipDeviceScheduleSpin | hipDeviceMapHost, 0);
@@ -77,7 +77,7 @@ int sessions(Context& context) {
             if (!basalt::core::WeightTable::pool_bytes(pack_files, pool_s, err, &skip_s)) {
                 return fatal_start_error(err);
             }
-            basalt::log::info("basalt generate", "layer split: CUDA%d loads the dense weights of layers %lld-%lld only",
+            basalt::log::info("basalt generate", "layer split: HIP%d loads the dense weights of layers %lld-%lld only",
                          st.dev, (long long) lb, (long long) le - 1);
         } else {
             skip_s = skip;
@@ -88,7 +88,7 @@ int sessions(Context& context) {
             (void) hipGetLastError();
             size_t free_b = 0, total_b = 0;   // what that card had free
             basalt::core::gpu_mem_info(&free_b, &total_b);
-            basalt::log::error("basalt generate", "layer split, CUDA%d weights: %s (%llu MiB needed, %llu MiB of %llu "
+            basalt::log::error("basalt generate", "layer split, HIP%d weights: %s (%llu MiB needed, %llu MiB of %llu "
                                  "MiB free on that card)", st.dev,
                          err.empty() ? "the weight arena does not fit" : err.c_str(),
                          (unsigned long long) (pool_s >> 20), (unsigned long long) (free_b >> 20),
@@ -96,13 +96,13 @@ int sessions(Context& context) {
             return 1;
         }
         if (!st.dense.load(o.native_shards, st.wt, err, true, 0, -1, nullptr, 0, context.reads)) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d native dense projections: %s", st.dev,
+            basalt::log::error("basalt generate", "layer split, HIP%d native dense projections: %s", st.dev,
                          err.c_str());
             return 1;
         }
         // this stage's fused hyper-connection reads need its device's copies
         if (!basalt::core::Verifier::prepare_hc8(st.wt, g, *context.reads, err)) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d: %s", st.dev, err.c_str());
+            basalt::log::error("basalt generate", "layer split, HIP%d: %s", st.dev, err.c_str());
             return 1;
         }
         // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its LAYER
@@ -111,12 +111,12 @@ int sessions(Context& context) {
         if (hipStreamCreateWithFlags(&st.stream, hipStreamNonBlocking) != hipSuccess ||
             hipStreamCreateWithFlags(&st.adapt_stream, hipStreamNonBlocking) != hipSuccess ||
             hipEventCreateWithFlags(&st.adapt_ev, hipEventDisableTiming) != hipSuccess) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d: its streams failed", st.dev);
+            basalt::log::error("basalt generate", "layer split, HIP%d: its streams failed", st.dev);
             return 1;
         }
         // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
         if (!basalt::kernels::cvec_replicate(err)) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d: %s", st.dev, err.c_str());
+            basalt::log::error("basalt generate", "layer split, HIP%d: %s", st.dev, err.c_str());
             return 1;
         }
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
@@ -125,34 +125,34 @@ int sessions(Context& context) {
             if (hipMalloc(&st.mrope, mrope_host.size() * sizeof(int32_t)) != hipSuccess ||
                 basalt::core::device_copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), hipMemcpyHostToDevice) !=
                     hipSuccess) {
-                basalt::log::error("basalt generate", "layer split, CUDA%d: the image position table failed", st.dev);
+                basalt::log::error("basalt generate", "layer split, HIP%d: the image position table failed", st.dev);
                 return 1;
             }
             basalt::kernels::mrope_table_set(st.mrope);
         }
-        // its own PCIe share of the missed experts (the same rule as CUDA0's above: its link is probed)
+        // its own PCIe share of the missed experts (the same rule as GPU0's above: its link is probed)
         st.pcie_frac = o.pcie_frac;
         {
             std::string bursts;
             const double bw = basalt::core::probe_h2d_gbps(&bursts);
             if (bw > 0.0 && !o.diag_fixed_experts) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
-            basalt::log::info("basalt generate", "layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
+            basalt::log::info("basalt generate", "layer split: HIP%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
                                  "%.2f", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }
         size_t fb = 0, tb = 0;
         basalt::core::gpu_mem_info(&fb, &tb);
-        basalt::log::info("basalt generate", "layer split: CUDA%d holds its weights; %.2f GiB free (its session "
+        basalt::log::info("basalt generate", "layer split: HIP%d holds its weights; %.2f GiB free (its session "
                              "follows the split search)", st.dev, (double) fb / 1073741824.0);
     }
     GpuStage* const last_st = stages.empty() ? nullptr : stages.back().get();
 
-    // the stage that runs a layer (0: CUDA0's)
+    // the stage that runs a layer (0: GPU0's)
     auto stage_of = [&](int64_t l) -> int {
         int st = 0;
         while (st < (int) split_at.size() && l >= split_at[(size_t) st]) ++st;
         return st;
     };
-    std::vector<std::pair<int32_t, int32_t>> profile_all;   // a layer split: the whole ranking (`profile` keeps CUDA0's share)
+    std::vector<std::pair<int32_t, int32_t>> profile_all;   // a layer split: the whole ranking (`profile` keeps GPU0's share)
     if (multi_gpu) {
         profile_all = profile;
         std::vector<std::pair<int32_t, int32_t>> mine;
@@ -167,7 +167,7 @@ int sessions(Context& context) {
         }
     }
 
-    uint64_t solo_kv_bytes = 0;   // the solo session's state on CUDA0, reported once it is known to be a session of its own
+    uint64_t solo_kv_bytes = 0;   // the solo session's state on GPU0, reported once it is known to be a session of its own
     // ---- THE ELASTIC KV.  A server on one GPU backs only the first core::kElasticKvBase cells of each session's K/V pools at
     // start; the rest of their VRAM goes to the expert cache as its tail, and a request that needs more cells takes
     // them back from that tail (kv_fit below), so a short request decodes with the larger cache.  Not with KV
@@ -178,7 +178,7 @@ int sessions(Context& context) {
     const int64_t kv_floor = o.serve && !multi_gpu && o.kv_resident == 0 && !o.vram_elastic &&
                              o.max_context > kv_base ? kv_base : 0;
     basalt::core::qsa_set_kv_elastic(kv_floor);
-    // ---- CUDA0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
+    // ---- GPU0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
     // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
     // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
     // fixed in llama.cpp: allocation sized by the whole model instead of the device's own work.
@@ -221,7 +221,7 @@ int sessions(Context& context) {
         void* sbuf_s = nullptr;
         if (hipMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != hipSuccess ||
             basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d: the session state failed", st.dev);
+            basalt::log::error("basalt generate", "layer split, HIP%d: the session state failed", st.dev);
             return 1;
         }
         basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(st.dev),
@@ -230,7 +230,7 @@ int sessions(Context& context) {
         const basalt::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
             (last && !st.head.load(o.native_shards, g.n_embd, wo_s->ne1, *context.reads, err))) {
-            basalt::log::error("basalt generate", "layer split, CUDA%d head: %s%s", st.dev,
+            basalt::log::error("basalt generate", "layer split, HIP%d head: %s%s", st.dev,
                          wo_s == nullptr ? "output.weight is missing" : err.c_str(),
                          wo_s == nullptr ? "" : vram_free_note().c_str());
             return 1;
@@ -242,7 +242,7 @@ int sessions(Context& context) {
             });
         size_t fb = 0, tb = 0;
         basalt::core::gpu_mem_info(&fb, &tb);
-        basalt::log::info("basalt generate", "layer split: CUDA%d holds its weights, session [%lld, %lld)%s; "
+        basalt::log::info("basalt generate", "layer split: HIP%d holds its weights, session [%lld, %lld)%s; "
                              "%.2f GiB free", st.dev, (long long) st.lb, (long long) st.le,
                      last ? " and the head" : "", (double) fb / 1073741824.0);
     }
@@ -253,7 +253,7 @@ int sessions(Context& context) {
     // engine still starts and serves one request at a time.
     std::vector<std::vector<SlotSession>> bslot_ss;
     std::vector<int64_t> slot_cap;   // each batch slot's context (cells)
-    uint64_t slot_kv_rocm0 = 0;      // the batch slots' sessions on CUDA0 beyond the solo one: VRAM the expert cache does not get
+    uint64_t slot_kv_rocm0 = 0;      // the batch slots' sessions on GPU0 beyond the solo one: VRAM the expert cache does not get
     bool slot0_is_solo = false;      // slot 0 is the solo session (no separate solo state)
     if (o.batch != 0) {
         // one slot of a KV format batch windows cannot read is no slot: requests run one at a time, as without --batch
@@ -287,7 +287,7 @@ int sessions(Context& context) {
                 const uint64_t bytes = basalt::core::session_bytes(g, slot_cap[(size_t) b], K, lo, hi);
                 if (k == 0 && b == 0 && slot0_is_solo) {
                     bslot_ss[0].push_back(SlotSession(&ss, SlotDelete{false}));
-                    basalt::log::info("basalt generate", "--batch: slot 0 on CUDA%d is the solo session (%.2f GiB)", dev,
+                    basalt::log::info("basalt generate", "--batch: slot 0 on HIP%d is the solo session (%.2f GiB)", dev,
                                  (double) bytes / 1073741824.0);
                     continue;
                 }
@@ -298,7 +298,7 @@ int sessions(Context& context) {
                     if (buf != nullptr) hipFree(buf);
                     size_t fb = 0, tb = 0;
                     basalt::core::gpu_mem_info(&fb, &tb);
-                    basalt::log::warn("basalt generate", "--batch %d: slot %d's session does not fit on CUDA%d "
+                    basalt::log::warn("basalt generate", "--batch %d: slot %d's session does not fit on HIP%d "
                                          "(%.2f GiB, %.2f GiB free); %d slot%s", o.batch, b, dev,
                                  (double) bytes / 1073741824.0, (double) fb / 1073741824.0, b, b == 1 ? "" : "s");
                     fit = b;
@@ -307,13 +307,13 @@ int sessions(Context& context) {
                 basalt::core::session_zero(*u, g, nullptr, nullptr);
                 bslot_ss[k].push_back(std::move(u));
                 total += bytes;
-                basalt::log::info("basalt generate", "--batch: slot %d on CUDA%d holds %lld tokens (%.2f GiB)", b, dev,
+                basalt::log::info("basalt generate", "--batch: slot %d on HIP%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
             hipDeviceSynchronize();
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
-            basalt::log::info("basalt generate", "--batch: %d slot sessions on CUDA%d (%.2f GiB in all); %.2f GiB free",
+            basalt::log::info("basalt generate", "--batch: %d slot sessions on HIP%d (%.2f GiB in all); %.2f GiB free",
                          (int) bslot_ss[k].size(), dev, (double) total / 1073741824.0, (double) fb / 1073741824.0);
         }
         for (auto& v : bslot_ss) if ((int) v.size() > fit) v.resize((size_t) fit);   // the same count on every stage
@@ -338,7 +338,7 @@ int sessions(Context& context) {
                         sb + basalt::core::session_kv_bytes_for(u, u.max_cells));
                 }
             slot_cap.resize((size_t) fit);
-            // the sessions' VRAM is the expert cache's: say what it costs (the slots carved on CUDA0 may be fewer than
+            // the sessions' VRAM is the expert cache's: say what it costs (the slots carved on GPU0 may be fewer than
             // were first carved when a later stage ran out)
             uint64_t kept = 0;
             for (int b = slot0_is_solo ? 1 : 0; b < o.batch; ++b)
@@ -346,7 +346,7 @@ int sessions(Context& context) {
             slot_kv_rocm0 = kept;
             const uint64_t per_slot = basalt::core::session_bytes(g, slot_cap[0], K, 0, multi_gpu ? split_at[0] : -1);
             basalt::log::info("basalt generate", "--batch %d: %.2f GiB of KV cache and state per slot (%lld tokens), "
-                                 "%.2f GiB in all; the slots beyond the solo one take %.2f GiB of VRAM on CUDA0 that "
+                                 "%.2f GiB in all; the slots beyond the solo one take %.2f GiB of VRAM on GPU0 that "
                                  "the expert cache would otherwise hold", o.batch, (double) per_slot / 1073741824.0,
                          (long long) slot_cap[0], (double) (per_slot * (uint64_t) o.batch) / 1073741824.0,
                          (double) kept / 1073741824.0);
@@ -359,7 +359,7 @@ int sessions(Context& context) {
         basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(0),
                                        solo_kv_bytes + basalt::core::session_kv_mapped_bytes(ss), o.max_context, "",
                                        solo_kv_bytes + basalt::core::session_kv_bytes_for(ss, ss.max_cells));
-    // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts: the driver can
+    // Secure MTP's GPU0 allocations before the large host arena is registered with both HIP contexts: the driver can
     // refuse the draft weights after mapping tens of GiB of host pages.
     basalt::core::MtpDrafter mtp;
     if (!o.mtp.empty()) {
@@ -370,7 +370,7 @@ int sessions(Context& context) {
         // Flash-Next MTP head (512 experts), which a pruned target's geometry would not fit
         const basalt::core::ModelGeometry& draft_geometry =
             basalt::core::mtp_geometry(basalt::core::MtpFiles::from(srcs), g);
-        // with a layer split across GPUs the drafter stays on CUDA0 (the fastest card) and reads the last stage's
+        // with a layer split across GPUs the drafter stays on GPU0 (the fastest card) and reads the last stage's
         // residual rows through a relay
         if (!o.mtp.empty() && !mtp.load(basalt::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
         mtp.set_ple_session(&ss);
@@ -403,7 +403,7 @@ int sessions(Context& context) {
         grammar_vocab = std::move(pv);
     }
     basalt::core::NativeHead native_head;
-    basalt::core::NativeHead mtp_head;   // a layer split: the drafter's copy of the head on CUDA0
+    basalt::core::NativeHead mtp_head;   // a layer split: the drafter's copy of the head on GPU0
     if (multi_gpu && mtp_on) {
         if (!mtp_head.load(o.native_shards, g.n_embd, n_vocab, *context.reads, err)) {
             basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str());

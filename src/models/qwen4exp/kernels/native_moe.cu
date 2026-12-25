@@ -1,4 +1,4 @@
-// Arithmetic adapted from the MIT-licensed pinned ggml CUDA
+// Arithmetic adapted from the MIT-licensed pinned ggml HIP
 // moe-weighted-reduction.cu at 3cf03257f219afbe7334045ff7c6a06ac68c627d.
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -113,7 +113,7 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     auto row = [&](int j) -> float {
         const int64_t off = (tk * k + j) * n_embd + col;
         const int kd = s_kind[j];
-        if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // CUDA0's own and its staged share
+        if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // GPU0's own and its staged share
         return basalt::kernels::load_cv(kd >= 2 ? peer_rows + off : cpu_rows + off);
     };
     float sum = row(0) * weights[0];

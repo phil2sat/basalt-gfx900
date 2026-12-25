@@ -20,7 +20,7 @@
 
 int ggml_cuda_get_device() {
     int id = 0;
-    CUDA_CHECK(hipGetDevice(&id));
+    HIP_CHECK(hipGetDevice(&id));
     return id;
 }
 
@@ -28,7 +28,7 @@ void ggml_cuda_func_load(const void * symbol) {
 #if defined(__HIP_PLATFORM_AMD__)
     (void) symbol;
 #else
-    using Load = CUresult (CUDAAPI *)(CUfunction);
+    using Load = CUresult (HIPAPI *)(CUfunction);
     static const Load load = [] {
         void * p = nullptr;
         hipDriverEntryPointQueryResult q{};
@@ -40,8 +40,8 @@ void ggml_cuda_func_load(const void * symbol) {
         return (Load) p;
     }();
     hipFunction_t f = nullptr;
-    CUDA_CHECK(hipGetFuncBySymbol(&f, symbol));
-    if (load == nullptr || load((CUfunction) f) != CUDA_SUCCESS)
+    HIP_CHECK(hipGetFuncBySymbol(&f, symbol));
+    if (load == nullptr || load((CUfunction) f) != HIP_SUCCESS)
         GGML_ABORT("cannot load a kernel (cuFuncLoad)");
 #endif
 }
@@ -51,13 +51,13 @@ const ggml_cuda_device_info & ggml_cuda_info() {
         ggml_cuda_device_info in = {};
         int n = 0;
         if (hipGetDeviceCount(&n) != hipSuccess) n = 0;
-        n = n > GGML_CUDA_MAX_DEVICES ? GGML_CUDA_MAX_DEVICES : n;
+        n = n > GGML_HIP_MAX_DEVICES ? GGML_HIP_MAX_DEVICES : n;
         in.device_count = n;
         for (int id = 0; id < n; ++id) {
             // hipDeviceGetAttribute is ABI-stable across runtime versions, a hipDeviceProp_t is not.
             auto attr = [id](hipDeviceAttribute_t a) {
                 int v = 0;
-                CUDA_CHECK(hipDeviceGetAttribute(&v, a, id));
+                HIP_CHECK(hipDeviceGetAttribute(&v, a, id));
                 return v;
             };
             auto & d = in.devices[id];
@@ -84,7 +84,7 @@ struct CachingPool : ggml_cuda_pool {
             if (!b.used && b.size >= size) { b.used = true; *actual_size = b.size; return b.p; }
         const basalt::core::OnDevice od(device);
         void * p = nullptr;
-        CUDA_CHECK(hipMalloc(&p, size));
+        HIP_CHECK(hipMalloc(&p, size));
         bufs.push_back({p, size, true});
         *actual_size = size;
         return p;

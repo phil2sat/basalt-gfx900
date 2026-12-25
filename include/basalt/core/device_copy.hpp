@@ -9,7 +9,7 @@
 
 namespace basalt::core {
 
-/// Whether any CUDA device of this process is an integrated GPU (hipDeviceAttributeIntegrated), asked once.
+/// Whether any HIP device of this process is an integrated GPU (hipDeviceAttributeIntegrated), asked once.
 inline bool any_integrated_device() {
     static const bool any = [] {
         int n = 0;

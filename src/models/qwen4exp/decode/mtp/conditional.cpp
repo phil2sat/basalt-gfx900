@@ -11,7 +11,7 @@ using namespace mtp_detail;
 // the drafts the graph makes; the device side only removes the host round trip between steps.
 bool MtpDrafter::prewarm(std::string& err) {
 #if defined(BASALT_HIP)
-    // HIP does not provide CUDA conditional graph nodes; retain the per-step graph fallback.
+    // HIP does not provide HIP conditional graph nodes; retain the per-step graph fallback.
     cond_off_ = true;
     (void) err;
     return true;

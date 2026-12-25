@@ -44,7 +44,7 @@ __device__ __forceinline__ float warp_max(float value) {
     for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, basalt::kernels::__shfl_xor_w32( value, mask, 32));
     return value;
 }
-// The warp's largest / smallest unsigned word.  The CUDA sm_80 `__reduce_{max,min}_sync` intrinsics have no HIP
+// The warp's largest / smallest unsigned word.  The HIP sm_80 `__reduce_{max,min}_sync` intrinsics have no HIP
 // equivalent; this is the same reduction by shuffles, and the same bits - an integer maximum is associative and has no
 // NaN to order, so the shape of the tree cannot change the answer.
 __device__ __forceinline__ uint32_t warp_max_u32(uint32_t value) {

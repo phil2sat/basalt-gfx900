@@ -10,9 +10,9 @@
 
 #include <cstdint>
 
-#define CUDA_QUANTIZE_BLOCK_SIZE_MMQ 128
+#define HIP_QUANTIZE_BLOCK_SIZE_MMQ 128
 
-static_assert(MATRIX_ROW_PADDING % (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ) == 0, "Risk of out-of-bounds access.");
+static_assert(MATRIX_ROW_PADDING % (4*HIP_QUANTIZE_BLOCK_SIZE_MMQ) == 0, "Risk of out-of-bounds access.");
 
 // Quantizes `ne1` rows of `ne0` floats (row i taken from x + ids[i] * s01 when `ids` is given) to block_q8_1_mmq,
 // in the scale layout the weights of `type_x` multiply against.

@@ -35,7 +35,7 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
         // Create mapping consumers before registering portable pages, without changing the caller's device.
         const hipError_t initialized = hipInitDevice(d, 0, 0);
         if (initialized != hipSuccess) {
-            why = "CUDA" + std::to_string(d) + " context initialization refused: " + hipGetErrorString(initialized);
+            why = "GPU" + std::to_string(d) + " context initialization refused: " + hipGetErrorString(initialized);
             (void) (void) hipGetLastError();
             return true;
         }
@@ -49,7 +49,7 @@ bool host_pin_budget(uint64_t& limit, std::string& why) {
         if (!platform::pin_budget(allowance, note, prop.luid, prop.luidDeviceNodeMask, count > 1)) continue;
         if (!known || allowance < limit) {
             limit = allowance;
-            why = "CUDA" + std::to_string(d) + " " + note;
+            why = "GPU" + std::to_string(d) + " " + note;
         }
         known = true;
     }

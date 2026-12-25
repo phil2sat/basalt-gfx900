@@ -6,7 +6,7 @@
 namespace basalt::kernels {
 namespace {
 
-// Block 0 plans CUDA0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
+// Block 0 plans GPU0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
 // each) into the device q8_1 rows and, for the tiers that need them, into mapped memory.  The last block to finish
 // rings both doorbells.  Mode 1 keeps only the plan and the device rows, mode 2 only the ring (DmRouteArgs::mode).
 __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {

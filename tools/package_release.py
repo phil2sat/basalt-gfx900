@@ -3,7 +3,7 @@
 
 Run from a tree that has been built (the executables are in bin/). The archive holds one top-level directory with the
 executables, the server and the Python files it imports, the expert profiles and bench fixtures, the requirements,
-the licences and the docs. No CUDA libraries and no Python environment are packed.
+the licences and the docs. No HIP libraries and no Python environment are packed.
 
     python tools/package_release.py --tag v0.3.1 --platform linux-x64 [--root DIR] [--out DIR]
 

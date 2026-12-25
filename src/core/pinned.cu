@@ -50,7 +50,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
     backing = region_backing == basalt::platform::RegionBacking::LargePages ? PageBacking::LargePages
                                                                              : PageBacking::NormalPages;
 
-    // Register with CUDA BEFORE any page is touched: hipHostRegister pins what is resident now, and a region
+    // Register with HIP BEFORE any page is touched: hipHostRegister pins what is resident now, and a region
     // that has already been faulted in page by page is far more expensive to register and may fail outright.
     if (base) {
         const RamPin p = pin_ram(base, bytes, bytes, bounds, /*mapped=*/true);

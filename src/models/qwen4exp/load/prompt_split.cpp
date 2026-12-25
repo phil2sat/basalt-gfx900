@@ -35,7 +35,7 @@ int split_plan(Context& context) {
             const basalt::core::OnDevice on(st->dev);
             st->link_gbps = basalt::core::probe_h2d_gbps();
             if (!basalt::kernels::cvec_replicate(err)) {   // this stage applies the vector on its card
-                basalt::log::warn("basalt generate", "prompt split: off (CUDA%d's control vector: %s)", st->dev, err.c_str());
+                basalt::log::warn("basalt generate", "prompt split: off (HIP%d's control vector: %s)", st->dev, err.c_str());
                 err.clear();
                 off = "the control vector's tables on a tier card";
             }
@@ -158,9 +158,9 @@ int prompt_split(Context& context) {
                                          ? serve_loans::one_card_chunks(n_tok, split_chunk_cap, true, o.prefill_auto_fit)
                                          : std::make_pair(chunk, head);
         char why[160];
-        // the routed-only chunks of a CUDA0 read have the tier card compute its experts' rows: those stay on CUDA0
+        // the routed-only chunks of a GPU0 read have the tier card compute its experts' rows: those stay on GPU0
         if (split_peer_rows > 0 && schunk <= split_peer_rows) {
-            std::snprintf(why, sizeof why, "chunks of %lld tokens: CUDA0 alone reads them with the tier card computing its "
+            std::snprintf(why, sizeof why, "chunks of %lld tokens: GPU0 alone reads them with the tier card computing its "
                           "experts' rows (up to %lld tokens)", (long long) schunk, (long long) split_peer_rows);
             sp0.why = why;
             return sp0;
@@ -189,12 +189,12 @@ int prompt_split(Context& context) {
         sp0.head = shead;
         return sp0;
     };
-    // a split's stages for the log: "layers 36-47 on CUDA1", "layers 12-23 on CUDA3, 24-35 on CUDA2, 36-47 on CUDA1"
+    // a split's stages for the log: "layers 36-47 on GPU1", "layers 12-23 on GPU3, 24-35 on GPU2, 36-47 on GPU1"
     auto split_layers_text = [&](int stages, const std::vector<int>& cuts) {
         std::string t = "layers ";
         for (int k = 1; k < stages && (size_t) k <= cuts.size(); ++k) {
             const int l1 = k + 1 < stages ? cuts[(size_t) k] : (int) g.n_layers;
-            t += (k > 1 ? ", " : "") + std::to_string(cuts[(size_t) k - 1]) + "-" + std::to_string(l1 - 1) + " on CUDA" +
+            t += (k > 1 ? ", " : "") + std::to_string(cuts[(size_t) k - 1]) + "-" + std::to_string(l1 - 1) + " on HIP" +
                  std::to_string(pstages[(size_t) (stages - 1 - k)]->dev);
         }
         return t;
@@ -258,7 +258,7 @@ int prompt_split(Context& context) {
         if (split_stages == 0) pstages.clear();
     }
     // each stage's weights: the page-locked image a split read takes to the card's last slots, laid out for those slots,
-    // and filled in the start's pass from the bytes it places on CUDA0 (a range CUDA0 does not hold is read from the file).
+    // and filled in the start's pass from the bytes it places on GPU0 (a range GPU0 does not hold is read from the file).
     // The images join the pass once every stage has its own.
     std::vector<basalt::core::LoadPlan> images(pstages.size());
     for (size_t j = 0; j < pstages.size() && split_stages > 0; ++j) {
@@ -287,7 +287,7 @@ int prompt_split(Context& context) {
             continue;
         }
         (void) (void) hipGetLastError();
-        basalt::core::log_prompt_split_off("basalt generate", "CUDA" + std::to_string(st.dev) + "'s weights: " +
+        basalt::core::log_prompt_split_off("basalt generate", "GPU" + std::to_string(st.dev) + "'s weights: " +
                                                                    (err.empty() ? std::string("no memory") : err), true);
         err.clear();
         for (auto& x : pstages)

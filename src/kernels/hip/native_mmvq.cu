@@ -359,7 +359,7 @@ __global__ void native_q2_0_mmvq_kernel(const Q20Block* __restrict__ w,
 }
 
 // Q3_K's 110-byte stride gives alternate blocks only two-byte alignment.
-// Preserve the pinned helper's pair of 16-bit loads and little-endian combine on CUDA;
+// Preserve the pinned helper's pair of 16-bit loads and little-endian combine on HIP;
 // use native unaligned 32/64-bit loads on HIP (gfx1201).
 __device__ __forceinline__ int load_int_b2(const void* ptr, int i32) {
 #if defined(__HIP_PLATFORM_AMD__)
@@ -472,7 +472,7 @@ __global__ void native_q3_k_mmvq_kernel(const Q3KBlock* __restrict__ w,
     }
 }
 
-// The pinned nonlinear IQ4 codebook and its CUDA two-stage byte lookup. The
+// The pinned nonlinear IQ4 codebook and its HIP two-stage byte lookup. The
 // explicit alignment satisfies the four 32-bit table loads; values are unchanged.
 __device__ __align__(4) int8_t iq4nl_values[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
@@ -764,7 +764,7 @@ __global__ void native_q6_k_mmvq_rows_kernel(const Q6KBlock* __restrict__ w, con
 
 // The four 32-element formats use native two-byte loads and VDR=2. The affine
 // Q4_0/Q5_0 correction consumes the original-input sum stored in Q8_1, exactly
-// as the pinned CUDA dot does; a signed-integer code substitution would differ.
+// as the pinned HIP dot does; a signed-integer code substitution would differ.
 __device__ __forceinline__ float small_q8_dot(const Q40Block* __restrict__ w,
                                              const Q81Block* __restrict__ x, int iqs) {
     int sumi = 0;
@@ -1695,7 +1695,7 @@ static_assert(MvCfg<1>::SMEM <= 48 * 1024 && MvCfg<2>::SMEM <= 48 * 1024, "stati
 static_assert(MAX_NCOLS * MvCfg<2>::R * 9 * 4 <= MvCfg<2>::SMEM && MAX_NCOLS * MvCfg<1>::R * 9 * 4 <= MvCfg<1>::SMEM,
               "the partial sums reuse the ring");
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
 template<int N> __device__ __forceinline__ void mv_cp(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src), "n"(N) : "memory");
@@ -1710,7 +1710,7 @@ __device__ __forceinline__ void mv_mma(int (&d)[4], const uint32_t (&a)[4], uint
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
 }
-// iq4_table_lookup's CUDA lookup with the codebook words in registers: the same int8 values
+// iq4_table_lookup's HIP lookup with the codebook words in registers: the same int8 values
 __device__ __forceinline__ int2 mv_iq4_lookup(uint32_t q4, uint32_t t0, uint32_t t1, uint32_t t2, uint32_t t3) {
 #if defined(__HIP_PLATFORM_AMD__)
     const uint32_t lo_idx = q4 & 0x07070707u;
@@ -1785,7 +1785,7 @@ template<int MT>
 __global__ void __launch_bounds__(256, 2) native_iq4_xs_mma_kernel(const IQ4XSBlock* __restrict__ w,
                                                                 const Q81Block* __restrict__ x, float* __restrict__ y,
                                                                 int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
     using C = MvCfg<MT>;
     __shared__ __align__(16) uint8_t s_mv[C::SMEM];
     const int tid = threadIdx.x, wp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
@@ -1909,7 +1909,7 @@ __global__ void __launch_bounds__(256, 2) native_iq4_xs_mma_kernel(const IQ4XSBl
             y[(size_t) col * n_out + row0 + row] = d0 + d1;
         }
     }
-#elif defined(__CUDA_ARCH__)
+#elif defined(__HIP_ARCH__)
     __builtin_trap();   // the host launches it only where device code for int8 MMA was built
 #endif
 }
@@ -1970,7 +1970,7 @@ void launch_iq4_xs_mma(const void* weights, const void* x_q8_1, float* y, int n_
 // folds the four y in order, and the block replays the butterfly over L for every (row, column).  So every column is
 // BITWISE a one-column call's (mmvq_multi_parity checks it).  A block owns 16 rows; the first chain's weights are read
 // before pdl_wait.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
 __device__ __forceinline__ void qm_mma(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                        uint32_t b1) {
     asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
@@ -2242,7 +2242,7 @@ __device__ __forceinline__ void q80_mma_body(const Q80Block* __restrict__ w, con
     // This template is not launched on GFX900. Its WMMA implementation is only compiled on RDNA4.
     (void) w; (void) x; (void) y; (void) n_in; (void) n_out; (void) ncols; (void) bx;
     (void) softcap; (void) dst_stride; (void) dst_off;
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#elif defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
     __shared__ float s_part[8 * 16 * 33];
     const int wp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
     const int row0 = bx * 16, nb = n_in / 32;
@@ -2338,7 +2338,7 @@ __device__ __forceinline__ void q80_mma_body(const Q80Block* __restrict__ w, con
             }
         }
     }
-#elif defined(__CUDA_ARCH__)
+#elif defined(__HIP_ARCH__)
     __builtin_trap();
 #endif
 }
@@ -2472,7 +2472,7 @@ void validate_pointer(const void* p) {
     }
 }
 void validate_stream(void* stream) {
-    if (!stream) throw std::invalid_argument("native MMVQ requires an explicit non-null CUDA stream");
+    if (!stream) throw std::invalid_argument("native MMVQ requires an explicit non-null HIP stream");
 }
 void launch_check() {
     const auto error = hipGetLastError();
@@ -3104,7 +3104,7 @@ void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, in
 // row, 4 lanes a block (dp4a, then a butterfly: the integer dot is exact in any order), 8 blocks a step. More: a block of
 // 64 rows x 64 columns on int8 tensor cores (one mma.m16n8k32 a block per 16 x 8 tile), K staged through shared memory
 // 4 blocks (one of each chain) a step. K a multiple of 256.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
 __device__ __forceinline__ void qc_mma(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
@@ -3140,7 +3140,7 @@ template<int CT, int CG, int RW> constexpr int kQcSmemBytes = kQcStages<CT, CG> 
 
 template<int CT, int CG, int RW, int MT>
 __global__ void __launch_bounds__(32 * CG * RW / MT) native_q8p_chain_kernel(Q8Planes w, SegArgs a, int n_in, int ncols, float softcap) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 800
     constexpr int NS = kQcStages<CT, CG>, ROWS = 16 * RW, COLS = 8 * CT * CG, SB = kQcStageBytes<CT, CG, RW>, NT = 32 * CG * RW / MT;
     extern __shared__ __align__(128) uint8_t qc_smem[];
     const SegPick p = seg_pick(a, int(blockIdx.y));
@@ -3260,7 +3260,7 @@ __global__ void __launch_bounds__(32 * CG * RW / MT) native_q8p_chain_kernel(Q8P
                     __fadd_rn(__fadd_rn(acc[0][mi][ct][q], acc[1][mi][ct][q]), __fadd_rn(acc[2][mi][ct][q], acc[3][mi][ct][q])),
                     softcap);
         }
-#elif defined(__CUDA_ARCH__)
+#elif defined(__HIP_ARCH__)
     __builtin_trap();
 #endif
 }

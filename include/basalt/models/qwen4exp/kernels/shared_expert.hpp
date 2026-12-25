@@ -10,8 +10,8 @@
 //
 // The SForm arguments describe canonical planes for the three expert projections and their historical
 // CPU-derived activation images (Q8_0 or Q8_K). The default scalar gate separately consumes BF16 activations.
-// The opt-in native BF16 gate instead consumes the original F32 activation and uses the pinned CUDA MMVF
-// contract. Optional native projection weights select the pinned CUDA Q8_1 MMVQ contract independently.
+// The opt-in native BF16 gate instead consumes the original F32 activation and uses the pinned HIP MMVF
+// contract. Optional native projection weights select the pinned HIP Q8_1 MMVQ contract independently.
 #pragma once
 
 #include <cstdint>
