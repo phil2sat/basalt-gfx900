@@ -1,7 +1,6 @@
 // include/basalt/platform/cpu.hpp - which processors there are, and putting a thread on one.
 //
-// A processor is named by one int: its OS number on Linux, `group * 64 + index` on Windows, where a machine with more
-// than 64 logical processors has several processor groups.
+// A processor is named by one int: its OS number on Linux (this tree builds for Linux x86-64 only).
 #pragma once
 
 #include <string>
@@ -38,11 +37,6 @@ struct CpuInfo {
     int physical_cores = 0;
 };
 CpuInfo cpu_info();
-
-/// An Arm processor's name from /proc/cpuinfo text, which has no "model name" there: each core type's count and name from
-/// its implementer and part ids, the most numerous first ("10x Cortex-X925 + 10x Cortex-A725"). A part this table does
-/// not know is named by its ids ("Arm 0x41:0xd99"). Empty when the text lists no Arm parts.
-std::string arm_cpu_name(const std::string& cpuinfo);
 
 /// The logical processors that share each last-level (L3) cache, one group per cache in the OS's order: an AMD CCD, or an
 /// Intel die. Processors are named as above. Empty when the OS does not say.

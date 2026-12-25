@@ -272,6 +272,4 @@ int current_cpu() { return sched_getcpu(); }
 
 
 
-bool cpu_has_arm_i8mm() { return false; }
-
 }  // namespace basalt::platform
