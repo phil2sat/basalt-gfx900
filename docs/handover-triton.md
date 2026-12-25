@@ -229,7 +229,8 @@ hipEvents, 40 Iterationen, Median:
 | Variante | µs |
 |---|---|
 | (Kalibrierung) leerer Kernel | **7.3** |
-| ganzer Read `kHcStaged` (was der Motor fährt) | 79.2 |
+| ganzer Read `kHcStaged` — **Stand vor den zwei Fixes** (`234238e7`) | 79.2 |
+| ganzer Read `kHcStaged` — **Stand nach den zwei Fixes** (`2e9e4200`, heute im Baum) | 72.5 |
 | ganzer Read `kHcSplit` | 77.3 |
 | ganzer Read `kHcPlain` | 89.3 |
 | `gr_norm_split_kernel` (Grid 1×4) | 16.5 |
