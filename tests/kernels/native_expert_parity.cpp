@@ -1790,10 +1790,9 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (gu < 0 || dn < 0 || !cpu::native_fmt(gu, dn, H, FF, f, err)) {
-                // the GPU pair exists but the CPU native path's activation pools (kNativeActBytes 6144) cannot hold
-                // an F32 activation for 2560 elements (10240 B, F8_E4M3 gate) -> the pair is not testable here
+                // the CPU native path cannot hold this activation (e.g. an F32 row wider than kNativeActBytes)
                 if (gu >= 0 && dn >= 0 && err.find("larger than the pool's buffers") != std::string::npos) {
-                    std::printf("%s: CPU native activation pool too small for %s (skipped)\n", arg.c_str(), err.c_str());
+                    std::printf("%s: CPU native activation pool too small: %s (skipped)\n", arg.c_str(), err.c_str());
                     ++skipped;
                     continue;
                 }

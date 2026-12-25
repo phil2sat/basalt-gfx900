@@ -13,8 +13,9 @@
 
 namespace basalt::kernels::cpu {
 
-/// Bytes of the largest quantized activation any native layer uses (5120 values as Q8_K: 20 x 292).
-inline constexpr size_t kNativeActBytes = 6144;
+/// Bytes of the largest activation any native layer uses: 5120 values as Q8_K (20 x 292 = 5840), or the F32
+/// activation the F8_E4M3 gate needs (2560 x 4 = 10240).  Every pool is sized with this constant.
+inline constexpr size_t kNativeActBytes = 10240;
 /// The widest expert intermediate a native layer may have (the float buffers between gate/up and down).
 inline constexpr int kNativeMaxFF = 2304;
 /// Bytes of the largest quantized down activation (2304 values as Q8_K: 9 x 292, or Q8_0 72 x 34).
