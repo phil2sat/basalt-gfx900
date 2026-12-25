@@ -184,3 +184,39 @@ and `Q4_NS q4_moe`), logical warp mapping `include/basalt/kernels/wave32.hpp`.
   branch; both removed. Rule: no CUDA wording in core or qwen4exp, other model directories are out of scope.
 - Open: QSA attention-ms per decode step (needs the profile print path), and only then the launch-geometry /
   occupancy sweep for `attn_chunk_kernel`.
+
+## Decode-Stage-Profil 2025-12-25 (spec 0, 1024 Token, `--profile --decode-timing`)
+
+Baseline ohne Flags: **31.5 t/s** (31.7 ms/Token, Prompt 108 Token). Mit `--profile --decode-timing`:
+**29.0 t/s** (34.5 ms/Token) — die Stempel kosten ~2.7 ms/Token. Fensterprofil (1027 Fenster,
+32.56 ms/Fenster, T=1.00), ms/Fenster:
+
+| Stage | GDN (30 Layer) | QSA (10 Layer) | Summe | Anteil |
+|---|---|---|---|---|
+| VRAM hits (echte Experten-GEMMs) | 4.91 | 1.64 | **6.55** | 20 % |
+| hc-read1 + router | 4.02 | 1.34 | **5.36** | 16 % |
+| hc0 norm/down/up | 0.54 / 1.21 / 1.04 | 0.14 / 0.38 / 0.35 | **3.66** | 11 % |
+| dense GEMMs (q8+qkv 2.29, z 2.09, q+q-idx 1.96, head 1.69, out-proj 1.24+0.38) | 7.31 | 2.34 | **9.65** | 30 % |
+| shared+quant | 1.33 | 0.44 | **1.77** | 5 % |
+| waitCPU (CPU-Pool-Experten) | 1.05 | 0.36 | **1.41** | 4 % |
+| rec 0.74 · ab 0.47 · conv 0.28 · attention 0.64 · copy+combine 0.56 · scores 0.10 · Kleinkram | | | **2.79** | 9 % |
+| waitA/waitB/PCIe/gap | 0.35 | 0.15 | 0.50 | 2 % |
+
+Verbesserung gegenüber 12-23 schon drin: `attention` **1.08 → 0.64 ms** (Head-Split-2, `38b534ae`).
+
+**Ziele für 36 t/s (27.8 ms/Token, also −3.9 ms):**
+1. **hc-Read 7.4 ms/Token** (2 Reads × 40 Layer × ~93 µs): isoliert messen dieselben Kernel
+   `bf16_gemv`: 22.4 µs (down+inject 8192×260) + 18.0 µs (up 256×8192) = ~40 µs, also **2.3×** unter dem
+   Motorwert. Der Grund ist Geometrie, nicht Bandbreite: `gr_down` läuft mit 41 Blöcken auf 64 CUs und
+   wiederholt die Norm in jedem Block (40 KB LDS ⇒ 1 Block/CU); die hc8-Variante (halb so viele Bytes)
+   bringt im Motor nichts ⇒ latency-bound. Hebel: Norm als eigener Kernel + Down/Up mit mehr Blöcken
+   (Ziel ~50 µs/Read ⇒ −3.4 ms/Token ⇒ ~35.5 t/s).
+2. **Dense GEMMs 9.65 ms**: `z` 2.09 und `q+q-idx` 1.96 ms sind für ihre Größe zu teuer (je Layer ~70 µs) —
+   gegen die 190–260 GB/s der isolierten `bf16_gemv`-Bench prüfen.
+3. **VRAM hits 6.55 ms**: MoE-Glue bei 130–176 GB/s (llama.cpp 176 GB/s; Karte ~230 GB/s) — Fusion
+   Shared-Expert/GLU-Epilog/gew. Summe (Punkte 1–4 der Offen-Liste).
+4. **shared+quant 1.77 ms**: Fusion in den MoE-Launch.
+
+Werkzeuge: `tests/models/qwen4exp/kernels/qsa_decode_attn_bench.cu` (QSA, mit Bit-Vergleich),
+`tools/decode_parts_bench.cpp` (hc-Read-Varianten, shared-expert-Gate, kalte 256-MB-Messung),
+`tools/kernel_resources.py build-gfx900 '<regex>'` (VGPR/SGPR/Spill/Private/LDS je Kernel).
