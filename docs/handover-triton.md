@@ -753,3 +753,23 @@ NAECHSTER SCHRITT (genau hier steht es):
    Q6_K/Q5_K/Q8_0-Head ueber `gemv_quantized` + `logit_softcap(x, n_vocab, g.logit_scale, g.softcap)`).
 4. `museglimmer.cmake`: Quellliste = nur was Muse referenziert (die .bak-`attn.cu`/`glue.cu` dazu); die
    qwen4exp-Kernel-Quellen bleiben im Baum, werden aber nicht gebaut.  Danach `model_museglimmer` bauen, Tests, Parity.
+
+### Pflicht-Feature, vorgemerkt (User-Anweisung): Layer-Auslagerung wie die Experten-Leihe
+
+Ein grosses Q6/Q8 (und Q3, wenn der Kontext waechst) passt nicht in die 16 GiB.  Dann muessen **Layer** ausgelagert
+werden - und zwar mit demselben Apparat, der heute schon die Experten auslagert, nicht mit einem zweiten daneben:
+
+- **Modell**: die Layer-Gewichte sind der neue "Cache" (`LayerCache` statt `ExpertCache`): `n_gpu_layers` Layer
+  residieren in VRAM (Default: alle, die passen), die uebrigen liegen in Host-RAM (pageable/pinned, je Layer ein
+  Block aus attn_q/k/v/output/gate, q/k-Norm, die 4 Normen, ffn_gate/up/down, fertig als GGUF-Blob wie die
+  Experten-Blobs), und ein Layer, der rechnet, wird **schnell ueber RAM in den VRAM** geholt (dieselbe Mechanik wie
+  `prefill/expert_*`-Streaming + `serve/loans.cpp`/`tier_profile.cpp`, inkl. Leihe von Platz: Vision-Tower und
+  Nachbar-Layer geben Slots frei).
+- **Steuerung wie `-ngl`**: `--n-gpu-layers N` (Default: so viele wie passen; `0` = alles Host), zusaetzlich in
+  `basalt_config.json` (`"gpu_layers": N`) und per llama-swap-Request, damit es direkt aus der Config testbar ist.
+- **UI/Anzeige genau wie die Experten**: Tier-Profil mit "Expert layers" (die Layer, die auf der CPU liegen), in
+  `/stats` bzw. der Serve-Statusausgabe dieselbe Tabelle wie `tiers.cpp`/`tier_profile.cpp` heute fuer Experten.
+- **RNG/Plan**: `load/cache_size.cpp`, `load/layer_plan.cpp`, `load/dispatch.cpp` kennen die Layer-Slots; der
+  Start lehnt nicht mehr mit "shortfall" ab, sondern plant `n_gpu_layers` Layer in den VRAM und den Rest in Host-RAM
+  (Warnung mit der Zahl der ausgelagerten Layer).
+- **KV** bleibt, wo sie ist (VRAM, elastisch via `KvArena`), solange die Layer-Co-Residenz es zulaesst.
