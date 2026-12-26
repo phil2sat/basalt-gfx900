@@ -10,6 +10,7 @@
 //   * the glue: rms_norm_rows_noweight, attn_gate_mul, logit_softcap against the reference.
 //
 // Exit 77 without a GPU.  Prints one line per check and a microbench line for the attention kernels.
+#include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
 #include "basalt/models/museglimmer/shape.hpp"
 
@@ -159,11 +160,11 @@ int main() {
         ck(hipStreamSynchronize(st), "bench sync");
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 50;
         std::printf("     attn_decode %s T=1: %.1f us\n", sliding ? "sliding" : "global", us);
-        hipFree(dk);
-        hipFree(dv);
-        hipFree(dq);
-        hipFree(dout);
-        hipFree(dwork);
+        (void) hipFree(dk);
+        (void) hipFree(dv);
+        (void) hipFree(dq);
+        (void) hipFree(dout);
+        (void) hipFree(dwork);
     }
 
     // ---- attn_prompt: T = 12 rows at positions 200..211, ring 128, window 64 (wraps the ring)
@@ -203,10 +204,10 @@ int main() {
         ck(hipStreamSynchronize(st), "bench sync");
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 20;
         std::printf("     attn_prompt T=12: %.1f us\n", us);
-        hipFree(dk);
-        hipFree(dv);
-        hipFree(dq);
-        hipFree(dout);
+        (void) hipFree(dk);
+        (void) hipFree(dv);
+        (void) hipFree(dq);
+        (void) hipFree(dout);
     }
 
     // ---- glue: the weightless RMS norm, the sigmoid gate, the head's scale and softcap
@@ -256,9 +257,99 @@ int main() {
         }
         std::snprintf(what, sizeof what, "logit_softcap: max abs %.3g", worst);
         check(worst < 1e-5, what);
-        hipFree(dx);
-        hipFree(dy);
-        hipFree(dg);
+        (void) hipFree(dx);
+        (void) hipFree(dy);
+        (void) hipFree(dg);
+    }
+
+    // ---- the shared attn_qk_prepare at this model's head width: the two rotary modes (NeoX halves, llama.cpp's
+    // consecutive pairs) and rot 0 (a global NoPE layer), with the weightless q/k norm scaled by the stored weights
+    {
+        const int n_head = 4, n_kv = 2, T = 2, hd = kHeadDim;
+        const float eps = kRmsEps, theta = kTheta;
+        std::vector<float> q((size_t) T * n_head * hd), k((size_t) T * n_kv * hd), v((size_t) T * n_kv * hd);
+        std::vector<float> qn(hd, 3.87f), kn(hd, 1.0f);
+        for (float& x : q) x = nd(rng);
+        for (float& x : k) x = nd(rng);
+        for (float& x : v) x = nd(rng);
+        std::vector<int32_t> pos((size_t) T * 3);
+        for (int t = 0; t < T; ++t) pos[(size_t) t * 3] = pos[(size_t) t * 3 + 1] = pos[(size_t) t * 3 + 2] = 7 + t;
+        float *dq = dev<float>(q.size()), *dk = dev<float>(k.size()), *dv = dev<float>(v.size());
+        float *dqn = dev<float>(hd), *dkn = dev<float>(hd), *dqo = dev<float>(q.size());
+        uint16_t *dkc = dev<uint16_t>((size_t) 4 * n_kv * hd), *dvc = dev<uint16_t>((size_t) 4 * n_kv * hd);
+        int32_t* dpos = dev<int32_t>(pos.size());
+        ck(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice), "copy q");
+        ck(hipMemcpy(dk, k.data(), k.size() * 4, hipMemcpyHostToDevice), "copy k");
+        ck(hipMemcpy(dv, v.data(), v.size() * 4, hipMemcpyHostToDevice), "copy v");
+        ck(hipMemcpy(dqn, qn.data(), hd * 4, hipMemcpyHostToDevice), "copy qn");
+        ck(hipMemcpy(dkn, kn.data(), hd * 4, hipMemcpyHostToDevice), "copy kn");
+        ck(hipMemcpy(dpos, pos.data(), pos.size() * 4, hipMemcpyHostToDevice), "copy pos");
+        for (int mode = 0; mode < 3; ++mode) {
+            basalt::kernels::RopeSpec rope;
+            rope.theta = theta;
+            rope.rot = mode == 2 ? 0 : hd;
+            rope.consecutive = mode == 1;
+            basalt::kernels::attn_qk_prepare(dq, dk, dv, dqn, dkn, eps, rope, dpos, T, n_head, n_kv, dqo, dkc, dvc, 1,
+                                             st, hd, false, 4);
+            ck(hipStreamSynchronize(st), "qk prepare sync");
+            std::vector<float> qo(q.size());
+            std::vector<uint16_t> kc((size_t) 4 * n_kv * hd), vc(kc.size());
+            ck(hipMemcpy(qo.data(), dqo, qo.size() * 4, hipMemcpyDeviceToHost), "copy qo");
+            ck(hipMemcpy(kc.data(), dkc, kc.size() * 2, hipMemcpyDeviceToHost), "copy kc");
+            ck(hipMemcpy(vc.data(), dvc, vc.size() * 2, hipMemcpyDeviceToHost), "copy vc");
+            double worst_q = 0, worst_k = 0, worst_v = 0;
+            // the reference: per-head RMS norm scaled by the stored weight, then the rotation of the mode
+            auto turn = [&](const std::vector<float>& src, int heads, double* out, int64_t position) {
+                for (int h = 0; h < heads; ++h) {
+                    const float* x = &src[(size_t) h * hd];
+                    double ss = 0;
+                    for (int i = 0; i < hd; ++i) ss += (double) x[i] * x[i];
+                    const double inv = 1.0 / std::sqrt(ss / hd + (double) eps);
+                    for (int i = 0; i < hd; ++i) out[h * hd + i] = (double) x[i] * inv * (double) (heads == n_head ? qn[i] : kn[i]);
+                    if (mode == 2) continue;
+                    std::vector<double> y(out + h * hd, out + h * hd + hd);
+                    for (int i = 0; i < hd / 2; ++i) {
+                        const double f = std::pow((double) theta, -2.0 * i / hd);
+                        const double ang = (double) position * f;
+                        const int a = mode == 1 ? 2 * i : i, b = mode == 1 ? 2 * i + 1 : i + hd / 2;
+                        out[h * hd + a] = y[a] * std::cos(ang) - y[b] * std::sin(ang);
+                        out[h * hd + b] = y[a] * std::sin(ang) + y[b] * std::cos(ang);
+                    }
+                }
+            };
+            for (int t = 0; t < T; ++t) {
+                std::vector<double> rq((size_t) n_head * hd), rk((size_t) n_kv * hd);
+                turn(std::vector<float>(q.begin() + (size_t) t * n_head * hd, q.begin() + (size_t) (t + 1) * n_head * hd),
+                     n_head, rq.data(), pos[(size_t) t * 3]);
+                turn(std::vector<float>(k.begin() + (size_t) t * n_kv * hd, k.begin() + (size_t) (t + 1) * n_kv * hd),
+                     n_kv, rk.data(), pos[(size_t) t * 3]);
+                for (int i = 0; i < n_head * hd; ++i)
+                    worst_q = std::max(worst_q, std::fabs((double) qo[(size_t) t * n_head * hd + i] - rq[(size_t) i]));
+                const int64_t cell = 1 + t;   // cap 4, cell0 1
+                for (int h = 0; h < n_kv; ++h) {
+                    for (int i = 0; i < hd; ++i) {
+                        const size_t at = ((size_t) cell * n_kv + h) * hd + i;
+                        worst_k = std::max(worst_k, std::fabs(half_to_f32(kc[at]) - rk[(size_t) h * hd + i]));
+                        worst_v = std::max(worst_v, std::fabs(half_to_f32(vc[at]) -
+                                                              (double) v[(size_t) t * n_kv * hd + (size_t) h * hd + i]));
+                    }
+                }
+            }
+            char what[200];
+            std::snprintf(what, sizeof what,
+                          "attn_qk_prepare %s: q max abs %.3g, k (fp16) %.3g, v (fp16) %.3g",
+                          mode == 0 ? "NeoX" : (mode == 1 ? "consecutive" : "rot 0 (NoPE)"), worst_q, worst_k, worst_v);
+            check(worst_q < 1e-4 && worst_k < 2e-3 && worst_v < 2e-3, what);
+        }
+        (void) hipFree(dq);
+        (void) hipFree(dk);
+        (void) hipFree(dv);
+        (void) hipFree(dqn);
+        (void) hipFree(dkn);
+        (void) hipFree(dqo);
+        (void) hipFree(dkc);
+        (void) hipFree(dvc);
+        (void) hipFree(dpos);
     }
 
     hipStreamDestroy(st);
