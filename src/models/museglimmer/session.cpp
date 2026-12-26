@@ -14,6 +14,7 @@
 #include "basalt/log.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -24,6 +25,45 @@ namespace mmq = basalt::prefill::mmq;
 namespace {
 
 constexpr int64_t kSlack = 128;   // rows past the last a product's row map may name
+
+// BASALT_MG_TIMING=1: the GPU milliseconds of each forward phase (hipEvents on the session stream: attention
+// projections, attention + qk prepare, o projection + post norm, FFN, head), summed over the layers and printed to
+// stderr after every decode window.  A diagnostic: nothing is recorded or printed without the variable.
+struct Timing {
+    bool on = false;
+    std::vector<hipEvent_t> ev;   // kPhases events a layer, kPhases - 1 intervals
+    static constexpr int kPhases = 5;
+    double attn_proj = 0, attn = 0, attn_out = 0, ffn = 0;
+    Timing() {
+        const char* v = std::getenv("BASALT_MG_TIMING");
+        on = v != nullptr && v[0] == '1';
+        if (!on) return;
+        ev.resize((size_t) kLayers * kPhases);
+        for (hipEvent_t& e : ev) (void) hipEventCreate(&e);
+    }
+    ~Timing() {
+        for (hipEvent_t& e : ev) (void) hipEventDestroy(e);
+    }
+    void mark(int layer, int phase, hipStream_t st) {
+        if (on) (void) hipEventRecord(ev[(size_t) layer * kPhases + phase], st);
+    }
+    void collect() {
+        if (!on) return;
+        attn_proj = attn = attn_out = ffn = 0;
+        for (int l = 0; l < kLayers; ++l) {
+            double ms[4] = {};
+            for (int i = 0; i < 4; ++i) {
+                float t = 0.0f;
+                (void) hipEventElapsedTime(&t, ev[(size_t) l * kPhases + i], ev[(size_t) l * kPhases + i + 1]);
+                ms[i] = (double) t;
+            }
+            attn_proj += ms[0];
+            attn += ms[1];
+            attn_out += ms[2];
+            ffn += ms[3];
+        }
+    }
+};
 
 bool check_hip(hipError_t e, const char* what, std::string& err) {
     if (e == hipSuccess) return true;
@@ -164,6 +204,7 @@ void Session::project(const Mat& m, const float* x, float* y, int64_t n) {
 
 bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows) {
     const float eps = m_.rms_eps();
+    static Timing tm;
     // the embedding rows: dequantized one row each, then the weightless norm
     for (int t = 0; t < n; ++t) {
         const int32_t id = tokens[t];
@@ -182,11 +223,13 @@ bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows)
         const bool global = is_global(l);
         const int64_t cap = caps_[(size_t) l];
         const int64_t window = global ? cap : kWindow;
+        tm.mark(l, 0, stream_);
         bk::rms_norm_rows(h_, w.attn_norm, xn_, n, kEmbd, eps, stream_);
         project(w.q, xn_, q_, n);
         project(w.k, xn_, k_, n);
         project(w.v, xn_, v_, n);
         project(w.gate, xn_, gate_, n);
+        tm.mark(l, 1, stream_);
         bk::RopeSpec rope;
         rope.rot = global ? 0 : kHeadDim;   // a global layer carries no rotary positions
         rope.consecutive = true;            // llama.cpp's normal RoPE: the GGUF's q/k rows are stored that way
@@ -198,9 +241,11 @@ bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows)
         else
             attn_prompt(qo_, k_layers_[(size_t) l], v_layers_[(size_t) l], pos0, n, window, cap, work_, attn_, stream_);
         attn_gate_mul(attn_, gate_, (int64_t) n * kQDim, stream_);
+        tm.mark(l, 2, stream_);
         project(w.o, attn_, tmp_, n);
         bk::rms_norm_rows(tmp_, w.post_attn_norm, tmp_, n, kEmbd, kPostEps, stream_);
         bk::add_scaled(h_, tmp_, nullptr, (int64_t) n * kEmbd, stream_);
+        tm.mark(l, 3, stream_);
         bk::rms_norm_rows(h_, w.ffn_norm, xn_, n, kEmbd, eps, stream_);
         project(w.ffn_gate, xn_, gu_, n);
         project(w.ffn_up, xn_, up_, n);
@@ -208,12 +253,19 @@ bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows)
         project(w.ffn_down, hf_, tmp_, n);
         bk::rms_norm_rows(tmp_, w.post_ffn_norm, tmp_, n, kEmbd, kPostEps, stream_);
         bk::add_scaled(h_, tmp_, nullptr, (int64_t) n * kEmbd, stream_);
+        tm.mark(l, 4, stream_);
     }
     if (head_rows > 0) {
         const int64_t first = (int64_t) n - head_rows;
         bk::rms_norm_rows(h_ + first * kEmbd, m_.output_norm(), xn_, head_rows, kEmbd, eps, stream_);
         project(m_.head(), xn_, logits_, head_rows);
         logit_softcap(logits_, (int64_t) head_rows * kVocab, m_.logit_scale(), m_.softcap(), stream_);
+    }
+    if (tm.on) {
+        (void) hipStreamSynchronize(stream_);
+        tm.collect();
+        std::fprintf(stderr, "mg timing (n=%d): attn_proj %.2f attn %.2f attn_out %.2f ffn %.2f ms\n", n, tm.attn_proj,
+                     tm.attn, tm.attn_out, tm.ffn);
     }
     return true;
 }

@@ -167,6 +167,38 @@ int main() {
         (void) hipFree(dwork);
     }
 
+    // ---- decode microbench at the model's real spans: a full 2048 window, and a 4096-cell global layer, T = 1
+    for (const bool sliding : {true, false}) {
+        const int64_t cap = sliding ? kWindow : 4096;
+        const int64_t window = sliding ? kWindow : cap;
+        std::vector<uint16_t> kc((size_t) cap * kKvHeads * kHeadDim), vc(kc.size());
+        for (size_t i = 0; i < kc.size(); ++i) {
+            kc[i] = f32_to_half(nd(rng) * 0.5f);
+            vc[i] = f32_to_half(nd(rng) * 0.5f);
+        }
+        std::vector<float> q((size_t) kHeads * kHeadDim);
+        for (float& x : q) x = nd(rng);
+        uint16_t *dk = dev<uint16_t>(kc.size()), *dv = dev<uint16_t>(vc.size());
+        float *dq = dev<float>(q.size()), *dout = dev<float>(q.size()),
+              *dwork = dev<float>((size_t) decode_work_floats(1));
+        ck(hipMemcpy(dk, kc.data(), kc.size() * 2, hipMemcpyHostToDevice), "copy k");
+        ck(hipMemcpy(dv, vc.data(), vc.size() * 2, hipMemcpyHostToDevice), "copy v");
+        ck(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice), "copy q");
+        for (int it = 0; it < 5; ++it) attn_decode(dq, dk, dv, cap - 1, 1, window, cap, dwork, dout, st);
+        ck(hipStreamSynchronize(st), "warm sync");
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int it = 0; it < 50; ++it) attn_decode(dq, dk, dv, cap - 1, 1, window, cap, dwork, dout, st);
+        ck(hipStreamSynchronize(st), "bench sync");
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 50;
+        std::printf("     attn_decode %s T=1 (%lld cells): %.1f us\n", sliding ? "sliding" : "global",
+                    (long long) cap, us);
+        (void) hipFree(dk);
+        (void) hipFree(dv);
+        (void) hipFree(dq);
+        (void) hipFree(dout);
+        (void) hipFree(dwork);
+    }
+
     // ---- attn_prompt: T = 12 rows at positions 200..211, ring 128, window 64 (wraps the ring)
     {
         const int64_t cap = 128, window = 64, pos0 = 200;
@@ -352,7 +384,7 @@ int main() {
         (void) hipFree(dpos);
     }
 
-    hipStreamDestroy(st);
+    (void) hipStreamDestroy(st);
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }
