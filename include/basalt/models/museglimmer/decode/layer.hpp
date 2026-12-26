@@ -445,6 +445,22 @@ struct BlockBuffers {
     uint8_t* head_q8k = nullptr;              ///< `q8k_bytes(n_embd)`: the head's Q8_K activation image
     basalt::kernels::GrWorkspace gr;          ///< `gr_read`'s scratch
 
+    // ---- MUSE GLIMMER (dense, no hyper-connections): `mixed` and `block_out` are the normed activation and a
+    // sublayer's output as in qwen4exp, and these are the rest of ONE TOKEN's layer - the residual stream, the four
+    // attention projections, the SwiGLU scratch.  `block_buffers_init` carves them when the model has no
+    // hyper-connections (`g.hc == 0`); qwen4exp's `R` is `hc * n_embd` wide and so zero bytes there.
+    float* res = nullptr;        ///< n_embd: the residual stream h
+    float* q = nullptr;          ///< n_head * head_dim: the query projection, then the prepared query
+    float* gate = nullptr;       ///< n_head * head_dim: the sigmoid gate of the attention output
+    float* attn = nullptr;       ///< n_head * head_dim: the attention output
+    float* o_in = nullptr;       ///< n_head * head_dim: attn * sigmoid(gate), the o-projection's input
+    float* kcur = nullptr;       ///< n_head_kv * head_dim: the key projection
+    float* vcur = nullptr;       ///< n_head_kv * head_dim: the value projection
+    float* gu = nullptr;         ///< n_ff: ffn_gate
+    float* up = nullptr;         ///< n_ff: ffn_up
+    float* hf = nullptr;         ///< n_ff: swiglu(gate, up), ffn_down's input
+    float* attn_work = nullptr;  ///< `decode_work_floats(1)`: the attention's split partials
+
     /// THE HALF-LEVEL ORACLE, and it is a HOST buffer of `(2 * n_embd + 2 * hc + n_head * head_dim)` floats
     /// PER LAYER: `[0, n_embd)` the attention half's `block_out`, `[n_embd, 2*n_embd)` the MoE half's, the two
     /// `hc`-vectors of `inject`, and finally the QSA layers' PRE-GATE attention (`n_head * head_dim`, unused by

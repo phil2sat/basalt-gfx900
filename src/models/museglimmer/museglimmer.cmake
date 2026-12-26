@@ -6,7 +6,13 @@ endif()
 
 # The Qwen4Exp HIP kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, and control vectors.
 # Qwen4Exp kernels for the GFX900 HIP target. AMD-only variants are not part of this source list.
+# Muse Glimmer is dense with no GDN, indexer, hyper-connections, MoE or per-layer embeddings, so the kernel files
+# that are compiled PER SHAPE for qwen4exp's three shapes (fused_gr, native_ple_postops, native_qsa_indexer,
+# qsa_dec_attn, qsa_dec_fused, qsa_decode_attn, qsa_prompt_attn) have no Muse copy: they stay in the tree unbuilt, and
+# `museglimmer_hip_fallbacks.cpp` answers their entry points.
 set(_museglimmer_kernel_sources
+  src/models/museglimmer/kernels/attn.cu
+  src/models/museglimmer/kernels/glue.cu
   src/models/museglimmer/kernels/ngram.cpp
   src/models/museglimmer/kernels/dec_moe.cu
   src/models/museglimmer/kernels/s_gemv.cu
@@ -26,15 +32,11 @@ set(_museglimmer_kernel_sources
   src/models/museglimmer/kernels/native_gdn_preprocess.cu
   src/models/museglimmer/kernels/native_qsa.cu
   src/models/museglimmer/kernels/native_rope.cu
-  src/models/museglimmer/kernels/native_ple_postops.cu
-  src/models/museglimmer/kernels/native_qsa_indexer.cu
   src/models/museglimmer/kernels/ple.cu
   src/models/museglimmer/kernels/kv_q8.cu
   src/models/museglimmer/kernels/kv_stream.cu
   src/models/museglimmer/kernels/kv_q4.cu
-  src/models/museglimmer/kernels/fused_gr.cu
   src/models/museglimmer/kernels/cvec.cu
-  src/models/museglimmer/kernels/qsa_decode_attn.cu
   src/models/museglimmer/kernels/q5k_head.cu
   src/models/museglimmer/kernels/q80_proxy.cu
   src/models/museglimmer/kernels/q80_vhead.cu
@@ -144,3 +146,59 @@ add_library(model_museglimmer_prefill STATIC ${_museglimmer_prefill_device_sourc
   src/models/museglimmer/prefill/handoff.cpp)
 target_include_directories(model_museglimmer_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
 target_link_libraries(model_museglimmer_prefill PUBLIC model_museglimmer_engine ${_gpu_blas_target} ${_gpu_runtime_target})
+
+# The host library: the adapter, the loader, the serve layer and the CLI of the qwen4exp frame, for Muse Glimmer.
+add_library(model_museglimmer STATIC src/models/museglimmer/adapter.cpp src/models/museglimmer/flags.cpp
+  src/models/museglimmer/load/engine_local.cpp
+  src/models/museglimmer/load/peers.cpp
+  src/models/museglimmer/load/split.cpp
+  src/models/museglimmer/serve/probe_peer.cpp
+  src/models/museglimmer/load/helpers.cpp
+  src/models/museglimmer/load/model.cpp
+  src/models/museglimmer/load/layer_plan.cpp
+  src/models/museglimmer/load/weights.cpp
+  src/models/museglimmer/load/vision.cpp
+  src/models/museglimmer/load/sessions.cpp
+  src/models/museglimmer/load/sources.cpp
+  src/models/museglimmer/load/cache_size.cpp
+  src/models/museglimmer/load/cache_fill.cpp
+  src/models/museglimmer/load/token_path.cpp
+  src/models/museglimmer/load/resident_plan.cpp
+  src/models/museglimmer/load/resident_load.cpp
+  src/models/museglimmer/load/prompt_split.cpp
+  src/models/museglimmer/load/dispatch.cpp
+  src/models/museglimmer/load/prefill.cpp
+  src/models/museglimmer/load/decode.cpp
+  src/models/museglimmer/serve/batch.cpp
+  src/models/museglimmer/serve/mgm_commands.cpp
+  src/models/museglimmer/serve/mgm_restore.cpp
+  src/models/museglimmer/serve/mgm_image.cpp
+  src/models/museglimmer/serve/mgm_prompt.cpp
+  src/models/museglimmer/serve/mgm_finish.cpp
+  src/models/museglimmer/serve/conversation.cpp
+  src/models/museglimmer/serve/kv.cpp
+  src/models/museglimmer/serve/loans.cpp
+  src/models/museglimmer/serve/loan_moves.cpp
+  src/models/museglimmer/serve/memory.cpp
+  src/models/museglimmer/serve/prompt.cpp
+  src/models/museglimmer/serve/prompt_read.cpp
+  src/models/museglimmer/serve/prompt_split.cpp
+  src/models/museglimmer/serve/prompt_windows.cpp
+  src/models/museglimmer/serve/mgm_decode.cpp
+  src/models/museglimmer/serve/slot_session.cpp
+  src/models/museglimmer/serve/slots.cpp
+  src/models/museglimmer/serve/tier_profile.cpp
+  src/models/museglimmer/serve/tiers.cpp
+  src/models/museglimmer/serve/verify.cpp
+  src/models/museglimmer/serve/vision.cpp
+  src/models/museglimmer/measure/gpu_modes.cpp
+  src/models/museglimmer/measure/dump_set.cpp
+  src/models/museglimmer/cli/options.cpp
+  src/models/museglimmer/cli/control_vectors.cpp
+  src/models/museglimmer/cli/report.cpp
+  src/models/museglimmer/load/mgm_run.cpp)
+target_include_directories(model_museglimmer PRIVATE ${_gpu_include_directories})
+
+target_include_directories(model_museglimmer PRIVATE ${_gpu_include_directories})
+target_include_directories(model_museglimmer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
+target_link_libraries(model_museglimmer PUBLIC model tokenizer serve_shared model_museglimmer_engine engine_session grammar model_museglimmer_prefill spec ${_gpu_runtime_target})

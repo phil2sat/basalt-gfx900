@@ -35,6 +35,11 @@ void logit_softcap(float* logits, int64_t n, float scale, float cap, void* strea
 void attn_decode(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, const int32_t* pos_dev, int T,
                  int64_t window, int64_t cap, int splits, const int32_t* k_table, const int32_t* v_table,
                  int page_size, float* work, float* out, void* stream);
+/// The key-split CAPACITY a layer passes to `attn_decode`: the 2048 window over ~64 keys a split = 32 blocks a head
+/// group (256 blocks over the card for the eight groups), and the split count is a capacity rather than a count read
+/// from the position so a captured graph never changes its grid.
+inline constexpr int kDecodeSplits = 32;
+
 /// Scratch floats `attn_decode` takes.
 int64_t decode_work_floats(int T);
 

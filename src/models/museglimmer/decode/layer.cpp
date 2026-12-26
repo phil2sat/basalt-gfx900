@@ -7,6 +7,8 @@
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/dense_ops.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/models/museglimmer/kernels/gdn.hpp"
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
@@ -400,7 +402,12 @@ if (!moe_route(tables, g, layer, k, b, x, stream, err, db)) return false;
 namespace {using basalt::kernels::QsaIndexerBuffers;using basalt::kernels::QsaShapes;
 /// The geometry the QSA kernels want, from the one place that defines it.  `ModelGeometry` carries the widths
 /// the LAYOUT needs; `QsaShapes` adds `n_rot`, `idx_block` and `idx_top_k`, which are kernel contracts.
-QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim;    return s;}
+QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim;    s.n_rot = g.n_rot;
+// A MODEL WITHOUT AN INDEXER (Muse Glimmer): ONE CELL A PAGE, so the pool is the flat
+// [cell][kv_head][head_dim] the shared `attn_qk_prepare` writes and the page table is the identity (page == cell);
+// `idx_block` stays 1 because the state's sizing divides by it (its indexer arrays are zero bytes: idx_dim 0).
+if (g.idx_block <= 0) {        s.page_size = 1;        s.idx_block = 1;        s.idx_top_k = 0;    }
+return s;}
 uint64_t align_up16(uint64_t n) { return (n + 15) & ~15ull; }
 /// One cursor over an arena, so every region is 16-byte aligned without a list of hand-added offsets.
 struct Cursor {    uint8_t* p;    uint64_t used = 0;    template <typename T>    T* take(uint64_t count) {        T* r = (T*) (p + used);        used = align_up16(used + count * sizeof(T));        return r;    }    uint8_t* take_bytes(uint64_t n) {        uint8_t* r = p + used;        used = align_up16(used + n);        return r;    }};
@@ -439,7 +446,9 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, int64_t ring_cells) {
 // keys and the rope tables then live in the state's arena, backed by prefix.  The pooled keys are one row per
 // idx_block cells, so they page with the K/V only when a page holds a whole number of rows.
 bool kv_elastic_state(const QsaShapes& s, const KvPlan& p) {
-    return g_kv_elastic > 0 && p.mode == 0 && s.idx_block > 0 && s.page_size % s.idx_block == 0;
+    // an indexerless model (Muse Glimmer) keeps its pools whole in VRAM: the shared KV writer addresses the pool by
+    // cell and has no page table, so a re-mapped page would be written to the wrong place
+    return g_kv_elastic > 0 && p.mode == 0 && s.idx_block > 0 && s.idx_dim > 0 && s.page_size % s.idx_block == 0;
 }
 uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool hybrid, bool int8) {
     if (hybrid) {   // K8V4: the INT8 K half (codes + scales) plus the Q4_0 V half (kv_q4.hpp's rotation)
@@ -1102,6 +1111,10 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
     if (const NativeEmbed* ne = native_embed()) {   // the GGUF-form table (IQ model files)
         if (token < 0 || out_dev == nullptr) { err = "embed_row: invalid token or output"; return false; }
         ne->gather_one(token, out_dev, stream);
+        // Muse Glimmer's embedding rows carry a WEIGHTLESS RMS norm before layer 0
+        if (g.embed_norm)
+            basalt::models::museglimmer::rms_norm_rows_noweight(out_dev, out_dev, 1, g.n_embd, (float) g.rms_eps,
+                                                                 stream);
         return true;
     }
     const WeightRef* w = tables.find(EMBEDDING_NAME);
@@ -1150,6 +1163,10 @@ bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token,
     basalt::kernels::embedding_gather(codes + (uint64_t) token * row_codes, scales + group_offset,
                                        offsets ? offsets + group_offset : nullptr, w->ne0,
                                        w->code_bits, w->code_bias, w->group_elems, out_dev, stream);
+    // Muse Glimmer's embedding rows carry a WEIGHTLESS RMS norm before layer 0
+    if (g.embed_norm)
+        basalt::models::museglimmer::rms_norm_rows_noweight(out_dev, out_dev, 1, g.n_embd, (float) g.rms_eps,
+                                                             stream);
     return true;
 }
 bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockBuffers& bb,
@@ -1177,6 +1194,29 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
              float* logits, void* stream, std::string& err) {
     const WeightRef* wo = tables.find("output.weight");
     if (!wo) { err = "output.weight is missing"; return false; }
+    if (g.hc == 0) {
+        // MUSE GLIMMER: there is no hyper-connection stack to mix down, so the head's input is the residual stream
+        // under the final `output_norm`, and the pack carries the head's own scale and softcap
+        // (`logits = 20 tanh(logit_scale x / 20)`), which are the last two arguments of the layer's output.
+        const WeightRef* wn = tables.find("output_norm.weight");
+        if (!wn || wn->kind != WeightKind::F32 || wn->data == nullptr) {
+            err = "lm_head: output_norm.weight is missing or not F32";
+            return false;
+        }
+        basalt::kernels::rms_norm_rows(bb.res, (const float*) wn->data, bb.mixed, 1, g.n_embd, (float) g.rms_eps,
+                                       stream);
+        basalt::kernels::SForm form;
+        Planes planes;
+        if (!wo->native_data &&
+            (!sform_of(*wo, form, "output.weight", err) || !plane_ptrs(*wo, "output.weight", planes, err)))
+            return false;
+        if (!gemv_quantized(*wo, planes, form, nullptr, nullptr, logits, g.n_embd, wo->ne1, "output.weight", stream,
+                            err, bb.mixed))
+            return false;
+        basalt::models::museglimmer::logit_softcap(logits, wo->ne1, (float) g.logit_scale, (float) g.softcap,
+                                                   stream);
+        return true;
+    }
     basalt::kernels::SForm form;
     Planes planes;
     if (!sform_of(*wo, form, "output.weight", err) ||
@@ -1191,20 +1231,55 @@ bool lm_head(const WeightTable& tables, const ModelGeometry& g, const BlockBuffe
                           g.n_embd, wo->ne1, "output.weight", stream, err);
 }
 // ================================ ONE WHOLE BLOCK ================================
-uint64_t block_buffers_bytes(const ModelGeometry& g) {    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    uint64_t n = 0;    n += (uint64_t) g.hc * g.n_embd * 4;
-// R
-n += (uint64_t) g.n_embd * 4;
-// mixed
-n += (uint64_t) g.n_embd * 4;
-// block_out
-n += (uint64_t) g.hc * 4;
-// inject
-n += (uint64_t) g.hc * 4 * 2 + 32;
-// inject2, gr_rs
-n += q8k_bytes(g.n_embd);
-// head_q8k
-n += basalt::kernels::gr_workspace_bytes(s);    return align_up16(n) + 256;}
-uint64_t block_buffers_init(const ModelGeometry& g, void* base, BlockBuffers& b) {    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};    Cursor c{(uint8_t*) base};    b.R = c.take<float>((uint64_t) g.hc * g.n_embd);    b.mixed = c.take<float>((uint64_t) g.n_embd);    b.block_out = c.take<float>((uint64_t) g.n_embd);    b.inject = c.take<float>((uint64_t) g.hc);    b.inject2 = c.take<float>((uint64_t) g.hc);    b.gr_rs = c.take<float>((uint64_t) g.hc);    b.head_q8k = c.take_bytes(q8k_bytes(g.n_embd));    uint8_t* grw = c.take_bytes(basalt::kernels::gr_workspace_bytes(s));    basalt::kernels::gr_workspace_init(s, grw, b.gr);    return c.used;}
+uint64_t block_buffers_bytes(const ModelGeometry& g) {
+    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};
+    uint64_t n = 0;
+    n += (uint64_t) g.hc * g.n_embd * 4;   // R
+    n += (uint64_t) g.n_embd * 4;          // mixed
+    n += (uint64_t) g.n_embd * 4;          // block_out
+    n += (uint64_t) g.hc * 4;              // inject
+    n += (uint64_t) g.hc * 4 * 2 + 32;     // inject2, gr_rs
+    n += q8k_bytes(g.n_embd);              // head_q8k
+    n += basalt::kernels::gr_workspace_bytes(s);   // gr_read's scratch
+    // MUSE GLIMMER: one token's layer scratch (the residual stream, the projections, the SwiGLU buffers).  Only for a
+    // model without hyper-connections - qwen4exp keeps its residual in `R` (hc streams) and has no such row.
+    if (g.hc == 0) {
+        const uint64_t E = (uint64_t) g.n_embd, QD = (uint64_t) g.n_head * g.head_dim,
+                       KD = (uint64_t) g.n_head_kv * g.head_dim, FF = (uint64_t) g.n_ff;
+        n += (E + 4 * QD + 2 * KD + 3 * FF) * 4;
+        n += (uint64_t) basalt::models::museglimmer::decode_work_floats(1) * 4;   // attn_work
+    }
+    return align_up16(n) + 256;
+}
+uint64_t block_buffers_init(const ModelGeometry& g, void* base, BlockBuffers& b) {
+    const basalt::kernels::GrShapes s{g.n_embd, g.hc, g.hc_lr};
+    Cursor c{(uint8_t*) base};
+    b.R = c.take<float>((uint64_t) g.hc * g.n_embd);
+    b.mixed = c.take<float>((uint64_t) g.n_embd);
+    b.block_out = c.take<float>((uint64_t) g.n_embd);
+    b.inject = c.take<float>((uint64_t) g.hc);
+    b.inject2 = c.take<float>((uint64_t) g.hc);
+    b.gr_rs = c.take<float>((uint64_t) g.hc);
+    b.head_q8k = c.take_bytes(q8k_bytes(g.n_embd));
+    uint8_t* grw = c.take_bytes(basalt::kernels::gr_workspace_bytes(s));
+    basalt::kernels::gr_workspace_init(s, grw, b.gr);
+    if (g.hc == 0) {   // the Muse layer's scratch, carved in the same order `block_buffers_bytes` sized it
+        const uint64_t E = (uint64_t) g.n_embd, QD = (uint64_t) g.n_head * g.head_dim,
+                       KD = (uint64_t) g.n_head_kv * g.head_dim, FF = (uint64_t) g.n_ff;
+        b.res = c.take<float>(E);
+        b.q = c.take<float>(QD);
+        b.gate = c.take<float>(QD);
+        b.attn = c.take<float>(QD);
+        b.o_in = c.take<float>(QD);
+        b.kcur = c.take<float>(KD);
+        b.vcur = c.take<float>(KD);
+        b.gu = c.take<float>(FF);
+        b.up = c.take<float>(FF);
+        b.hf = c.take<float>(FF);
+        b.attn_work = c.take<float>((uint64_t) basalt::models::museglimmer::decode_work_floats(1));
+    }
+    return c.used;
+}
 // ---- THE HALF-LEVEL ORACLE.  `dump` is a HOST buffer of `2 * n_embd + 2 * hc + n_head * head_dim` floats
 // per layer; this enqueues one slice of it as a device-to-host copy.  **IT RUNS INSIDE THE CAPTURE**, which is
 // the point: the copy becomes a node of that layer's graph and replays with it, so the layer functions stay one
@@ -1234,7 +1309,127 @@ static void dump_half(const BlockBuffers& bb, const ModelGeometry& g, int64_t la
                       uint64_t off, uint64_t n, void* stream) {
     dump_slot(bb.dump, g, layer, src, off, n, stream);
 }
+
+// ================================ MUSE GLIMMER: ONE WHOLE LAYER ================================
+//
+// A model with no hyper-connections, no GDN and no MoE: one attention sublayer and one SwiGLU feed-forward, each with
+// a post-norm (eps 1e-8) on its output before the residual add.  Order:
+//   pre-attn RMS norm (eps 1e-5) -> q/k/v/gate native projections -> q/k norm + rotary positions + the fp16 KV write
+//   (`attn_qk_prepare`: rotary on the 39 sliding layers, NONE on the 13 global ones, the pack's pairs are
+//   llama.cpp's consecutive ones) -> the window/global causal attention -> sigmoid gate on the output -> o-projection
+//   -> post-attention norm + residual -> pre-FFN norm -> SwiGLU (19968) -> down projection -> post-FFN norm + residual.
+//
+// It runs INSIDE the per-layer captured graph, so every per-token value comes from `st.step`/`st.pos_dev` - uploaded
+// by `stage_token` before the replay - and no kernel argument follows the token.
+bool museglimmer_dense_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t pos,
+                             int32_t pos_base, const QsaState& st, const BlockBuffers& bb, void* stream,
+                             std::string& err) {
+    using namespace basalt::kernels;
+    const LayerView v(tables, layer);
+    const int64_t E = g.n_embd, QD = g.n_head * g.head_dim, KD = g.n_head_kv * g.head_dim, FF = g.n_ff;
+    const WeightRef* wq = v.get("attn_q.weight");
+    const WeightRef* wg = v.get("attn_gate.weight");
+    const WeightRef* wk = v.get("attn_k.weight");
+    const WeightRef* wv = v.get("attn_v.weight");
+    const WeightRef* wo = v.get("attn_output.weight");
+    const WeightRef* wfg = v.get("ffn_gate.weight");
+    const WeightRef* wfu = v.get("ffn_up.weight");
+    const WeightRef* wfd = v.get("ffn_down.weight");
+    const WeightRef* w_an = v.get("attn_norm.weight");
+    const WeightRef* w_fn = v.get("ffn_norm.weight");
+    const WeightRef* w_pan = v.get("post_attention_norm.weight");
+    const WeightRef* w_pfn = v.get("post_ffw_norm.weight");
+    const WeightRef* w_qn = v.get("attn_q_norm.weight");
+    const WeightRef* w_kn = v.get("attn_k_norm.weight");
+    const WeightRef* const all[] = {wq, wg, wk, wv, wo, wfg, wfu, wfd, w_an, w_fn, w_pan, w_pfn, w_qn, w_kn};
+    const char* const names[] = {"attn_q.weight", "attn_gate.weight", "attn_k.weight", "attn_v.weight",
+                                 "attn_output.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+                                 "attn_norm.weight", "ffn_norm.weight", "post_attention_norm.weight",
+                                 "post_ffw_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight"};
+    for (int i = 0; i < 14; ++i)
+        if (all[i] == nullptr) { err = v.name(names[i]) + " is missing"; return false; }
+    for (const WeightRef* r : {w_an, w_fn, w_pan, w_pfn, w_qn, w_kn})
+        if (r->kind != WeightKind::F32 || r->data == nullptr) {
+            err = v.name("a norm") + " is not F32 in the arena";
+            return false;
+        }
+    if ((int64_t) pos_base + pos >= st.max_cells) {
+        err = "museglimmer_dense_layer: position " + std::to_string((long long) pos_base + pos) +
+              " is outside the KV capacity (" + std::to_string((long long) st.max_cells) + " cells)";
+        return false;
+    }
+
+    // ---- the per-token positions/counts, into device memory (the graph captured the SOURCE pointer)
+    {
+        int32_t* m_step = nullptr;
+        int32_t* m_pos = nullptr;
+        if (hipHostGetDevicePointer((void**) &m_step, st.host_step, 0) == hipSuccess &&
+            hipHostGetDevicePointer((void**) &m_pos, st.host_pos, 0) == hipSuccess) {
+            basalt::kernels::copy_i32_from_mapped(st.step, m_step, basalt::kernels::kStepCount, stream);
+            basalt::kernels::copy_i32_from_mapped(st.pos_dev, m_pos, g.n_head, stream);
+        } else if (hipMemcpyAsync(st.step, st.host_step, qsa_step_bytes(), hipMemcpyHostToDevice, (hipStream_t) stream) !=
+                       hipSuccess ||
+                   hipMemcpyAsync(st.pos_dev, st.host_pos, (size_t) g.n_head * 4, hipMemcpyHostToDevice,
+                                  (hipStream_t) stream) != hipSuccess) {
+            err = "museglimmer_dense_layer: the step-state upload failed";
+            return false;
+        }
+    }
+
+    // a native GGUF projection: the model's pack keeps every projection as its GGUF blocks, so `gemv_quantized`
+    // takes its native branch (the loader attached `native_data` and the shared q8_1 scratch).  `ready` says the
+    // previous call quantized the SAME activation into that scratch (`xn` feeds four projections).
+    auto proj = [&](const WeightRef* w, const char* suffix, const float* x, float* y, int64_t n_out,
+                    bool ready) -> bool {
+        basalt::kernels::SForm f;
+        Planes pl;
+        if (!w->native_data && (!sform_of(*w, f, v.name(suffix), err) || !plane_ptrs(*w, v.name(suffix), pl, err)))
+            return false;
+        return gemv_quantized(*w, pl, f, nullptr, nullptr, y, E, n_out, v.name(suffix), stream, err, x, ready);
+    };
+
+    // ---- the attention sublayer
+    rms_norm_rows(bb.res, (const float*) w_an->data, bb.mixed, 1, E, (float) g.rms_eps, stream);
+    if (!proj(wq, "attn_q.weight", bb.mixed, bb.q, QD, false) ||
+        !proj(wg, "attn_gate.weight", bb.mixed, bb.gate, QD, true) ||
+        !proj(wk, "attn_k.weight", bb.mixed, bb.kcur, KD, true) ||
+        !proj(wv, "attn_v.weight", bb.mixed, bb.vcur, KD, true))
+        return false;
+    RopeSpec rope;
+    rope.rot = is_global_layer(g, layer) ? 0 : (int) g.n_rot;   // a global layer carries no rotary positions
+    rope.theta = (float) g.rope_theta;
+    rope.consecutive = g.rope_consecutive;                      // llama.cpp's normal pairs (2i, 2i+1)
+    // the KV write at cell `pos % cap`, the query normed and rotated: the shared prep.  `cap` is the state's own
+    // capacity - the window's ring on a sliding layer, the context on a global one - and the cell comes from the
+    // device (`cell0_dev`), so the graph replays at every position.
+    attn_qk_prepare(bb.q, bb.kcur, bb.vcur, (const float*) w_qn->data, (const float*) w_kn->data,
+                    (float) g.rms_eps, rope, st.pos_dev, 1, (int) g.n_head, (int) g.n_head_kv, bb.q, st.k_pool,
+                    st.v_pool, /*cell0=*/0, stream, (int) g.head_dim, /*gated=*/false, st.max_cells,
+                    /*cell0_dev=*/st.step + kStepPos);
+    basalt::models::museglimmer::attn_decode(bb.q, st.k_pool, st.v_pool, st.pos_dev, 1, st.max_cells, st.max_cells,
+                                             basalt::models::museglimmer::kDecodeSplits, st.page_table, st.page_table,
+                                             (int) qsa_shapes(g).page_size, bb.attn_work, bb.attn, stream);
+    basalt::models::museglimmer::attn_gate_mul(bb.attn, bb.gate, QD, stream);
+    if (!proj(wo, "attn_output.weight", bb.attn, bb.block_out, E, false)) return false;
+    rms_norm_rows(bb.block_out, (const float*) w_pan->data, bb.block_out, 1, E, (float) g.post_eps, stream);
+    add_scaled(bb.res, bb.block_out, nullptr, E, stream);
+
+    // ---- the feed-forward sublayer (SwiGLU)
+    rms_norm_rows(bb.res, (const float*) w_fn->data, bb.mixed, 1, E, (float) g.rms_eps, stream);
+    if (!proj(wfg, "ffn_gate.weight", bb.mixed, bb.gu, FF, false) ||
+        !proj(wfu, "ffn_up.weight", bb.mixed, bb.up, FF, true))
+        return false;
+    swiglu_scaled(bb.gu, bb.up, nullptr, nullptr, bb.hf, 1, FF, FF, stream);
+    if (!proj(wfd, "ffn_down.weight", bb.hf, bb.block_out, E, false)) return false;
+    rms_norm_rows(bb.block_out, (const float*) w_pfn->data, bb.block_out, 1, E, (float) g.post_eps, stream);
+    add_scaled(bb.res, bb.block_out, nullptr, E, stream);
+    return true;
+}
+
 bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t pos,                     int32_t pos_base, const GdnBuffers& gb, const QsaState& qst, const QsaBuffers& qb,                     const MoEBuffers& mb, int64_t k, const BlockBuffers& bb, void* stream, std::string& err,                     const Doorbell* db, const PleRun* ple, int half, int stage_prefix) {
+    // MUSE GLIMMER: a dense model with no hyper-connections has no hc/GDN/MoE halves to split - the layer is one
+    // dense pass, and there are no CPU experts for the host to run between a `pre` and a `post`.
+    if (g.hc == 0) return museglimmer_dense_layer(tables, g, layer, pos, pos_base, qst, bb, stream, err);
     // ================================ THE PLE, AT LAYER 1 ONLY ================================
     //
     // Layer 1 carries the six `blk.1.ple_*` tensors and no other layer does.  The block's output is
@@ -1377,7 +1572,8 @@ uint64_t ple_run_scratch_bytes() {
     return basalt::kernels::ple_block_scratch_bytes() + basalt::kernels::ple_hc_dim() * sizeof(float);
 }
 
-bool block_layer_post(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k,                      const MoEBuffers& mb, const BlockBuffers& bb, const float* parts, void* stream,                      std::string& err) {    const basalt::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
+bool block_layer_post(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t k,                      const MoEBuffers& mb, const BlockBuffers& bb, const float* parts, void* stream,                      std::string& err) {    if (g.hc == 0) return true;   // Muse Glimmer: the whole layer ran in `block_layer_pre`, nothing is left to combine
+    const basalt::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
 // `bb.mixed` and `bb.inject` are what `block_layer_pre` left, and NOTHING between the two calls may touch
 // them - that is what makes `post[l]` safe to launch after the host has run the pool.
 st_begin(layer, 5, stream);

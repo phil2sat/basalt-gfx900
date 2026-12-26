@@ -204,8 +204,12 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
         for (int64_t c = 0; c < g.hc; ++c)
             hipMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
                             hipMemcpyDeviceToDevice, cs);
+        // Muse Glimmer has ONE residual stream (no hyper-connection copies): it lives in `block.res`
+        if (g.hc == 0)
+            hipMemcpyAsync(s.block.res, R_init, (size_t) g.n_embd * 4, hipMemcpyDeviceToDevice, cs);
     } else {
         hipMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
+        if (g.hc == 0) hipMemsetAsync(s.block.res, 0, (size_t) g.n_embd * 4, cs);
     }
     // every owned GDN layer's recurrence and conv history
     hipMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);

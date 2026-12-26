@@ -91,6 +91,8 @@ struct ModelGeometry {
     double softcap = 20.0;        ///< 20*tanh(scale*x/20): the head's logits
     /// The pack's RoPE pairs are llama.cpp's normal ones (2i, 2i+1, `RopeSpec::consecutive`), not NeoX halves.
     bool rope_consecutive = true;
+    /// A weightless RMS norm on the embedding rows before layer 0 (Muse Glimmer), and none on qwen4exp's streams.
+    bool embed_norm = true;
 
     int64_t hc_dim() const { return hc * n_embd; }
     /// `layer % qsa_interval == qsa_interval - 1` is full attention.  Derived, not a second list.

@@ -34,7 +34,10 @@ bool eligible(const basalt::TensorInfo& tensor, bool include_ple_key) {
         return include_ple_key && (tensor.type == 42 || tensor.type == 18 || tensor.type == 23 || tensor.type == 8);
     static const char* suffixes[] = {".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
         ".attn_q.weight", ".attn_k.weight", ".attn_v.weight", ".attn_output.weight",
-        ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight"};
+        ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight",
+        // a dense model's own feed-forward (Muse Glimmer): `ffn_gate`, `ffn_up` and `ffn_down` are its only FFN
+        // projections - there are no `*_shexp` tensors in such a pack
+        ".ffn_gate.weight", ".ffn_up.weight", ".ffn_down.weight"};
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
