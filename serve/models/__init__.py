@@ -78,6 +78,9 @@ def dialect_for(arch: str | None) -> Dialect:
     if arch == "inkling2":
         from serve.models.inkling2 import Inkling2
         return Inkling2()
+    if arch in ("museglimmer", "muse-glimmer"):
+        from serve.models.museglimmer import MuseGlimmer
+        return MuseGlimmer()
     if arch in ("mistral5", "nemochonk"):
         from serve.models.mistral5 import Mistral5
         return Mistral5()
