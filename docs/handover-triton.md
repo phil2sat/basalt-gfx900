@@ -415,3 +415,14 @@ Ein Q8_0/Q8_0-Experte im Pack-Format (gate 512x2048 + up 512x2048 + down 2048x51
   gegen 31,46 (31,47/31,40/31,51) vorher und 31,64 in der Config-Messreihe. Also ~+0,2 t/s — klein, aber die
   Ausgabe-Hashes sind **identisch** zu den Laeufen vor der Aenderung (`42bb2a981238d9ed`, `58e5984392873f69`,
   `e350843c22f504b8`): der CPU-Pfad rechnet bitgleich.
+
+## Shared-Expert Gate/Up in einem Launch (2025-12-26): bitgleich, im Motor neutral
+
+`native_small_q80_pair_kernel` + `native_mmvq_pair` (native_mmvq.cu): zwei Q8_0-Matrizen gleicher Form gegen eine
+Aktivierung in einem Launch, Blocks [0, n_out) erste Matrix, [n_out, 2 n_out) zweite; jeder Block ruft denselben
+`small_q80_body<true,false,1>` → jede Zeile hat die Bits eines eigenen `native_mmvq`-Aufrufs.
+`shared_expert_multi_rows` nutzt es bei `n_tok == 1 && gate_type == up_type == 8` (ein Launch statt zwei, kein
+Stream-Event mehr). `shared_expert_parity`: 0 failures.
+Motor (3 Laeufe, 1200 Token): 32,10 / 31,80 / 31,66 = **31,85 t/s** gegen 31,79 vorher — **im Rauschen**, die
+Ausgabe-Hashes sind unveraendert. Bleibt drin (ein Launch und ein Event weniger je Layer), bringt aber nichts Messbares:
+der Launch-Sockel ist im Graph-Betrieb offenbar kleiner als die 2 us aus dem Einzelkernel-Bench.

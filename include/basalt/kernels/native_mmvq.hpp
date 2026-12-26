@@ -132,5 +132,9 @@ bool native_mmvq_supported(int ggml_type) noexcept;
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out);
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream);
+/// Two Q8_0 matrices of one shape against one activation row in a single launch (the shared expert's gate and up):
+/// each row is exactly what a native_mmvq call on its own matrix writes.
+void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void* x_q8_1, float* y0, float* y1,
+                      int n_in, int n_out, void* stream);
 
 } // namespace basalt::kernels

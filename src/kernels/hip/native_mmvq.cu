@@ -1134,6 +1134,18 @@ __global__ void native_small_q80_kernel(const Q80Block* __restrict__ w,
     small_q80_body<SmallK, Stream, NCOLS, false, ROWS_T>(w, x, y, n_in, n_out, int(blockIdx.x));
 }
 
+// Two Q8_0 matrices of the same shape against one activation in one launch: blocks [0, n_out) compute the first
+// matrix, [n_out, 2 n_out) the second, each block exactly as native_small_q80_kernel's one-row layout, so every row
+// is that kernel's bits.  One launch instead of two for the shared expert's gate and up pair.
+__launch_bounds__(WARPS * WARP, 4)
+__global__ void native_small_q80_pair_kernel(const Q80Block* __restrict__ w0, const Q80Block* __restrict__ w1,
+                                             const Q81Block* __restrict__ x, float* __restrict__ y0,
+                                             float* __restrict__ y1, int n_in, int n_out) {
+    const int bx = int(blockIdx.x);
+    if (bx < n_out) small_q80_body<true, false, 1>(w0, x, y0, n_in, n_out, bx);
+    else small_q80_body<true, false, 1>(w1, x, y1, n_in, n_out, bx - n_out);
+}
+
 template<bool SmallK, int NCOLS = 1>
 #if defined(__HIP_PLATFORM_AMD__)
 __launch_bounds__(WARPS * WARP, 4)
@@ -3518,6 +3530,21 @@ std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
         throw std::length_error("native MMVQ weight byte count overflows size_t");
     }
     return row_bytes * std::size_t(n_out);
+}
+
+void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void* x_q8_1, float* y0, float* y1,
+                      int n_in, int n_out, void* stream) {
+    if (ggml_type != 8) throw std::invalid_argument("native MMVQ pair: Q8_0 only");
+    validate_shape(n_in, 1, 32);
+    if (n_out <= 0) throw std::invalid_argument("native MMVQ pair requires n_out > 0");
+    validate_pointer(w0); validate_pointer(w1); validate_pointer(x_q8_1); validate_pointer(y0); validate_pointer(y1);
+    validate_stream(stream);
+    const auto s = static_cast<hipStream_t>(stream);
+    const dim3 threads(WARP, WARPS);
+    launch_pdl(native_small_q80_pair_kernel, dim3((unsigned) (2 * n_out)), threads, 0, s,
+               static_cast<const Q80Block*>(w0), static_cast<const Q80Block*>(w1),
+               static_cast<const Q81Block*>(x_q8_1), y0, y1, n_in, n_out);
+    launch_check();
 }
 
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,

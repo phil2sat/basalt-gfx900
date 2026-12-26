@@ -133,13 +133,18 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
         (stream2 != nullptr && join == nullptr))
         throw std::invalid_argument("shared_expert_multi_rows: needs 1..8 tokens, native weights, rows and a stream");
     hipStream_t cs = (hipStream_t) stream;
-    native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
-    if (stream2 != nullptr) {
-        native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
-        hipEventRecord((hipEvent_t) join, (hipStream_t) stream2);
-        hipStreamWaitEvent(cs, (hipEvent_t) join, 0);
+    // Q8_0 gate and up at one token: one launch of two row groups instead of two launches on two streams
+    if (n_tok == 1 && nw.gate_type == 8 && nw.up_type == 8 && n_embd % 32 == 0) {
+        native_mmvq_pair(8, nw.gate_data, nw.up_data, nw.q8_1, gate, up, (int) n_embd, (int) n_ff, stream);
     } else {
-        native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
+        native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
+        if (stream2 != nullptr) {
+            native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
+            hipEventRecord((hipEvent_t) join, (hipStream_t) stream2);
+            hipStreamWaitEvent(cs, (hipEvent_t) join, 0);
+        } else {
+            native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
+        }
     }
     native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
     native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
