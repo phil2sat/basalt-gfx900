@@ -179,11 +179,12 @@ int parity(const std::string& dir, const std::string& golden) {
     // Select only pre-tokenizers implemented by this build; never silently tokenize using Qwen rules.
     const std::string tokenizer_json = read_all(dir + "/tokenizer.json");
     PreTok pre = nullptr;
-    if (tokenizer_json.find("\\"pre\\": \\"joyai-llm\\"") != std::string::npos) pre = kJoyai;
-    else if (tokenizer_json.find("\\"pre\\": \\"llama4\\"") != std::string::npos) pre = kLlama4;
-    else if (tokenizer_json.find("\\"pre\\": \\"qwen35\\"") != std::string::npos) pre = kQwen35;
+    if (tokenizer_json.find("\"pre\": \"joyai-llm\"") != std::string::npos) pre = kJoyai;
+    else if (tokenizer_json.find("\"pre\": \"gpt-4o\"") != std::string::npos ||
+             tokenizer_json.find("\"pre\": \"llama4\"") != std::string::npos) pre = kLlama4;
+    else if (tokenizer_json.find("\"pre\": \"qwen35\"") != std::string::npos) pre = kQwen35;
     if (pre == nullptr) {
-        std::fprintf(stderr, "the pre-tokenizer of this pack is not implemented by this build\\n");
+        std::fprintf(stderr, "the pre-tokenizer of this pack is not implemented by this build\n");
         return 1;
     }
     t.set_pretokenize(pre);
