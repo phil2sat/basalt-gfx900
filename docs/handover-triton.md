@@ -641,3 +641,26 @@ Verifiziert und unveraendert gueltig (bleiben): Converter-Arch `tools/convert/ar
 `--verify` ueber das Pack (731 Tensoren, OK), `serve/models/museglimmer.py` (ATEM-Dialect, 13 Tests),
 o200k-Pretokenizer-Port (`pretok_cased`, `tools/tokenizer.py` llama4), `attn_qk_prepare` mit `rot == 0` und
 `RopeSpec::consecutive`, `BASALT_KQ_ROWS` (Default 4: 188,2 -> 166,7 ms/Token, bitgleich).
+
+### Port-Fortschritt (Nachtrag)
+
+Erledigt im qwen4exp-Baum unter `src/models/museglimmer/` (weiterhin uncommitted, baut noch nicht):
+- Alle Dateien/Namen umgestellt: `qfn_*` -> `mgm_*`, `qwen4exp` -> `museglimmer`, Include-Pfade, `muse-glimmer.`-
+  Metadatenpraefix; `museglimmer.cmake` enthaelt jetzt auch den Host-Block (`model_museglimmer`, aus CMakeLists
+  uebernommen); `cmake --preset gfx900` konfiguriert (Modelle `qwen4exp;museglimmer`).
+- `include/basalt/models/museglimmer/shape.hpp`: Muse-Form (52 Layer, 6656, 32/2 x 128, 39 Fenster-Layer 2048,
+  13 globale NoPE-Layer, FFN 19968, Vocab 202048, eps 1e-5/1e-8, logit_scale, Softcap 20, theta 5e5).
+- `include/basalt/models/museglimmer/decode/layout.hpp` + `decode/layout.cpp`: `ModelGeometry` = Muse-Felder
+  (`qsa_interval` = 4 = globale Layer, `window`, `rope_theta`, `attn_scale`, `rms_eps`, `post_eps`, `logit_scale`,
+  `softcap`, `n_ff`, `n_expert` 0) und `check_one`/`check_all` mit den Muse-Tensornamen (q/k/v/output/gate,
+  attn_q_norm/k_norm, die vier Norms, ffn_gate/up/down).  `geometry.hpp` (Experten-Blob-Layout) geloescht.
+- `src/models/museglimmer/meta.hpp` (validate/describe, `muse-glimmer.`-Schluessel) und `adapter.cpp` (Arch
+  `muse-glimmer` + `museglimmer`, o200k-Pretokenizer `pretok_cased {true,false}` + ignore_merges, TokenNames,
+  ATEM-ToolForm/ReplyForm, keine PLE-Side-Tables, `planned_spec` 0).
+
+Offen (Reihenfolge): `flags.cpp`/`options.hpp` (MoE-/Experten-/PLE-Flags raus), `load/*` (layer_plan/weights/model/
+sessions/sources/cache_* — Dense: keine Experten, alle Gewichte ins VRAM), `decode/layer.{hpp,cpp}` (Muse-Layer-Mathe),
+`decode/session.cpp` + `kv_arena` (Ring 2048 auf 39 Layern, global 13), `prefill/*` (Projektionen via `prefill::Gemm`,
+GDN/QSA/Experten/PLE raus), `serve/mgm_*` (an die Dense-Session anbinden, `tiers.cpp`/`tier_profile.cpp` raus),
+`kernels/` (nur Embedding-Norm, Attention Fenster/global, Softcap; Rest shared), `museglimmer.cmake` Kernel-Liste
+ausduennen, Tests.
