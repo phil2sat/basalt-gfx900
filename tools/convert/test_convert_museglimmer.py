@@ -48,10 +48,11 @@ class MuseGlimmerArchTest(unittest.TestCase):
             self.assertTrue(self.arch.native(name, "Q3_K"))
             self.assertIsNone(self.arch.form_of(name))
 
-    def test_no_side_sections(self):
-        # no hyper-connection copies, no next-n block, no vision tower yet
+    def test_vision_uses_the_muse_glimmer_1_5_mmproj(self):
+        # Muse Glimmer has no hc8 or drafter sections; its BF16 vision tower is a standalone mmproj GGUF.
         self.assertFalse(self.arch.side_sections)
-        self.assertFalse(self.arch.mmproj_only)
+        self.assertTrue(self.arch.mmproj_only)
+        self.assertEqual(self.arch.projector_type, "muse-glimmer-1.5")
 
     def test_geometry_and_a_large_vocabulary_are_accepted(self):
         self.arch.check(metadata(), {})

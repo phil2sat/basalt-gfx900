@@ -42,7 +42,9 @@ void register_adapter(std::unique_ptr<ModelAdapter> a) {
 }
 
 const ModelAdapter* find_adapter(const std::string& arch) {
-    const auto it = table().find(arch);
+    auto it = table().find(arch);
+    // Muse Glimmer's GGUF architecture has a hyphen; the built-in adapter id and .basalt meta use museglimmer.
+    if (it == table().end() && arch == "muse-glimmer") it = table().find("museglimmer");
     return it == table().end() ? nullptr : it->second.get();
 }
 
@@ -55,12 +57,13 @@ std::vector<std::string> adapter_names() {
 std::string unavailable_architecture(const std::string& arch) {
     const std::vector<std::string> known = models_of(BASALT_KNOWN_MODELS);
     const std::vector<std::string> built = models_of(BASALT_BUILT_MODELS);
-    if (contains(known, arch) && !contains(built, arch)) {
+    const std::string model_id = arch == "muse-glimmer" ? "museglimmer" : arch;
+    if (contains(known, model_id) && !contains(built, model_id)) {
         // a Basalt model this build left out: what the build holds, and the option that adds this one
         std::string held, rebuild;
         for (const std::string& m : built) held += (held.empty() ? "" : ";") + m;
         for (const std::string& m : known)
-            if (m == arch || contains(built, m)) rebuild += (rebuild.empty() ? "" : ";") + m;
+            if (m == model_id || contains(built, m)) rebuild += (rebuild.empty() ? "" : ";") + m;
         return "architecture is '" + arch + "', a Basalt model this build left out (built with BASALT_MODELS=" + held +
                "); rebuild with cmake -DBASALT_MODELS=\"" + rebuild + "\" to load it";
     }

@@ -34,8 +34,8 @@ class MuseGlimmer(Arch):
     name = "museglimmer"
     gguf_architecture = "muse-glimmer"
     side_sections = False          # no hc8 (no hyper-connection matrices), no next-n block
-    mmproj_only = False            # the vision tower is not packed yet
-    projector_type = ""
+    mmproj_only = True             # the BF16 Muse Glimmer 1.5 vision tower is a standalone mmproj GGUF
+    projector_type = "muse-glimmer-1.5"
 
     def license(self, kv):
         lic = {"name": "Apache License 2.0", "text": APACHE_TEXT}
@@ -76,7 +76,7 @@ class MuseGlimmer(Arch):
         return {
             "arch": self.name,
             "geometry": geo,
-            "vision": None,
+            "vision": None,          # convert.py fills this when --mmproj is supplied
         }
 
 
