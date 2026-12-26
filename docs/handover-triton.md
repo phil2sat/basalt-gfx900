@@ -382,3 +382,26 @@ Bitgleichheit gegen den Vorher-Kernel (Kopie im Bench, gleiche Norm+Down-Ausgabe
 Lehre: die hc-Kernel waren bei T=1 **epilog-seriengebunden** (ein Thread, 32 Zeilen, je 2-5 L2-lastige Skalare +
 sigmoid). Fuer weitere Kandidaten lohnt der Blick auf dieselbe Form: skalare Nacharbeit auf `lane == 0`/`threadIdx.x == 0`
 bei T=1.
+
+## CPU-Expertenpfad auf dem i7-4790K (2025-12-26)
+
+Ein Q8_0/Q8_0-Experte im Pack-Format (gate 512x2048 + up 512x2048 + down 2048x512 = 3,34 MB),
+`tests/kernels/cpu_expert_bench.cpp`, ein Thread:
+
+| Fall | vorher | mit Prefetch (+8 Bloecke) | mehrzeilig (2 / 4 Zeilen) |
+|---|---|---|---|
+| L3-resident (eine Kopie) | 203 us / 16,4 GB/s | 204 us / 16,3 | 167 / 155 us = 20,0 / 21,6 GB/s |
+| DDR3 (16 Kopien, 53 MB — wie im Motor) | 260 us / 12,9 GB/s | **239 us / 14,0 GB/s** | 299 / 301 us = 11,2 / 11,1 GB/s |
+
+- **Mehrzeilige Q8_0-Dots (nrc 2/4, ein Aktivierungs-Load fuer 2-4 Gewichtszeilen, unabhaengige FMA-Ketten)**
+  helfen nur im L3-Fall (+32 %) und **schaden im DDR3-Fall** (−14 %): die 2-4 Zeilenströme kosten den
+  Hardware-Prefetcher mehr, als die zusaetzliche ILP bringt. Der Motor liest die Experten aus dem RAM
+  (22,9 GiB) → **nicht eingebaut**, die Varianten sind wieder aus dem Baum.
+- **Bleibt: `_mm_prefetch(x + ib + 8)` im `ggml_vec_dot_q8_0_q8_0`** (272 B voraus): 12,9 → 14,0 GB/s (+8 %),
+  bitgleich (Prefetch aendert keine Werte). Groessere Abstaende (24/32/48 Bloecke) sind schlechter (12,4 / 9,6 / 9,6).
+- Bandbreiten-Decke: DDR3-1600 dual channel = 25,6 GB/s theoretisch, auf diesem Board gemessen 20-22 GB/s;
+  unser Expertenstream liegt bei 14,0 GB/s = ~65 % davon.
+- `--pool-workers 6` statt der automatischen 3: kein Unterschied (31,64/31,51 gegen 31,76/31,51 t/s) — die Worker
+  teilen sich dieselbe Speicher- und Kernressource. Config wieder auf auto.
+- `checkpoint-pool-mib` 512 statt 2048: 32,01 gegen 31,64 t/s, aber Hitrate und freier VRAM unveraendert und der
+  Abstand innerhalb der Tagesdrift → zurueckgestellt, Setting bleibt 2048.

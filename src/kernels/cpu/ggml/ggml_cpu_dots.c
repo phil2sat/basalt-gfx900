@@ -402,6 +402,7 @@ static void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, co
 
     // Main loop
     for (; ib < nb; ++ib) {
+        if (ib + 8 < nb) _mm_prefetch((const char *) (x + ib + 8), _MM_HINT_T0);   // 544 B ahead: the stream from RAM
         // Compute combined scale for the block
         const __m256 d = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib].d) * GGML_CPU_FP16_TO_FP32(y[ib].d));
         __m256i qx = _mm256_loadu_si256((const __m256i *)x[ib].qs);
@@ -427,6 +428,10 @@ static void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, co
     *s = sumf;
 }
 
+// Rows of Q8_0 against one Q8_0 activation, four at a time: one activation block load serves four weight rows and the
+// four accumulator chains run side by side instead of one chain of nb dependent fmadd.  Every row does exactly
+// ggml_vec_dot_q8_0_q8_0's operations in its order (same block order, same mul_sum_i8_pairs_float, same hsum), so the
+// sums are that dot's bits.
 static inline __m256i get_scale_shuffle_q3k(int i) {
     static const uint8_t k_shuffle[128] = {
          0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,     2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
