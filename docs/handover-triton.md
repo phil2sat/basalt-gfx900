@@ -313,3 +313,22 @@ Erwartung im Motor: `out-proj` 1,24 ms und `z` 2,09 ms (beide 4096×2048) zusamm
   (`gr_down_reg`, 33,3 µs allein) bringt im Gesamtablauf nichts (88,9 µs) — im Bench nachgestellt, nicht eingebaut.
 - 4 und 2 Warps/Block im gestagten Kern: 49,8 / 56,3 µs (verworfen). `gr_down_reg` bei 8 Warps bitgleich zum
   gestagten Kern (0 von 260 Werten), bei 2 Warps 2 Abweichungen — deshalb bleibt die Split-Variante.
+
+## MoE-T=1-Hit-Kernel im Motor gemessen (2025-12-26): kein Gewinn
+
+`dm_hit_gu_kernel`/`dm_hit_down_kernel` (llama.cpps T=1-Geometrie, GLU im Epilog, `57fb91a8`) gegen den Default
+`native_expert_grouped`, Schalter `BASALT_DM_HIT=1` (`dm_->vram = 0`), sonst identische Bedingungen
+(`BASALT_Q80_ROWS` ungesetzt, 1200 Token Streaming, Median-Tokenzeit der zweiten Hälfte, Modell je Variante frisch):
+
+| Variante | Läufe (t/s, Median-Tokenzeit) | Mittel | Hitrate |
+|---|---|---|---|
+| default `native_expert_grouped` | 30,95 · 30,94 · 30,78 · 31,01 | **30,92** | 95,5 % |
+| `BASALT_DM_HIT=1` (Hit-Kernel) | 30,82 · 30,64 · 30,90 · 31,12 | **30,87** | 95,3–96,0 % |
+
+⇒ **Im Rauschen gleich** (±0,2 t/s). Die Experten-GEMMs sind damit als Engpass ausgeschlossen — konsistent mit
+163 GB/s im Profil gegen 176 GB/s bei llama.cpp: der Unterschied liegt nicht in der Kernel-Geometrie der MoE.
+Der Schalter bleibt Default aus; die Kernel bleiben im Baum (Parity bitgleich bei T=1/3/8) als A/B-Option.
+
+Messprotokoll für weitere A/B: `/tmp/bench.py` (greedy `temperature: 0`, `seed: 47`, sha256 über den Text),
+`/tmp/steady.py` (Streaming, erste 64 / Mitte / letzte 400 / Median-Tokenzeit). Kurze Bursts (100+ t/s am Anfang)
+sind kein Maß; über den ganzen Lauf gemittelt streut derselbe Build um ±4 %, im Median der zweiten Hälfte um ±0,01 t/s.
