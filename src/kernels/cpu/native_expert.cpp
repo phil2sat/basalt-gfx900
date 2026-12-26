@@ -33,18 +33,24 @@ void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* ac
     const SwiGlu glu = glu_of(f);
     const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot, dot_u = traits(f.up_type)->vec_dot;
     const int n = (int) f.n_embd;
+    // All gate rows, then all up rows: one sequential weight stream per pass instead of two streams 1.1 MB apart
+    // alternating row by row (the CPU experts come from RAM, where the prefetcher wants one stream). The gate value
+    // waits in ff[t][r] until the up row arrives; every dot and the SwiGLU are the same operations in the same
+    // order, so the result is the alternating loop's bits.
     for (int r = r0; r < r1; ++r) {
         const uint8_t* gr = blob + (size_t) r * f.gu_row;
+        for (int t = 0; t < nt; ++t) {
+            float g = 0.f;
+            dot(n, &g, 0, gr, 0, act[t], 0, 1);
+            ff[t][r] = f.tail ? g * sg : g;
+        }
+    }
+    for (int r = r0; r < r1; ++r) {
         const uint8_t* ur = blob + f.up_off + (size_t) r * f.up_row;
         for (int t = 0; t < nt; ++t) {
-            float g = 0.f, u = 0.f;
-            dot(n, &g, 0, gr, 0, act[t], 0, 1);
+            float u = 0.f;
             dot_u(n, &u, 0, ur, 0, act[t], 0, 1);
-            if (f.tail) {
-                g *= sg;
-                u *= su;
-            }
-            ff[t][r] = swiglu(glu, g, u);
+            ff[t][r] = swiglu(glu, ff[t][r], f.tail ? u * su : u);
         }
     }
 }

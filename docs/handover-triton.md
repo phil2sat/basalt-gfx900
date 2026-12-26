@@ -405,3 +405,13 @@ Ein Q8_0/Q8_0-Experte im Pack-Format (gate 512x2048 + up 512x2048 + down 2048x51
   teilen sich dieselbe Speicher- und Kernressource. Config wieder auf auto.
 - `checkpoint-pool-mib` 512 statt 2048: 32,01 gegen 31,64 t/s, aber Hitrate und freier VRAM unveraendert und der
   Abstand innerhalb der Tagesdrift → zurueckgestellt, Setting bleibt 2048.
+
+## CPU-Pfad: Gate-dann-Up-Streaming + Prefetch, im Motor gemessen (2025-12-26)
+
+- `gu_rows_ggml` liest jetzt **erst alle Gate-Zeilen, dann alle Up-Zeilen** (der Gate-Wert wartet in `ff[t][r]`), statt
+  Gate- und Up-Zeile abwechselnd (zwei Stroeme 1,1 MB auseinander). Dazu `_mm_prefetch(x + ib + 8)` im
+  `ggml_vec_dot_q8_0_q8_0`. Ergebnis im Experten-Bench (DDR3, 16 Kopien): 12,9 -> **14,4 GB/s** (260 -> 232 us).
+- **Motor** (1200 Token Streaming, Median-Tokenzeit 2. Haelfte, 3 Laeufe): **31,89 / 31,74 / 31,74 t/s** (Mittel 31,79)
+  gegen 31,46 (31,47/31,40/31,51) vorher und 31,64 in der Config-Messreihe. Also ~+0,2 t/s — klein, aber die
+  Ausgabe-Hashes sind **identisch** zu den Laeufen vor der Aenderung (`42bb2a981238d9ed`, `58e5984392873f69`,
+  `e350843c22f504b8`): der CPU-Pfad rechnet bitgleich.
