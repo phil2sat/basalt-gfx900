@@ -49,16 +49,28 @@ __device__ __forceinline__ float2 pair_at(const uint16_t* p) {
 __device__ __forceinline__ int64_t cell_of(int64_t p, int64_t cap, int64_t cap_mask) {
     return cap_mask >= 0 ? (p & cap_mask) : p % cap;
 }
+// THE KV POOLS ARE QWEN4EXP'S PAGED ONES: [page][kv_head][page_size][head_dim], the page table mapping a cell's
+// logical page to its physical page (the identity while every page is resident, and a moved page when the elastic
+// arena grows or a streamed layer swaps it in).  Reading a key therefore goes table -> page -> row, exactly as
+// qsa.cu's own readers do; the ring is only the CELL's modulo of the position.
+__device__ __forceinline__ int64_t kv_row(const int32_t* __restrict__ table, int64_t cell, int page_size, int kvh) {
+    const int64_t page = table != nullptr ? (int64_t) table[cell / page_size] : cell / page_size;
+    return (page * kKvHeads + kvh) * page_size + (cell % page_size);
+}
 __device__ __forceinline__ float exp_fast(float x) { return exp2f(x * kLog2e); }
 
 // ---- decode: one block per (group, row, split); the partials merge in a second launch when the keys are split
 // work: [T][kHeads][splits][kHeadDim + 2] (the head's 128 partial accumulators, then its max and sum)
 __global__ void __launch_bounds__(64) attn_decode_kernel(const float* __restrict__ q,
                                                          const uint16_t* __restrict__ k_cache,
-                                                         const uint16_t* __restrict__ v_cache, int64_t pos0, int T,
+                                                         const uint16_t* __restrict__ v_cache,
+                                                         const int32_t* __restrict__ pos_dev,
+                                                         const int32_t* __restrict__ k_table,
+                                                         const int32_t* __restrict__ v_table, int page_size, int T,
                                                          int64_t window, int64_t cap, int64_t cap_mask, int splits,
                                                          float* __restrict__ work, float* __restrict__ out) {
     basalt::kernels::pdl_wait();
+    const int64_t pos0 = (int64_t) pos_dev[0];   // per token: a captured graph must not bake the position
     const int lane = (int) threadIdx.x;
     const int group = (int) blockIdx.x;
     const int t = (int) blockIdx.y, s = (int) blockIdx.z;
@@ -83,8 +95,8 @@ __global__ void __launch_bounds__(64) attn_decode_kernel(const float* __restrict
         float sc[kHeadGroup][4];
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            const float2 kk = j < n ? pair_at(k_cache + (cell_of(p + j, cap, cap_mask) * kKvHeads + kvh) * kHeadDim +
-                                              2 * lane)
+            const int64_t kj = j < n ? cell_of(p + j, cap, cap_mask) : 0;
+            const float2 kk = j < n ? pair_at(k_cache + kv_row(k_table, kj, page_size, kvh) * kHeadDim + 2 * lane)
                                     : make_float2(0.0f, 0.0f);
 #pragma unroll
             for (int h = 0; h < kHeadGroup; ++h) sc[h][j] = q0[h] * kk.x + q1[h] * kk.y;
@@ -99,7 +111,7 @@ __global__ void __launch_bounds__(64) attn_decode_kernel(const float* __restrict
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             if (j >= n) break;
-            const float2 vv = pair_at(v_cache + (cell_of(p + j, cap, cap_mask) * kKvHeads + kvh) * kHeadDim + 2 * lane);
+            const float2 vv = pair_at(v_cache + kv_row(v_table, cell_of(p + j, cap, cap_mask), page_size, kvh) * kHeadDim + 2 * lane);
 #pragma unroll
             for (int h = 0; h < kHeadGroup; ++h) {
                 const float scv = sc[h][j] * kAttnScale;
@@ -164,7 +176,9 @@ __global__ void __launch_bounds__(64) attn_decode_merge_kernel(const float* __re
 // ---- prompt: one block per (head, block of up to kRowsPerBlock rows); the key row is read once for all its rows
 __global__ void __launch_bounds__(64) attn_prompt_kernel(const float* __restrict__ q,
                                                          const uint16_t* __restrict__ k_cache,
-                                                         const uint16_t* __restrict__ v_cache, int64_t pos0, int T,
+                                                         const uint16_t* __restrict__ v_cache, int64_t pos0,
+                                                         const int32_t* __restrict__ k_table,
+                                                         const int32_t* __restrict__ v_table, int page_size, int T,
                                                          int64_t window, int64_t cap, int64_t cap_mask,
                                                          float* __restrict__ out) {
     basalt::kernels::pdl_wait();
@@ -190,8 +204,8 @@ __global__ void __launch_bounds__(64) attn_prompt_kernel(const float* __restrict
     const int64_t lo = max((int64_t) 0, pos0 + t0 - window + 1);
     const int64_t hi = pos0 + t0 + nrows;
     for (int64_t p = lo; p < hi; ++p) {
-        const int64_t at = (cell_of(p, cap, cap_mask) * kKvHeads + kvh) * kHeadDim + 2 * lane;
-        const float2 kk = pair_at(k_cache + at);
+        const int64_t cell = cell_of(p, cap, cap_mask);
+        const float2 kk = pair_at(k_cache + kv_row(k_table, cell, page_size, kvh) * kHeadDim + 2 * lane);
         float sc[kRowsPerBlock];
 #pragma unroll
         for (int r = 0; r < kRowsPerBlock; ++r) sc[r] = q0[r] * kk.x + q1[r] * kk.y;
@@ -199,7 +213,7 @@ __global__ void __launch_bounds__(64) attn_prompt_kernel(const float* __restrict
         for (int o = kWave / 2; o > 0; o >>= 1)
 #pragma unroll
             for (int r = 0; r < kRowsPerBlock; ++r) sc[r] += __shfl_xor_sync(kMask, sc[r], o, kWave);
-        const float2 vv = pair_at(v_cache + at);
+        const float2 vv = pair_at(v_cache + kv_row(v_table, cell, page_size, kvh) * kHeadDim + 2 * lane);
 #pragma unroll
         for (int r = 0; r < kRowsPerBlock; ++r) {
             if (r >= nrows) break;
@@ -239,19 +253,19 @@ int64_t decode_work_floats(int T) { return (int64_t) T * kHeads * kMaxSplits * (
 
 int64_t prompt_work_floats(int) { return 0; }
 
-void attn_decode(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, int64_t pos0, int T, int64_t window,
-                 int64_t cap, float* work, float* out, void* stream) {
+void attn_decode(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, const int32_t* pos_dev, int T,
+                 int64_t window, int64_t cap, int splits, const int32_t* k_table, const int32_t* v_table,
+                 int page_size, float* work, float* out, void* stream) {
     if (T <= 0) return;
-    int64_t span = 0;
-    for (int t = 0; t < T; ++t) {
-        const int64_t pos = pos0 + t;
-        span = std::max(span, std::min<int64_t>(pos + 1, window));
-    }
-    const int splits = splits_for(span);
+    // `splits` is a CAPACITY from the caller (the layer's window or context), not a count read from the position:
+    // a graph is captured once and replayed at every position, so the grid must not follow the token.  A split with
+    // no keys leaves sum 0 and the merge skips it.
+    splits = (int) std::min<int64_t>(kMaxSplits, std::max<int64_t>(1, splits));
     const int64_t cm = mask_of(cap);
     const hipStream_t st = reinterpret_cast<hipStream_t>(stream);
     basalt::kernels::launch_pdl(attn_decode_kernel, dim3(kGroups, (unsigned) T, (unsigned) splits), dim3(64), 0, st, q,
-                                k_cache, v_cache, pos0, T, window, cap, cm, splits, work, out);
+                                k_cache, v_cache, pos_dev, k_table, v_table, page_size, T, window, cap, cm, splits,
+                                work, out);
     if (splits > 1)
         basalt::kernels::launch_pdl(attn_decode_merge_kernel, dim3(kHeads, (unsigned) T), dim3(64), 0, st, work, splits,
                                     T, out);
@@ -259,12 +273,13 @@ void attn_decode(const float* q, const uint16_t* k_cache, const uint16_t* v_cach
 }
 
 void attn_prompt(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, int64_t pos0, int T, int64_t window,
-                 int64_t cap, float* /*work*/, float* out, void* stream) {
+                 int64_t cap, const int32_t* k_table, const int32_t* v_table, int page_size, float* /*work*/,
+                 float* out, void* stream) {
     if (T <= 0) return;
     const int row_blocks = (T + kRowsPerBlock - 1) / kRowsPerBlock;
     basalt::kernels::launch_pdl(attn_prompt_kernel, dim3(kHeads, (unsigned) row_blocks), dim3(64), 0,
-                                reinterpret_cast<hipStream_t>(stream), q, k_cache, v_cache, pos0, T, window, cap,
-                                mask_of(cap), out);
+                                reinterpret_cast<hipStream_t>(stream), q, k_cache, v_cache, pos0, k_table, v_table,
+                                page_size, T, window, cap, mask_of(cap), out);
     check("attn_prompt");
 }
 

@@ -773,3 +773,25 @@ werden - und zwar mit demselben Apparat, der heute schon die Experten auslagert,
   Start lehnt nicht mehr mit "shortfall" ab, sondern plant `n_gpu_layers` Layer in den VRAM und den Rest in Host-RAM
   (Warnung mit der Zahl der ausgelagerten Layer).
 - **KV** bleibt, wo sie ist (VRAM, elastisch via `KvArena`), solange die Layer-Co-Residenz es zulaesst.
+
+### Befund: was upstream `/tmp/upstream-basalt` (9be972d) fuer museglimmer hat
+
+- `src/models/museglimmer/`: `adapter.cpp`, `meta.hpp`, `pack.cpp`, `model.cpp`, `prompt.cpp`, `session*.cpp`
+  (state/decode/forward/prompt), `places.{hpp,cpp}` (Adapter-Places: Q+Gate, K+V, Stream), `placement.cpp`
+  (NVFP4/STQ-Slab-Packing, Single-Card-Embedding), `split*.cpp` (Karten-/Host-Split: `split.py`-artig, `split_heads`,
+  `split_blas`, `split_run`), `drafter*.cpp` + `batch_draft.cpp` (DFlash 2 + Draft-Ring), `vision/` (+ `vision.cmake`),
+  `kernels/{attn.cu, attn_mma.cu, attn_prompt.cu, glue.cu}`.
+- Es ist eine EIGENE Host-Rahmenstruktur (`engine_session`, `session_core`, `places`-Injektionen, `basalt_core`;
+  NVFP4/STQ-Pack-Typen 45/192..227, MXFP8) — NICHT der qwen4exp-Rahmen unseres Branches (`decode/`, `load/`,
+  `prefill/`, `serve/`, `cli/`, `plan/`).  Der Branch-Standard bleibt qwen4exp, wie befohlen.
+- Deshalb: upstream-museglimmer ist die **Modell-Gehirn-Referenz** (Geometrie, Attention/RoPE/Fenster/Glue-Mathe,
+  Places, Drafter-, Vision- und Split-Verdrahtung) — mein Port in den qwen4exp-Rahmen bleibt richtig; die Werte und
+  die Mathe lassen sich 1:1 gegen upstream gegenpruefen (`kernels/attn.cu/glue.cu` haben dort dieselben Aufgaben).
+- **Upstream hat KEIN `-ngl`/Layer-Auslagerung** und keine UI-Anzeige "expert layers" ausserhalb des qwen4exp-Tier-
+  Profils (`glm5next/model.cpp` loggt "N expert layers in the tier"; `core/expert_tier.*`).  Die gewuenschte
+  Layer-Auslagerung (`--n-gpu-layers`, Anzeige wie die Experten-Schichten, Leihe an Vision/Nachbar-Layer) ist also
+  NEU und baut auf unserer vorhandenen Experten-Leihe auf (`core/expert_tier.*`, `serve/loans.cpp`,
+  `serve/tier_profile.cpp`, `load/cache_size.cpp`, `load/layer_plan.cpp`) - genau wie im Abschnitt darueber notiert.
+  Upstreams `places.cpp` (Q/Gate, K/V, Stream) zeigt, welche Tensor-Gruppen eine Layer-Einheit sind: die Offload-
+  Einheit eines Layers ist genau diese Gruppe (attn_q/gate, attn_k/v, attn_output, q/k_norm, die 4 Normen,
+  ffn_gate/up/down).
