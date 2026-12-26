@@ -33,6 +33,10 @@ Do not start the Mistral5 port or add further model adapters until this foundati
 ## Validation
 
 - Agents do not build or run tests. The user builds and tests locally on the GFX900 machine. This overrides the build and test rules in CONTRIBUTING.md for agents.
+- Agents without hardware access (cloud reviewers such as Claude or ChatGPT) never build, never run a test or a
+  benchmark, and never start an engine: they read code and measurements and review them. An agent that runs on the
+  GFX900 machine itself (the local model) is the only one that builds, tests and measures, and it does so only when
+  the user asks for a measurement; a reviewer waiting on a build would burn hours with nothing to show.
 - Never describe a change as built or tested. Say that it is untested.
 
 ## Agent workflow
