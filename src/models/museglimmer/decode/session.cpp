@@ -50,16 +50,18 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     // QSA layers are `l % interval == interval-1`, so exactly `bound / interval` of them live below `bound`
-    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t q_lo = layer_lo / I, q_hi = layer_hi / I;
-    const int64_t q_n = std::max<int64_t>(q_hi - q_lo, g.n_qsa_layers() > 0 ? 1 : 0);
+    // (a model with attention on every layer has one state per layer: see `attn_states_below`)
+    const int64_t q_lo = attn_states_below(g, layer_lo), q_hi = attn_states_below(g, layer_hi);
+    const int64_t q_n = std::max<int64_t>(q_hi - q_lo, n_attn_states(g) > 0 ? 1 : 0);
     const int64_t gdn_n = std::max<int64_t>((layer_hi - layer_lo) - std::max<int64_t>(q_hi - q_lo, 0), 0);
     uint64_t n = 0;
     n += gdn_buffers_bytes(g);
     n += (uint64_t) gdn_n * gdn_state_floats(g) * 4;
-    // One QSA state carries the RoPE table; the others borrow it.
-    if (g.n_qsa_layers() > 0)
-        n += qsa_state_bytes(g, max_cells, true) + (uint64_t) (q_n - 1) * qsa_state_bytes(g, max_cells, false);
+    // One QSA state carries the RoPE table; the others borrow it.  Each holds its own cell count (a sliding layer's
+    // state holds its window's ring, a global layer's the context: `attn_state_cells_of`).
+    if (n_attn_states(g) > 0)
+        for (int64_t j = 0; j < q_n; ++j)
+            n += qsa_state_bytes(g, attn_state_cells_of(g, q_lo + j, max_cells), j == 0);
     n += qsa_buffers_bytes(g, max_cells);
     n += moe_buffers_bytes(g, k);
     n += block_buffers_bytes(g);
@@ -83,11 +85,10 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     s.k = k;
     s.layer_lo = layer_lo;
     s.layer_hi = layer_hi;
-    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t q_n_range = layer_hi / I - layer_lo / I;
-    s.qsa_ord0 = layer_lo / I;
-    s.qsa_alloc = std::max<int64_t>(q_n_range, g.n_qsa_layers() > 0 ? 1 : 0);
-    s.gdn_ord0 = layer_lo - layer_lo / I;
+    const int64_t q_n_range = attn_states_below(g, layer_hi) - attn_states_below(g, layer_lo);
+    s.qsa_ord0 = attn_states_below(g, layer_lo);
+    s.qsa_alloc = std::max<int64_t>(q_n_range, n_attn_states(g) > 0 ? 1 : 0);
+    s.gdn_ord0 = layer_lo - attn_states_below(g, layer_lo);
     s.gdn_alloc = std::max<int64_t>((layer_hi - layer_lo) - q_n_range, 0);
 
     gdn_buffers_init(g, take(gdn_buffers_bytes(g)), s.gdn);
@@ -98,18 +99,28 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     // same way, which is a coupling with nothing to gain.  Only the range's ordinals are initialized; the
     // rest stay value-initialized nulls.  The FIRST ALLOCATED one (the session's primary, ordinal qsa_ord0)
     // owns the RoPE table that the others - and the prefill staging identity, and the MTP drafter - borrow.
-    const uint64_t first = qsa_state_bytes(g, max_cells, true), rest = qsa_state_bytes(g, max_cells, false);
-    s.qsa_state_arena = take(g.n_qsa_layers() > 0 ? first + (uint64_t) (s.qsa_alloc - 1) * rest : 0);
-    s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
+    // the state's byte offsets in the arena: state j holds `attn_state_cells_of(g, qsa_ord0 + j)` cells, the first
+    // allocated one carrying the RoPE table the rest borrow (Muse's sliding states are smaller than its global ones,
+    // so the offsets are a running sum and not `j * rest`)
+    const uint64_t arena = [&] {
+        uint64_t b = 0;
+        for (int64_t j = 0; j < s.qsa_alloc; ++j)
+            b += align_up(qsa_state_bytes(g, attn_state_cells_of(g, s.qsa_ord0 + j, max_cells), j == 0), SESSION_STATE_ALIGN);
+        return b;
+    }();
+    s.qsa_state_arena = take(n_attn_states(g) > 0 ? arena : 0);
+    s.qsa_states = new QsaState[(size_t) n_attn_states(g)]();
     s.qsa_buf_arena = take(qsa_buffers_bytes(g, max_cells));
 
     uint8_t* qp = (uint8_t*) s.qsa_state_arena;
     // a layer whose pinned RAM could not be had (KV streaming's host copy) is half-built: going on would have the
     // attention read null host pointers at the first request ("illegal memory access"), so the session fails here
-    for (int64_t j = 0; j < s.qsa_alloc; ++j)
-        if (qsa_state_init(g, max_cells, qp + (j == 0 ? 0 : first + (uint64_t) (j - 1) * rest),
-                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0]) == 0)
+    for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+        const int64_t cells = attn_state_cells_of(g, s.qsa_ord0 + j, max_cells);
+        if (qsa_state_init(g, cells, qp, s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0]) == 0)
             return 0;
+        qp += align_up(qsa_state_bytes(g, cells, j == 0), SESSION_STATE_ALIGN);
+    }
     qsa_buffers_init(g, max_cells, s.qsa_buf_arena, s.qsa_bufs);
 
     s.moe_arena = take(moe_buffers_bytes(g, k));
@@ -223,20 +234,22 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
         used = align_up(used + bytes, SESSION_STATE_ALIGN);
         return r;
     };
-    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t q_n_range = layer_hi / I - layer_lo / I;
+    const int64_t q_n_range = attn_states_below(g, layer_hi) - attn_states_below(g, layer_lo);
     s.max_cells = max_cells;
     s.k = k;
     s.layer_lo = layer_lo;
     s.layer_hi = layer_hi;
-    s.qsa_ord0 = layer_lo / I;
-    s.qsa_alloc = std::max<int64_t>(q_n_range, g.n_qsa_layers() > 0 ? 1 : 0);   // the primary state, as session_init
-    s.gdn_ord0 = layer_lo - layer_lo / I;
+    s.qsa_ord0 = attn_states_below(g, layer_lo);
+    s.qsa_alloc = std::max<int64_t>(q_n_range, n_attn_states(g) > 0 ? 1 : 0);   // the primary state, as session_init
+    s.gdn_ord0 = layer_lo - attn_states_below(g, layer_lo);
     s.gdn_alloc = std::max<int64_t>((layer_hi - layer_lo) - q_n_range, 0);
     s.gdn_state = (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4);
-    if (s.qsa_states == nullptr && g.n_qsa_layers() > 0) s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
-    const uint64_t per = qsa_prompt_state_bytes(g, max_cells);
-    for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_carve(g, max_cells, take(per), s.qsa_states[s.qsa_ord0 + j]);
+    if (s.qsa_states == nullptr && n_attn_states(g) > 0) s.qsa_states = new QsaState[(size_t) n_attn_states(g)]();
+    // each state holds its own cell count (a sliding layer's window, a global layer's context) - as in session_init
+    for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+        const int64_t cells = attn_state_cells_of(g, s.qsa_ord0 + j, max_cells);
+        qsa_prompt_state_carve(g, cells, take(qsa_prompt_state_bytes(g, cells)), s.qsa_states[s.qsa_ord0 + j]);
+    }
     s.ple_hist = (float*) take(ple_hist_bytes());
     s.ple.hist = s.ple_hist;
     s.ple.emb_dev = (float*) take((uint64_t) basalt::kernels::ple_n_embd() * 4);
@@ -273,9 +286,8 @@ void prompt_session_clear(SessionState& s, const ModelGeometry& g, void* stream)
 
 bool session_copy_state(SessionState& dst, const SessionState& src, const ModelGeometry& g, int64_t layer_lo,
                         int64_t layer_hi, int64_t cell0, int64_t cell1, const DeviceCopy& copy, std::string& err) {
-    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t g0 = layer_lo - layer_lo / I, g1 = layer_hi - layer_hi / I;   // the GDN ordinals of the range
-    const int64_t q0 = layer_lo / I, q1 = layer_hi / I;                         // and the QSA ones
+    const int64_t g0 = layer_lo - attn_states_below(g, layer_lo), g1 = layer_hi - attn_states_below(g, layer_hi);   // the GDN ordinals of the range
+    const int64_t q0 = attn_states_below(g, layer_lo), q1 = attn_states_below(g, layer_hi);                         // and the attention ones
     if (g0 < dst.gdn_ord0 || g1 > dst.gdn_ord0 + dst.gdn_alloc || g0 < src.gdn_ord0 || g1 > src.gdn_ord0 + src.gdn_alloc ||
         q0 < dst.qsa_ord0 || q1 > dst.qsa_ord0 + dst.qsa_alloc || q0 < src.qsa_ord0 || q1 > src.qsa_ord0 + src.qsa_alloc) {
         err = "a session state copy of layers one of the sessions does not hold";
@@ -342,11 +354,9 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
     gr.split_captured = split;
     gr.n = 0;
 
-    int64_t qsa_index = s.qsa_ord0;
     for (int64_t l = layer_lo; l < layer_hi; ++l) {
         gdn_point_at(g, l, s);
-        const bool qsa = is_qsa_layer(g, l);
-        QsaState& qst = qsa ? s.qsa_states[qsa_index] : s.qsa_states[s.qsa_primary()];
+        QsaState& qst = s.qsa_states[attn_state_index(g, l)];
 
         // **TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER.**  `pre` ends with the doorbell rung; the host then runs
         // the CPU pool on what it published; `post` combines those experts with THIS layer's weights.  Capturing
@@ -402,7 +412,6 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
                     return false;
         }
         ++gr.n;
-        if (qsa) ++qsa_index;
     }
     gr.captured = true;
     gr.parts_dev = const_cast<float*>(parts);   // the address the graphs baked in; the loop copies here
@@ -890,7 +899,6 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
                    SessionState& s, const float* parts, void* stream, bool sync_every_layer,
                    std::string& err) {
     hipStream_t cs = (hipStream_t) stream;
-    int64_t qsa_index = 0;
     int64_t gdn_index = 0;
 
     for (int64_t l = 0; l < g.n_layers; ++l) {
@@ -904,16 +912,14 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
         }
 
         err.clear();
-        const bool ok = is_qsa_layer(g, l)
-            ? block_layer(tables, g, l, pos, pos_base, s.gdn, s.qsa_states[qsa_index], s.qsa_bufs, s.moe, s.k,
-                          s.block, parts, stream, err, nullptr, s.ple.ready() ? &s.ple : nullptr)
-            : block_layer(tables, g, l, pos, pos_base, s.gdn, s.qsa_states[0], s.qsa_bufs, s.moe, s.k,
-                          s.block, parts, stream, err, nullptr, s.ple.ready() ? &s.ple : nullptr);
+        // the layer's attention state: its own ordinal (`attn_state_index`: qwen4exp's QSA layers, Muse's every layer)
+        QsaState& qst = s.qsa_states[attn_state_index(g, l)];
+        const bool ok = block_layer(tables, g, l, pos, pos_base, s.gdn, qst, s.qsa_bufs, s.moe, s.k,
+                                    s.block, parts, stream, err, nullptr, s.ple.ready() ? &s.ple : nullptr);
         if (!ok) {
             err = "layer " + std::to_string(l) + ": " + err;
             return false;
         }
-        if (is_qsa_layer(g, l)) ++qsa_index;
 
         if (sync_every_layer) {
             // THE DEBUG MODE, and its cost is the point: it is a real synchronisation after every layer.  It turns an
@@ -958,12 +964,10 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
         err = "session_capture_token: begin capture failed";
         return false;
     }
-    int64_t qsa_index = 0;
     bool ok = true;
     for (int64_t l = 0; l < g.n_layers && ok; ++l) {
         gdn_point_at(g, l, s);
-        const bool qsa = is_qsa_layer(g, l);
-        QsaState& qst = qsa ? s.qsa_states[qsa_index] : s.qsa_states[0];
+        QsaState& qst = s.qsa_states[attn_state_index(g, l)];
         err.clear();
         ok = block_layer_pre(tables, g, l, 0, 0, s.gdn, qst, s.qsa_bufs, s.moe, s.k, s.block, (void*) cs, err, s.db,
                              s.ple.ready() ? &s.ple : nullptr);
@@ -984,7 +988,6 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
             basalt::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (void*) cs);
         ok = block_layer_post(tables, g, l, s.k, s.moe, s.block, parts_dev, (void*) cs, err);
         if (!ok) { err = "session_capture_token: post layer " + std::to_string(l) + ": " + err; break; }
-        if (qsa) ++qsa_index;
     }
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs, &graph);

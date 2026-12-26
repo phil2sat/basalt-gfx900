@@ -114,6 +114,23 @@ inline int64_t layer_kv_cells(const ModelGeometry& g, int64_t layer, int64_t max
     return is_global_layer(g, layer) ? max_cells : std::min<int64_t>(max_cells, g.window);
 }
 
+/// THE ATTENTION STATES A SESSION KEEPS.  qwen4exp keeps one per full-attention (QSA) layer and a GDN recurrence for
+/// the rest; a model with attention on every layer (Muse Glimmer: no GDN) keeps one per layer, and a layer's state
+/// has its ordinal in `qsa_states`.  These three are the only places that difference exists.
+inline int64_t n_attn_states(const ModelGeometry& g) { return g.ssm_v_heads > 0 ? g.n_qsa_layers() : g.n_layers; }
+inline int64_t attn_state_index(const ModelGeometry& g, int64_t layer) {
+    return g.ssm_v_heads > 0 ? layer / std::max<int64_t>(g.qsa_interval, 1) : layer;
+}
+/// The number of attention states below `bound` (the ordinal of the first state of a `[bound, ...)` layer range).
+inline int64_t attn_states_below(const ModelGeometry& g, int64_t bound) {
+    return g.ssm_v_heads > 0 ? bound / std::max<int64_t>(g.qsa_interval, 1) : bound;
+}
+/// The KV cells the attention state with ordinal `ord` holds in a session of `max_cells` positions.  qwen4exp's QSA
+/// states hold the whole context; Muse's sliding-layer states hold their window's ring (`layer_kv_cells`).
+inline int64_t attn_state_cells_of(const ModelGeometry& g, int64_t ord, int64_t max_cells) {
+    return g.ssm_v_heads > 0 ? max_cells : layer_kv_cells(g, ord, max_cells);
+}
+
 /// One layer's tensors, resolved by NAME.  `get("attn_qkv.weight")` looks up `blk.<layer>.attn_qkv.weight`
 /// and returns null if the pack does not have it - a null is information, because a GDN layer has no
 /// `attn_q` and a QSA layer has no `attn_qkv`.
