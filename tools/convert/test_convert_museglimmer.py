@@ -101,10 +101,12 @@ class MuseGlimmerArchTest(unittest.TestCase):
         self.assertEqual(lic["name"], "Apache License 2.0")
         self.assertIn("Apache License", lic["text"])
 
-    def test_default_name_carries_the_quant_of_the_file_name(self):
-        self.assertEqual(self.arch.default_name(Path("Amuse-Glummer-30B-v1h-Q3_K_M.gguf"), metadata()),
-                         "Amuse-Glummer-30B-v1h Q3_K_M")
-        self.assertEqual(self.arch.default_name(Path("model.gguf"), metadata()), "Amuse-Glummer-30B-v1h")
+    def test_default_name_uses_the_canonical_model_name_and_quant_suffix(self):
+        self.assertEqual(self.arch.default_name(Path("Muse-Glimmer-1.5-30B-BF16.gguf"), metadata()),
+                         "Muse Glimmer 1.5 30B BF16")
+        self.assertEqual(self.arch.default_name(Path("Muse-Glimmer-1.5-30B-Q3_K_M.gguf"), metadata()),
+                         "Muse Glimmer 1.5 30B Q3_K_M")
+        self.assertEqual(self.arch.default_name(Path("model.gguf"), metadata()), "Muse Glimmer 1.5 30B")
 
     def test_the_pack_meta_is_json_serializable(self):
         kv = metadata()

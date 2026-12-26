@@ -44,9 +44,10 @@ class MuseGlimmer(Arch):
         return lic
 
     def default_name(self, first_gguf, kv, sections_from=False):
-        m = re.search(r"-(Q\d_K_\w+|Q\d_\d|IQ\d_\w+)$", gguf_stem(first_gguf))
-        base = str(kv.get("general.name") or "Muse Glimmer 1.5 30B")
-        return f"{base} {m.group(1)}" if m else base
+        stem = gguf_stem(first_gguf)
+        match = re.search(r"-(IQ[0-9]+_[A-Za-z0-9_]+|Q[1-8][A-Za-z0-9_]*|BF16|F16)$", stem, re.I)
+        suffix = f" {match.group(1).upper()}" if match else ""
+        return f"Muse Glimmer 1.5 30B{suffix}"
 
     def check(self, kv, own):
         from model_sections import ConvertError
