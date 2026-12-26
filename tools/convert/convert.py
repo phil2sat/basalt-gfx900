@@ -401,9 +401,13 @@ def convert(a) -> None:
         if not arch.dspark_ok:
             die(f"{arch.name} packs take no --dspark drafter")
         check_dspark(dspark)
-    vision = arch.side_sections and not a.no_vision
+    # a pack carries the vision projector when the model has one: an arch with the hc8/next-n side sections always
+    # packs it (`--no-vision` leaves it out), and so does any arch whose `projector_type` names one when `--mmproj` is
+    # given (Muse Glimmer: no hc8 section, but its mmproj goes into `vision/` like qwen4exp's)
+    vision = (arch.side_sections or (a.mmproj is not None and bool(arch.projector_type))) and not a.no_vision
     if arch.mmproj_only and a.mmproj and not a.no_vision:
         vision = True
+    if vision and a.mmproj is not None and arch.projector_type:
         with open(a.mmproj, "rb") as f:
             head = f.read(1 << 20)
         if head[:4] != b"GGUF" or arch.projector_type.encode() not in head:
