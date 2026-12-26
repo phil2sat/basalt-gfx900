@@ -31,6 +31,11 @@ cmake --build --preset gfx900 --parallel "$(nproc)"
 `~/therock/activate` prints which environment it chose (`Activated application overlay: axolotl`, `Overlay Python: …`) and
 exports `ROCM_PATH`, `THEROCK_ROOT`, `THEROCK_APP`, `AXOLOTL_ROOT` and `PYTORCH_ROCM_ARCH=gfx900`.
 
+`~/.zshenv` activates the overlay only in an **interactive** shell (`[[ -o interactive ]]`): a terminal is ready as it is, and
+an interactive login shell is `zsh -lic '…'`. A non-interactive shell — `bash -c '…'`, `zsh -l -c '…'`, a build job, a
+script — gets none of it and must `source ~/therock/activate axolotl` itself. Under the overlay `ROCM_PATH` is set but
+`hipcc` is not on `PATH` (CMake finds it through `ROCM_PATH`); an ad-hoc compile calls `$ROCM_PATH/bin/hipcc`.
+
 The preset writes to `build-gfx900/`, targets `gfx900`, and builds the `qwen4exp` and `mistral5` adapters plus `basalt-vision`. The equivalent explicit configure is:
 
 ```sh

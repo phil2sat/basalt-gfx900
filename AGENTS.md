@@ -99,4 +99,5 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
 - Parity/timing numbers from before a 1:1 restore are void: re-run `dec_moe_parity <pack>` after kernel restores.
 - The build uses ccache for HIP (CMakeLists) and for C/CXX in `build-gfx900`.
 - The environment is the TheRock **axolotl overlay**: `source ~/therock/activate axolotl` (the repo's `.venv` links to
-  `~/therock/apps/axolotl/.venv`; `~/.zshenv` does it for login shells — plain `bash -c` / background jobs do not get it).
+  `~/therock/apps/axolotl/.venv`). `~/.zshenv` activates it only in an interactive shell (`zsh -lic '…'`); plain `bash -c`,
+  `zsh -l -c` and background jobs do not get it. Under the overlay `hipcc` is not on `PATH`: call `$ROCM_PATH/bin/hipcc`.
