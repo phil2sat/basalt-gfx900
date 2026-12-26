@@ -43,7 +43,7 @@ The repository carries a `gfx900` preset (`CMakePresets.json`): Release, HIP bac
 `BASALT_MODELS=qwen4exp;mistral5`, tests off, targets `basalt` and `basalt-vision`.
 
 ```sh
-source ~/therock/activate
+source ~/therock/activate axolotl   # the overlay: the repo's .venv is ~/therock/apps/axolotl/.venv; ~/.zshenv does it for login shells
 cmake --preset gfx900
 cmake --build --preset gfx900 --parallel "$(nproc)"
 ```

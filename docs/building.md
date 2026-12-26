@@ -17,11 +17,19 @@ The build fetches nothing. The ggml and llama.cpp parts Basalt uses (quantizatio
 
 Use the same TheRock SDK installed by [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900). Activate it before configuring so CMake uses the matching HIP compiler, headers, hipBLAS and device libraries.
 
+**Activate the `axolotl` overlay, not the base environment**: `~/therock/activate` alone selects `~/therock/.venv`, while the
+repository's `.venv` (the converter and the Python server) is a link to `~/therock/apps/axolotl/.venv`, whose `.pth` exposes the
+base packages. On this machine every login shell already runs `source "$THEROCK_ROOT/activate" axolotl` (`~/.zshenv`); a
+non-login shell (`bash -c`, a script, a build job) must do it itself:
+
 ```sh
-source ~/therock/activate
+source ~/therock/activate axolotl
 cmake --preset gfx900
 cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
+
+`~/therock/activate` prints which environment it chose (`Activated application overlay: axolotl`, `Overlay Python: …`) and
+exports `ROCM_PATH`, `THEROCK_ROOT`, `THEROCK_APP`, `AXOLOTL_ROOT` and `PYTORCH_ROCM_ARCH=gfx900`.
 
 The preset writes to `build-gfx900/`, targets `gfx900`, and builds the `qwen4exp` and `mistral5` adapters plus `basalt-vision`. The equivalent explicit configure is:
 

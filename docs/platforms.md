@@ -14,7 +14,7 @@ Windows, Windows on Arm, Linux Arm64, macOS, NVIDIA/CUDA, RDNA GPUs and other AM
 Activate the shared TheRock environment before configuring:
 
 ```sh
-source ~/therock/activate
+source ~/therock/activate axolotl
 cmake --preset gfx900
 cmake --build --preset gfx900 --parallel "$(nproc)"
 ```

@@ -31,12 +31,12 @@ Activate the same ROCm 10.2 environment used by the Triton stack, then configure
 ```sh
 git clone https://github.com/phil2sat/basalt-gfx900.git
 cd basalt-gfx900
-source ~/therock/activate
+source ~/therock/activate axolotl   # the TheRock overlay the repo's .venv links to (~/.zshenv does it for login shells)
 cmake --preset gfx900
 cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
 
-The preset builds both supported model adapters (`qwen4exp` and `mistral5`) and `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH`; no CUDA installation or other GPU architecture is queried.
+The preset builds the `qwen4exp` and `museglimmer` adapters and `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH`; no CUDA installation or other GPU architecture is queried.
 
 
 

@@ -98,3 +98,5 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
   split, `prefill::PeerShare`). Do not delete it; it only has to stay free of CUDA.
 - Parity/timing numbers from before a 1:1 restore are void: re-run `dec_moe_parity <pack>` after kernel restores.
 - The build uses ccache for HIP (CMakeLists) and for C/CXX in `build-gfx900`.
+- The environment is the TheRock **axolotl overlay**: `source ~/therock/activate axolotl` (the repo's `.venv` links to
+  `~/therock/apps/axolotl/.venv`; `~/.zshenv` does it for login shells — plain `bash -c` / background jobs do not get it).
