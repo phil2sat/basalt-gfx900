@@ -345,3 +345,19 @@ sind kein Maß; über den ganzen Lauf gemittelt streut derselbe Build um ±4 %, 
   anderer Reihenfolge). Ein Output-Hash-Vergleich über Varianten braucht daher feste Platzierung.
 - Nebenbei: die Antworten des Modells stehen im Stream in `reasoning_content` (content bleibt null bis `</think>`);
   der Bench-Client muss beides zusammensetzen, sonst zählt er null Token.
+
+## gr_down_reg eingebaut und wieder zurueckgenommen (2025-12-26)
+
+`gr_down_reg_kernel` (Down-Projektion ohne LDS-Staging, Aktivierungen je Chunk direkt aus `m.xn`) ist **bitgleich**
+zum Split-Read: `whole read kHcSplit vs kHcPlain: lo 0/256, inject 0/4, mixed 0/2048 -> bitgleich`.
+Isoliert ist er schneller (33,8 gegen 40,5 us p50), **im Ablauf aber langsamer**:
+
+| ganzer Read (p50, 100 Iter., 3 Laeufe) | us |
+|---|---|
+| `kHcSplit` mit `gr_down_multi_kernel` (Stand `abb6efef`) | 77,8 / 78,1 / 78,1 |
+| `kHcSplit` mit `gr_down_reg_kernel` | 89,6 / 89,6 / 90,4 |
+| `kHcStaged` | 77,9 / 78,2 / 78,4 |
+
+⇒ Die Einzelkernel-Zeit sagt den Ablauf nicht voraus (L2-Zustand nach dem Norm-Kernel, Startverhalten). Die
+Änderung ist zurückgenommen; `kHcSplit` und `kHcStaged` sind im Ablauf gleich schnell (78 us).
+Lehre für weitere hc-Arbeit: nur die Summe des ganzen Reads zählt, Einzelmessungen täuschen hier um bis zu 12 us.

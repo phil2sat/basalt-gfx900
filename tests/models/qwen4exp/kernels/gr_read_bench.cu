@@ -226,6 +226,32 @@ int main(int argc, char** argv) {
         set_w(i);
         bn::gr_up_multi_kernel<<<dim3(bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
     });
+    std::vector<float> ref_lo, ref_inj, ref_mix;
+    // Bitvergleich des ganzen Reads: kHcPlain (die Referenz des Selftests) gegen kHcSplit (Down ohne Staging)
+    {
+        set_w(0);
+        std::vector<int> bad(3, 0);
+        for (int v : {bn::kHcPlain, bn::kHcSplit}) {
+            ck(hipMemset(d_lo, 0, LR * 4), "memset");
+            ck(hipMemset(d_inj, 0, HC * 4), "memset");
+            ck(hipMemset(d_mixed, 0, N * 4), "memset");
+            bn::launch_multi(m, v, st, nullptr, 0);
+            ck(hipStreamSynchronize(st), "sync");
+            std::vector<float> lo(LR), inj(HC), mix(N);
+            ck(hipMemcpy(lo.data(), d_lo, LR * 4, hipMemcpyDeviceToHost), "d2h");
+            ck(hipMemcpy(inj.data(), d_inj, HC * 4, hipMemcpyDeviceToHost), "d2h");
+            ck(hipMemcpy(mix.data(), d_mixed, N * 4, hipMemcpyDeviceToHost), "d2h");
+            if (v == bn::kHcPlain) { ref_lo = lo; ref_inj = inj; ref_mix = mix; }
+            else {
+                for (int i = 0; i < LR; ++i) bad[0] += std::memcmp(&ref_lo[i], &lo[i], 4) != 0;
+                for (int i = 0; i < HC; ++i) bad[1] += std::memcmp(&ref_inj[i], &inj[i], 4) != 0;
+                for (int i = 0; i < N; ++i) bad[2] += std::memcmp(&ref_mix[i], &mix[i], 4) != 0;
+            }
+        }
+        std::printf("whole read kHcSplit vs kHcPlain: lo %d/%d, inject %d/%d, mixed %d/%d %s\n", bad[0], LR, bad[1], HC,
+                    bad[2], N, (bad[0] + bad[1] + bad[2]) == 0 ? "-> bitgleich" : "-> WEICHT AB");
+    }
+
     // Bitvergleich der down-Ausgaenge (lo, inject_out): gestagter Produktionskernel gegen die Reg-Variante
     {
         set_w(0);
