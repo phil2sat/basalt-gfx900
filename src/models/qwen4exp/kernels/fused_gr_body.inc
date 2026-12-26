@@ -253,22 +253,15 @@ __global__ void __launch_bounds__(THREADS) gr_up_multi_kernel(GrMulti m) {
     const int d0 = blockIdx.x * UPM_COLS;
     for (int i = t; i < T * LR; i += THREADS) lo[i / LR][i % LR] = m.a[i / LR].lo[i % LR];
     __syncthreads();
+    // The dots are stored per row and the epilogue runs afterwards, one row per thread: the scalar chain
+    // (R, w_norm, rs, sigmoid, R_out, g) used to run on lane 0 only, one row after another, on top of the dots.
+    // Every row's arithmetic is the same in the same order, so the outputs keep their bits.
+    __shared__ float dots[kFusedGrMaxT][HC * UPM_COLS];
     for (int r = warp; r < HC * UPM_COLS; r += WARPS) {
-        const int c = r / UPM_COLS, dd = r - c * UPM_COLS, i = c * N + d0 + dd;
+        const int i = (r / UPM_COLS) * N + d0 + (r - (r / UPM_COLS) * UPM_COLS);
         const uint4* w4 = reinterpret_cast<const uint4*>(m.a[0].w_up + (size_t) i * LR);
         const uint4 wa = __ldg(w4 + lane);
         const uint4 wb = lane < LR / 8 - 32 ? __ldg(w4 + 32 + lane) : make_uint4(0, 0, 0, 0);
-        // the epilogue inputs of this lane's token, fetched while the dots run
-        float rv = 0.0f, wn = 0.0f, rsc = 0.0f, bo = 0.0f, ip = 0.0f;
-        bool apply = false;
-        if (lane < T) {
-            const FusedGrArgs& a = m.a[lane];
-            rv = a.R[i];
-            wn = a.w_norm[i];
-            rsc = a.rs[c];
-            apply = a.apply;
-            if (apply) { bo = a.bo_prev[d0 + dd]; ip = a.inj_prev[c]; }
-        }
         float mine = 0.0f;
 #pragma unroll
         for (int k = 0; k < kFusedGrMaxT; ++k) {
@@ -278,13 +271,23 @@ __global__ void __launch_bounds__(THREADS) gr_up_multi_kernel(GrMulti m) {
             acc = warp_sum(acc);
             if (lane == k) mine = acc;
         }
-        if (lane < T) {
-            if (apply) {
-                rv = fmaf(bo, 2.0f * sigmoidf_(ip / (float) HC), rv);
-                m.a[lane].R_out[i] = rv;
+        if (lane < T) dots[lane][r] = mine;
+    }
+    __syncthreads();
+    if (t < HC * UPM_COLS) {
+        const int r = t, c = r / UPM_COLS, dd = r - c * UPM_COLS, i = c * N + d0 + dd;
+#pragma unroll
+        for (int k = 0; k < kFusedGrMaxT; ++k) {
+            if (k >= T) break;
+            const FusedGrArgs& a = m.a[k];
+            float rv = a.R[i], wn = a.w_norm[i];
+            const float rsc = a.rs[c];
+            if (a.apply) {
+                rv = fmaf(a.bo_prev[d0 + dd], 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC), rv);
+                a.R_out[i] = rv;
             }
             const float x = rv * wn * rsc;
-            g[lane][c][dd] = x * sigmoidf_(mine);
+            g[k][c][dd] = x * sigmoidf_(dots[k][r]);
         }
     }
     __syncthreads();

@@ -93,6 +93,61 @@ __global__ void __launch_bounds__(WPB * 32) gr_down_reg_kernel(basalt::kernels::
     }
 }
 
+namespace basalt::kernels::bench_a3b {
+__global__ void __launch_bounds__(THREADS) gr_up_old_kernel(GrMulti m) {
+    pdl_wait();
+    __shared__ __align__(16) float lo[kFusedGrMaxT][LR];
+    __shared__ float g[kFusedGrMaxT][HC][UPM_COLS];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int T = m.T;
+    const int d0 = blockIdx.x * UPM_COLS;
+    for (int i = t; i < T * LR; i += THREADS) lo[i / LR][i % LR] = m.a[i / LR].lo[i % LR];
+    __syncthreads();
+    for (int r = warp; r < HC * UPM_COLS; r += WARPS) {
+        const int c = r / UPM_COLS, dd = r - c * UPM_COLS, i = c * N + d0 + dd;
+        const uint4* w4 = reinterpret_cast<const uint4*>(m.a[0].w_up + (size_t) i * LR);
+        const uint4 wa = __ldg(w4 + lane);
+        const uint4 wb = lane < LR / 8 - 32 ? __ldg(w4 + 32 + lane) : make_uint4(0, 0, 0, 0);
+        // the epilogue inputs of this lane's token, fetched while the dots run
+        float rv = 0.0f, wn = 0.0f, rsc = 0.0f, bo = 0.0f, ip = 0.0f;
+        bool apply = false;
+        if (lane < T) {
+            const FusedGrArgs& a = m.a[lane];
+            rv = a.R[i];
+            wn = a.w_norm[i];
+            rsc = a.rs[c];
+            apply = a.apply;
+            if (apply) { bo = a.bo_prev[d0 + dd]; ip = a.inj_prev[c]; }
+        }
+        float mine = 0.0f;
+#pragma unroll
+        for (int k = 0; k < kFusedGrMaxT; ++k) {
+            if (k >= T) break;
+            float acc = dot8(wa, lo[k] + lane * 8);
+            if (lane < LR / 8 - 32) acc += dot8(wb, lo[k] + (32 + lane) * 8);
+            acc = warp_sum(acc);
+            if (lane == k) mine = acc;
+        }
+        if (lane < T) {
+            if (apply) {
+                rv = fmaf(bo, 2.0f * sigmoidf_(ip / (float) HC), rv);
+                m.a[lane].R_out[i] = rv;
+            }
+            const float x = rv * wn * rsc;
+            g[lane][c][dd] = x * sigmoidf_(mine);
+        }
+    }
+    __syncthreads();
+    for (int i = t; i < T * UPM_COLS; i += THREADS) {
+        const int k = i / UPM_COLS, col = i - k * UPM_COLS;
+        float s = 0.0f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c) s += g[k][c][col];
+        m.a[k].mixed[d0 + col] = s / (float) HC;
+    }
+}
+}  // namespace basalt::kernels::bench_a3b
+
 int main(int argc, char** argv) {
     namespace bn = basalt::kernels::bench_a3b;
     const int iters = argc > 1 ? std::atoi(argv[1]) : 40;
@@ -227,6 +282,25 @@ int main(int argc, char** argv) {
         bn::gr_up_multi_kernel<<<dim3(bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
     });
     std::vector<float> ref_lo, ref_inj, ref_mix;
+    // Bitvergleich der up-Projektion: der Kernel vor der Epilog-Umstellung gegen den heutigen
+    {
+        set_w(0);
+        std::vector<float> mix_old, mix_new;
+        for (int v = 0; v < 2; ++v) {
+            ck(hipMemset(d_mixed, 0, N * 4), "memset");
+            bn::launch_multi(m, bn::kHcSplit, st, nullptr, 0);   // norm + down
+            if (v == 0) bn::gr_up_old_kernel<<<dim3((unsigned) bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
+            else bn::gr_up_multi_kernel<<<dim3((unsigned) bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
+            ck(hipStreamSynchronize(st), "sync");
+            std::vector<float> mix(N);
+            ck(hipMemcpy(mix.data(), d_mixed, N * 4, hipMemcpyDeviceToHost), "d2h");
+            if (v == 0) mix_old = mix; else mix_new = mix;
+        }
+        int bad = 0;
+        for (int i = 0; i < N; ++i) bad += std::memcmp(&mix_old[i], &mix_new[i], 4) != 0;
+        std::printf("up-Projektion alt vs neu (mixed): %d von %d %s\n", bad, N, bad == 0 ? "-> bitgleich" : "-> WEICHT AB");
+    }
+
     // Bitvergleich des ganzen Reads: kHcPlain (die Referenz des Selftests) gegen kHcSplit (Down ohne Staging)
     {
         set_w(0);

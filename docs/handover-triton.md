@@ -361,3 +361,24 @@ Isoliert ist er schneller (33,8 gegen 40,5 us p50), **im Ablauf aber langsamer**
 ⇒ Die Einzelkernel-Zeit sagt den Ablauf nicht voraus (L2-Zustand nach dem Norm-Kernel, Startverhalten). Die
 Änderung ist zurückgenommen; `kHcSplit` und `kHcStaged` sind im Ablauf gleich schnell (78 us).
 Lehre für weitere hc-Arbeit: nur die Summe des ganzen Reads zählt, Einzelmessungen täuschen hier um bis zu 12 us.
+
+## hc-`up`: Epilog je Zeile parallel statt seriell auf Lane 0 (2025-12-26) — +0.54 t/s
+
+`gr_up_multi_kernel` rechnete den Epilog (R, w_norm, rs, sigmoid, R_out, g) auf **Lane 0, eine Zeile nach der
+anderen** (der Code parallelisierte nur ueber Tokens; bei T=1 also ein Thread fuer 32 Zeilen). Jetzt werden die Dots
+je Zeile in Shared abgelegt (`dots[T][HC*UPM_COLS]`, 1 KB) und danach **ein Thread je Zeile** epilogisiert; jede Zeile
+macht dieselben Operationen in derselben Reihenfolge.
+
+| | vorher | jetzt |
+|---|---|---|
+| `gr_up_multi` isoliert (p50) | 34,5 us | **26,7 us** |
+| ganzer Read `kHcSplit` | 77,9 us | **69,6 us** |
+| ganzer Read `kHcPlain` | 90,2 us | 81,5 us |
+| Motor, Median-Tokenzeit 2. Haelfte | 30,92 t/s (4 Laeufe) | **31,46 t/s** (31,47 / 31,40 / 31,51) |
+
+Bitgleichheit gegen den Vorher-Kernel (Kopie im Bench, gleiche Norm+Down-Ausgabe): `up-Projektion alt vs neu
+(mixed): 0 von 2048 -> bitgleich`. Hitrate in beiden Messreihen 95,5 %.
+
+Lehre: die hc-Kernel waren bei T=1 **epilog-seriengebunden** (ein Thread, 32 Zeilen, je 2-5 L2-lastige Skalare +
+sigmoid). Fuer weitere Kandidaten lohnt der Blick auf dieselbe Form: skalare Nacharbeit auf `lane == 0`/`threadIdx.x == 0`
+bei T=1.
