@@ -3378,7 +3378,7 @@ template<int CT, int CG, int RW, int MT>
 void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int ncols, hipStream_t s, float softcap) {
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     if (!raised[dev].load(std::memory_order_acquire)) {
         if (hipFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, hipFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != hipSuccess)
             throw std::runtime_error("native MMVQ: shared-memory opt-in failed");

@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -97,14 +98,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             PdlScope ps(pdl);   // after the hc read
             if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
         }
-        hipEventRecord(v_.qev_[0], cs);
-        for (hipStream_t q : v_.qs_) hipStreamWaitEvent(q, v_.qev_[0], 0);
+        hip_check_log(hipEventRecord(v_.qev_[0], cs), "hipEventRecord");
+        for (hipStream_t q : v_.qs_) hip_check_log(hipStreamWaitEvent(q, v_.qev_[0], 0), "hipStreamWaitEvent");
         {
             PdlScope pz(pdl, true);
             proj_w(32, wv, v_.xq_, xm, v_.vcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[1]);
         }
-        hipEventRecord(v_.qev_[1], v_.qs_[1]);
+        hip_check_log(hipEventRecord(v_.qev_[1], v_.qs_[1]), "hipEventRecord");
         {
             PdlScope pz(pdl, true);
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wik->data, idx_raw, ID, N, ID,
@@ -115,7 +116,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             ia.part = 2;
             kv_post(ia, v_.qs_[2]);
         }
-        hipEventRecord(v_.qev_[2], v_.qs_[2]);
+        hip_check_log(hipEventRecord(v_.qev_[2], v_.qs_[2]), "hipEventRecord");
         {
             PdlScope pz(pdl, true);
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wiq->data, v_.qidx_,
@@ -126,14 +127,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             proj_w(32, wk, v_.xq_, xm, v_.kcur_, (int) N, (int) (NKV * HD),
                        n, v_.qs_[0]);
         }
-        hipStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0);
+        hip_check_log(hipStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0), "hipStreamWaitEvent");
         {
             QsaDecKvPost ka = kv_post_args();
             ka.part = 1;
             kv_post(ka, v_.qs_[0]);
         }
-        hipEventRecord(v_.qev_[3], v_.qs_[0]);
-        hipEventRecord(v_.qev_[4], v_.qs_[1]);
+        hip_check_log(hipEventRecord(v_.qev_[3], v_.qs_[0]), "hipEventRecord");
+        hip_check_log(hipEventRecord(v_.qev_[4], v_.qs_[1]), "hipEventRecord");
         {
             PdlScope pq(pdl);   // after the q8_1 kernel
             if (qhalf)
@@ -142,21 +143,21 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             else
                 proj_w(8, wq, v_.xq_, xm, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, cs);
         }
-        hipStreamWaitEvent(cs, v_.qev_[4], 0);
+        hip_check_log(hipStreamWaitEvent(cs, v_.qev_[4], 0), "hipStreamWaitEvent");
         for (int i = 7; i <= 9; ++i) stamp(l, i);
         qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
         if (qhalf) {   // the gate rows on the indexer key's branch, its appends done; the merge waits for them
-            hipEventRecord(v_.qev_[0], cs);
-            hipStreamWaitEvent(v_.qs_[2], v_.qev_[0], 0);
+            hip_check_log(hipEventRecord(v_.qev_[0], cs), "hipEventRecord");
+            hip_check_log(hipStreamWaitEvent(v_.qs_[2], v_.qev_[0], 0), "hipStreamWaitEvent");
             {
                 PdlScope pg(false);
                 qsa_qproj_half(wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, 1,
                                0, v_.qs_[2]);
             }
-            hipEventRecord(v_.qev_[1], v_.qs_[2]);
+            hip_check_log(hipEventRecord(v_.qev_[1], v_.qs_[2]), "hipEventRecord");
         }
-        hipStreamWaitEvent(cs, v_.qev_[3], 0);
-        hipStreamWaitEvent(cs, v_.qev_[2], 0);
+        hip_check_log(hipStreamWaitEvent(cs, v_.qev_[3], 0), "hipStreamWaitEvent");
+        hip_check_log(hipStreamWaitEvent(cs, v_.qev_[2], 0), "hipStreamWaitEvent");
     } else {
     {
         PdlScope ps(pdl);   // after the hc read, up to the K/V norms
@@ -299,7 +300,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     stamp(l, 13);
     if (st.kv_rot || st.kv_hybrid) fwht256_inplace_hip(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
-    if (qhalf && !chunk_attn) hipStreamWaitEvent(cs, v_.qev_[1], 0);
+    if (qhalf && !chunk_attn) hip_check_log(hipStreamWaitEvent(cs, v_.qev_[1], 0), "hipStreamWaitEvent");
     if (gated_merge) {}   // the merge wrote attn32_
     else if (qb) native_qsa_gate_apply(v_.attn_, v_.qfull_, v_.attn32_,
                                   (int) (n * NH), (int) HD, cs);

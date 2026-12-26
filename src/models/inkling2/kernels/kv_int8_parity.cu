@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/kv_int8_parity.cu - INT8 KV writer and scalar/MMA reader parity against CPU references.
 // With --bench, also time decode window attention over every cache format at the model's depths. With --reduced, check only
 // a short list of MMA cases and one replayed decode graph (for a race checker).
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "prep.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -111,7 +112,7 @@ static bool bench_attention() {
                 const int64_t p0 = (window ? 8192 : depth) - rows;
                 std::vector<int32_t> hp(rows);
                 for (int i = 0; i < rows; ++i) hp[i] = (int32_t) (p0 + i);
-                basalt::core::device_copy(pos, hp.data(), rows * 4, cudaMemcpyHostToDevice);
+                hip_check_log(basalt::core::device_copy(pos, hp.data(), rows * 4, cudaMemcpyHostToDevice), "device_copy");
                 ink::AttnPrep pa;
                 pa.yq = y; pa.yk = y + ink::kProjQ; pa.yv = y + ink::kProjQ + ink::kProjKV; pa.ldq = pa.ldk = pa.ldv = ink::kProj;
                 pa.pos = pos; pa.full = !window; pa.k_conv = taps; pa.v_conv = taps; pa.q_scale = qs; pa.r_scale = rs;

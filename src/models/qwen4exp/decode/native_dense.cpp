@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/core/loader.hpp"
@@ -38,7 +39,7 @@ bool eligible(const basalt::TensorInfo& tensor, bool include_ple_key) {
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
-struct DeviceFree { void operator()(void* p) const { if (p) hipFree(p); } };
+struct DeviceFree { void operator()(void* p) const { if (p) hip_check_log(hipFree(p), "hipFree"); } };
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
@@ -159,8 +160,8 @@ bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const 
 }
 
 NativeDense::~NativeDense() {
-    if (scratch_) hipFree(scratch_);
-    for (void* p : allocs_) hipFree(p);
+    if (scratch_) hip_check_log(hipFree(scratch_), "hipFree");
+    for (void* p : allocs_) hip_check_log(hipFree(p), "hipFree");
 }
 
 namespace {

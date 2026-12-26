@@ -7,6 +7,7 @@
 // the tier places in groups of up to 8 rows beside the shared expert, routed_up). A row's result does not depend on the other
 // rows of its call: the dense products take 8 rows at most per launch with the single-row kernels' reduction order, the
 // attention kernels take a block per row, and the experts are run per row.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/conversation_cache.hpp"
@@ -316,7 +317,7 @@ public:
         if (ok) {
             std::vector<int32_t> tab((size_t) 2 * (kAttRows + 1));
             for (int n = 0; n <= kAttRows; ++n) tab[(size_t) 2 * n + 1] = n;
-            basalt::core::device_copy(sc.bounds_tab, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
+            hip_check_log(basalt::core::device_copy(sc.bounds_tab, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice), "device_copy");
         }
         if (cudaHostAlloc(&sc.h_plan, sizeof(WindowPlan), cudaHostAllocPortable) != cudaSuccess) ok = false;
         else sc.pinned.push_back(sc.h_plan);
@@ -968,7 +969,7 @@ public:
     uint64_t prompt_floor_bytes() const { return kPromptFloorBuffers; }
     double kv_spare_bytes() const {
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        hip_check_log(basalt::core::gpu_mem_info(&free_b, &total_b), "gpu_mem_info");
         return (double) free_b - (double) tier_->free_floor() + (double) tier_->slots() * (double) stride_ - (double) prompt_floor_bytes();
     }
     // the positions this session can back before the expert tier's slots and free memory above its floor would no longer
@@ -1210,7 +1211,7 @@ public:
 
     model::Result copy_logits(int row, float* out) override {
         if (row < 0 || row >= last_rows_) return {model::Status::Error, "hy4flash: the session keeps the last window's logits only"};
-        basalt::core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost);
+        hip_check_log(basalt::core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost), "device_copy");
         return {};
     }
 
@@ -1497,8 +1498,8 @@ private:
             dump("q_resid-" + std::to_string(l), qan_, (int64_t) R * g_.q_lora);
             std::vector<float> rows((size_t) R * kRowWidth), lat((size_t) R * rank), pe((size_t) R * g_.rope_dim), qp((size_t) R * H * g_.rope_dim),
                                qc((size_t) R * H * kRowWidth);
-            basalt::core::device_copy(rows.data(), (const float*) cache + (size_t) pos0 * kRowWidth, rows.size() * 4, cudaMemcpyDeviceToHost);
-            basalt::core::device_copy(qc.data(), qcur_, qc.size() * 4, cudaMemcpyDeviceToHost);
+            hip_check_log(basalt::core::device_copy(rows.data(), (const float*) cache + (size_t) pos0 * kRowWidth, rows.size() * 4, cudaMemcpyDeviceToHost), "device_copy");
+            hip_check_log(basalt::core::device_copy(qc.data(), qcur_, qc.size() * 4, cudaMemcpyDeviceToHost), "device_copy");
             for (int t = 0; t < R; ++t) {
                 for (int c = 0; c < rank; ++c) lat[(size_t) t * rank + c] = rows[(size_t) t * kRowWidth + c];
                 for (int c = 0; c < g_.rope_dim; ++c) pe[(size_t) t * g_.rope_dim + c] = rows[(size_t) t * kRowWidth + rank + c];
@@ -2541,7 +2542,7 @@ private:
         const double t0 = now_ms();
         cudaStreamSynchronize(st);
         stage_at_ = 0;   // the stream has drained: what was staged is read
-        basalt::core::device_copy(hid_.data(), ids_, n_pairs * 4, cudaMemcpyDeviceToHost);
+        hip_check_log(basalt::core::device_copy(hid_.data(), ids_, n_pairs * 4, cudaMemcpyDeviceToHost), "device_copy");
         const double t1 = now_ms();
         t_pre_ms_ += t1 - t0;
         const int NE = g_.n_expert;

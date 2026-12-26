@@ -1,4 +1,5 @@
 // src/core/peer_experts.cpp - see include/basalt/core/peer_experts.hpp.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -41,8 +42,8 @@ struct Meta {                           // one block, uploaded with one copy per
 /// Switches the calling thread to `dev` and back.  The engine's own thread lives on device 0.
 struct On {
     int prev = 0;
-    explicit On(int dev) { hipGetDevice(&prev); if (prev != dev) hipSetDevice(dev); }
-    ~On() { int cur = 0; hipGetDevice(&cur); if (cur != prev) hipSetDevice(prev); }
+    explicit On(int dev) { hip_check_log(hipGetDevice(&prev), "hipGetDevice"); if (prev != dev) hipSetDevice(dev); }
+    ~On() { int cur = 0; hip_check_log(hipGetDevice(&cur), "hipGetDevice"); if (cur != prev) hipSetDevice(prev); }
 };
 
 bool ck(hipError_t e, const char* what, std::string& err) {
@@ -62,29 +63,29 @@ void PeerExperts::close() {
         std::string e;
         raise(0, nullptr, nullptr, e);   // an armed share's wait ends
         On on(device_);
-        if (stream_) hipStreamSynchronize(stream_);
-        if (refill_) hipStreamSynchronize(refill_);
+        if (stream_) hip_check_log(hipStreamSynchronize(stream_), "hipStreamSynchronize");
+        if (refill_) hip_check_log(hipStreamSynchronize(refill_), "hipStreamSynchronize");
         cache_.close();
-        if (d_x_) hipFree(d_x_);
-        if (d_out_) hipFree(d_out_);
-        if (d_meta_) hipFree(d_meta_);
-        if (d_q8_) hipFree(d_q8_);
-        if (d_scratch_) hipFree(d_scratch_);
-        if (h_x_) hipFreeHost(h_x_);
-        if (h_out_) hipFreeHost(h_out_);
-        if (h_meta_) hipFreeHost(h_meta_);
-        if (go_) hipFreeHost(go_);
-        if (refill_ev_) hipEventDestroy(refill_ev_);
-        if (evict_ev_) hipEventDestroy(evict_ev_);
-        if (stream_) hipStreamDestroy(stream_);
-        if (refill_) hipStreamDestroy(refill_);
-        for (hipEvent_t e : marks_) hipEventDestroy(e);
-        if (fetch_) hipStreamSynchronize(fetch_);
-        if (scratch_base_) hipFree(scratch_base_);
-        if (d_fplan_) hipFree(d_fplan_);
-        if (h_fplan_) hipFreeHost(h_fplan_);
-        if (fetch_ev_) hipEventDestroy(fetch_ev_);
-        if (fetch_) hipStreamDestroy(fetch_);
+        if (d_x_) hip_check_log(hipFree(d_x_), "hipFree");
+        if (d_out_) hip_check_log(hipFree(d_out_), "hipFree");
+        if (d_meta_) hip_check_log(hipFree(d_meta_), "hipFree");
+        if (d_q8_) hip_check_log(hipFree(d_q8_), "hipFree");
+        if (d_scratch_) hip_check_log(hipFree(d_scratch_), "hipFree");
+        if (h_x_) hip_check_log(hipFreeHost(h_x_), "hipFreeHost");
+        if (h_out_) hip_check_log(hipFreeHost(h_out_), "hipFreeHost");
+        if (h_meta_) hip_check_log(hipFreeHost(h_meta_), "hipFreeHost");
+        if (go_) hip_check_log(hipFreeHost(go_), "hipFreeHost");
+        if (refill_ev_) hip_check_log(hipEventDestroy(refill_ev_), "hipEventDestroy");
+        if (evict_ev_) hip_check_log(hipEventDestroy(evict_ev_), "hipEventDestroy");
+        if (stream_) hip_check_log(hipStreamDestroy(stream_), "hipStreamDestroy");
+        if (refill_) hip_check_log(hipStreamDestroy(refill_), "hipStreamDestroy");
+        for (hipEvent_t e : marks_) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+        if (fetch_) hip_check_log(hipStreamSynchronize(fetch_), "hipStreamSynchronize");
+        if (scratch_base_) hip_check_log(hipFree(scratch_base_), "hipFree");
+        if (d_fplan_) hip_check_log(hipFree(d_fplan_), "hipFree");
+        if (h_fplan_) hip_check_log(hipFreeHost(h_fplan_), "hipFreeHost");
+        if (fetch_ev_) hip_check_log(hipEventDestroy(fetch_ev_), "hipEventDestroy");
+        if (fetch_) hip_check_log(hipStreamDestroy(fetch_), "hipStreamDestroy");
     }
     scratch_base_ = nullptr;
     scratch_.clear();
@@ -253,24 +254,24 @@ void PeerExperts::exchange_slot(int32_t slot, uint8_t* out, const uint8_t* in, u
 
 void PeerExperts::slot_out(int32_t slot, uint8_t* out, uint64_t off, uint64_t n) {
     On on(device_);
-    hipMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, hipMemcpyDeviceToHost, refill_);
+    hip_check_log(hipMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, hipMemcpyDeviceToHost, refill_), "hipMemcpyAsync");
 }
 
 void PeerExperts::slot_in(int32_t slot, const uint8_t* in, uint64_t off, uint64_t n) {
     On on(device_);
-    hipMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, hipMemcpyHostToDevice, refill_);
+    hip_check_log(hipMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, hipMemcpyHostToDevice, refill_), "hipMemcpyAsync");
 }
 
 int64_t PeerExperts::mark_in() {
     if (marks_.empty()) return -1;
     On on(device_);
-    hipEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_);
+    hip_check_log(hipEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_), "hipEventRecord");
     return marks_made_++;
 }
 
 void PeerExperts::copies_after(hipEvent_t ev) {
     On on(device_);
-    hipStreamWaitEvent(refill_, ev, 0);
+    hip_check_log(hipStreamWaitEvent(refill_, ev, 0), "hipStreamWaitEvent");
 }
 
 bool PeerExperts::read_wait(std::string& err) {
@@ -474,8 +475,8 @@ const uint8_t* PeerExperts::fetch(int64_t expert, const uint8_t* src, uint64_t b
     scratch_[(size_t) s] = expert;
     uint8_t* dst = scratch_base_ + (uint64_t) s * scratch_bytes_;
     On on(device_);
-    hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, fetch_);
-    hipEventRecord(fetch_ev_, fetch_);
+    hip_check_log(hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, fetch_), "hipMemcpyAsync");
+    hip_check_log(hipEventRecord(fetch_ev_, fetch_), "hipEventRecord");
     return dst;
 }
 
@@ -844,7 +845,7 @@ bool PeerExperts::wake_wait(std::string& err) {
 bool PeerExperts::issue_pending(bool wait) {
     if (evicting_.empty()) return true;
     On on(device_);
-    if (wait) hipEventSynchronize(evict_ev_);
+    if (wait) hip_check_log(hipEventSynchronize(evict_ev_), "hipEventSynchronize");
     else if (hipEventQuery(evict_ev_) != hipSuccess) return false;
     // the victims are in RAM now: they are computed from there while their slots take the incoming experts
     const auto& lay = basalt::kernels::cpu::expert_layout();
@@ -880,7 +881,7 @@ void PeerExperts::apply_pending(bool wait) {
     if (pending_.empty()) return;
     {
         On on(device_);
-        if (wait) hipEventSynchronize(refill_ev_);
+        if (wait) hip_check_log(hipEventSynchronize(refill_ev_), "hipEventSynchronize");
         else if (hipEventQuery(refill_ev_) != hipSuccess) return;
     }
     for (const auto& [i, slot] : pending_) {

@@ -713,7 +713,7 @@ template <int MODE> void opt_in(void (*kernel)(AttnArgs), size_t bytes) {
     const int dev = opt_in_device("qsa_dec_attn");
     if (!done[dev].load(std::memory_order_acquire)) {
         opt_in_check(hipFuncSetAttribute((const void*) kernel, hipFuncAttributeMaxDynamicSharedMemorySize, (int) bytes), "qsa_dec_attn");
-        hipFuncSetAttribute((const void*) kernel, hipFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+        hip_check_log(hipFuncSetAttribute((const void*) kernel, hipFuncAttributePreferredSharedMemoryCarveout, 100), "hipFuncSetAttribute");   // a hint
         done[dev].store(true, std::memory_order_release);
     }
 }
@@ -758,7 +758,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         if (!done[dev].load(std::memory_order_acquire)) {
             opt_in_check(hipFuncSetAttribute((const void*) draft_attn_chunk, hipFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
                          "draft_attn");
-            hipFuncSetAttribute((const void*) draft_attn_chunk, hipFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+            hip_check_log(hipFuncSetAttribute((const void*) draft_attn_chunk, hipFuncAttributePreferredSharedMemoryCarveout, 100), "hipFuncSetAttribute");   // a hint
             done[dev].store(true, std::memory_order_release);
         }
         launch_pdl(draft_attn_chunk, dim3((unsigned) a.n_chunks, (unsigned) s.n_head_kv, 1u), dim3(DTHREADS), bytes, st, a);
@@ -772,7 +772,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS) * sizeof(float);
-    if (merge_after != nullptr) hipStreamWaitEvent(st, (hipEvent_t) merge_after, 0);
+    if (merge_after != nullptr) hip_check_log(hipStreamWaitEvent(st, (hipEvent_t) merge_after, 0), "hipStreamWaitEvent");
     if (a.chunk == 0) launch_pdl(draft_merge, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
     else launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
     const hipError_t e = hipGetLastError();

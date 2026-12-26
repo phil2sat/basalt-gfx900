@@ -155,7 +155,7 @@ bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std
     if (e == hipSuccess) {
         call = "hipMemGetInfo";
         e = basalt::core::gpu_mem_info(&f, &t);
-        if (ordinal >= 0 && ordinal != prev) hipSetDevice(prev);
+        if (ordinal >= 0 && ordinal != prev) hip_check_log(hipSetDevice(prev), "hipSetDevice");
     }
     if (e != hipSuccess) {
         why = device_fault(call, e, at);
@@ -172,14 +172,14 @@ bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
         uint64_t f = 0, t = 0;
         if (!device_memory(ordinal, f, t, why)) return false;
         int prev = 0;
-        hipGetDevice(&prev);
+        hip_check_log(hipGetDevice(&prev), "hipGetDevice");
         const int d = ordinal < 0 ? prev : ordinal;
         void* p = nullptr;
-        hipError_t e = d == prev ? hipSuccess : hipSetDevice(d);
+        hipError_t e = d == prev ? hipSuccess : hip_check_log(hipSetDevice(d), "hipSetDevice");
         if (e == hipSuccess) {
             e = hipMalloc(&p, 1ull << 20);
-            if (e == hipSuccess) hipFree(p);
-            if (d != prev) hipSetDevice(prev);
+            if (e == hipSuccess) hip_check_log(hipFree(p), "hipFree");
+            if (d != prev) hip_check_log(hipSetDevice(prev), "hipSetDevice");
         }
         if (e != hipSuccess) {
             why = device_fault("hipMalloc of 1 MiB", e, d);
@@ -207,12 +207,12 @@ double device_h2d_gbps(int ordinal) {
     for (hipEvent_t& e : ev) ok = ok && hipEventCreate(&e) == hipSuccess;
     double best = 0;
     if (ok) {
-        hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st);   // the copy engine and the link up
-        hipStreamSynchronize(st);
-        hipEventRecord(ev[0], st);
+        hip_check_log(hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st), "hipMemcpyAsync");   // the copy engine and the link up
+        hip_check_log(hipStreamSynchronize(st), "hipStreamSynchronize");
+        hip_check_log(hipEventRecord(ev[0], st), "hipEventRecord");
         for (int i = 0; i < kCopies; ++i) {
-            hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st);
-            hipEventRecord(ev[i + 1], st);
+            hip_check_log(hipMemcpyAsync(dev, host, kBytes, hipMemcpyHostToDevice, st), "hipMemcpyAsync");
+            hip_check_log(hipEventRecord(ev[i + 1], st), "hipEventRecord");
         }
         if (hipEventSynchronize(ev[kCopies]) == hipSuccess)
             for (int i = 0; i < kCopies; ++i) {
@@ -222,12 +222,12 @@ double device_h2d_gbps(int ordinal) {
             }
     }
     for (hipEvent_t e : ev)
-        if (e) hipEventDestroy(e);
-    if (st) hipStreamDestroy(st);
-    if (dev) hipFree(dev);
-    if (host) hipFreeHost(host);
+        if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+    if (st) hip_check_log(hipStreamDestroy(st), "hipStreamDestroy");
+    if (dev) hip_check_log(hipFree(dev), "hipFree");
+    if (host) hip_check_log(hipFreeHost(host), "hipFreeHost");
     (void) hipGetLastError();
-    hipSetDevice(prev);
+    hip_check_log(hipSetDevice(prev), "hipSetDevice");
     return best;
 }
 
@@ -328,7 +328,7 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
 }
 
 DeviceArena::~DeviceArena() {
-    if (base_) hipFree(base_);          // best effort: a destructor must not throw
+    if (base_) hip_check_log(hipFree(base_), "hipFree");          // best effort: a destructor must not throw
 }
 
 void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {

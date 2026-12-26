@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -93,12 +94,12 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 }
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
-            hipEventRecord(v_.lz_fork_, cs);
-            hipStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            hip_check_log(hipEventRecord(v_.lz_fork_, cs), "hipEventRecord");
+            hip_check_log(hipStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0), "hipStreamWaitEvent");
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf);
-            hipEventRecord(v_.lz_join_, v_.lz_s_);
+            hip_check_log(hipEventRecord(v_.lz_join_, v_.lz_s_), "hipEventRecord");
             lz_open = true;
         }
         if (glue_on) {
@@ -123,7 +124,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                                   v_.nat_xq_, v_.hit_scratch_, parts_out, cs);
         }
         if (v_.dm_->stage_src != nullptr && v_.batch_rec_) {   // the staged share, once its copy is in staging
-            hipStreamWaitEvent(cs, v_.dm_->st_join, 0);
+            hip_check_log(hipStreamWaitEvent(cs, v_.dm_->st_join, 0), "hipStreamWaitEvent");
             PdlScope pst(false);
             native_expert_grouped(L, P->sptr, P->sstart, P->scounts, P->sdst, P->stok, cap, cap, v_.nat_xq_,
                                   v_.hit_scratch_, parts_out, cs, kPcieGroupRows);
@@ -173,13 +174,13 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
     }
     if (!v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr) {
-        hipStreamWaitEvent(cs, v_.ev_join_, 0);
-        if (ring_fork) hipStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+        hip_check_log(hipStreamWaitEvent(cs, v_.ev_join_, 0), "hipStreamWaitEvent");
+        if (ring_fork) hip_check_log(hipStreamWaitEvent(cs, v_.ev_ring_join_, 0), "hipStreamWaitEvent");   // the ring's launch
     }
     // the ring kernel (the side stream that publishes the ring the host's CPU pool answers) is a dependency of the
     // wait kernel below: a graph may run ready nodes one at a time (HIP does), and a wait kernel spinning on the
     // host's flag would then hold back the ring kernel the flag comes from
-    if (ring_fork) hipStreamWaitEvent(cs, v_.ev_ring_join_, 0);
+    if (ring_fork) hip_check_log(hipStreamWaitEvent(cs, v_.ev_ring_join_, 0), "hipStreamWaitEvent");
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without

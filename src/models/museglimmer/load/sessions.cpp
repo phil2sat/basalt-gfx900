@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -21,14 +22,14 @@ bool stage_preflight(int device, std::string& err) {
         err = "GPU" + std::to_string(device) + ": HIP device is not visible";
         return false;
     }
-    hipInitDevice(device, hipDeviceScheduleSpin | hipDeviceMapHost, 0);
+    hip_check_log(hipInitDevice(device, hipDeviceScheduleSpin | hipDeviceMapHost, 0), "hipInitDevice");
     (void) hipGetLastError();
     int previous = -1;
     if (const hipError_t e = hipGetDevice(&previous); e != hipSuccess) return fail("hipGetDevice", e);
     if (const hipError_t e = hipSetDevice(device); e != hipSuccess) return fail("hipSetDevice", e);
     size_t free_bytes = 0, total_bytes = 0;
     const hipError_t e = basalt::core::gpu_mem_info(&free_bytes, &total_bytes);
-    hipSetDevice(previous);
+    hip_check_log(hipSetDevice(previous), "hipSetDevice");
     return e == hipSuccess ? true : fail("preflight free memory", e);
 }
 } // namespace
@@ -87,7 +88,7 @@ int sessions(Context& context) {
             !st.wt.load(pack_files, arena_s, pool_s, err, skip_s.empty() ? nullptr : &skip_s, true, context.reads)) {
             (void) hipGetLastError();
             size_t free_b = 0, total_b = 0;   // what that card had free
-            basalt::core::gpu_mem_info(&free_b, &total_b);
+            hip_check_log(basalt::core::gpu_mem_info(&free_b, &total_b), "gpu_mem_info");
             basalt::log::error("basalt generate", "layer split, HIP%d weights: %s (%llu MiB needed, %llu MiB of %llu "
                                  "MiB free on that card)", st.dev,
                          err.empty() ? "the weight arena does not fit" : err.c_str(),
@@ -140,7 +141,7 @@ int sessions(Context& context) {
                                  "%.2f", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }
         size_t fb = 0, tb = 0;
-        basalt::core::gpu_mem_info(&fb, &tb);
+        hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
         basalt::log::info("basalt generate", "layer split: HIP%d holds its weights; %.2f GiB free (its session "
                              "follows the split search)", st.dev, (double) fb / 1073741824.0);
     }
@@ -241,7 +242,7 @@ int sessions(Context& context) {
                 return st.head.finish(e);
             });
         size_t fb = 0, tb = 0;
-        basalt::core::gpu_mem_info(&fb, &tb);
+        hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
         basalt::log::info("basalt generate", "layer split: HIP%d holds its weights, session [%lld, %lld)%s; "
                              "%.2f GiB free", st.dev, (long long) st.lb, (long long) st.le,
                      last ? " and the head" : "", (double) fb / 1073741824.0);
@@ -295,9 +296,9 @@ int sessions(Context& context) {
                 void* buf = nullptr;
                 if (hipMalloc(&buf, bytes) != hipSuccess || basalt::core::session_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi) == 0) {
                     (void) hipGetLastError();
-                    if (buf != nullptr) hipFree(buf);
+                    if (buf != nullptr) hip_check_log(hipFree(buf), "hipFree");
                     size_t fb = 0, tb = 0;
-                    basalt::core::gpu_mem_info(&fb, &tb);
+                    hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
                     basalt::log::warn("basalt generate", "--batch %d: slot %d's session does not fit on HIP%d "
                                          "(%.2f GiB, %.2f GiB free); %d slot%s", o.batch, b, dev,
                                  (double) bytes / 1073741824.0, (double) fb / 1073741824.0, b, b == 1 ? "" : "s");
@@ -310,9 +311,9 @@ int sessions(Context& context) {
                 basalt::log::info("basalt generate", "--batch: slot %d on HIP%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
-            hipDeviceSynchronize();
+            hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
             size_t fb = 0, tb = 0;
-            basalt::core::gpu_mem_info(&fb, &tb);
+            hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
             basalt::log::info("basalt generate", "--batch: %d slot sessions on HIP%d (%.2f GiB in all); %.2f GiB free",
                          (int) bslot_ss[k].size(), dev, (double) total / 1073741824.0, (double) fb / 1073741824.0);
         }

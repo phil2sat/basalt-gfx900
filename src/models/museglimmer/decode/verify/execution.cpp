@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/models/museglimmer/kernels/q80_vhead.hpp"
@@ -131,9 +132,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     // device then knows the epoch); if that does not happen within moments, the window follows the commit on the device
     if (!finisher_on() || (commit_pending_ && !commit_begun()))
         order_after_commit(true);
-    if (after != nullptr) hipStreamWaitEvent(cs_, after, 0);   // behind another verifier's work on the same state
+    if (after != nullptr) hip_check_log(hipStreamWaitEvent(cs_, after, 0), "hipStreamWaitEvent");   // behind another verifier's work on the same state
     if (wait_ev_ != nullptr) {
-        hipStreamWaitEvent(cs_, wait_ev_, 0);
+        hip_check_log(hipStreamWaitEvent(cs_, wait_ev_, 0), "hipStreamWaitEvent");
         wait_ev_ = nullptr;
     }
     *(volatile int32_t*) h_head_from_ = head_sampling_ ? std::clamp(head_from_, 0, T) : T;
@@ -394,8 +395,8 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     if (dm_ != nullptr && dm_->wstat != nullptr && (dm_->wstat_t += T, ++dm_->wstat_windows == wstat_every)) {
         // --wait-stats: the last wstat_every windows' counters
         std::vector<unsigned long long> w((size_t) kDmStatWords);
-        basalt::core::device_copy(w.data(), dm_->wstat, w.size() * 8, hipMemcpyDeviceToHost);
-        hipMemset(dm_->wstat, 0, w.size() * 8);
+        hip_check_log(basalt::core::device_copy(w.data(), dm_->wstat, w.size() * 8, hipMemcpyDeviceToHost), "device_copy");
+        hip_check_log(hipMemset(dm_->wstat, 0, w.size() * 8), "hipMemset");
         const double nw = (double) dm_->wstat_windows;
         basalt::log::raw("basalt verify: dm_wait over %lld windows (avg T %.2f):\n%s", (long long) dm_->wstat_windows,
                      dm_->wstat_t / nw, basalt::kernels::dec_moe_stats_text(w.data(), nw).c_str());

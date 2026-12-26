@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -313,21 +314,21 @@ void Verifier::gs_free() {
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv, L.wz, L.wo, (void*) L.conv_w, (void*) L.dt, (void*) L.ssm_a, (void*) L.gamma,
                             (void*) L.wa, (void*) L.wb})
-                if (p) hipFree(p);
-        if (gs_state_) hipFree(gs_state_);
-        if (gs_mix_) hipFree(gs_mix_);
-        if (gs_pxq_) hipFree(gs_pxq_);
-        if (gs_mixl_) hipFree(gs_mixl_);
-        if (gs_pscr_) hipFree(gs_pscr_);
+                if (p) hip_check_log(hipFree(p), "hipFree");
+        if (gs_state_) hip_check_log(hipFree(gs_state_), "hipFree");
+        if (gs_mix_) hip_check_log(hipFree(gs_mix_), "hipFree");
+        if (gs_pxq_) hip_check_log(hipFree(gs_pxq_), "hipFree");
+        if (gs_mixl_) hip_check_log(hipFree(gs_mixl_), "hipFree");
+        if (gs_pscr_) hip_check_log(hipFree(gs_pscr_), "hipFree");
         const OnDevice on0(device_);
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv0, L.wz0, L.wo0})
-                if (p) hipFree(p);
-        if (gs_qkv0_) hipFree(gs_qkv0_);
-        if (gs_z0_) hipFree(gs_z0_);
+                if (p) hip_check_log(hipFree(p), "hipFree");
+        if (gs_qkv0_) hip_check_log(hipFree(gs_qkv0_), "hipFree");
+        if (gs_z0_) hip_check_log(hipFree(gs_z0_), "hipFree");
     }
     for (void* h : {(void*) gs_h_xq_, (void*) gs_h_x_, (void*) gs_h_part_, (void*) gs_h_full_, (void*) gs_h_slice_})
-        if (h) hipFreeHost(h);
+        if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
     gs_h_full_ = gs_h_slice_ = nullptr;
     gs_h_x_ = gs_m_x_ = gs_h_part_ = gs_m_part_ = nullptr;
     gs_mixl_ = nullptr; gs_pscr_ = nullptr; gs_qkv0_ = gs_z0_ = nullptr;

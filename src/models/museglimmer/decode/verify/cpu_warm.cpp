@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "cpu_warm.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -189,8 +190,8 @@ bool warm_router(const std::vector<int8_t>& q, const std::vector<float>& sc, int
         basalt::core::device_copy(*rq, q.data(), q.size(), hipMemcpyHostToDevice) != hipSuccess ||
         basalt::core::device_copy(*rs, sc.data(), sc.size() * 4, hipMemcpyHostToDevice) != hipSuccess) {
         (void) hipGetLastError();
-        if (*rq) hipFree(*rq);
-        if (*rs) hipFree(*rs);
+        if (*rq) hip_check_log(hipFree(*rq), "hipFree");
+        if (*rs) hip_check_log(hipFree(*rs), "hipFree");
         *rq = nullptr;
         *rs = nullptr;
         return false;

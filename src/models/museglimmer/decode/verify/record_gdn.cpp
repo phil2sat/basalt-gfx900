@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -68,11 +69,11 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     };
     const bool gdnf_fork = gdnf >= 2 && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
     auto gdnf_z_side = [&] {
-        hipEventRecord(v_.ev_fork_, cs);
-        hipStreamWaitEvent(v_.sh_cs_, v_.ev_fork_, 0);
+        hip_check_log(hipEventRecord(v_.ev_fork_, cs), "hipEventRecord");
+        hip_check_log(hipStreamWaitEvent(v_.sh_cs_, v_.ev_fork_, 0), "hipStreamWaitEvent");
         PdlScope pz(pdl, true);
         proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_cs_);
-        hipEventRecord(v_.ev_join_, v_.sh_cs_);
+        hip_check_log(hipEventRecord(v_.ev_join_, v_.sh_cs_), "hipEventRecord");
     };
     if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
     // qkv and z in one dense_tc_pair launch for every window width, then the
@@ -105,13 +106,13 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     }
     const bool pk_z = gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
     if (pk_z) {   // z at the greatest priority beside qkv, then the one-launch recurrence
-        hipEventRecord(v_.ev_fork_, cs);
-        hipStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);
+        hip_check_log(hipEventRecord(v_.ev_fork_, cs), "hipEventRecord");
+        hip_check_log(hipStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0), "hipStreamWaitEvent");
         {
             PdlScope pz(pdl, true);
             proj_w(2, wg, v_.xq_, xm, v_.z_, (int) N, (int) ZV, n, v_.sh_hi_);
         }
-        hipEventRecord(v_.ev_join_, v_.sh_hi_);
+        hip_check_log(hipEventRecord(v_.ev_join_, v_.sh_hi_), "hipEventRecord");
         proj_w(1, wqkv, v_.xq_, xm, qkv, (int) N, (int) C, n, cs);
         stamp(l, 2);
         DecRecArgs ra;
@@ -121,7 +122,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         if (wout_bf16) ra.y = v_.y_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
-        hipStreamWaitEvent(cs, v_.ev_join_, 0);
+        hip_check_log(hipStreamWaitEvent(cs, v_.ev_join_, 0), "hipStreamWaitEvent");
         for (int i = 3; i <= 5; ++i) stamp(l, i);
         {
             PdlScope pr(pdl, true);   // after the join
@@ -148,7 +149,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             ra.o = v_.y_;
             dec_gdn_rec_split(ra, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
-            hipStreamWaitEvent(cs, v_.ev_join_, 0);
+            hip_check_log(hipStreamWaitEvent(cs, v_.ev_join_, 0), "hipStreamWaitEvent");
             PdlScope pn(pdl, true);   // the norm follows the join
             dec_gdn_rec_norm(ra, n, cs);
             stamp(l, 6);

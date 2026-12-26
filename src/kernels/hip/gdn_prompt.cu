@@ -6,6 +6,7 @@
 // output, and S = decay S + K^T diag(suffix) Delta.
 // Adapted from Infernix (Ian Ranson and contributors), src/ops/linear_attention/gated_delta_net/chunked/,
 // Apache-2.0: see THIRD_PARTY_LICENSES.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 
 #include <hip/hip_bf16.h>
@@ -606,7 +607,7 @@ void recurrence_impl(float* state, const In* h, const float* gate, const float* 
         // the shared-memory opt-in is per device (a layer split runs this on several, from different threads)
         static std::atomic<bool> attr[64];   // per In instance
         int dev = 0;
-        hipGetDevice(&dev);
+        hip_check_log(hipGetDevice(&dev), "hipGetDevice");
         if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "gdn_recurrence: device %d out of range", dev); std::abort(); }
         if (!attr[dev].load(std::memory_order_acquire)) {
             if (hipFuncSetAttribute(reinterpret_cast<const void*>(gdn_chunk_kernel<In>), hipFuncAttributeMaxDynamicSharedMemorySize,

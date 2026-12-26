@@ -91,7 +91,7 @@ void s2_gemv_q8(const uint8_t* act, const uint8_t* codes, const float* scales, f
         basalt::log::error("basalt", "s2_gemv_q8 launch: %s", hipGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) hipDeviceSynchronize();
+    if (stream == nullptr) hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
 }
 
 }  // namespace basalt::kernels

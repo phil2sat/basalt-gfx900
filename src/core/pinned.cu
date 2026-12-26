@@ -5,6 +5,7 @@
 #include "basalt/platform/memory.hpp"
 
 #include <hip/hip_runtime.h>
+#include "basalt/kernels/hip_ops.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -80,9 +81,9 @@ PinnedArena::~PinnedArena() {
     if (base) {
         if (locked_bytes) basalt::platform::unlock_resident((uint8_t*) base + (slice_bytes ? registered_bytes : 0), locked_bytes);
         if (slice_bytes) {
-            for (uint64_t off : slice_starts) hipHostUnregister((uint8_t*) base + off);
+            for (uint64_t off : slice_starts) hip_check_log(hipHostUnregister((uint8_t*) base + off), "hipHostUnregister");
         } else if (!platform::kBoundHostRegistration || registered_bytes > 0) {
-            hipHostUnregister(base);
+            hip_check_log(hipHostUnregister(base), "hipHostUnregister");
         }
         basalt::platform::free_region(mapping_base ? mapping_base : base, mapping_bytes ? mapping_bytes : capacity);
         base = nullptr;
@@ -102,25 +103,25 @@ StreamStats stream_bandwidth(const uint8_t* src, uint64_t bytes, uint64_t chunk,
         st.seconds = -1.0;
         return st;
     }
-    hipStreamCreate(&s);
+    hip_check_log(hipStreamCreate(&s), "hipStreamCreate");
 
     // one untimed pass so the first transfer's page-fault and setup cost is not in the measurement
     for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-        hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
+        hip_check_log(hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s), "hipMemcpyAsync");
     }
-    hipStreamSynchronize(s);
+    hip_check_log(hipStreamSynchronize(s), "hipStreamSynchronize");
 
     const auto t0 = std::chrono::steady_clock::now();
     for (int it = 0; it < iters; ++it) {
         for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-            hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s);
+            hip_check_log(hipMemcpyAsync(dst, src + off, (size_t) chunk, hipMemcpyHostToDevice, s), "hipMemcpyAsync");
         }
     }
-    hipStreamSynchronize(s);
+    hip_check_log(hipStreamSynchronize(s), "hipStreamSynchronize");
     st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    hipStreamDestroy(s);
-    hipFree(dst);
+    hip_check_log(hipStreamDestroy(s), "hipStreamDestroy");
+    hip_check_log(hipFree(dst), "hipFree");
     return st;
 }
 

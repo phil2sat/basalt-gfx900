@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
@@ -19,13 +20,13 @@ using namespace verify_detail;
 bool Verifier::WindowRecorder::ple_fork() {
     using namespace basalt::kernels;
     try {
-        hipEventRecord(v_.ev_ple_fork_, cs);
-        hipStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0);
+        hip_check_log(hipEventRecord(v_.ev_ple_fork_, cs), "hipEventRecord");
+        hip_check_log(hipStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0), "hipStreamWaitEvent");
         wait_flag_ge(v_.m_flag_ + 8, 1, v_.ple_s_);
         copy_from_mapped(v_.ple_, v_.m_ple_, (int64_t) T * N, v_.ple_s_);
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.key_bf16, v_.ple_key_, HC * N, N, HC * N, T, v_.ple_s_);
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16, v_.ple_val_, N, N, N, T, v_.ple_s_);
-        hipEventRecord(v_.ev_ple_join_, v_.ple_s_);
+        hip_check_log(hipEventRecord(v_.ev_ple_join_, v_.ple_s_), "hipEventRecord");
     } catch (const std::exception& e) {
         err = std::string("verify PLE side: ") + e.what();
         return false;

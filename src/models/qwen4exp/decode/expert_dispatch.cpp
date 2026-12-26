@@ -1,4 +1,5 @@
 // src/models/qwen4exp/decode/expert_dispatch.cpp - the pool's side of a layer: which routed experts go where.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -400,7 +401,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
-            hipEventRecord((hipEvent_t) d.hit_done, cs);
+            hip_check_log(hipEventRecord((hipEvent_t) d.hit_done, cs), "hipEventRecord");
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
             (void) hipEventQuery((hipEvent_t) d.hit_done);

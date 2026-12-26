@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
@@ -291,7 +292,7 @@ int prompt_split(Context& context) {
                                                                    (err.empty() ? std::string("no memory") : err), true);
         err.clear();
         for (auto& x : pstages)
-            if (x->image != nullptr) hipFreeHost(x->image);
+            if (x->image != nullptr) hip_check_log(hipFreeHost(x->image), "hipFreeHost");
         pstages.clear();
         split_stages = 0;
     }

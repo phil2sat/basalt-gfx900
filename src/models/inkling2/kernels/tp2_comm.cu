@@ -3377,7 +3377,7 @@ void Tp2Comm::head_push_rank1(const float* logits1_compact, float* gpu0_logits, 
     }
     ck(hipGetLastError(), "head_push_rank1/scatter");
     const float* tail = gpu0_logits + (size_t) (head_rows - 1) * n_vocab + v0 + v1 - 1;
-    hipLaunchKernelGGL(head_signal_kernel, dim3(1), dim3(64), 0, s, head_seq_d[1], head_flag, tail, tp2_sys_wb_enabled());
+    hip_check_log(hipLaunchKernelGGL(head_signal_kernel, dim3(1), dim3(64), 0, s, head_seq_d[1], head_flag, tail, tp2_sys_wb_enabled()), "hipLaunchKernelGGL");
     ck(hipGetLastError(), "head_push_rank1/signal");
 }
 
@@ -3385,12 +3385,12 @@ void Tp2Comm::head_signal_rank1(const float* gpu0_logits, int head_rows, int v0,
     if (head_rows <= 0 || v1 <= 0) return;
     hipStream_t s = static_cast<hipStream_t>(stream1);
     const float* tail = gpu0_logits + (size_t) (head_rows - 1) * n_vocab + v0 + v1 - 1;
-    hipLaunchKernelGGL(head_signal_kernel, dim3(1), dim3(64), 0, s, head_seq_d[1], head_flag, tail, tp2_sys_wb_enabled());
+    hip_check_log(hipLaunchKernelGGL(head_signal_kernel, dim3(1), dim3(64), 0, s, head_seq_d[1], head_flag, tail, tp2_sys_wb_enabled()), "hipLaunchKernelGGL");
     ck(hipGetLastError(), "head_signal_rank1");
 }
 
 void Tp2Comm::head_wait_rank0(void* stream0) {
-    hipLaunchKernelGGL(head_wait_kernel, dim3(1), dim3(64), 0, static_cast<hipStream_t>(stream0), head_seq_d[0], head_flag);
+    hip_check_log(hipLaunchKernelGGL(head_wait_kernel, dim3(1), dim3(64), 0, static_cast<hipStream_t>(stream0), head_seq_d[0], head_flag), "hipLaunchKernelGGL");
     ck(hipGetLastError(), "head_wait_rank0");
 }
 

@@ -353,10 +353,10 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, hip
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (smem > smem_set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, per_sm = 0;
-            hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
             opt_in_check(hipFuncSetAttribute((const void*) q5k_head_kernel<NC, BPR>, hipFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
                          "q5k_head");
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_kernel<NC, BPR>, WPB * WARP, smem);
+            hip_check_log(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_kernel<NC, BPR>, WPB * WARP, smem), "hipOccupancyMaxActiveBlocksPerMultiprocessor");
             grid_max[dev].store((sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1), std::memory_order_relaxed);
             smem_set[dev].store(smem, std::memory_order_release);
         }
@@ -389,8 +389,8 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) dev = 0;
     if (grid_max[dev] == 0) {
         int sms = 0, per_sm = 0;
-        hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
-        hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_top1_kernel, WPB * WARP, 0);
+        hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
+        hip_check_log(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, (const void*) q5k_head_top1_kernel, WPB * WARP, 0), "hipOccupancyMaxActiveBlocksPerMultiprocessor");
         grid_max[dev] = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (grid_max[dev] > 4096) grid_max[dev] = 4096;
     }

@@ -2,6 +2,7 @@
 // kernels from one thread per card, so the lazy per-device state is set under a lock and published with a release
 // store; a failed opt-in is fatal because the launch would otherwise fail later as invalid.
 #pragma once
+#include "basalt/kernels/hip_check.hpp"
 #include <hip/hip_runtime.h>
 
 #include <cstdio>
@@ -13,7 +14,7 @@ namespace basalt::kernels {
 
 inline int opt_in_device(const char* who) {
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "%s: device %d out of range", who, dev);
         std::abort();

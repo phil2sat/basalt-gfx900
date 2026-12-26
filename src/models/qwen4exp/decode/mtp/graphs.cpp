@@ -36,7 +36,7 @@ bool finish_capture(hipStream_t cs, bool ok, hipGraphExec_t& exec, const char* w
     (void) hipGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
     const hipError_t ue = hipGraphUpload(exec, cs);
-    const hipError_t se = ue != hipSuccess ? ue : hipStreamSynchronize(cs);
+    const hipError_t se = ue != hipSuccess ? ue : hip_check_log(hipStreamSynchronize(cs), "hipStreamSynchronize");
     if (se != hipSuccess) {
         (void) hipGraphExecDestroy(exec);
         exec = nullptr;

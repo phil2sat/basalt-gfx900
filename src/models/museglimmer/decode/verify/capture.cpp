@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -53,7 +54,7 @@ bool Verifier::capture(int T, std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         if (pdl_try) return retry_plain(rerr);
         err = rerr;
         return false;
@@ -64,7 +65,7 @@ bool Verifier::capture(int T, std::string& err) {
         return false;
     }
     const hipError_t ie = hipGraphInstantiateWithFlags(&exec_t, graph, hipGraphInstantiateFlagUseNodePriority);
-    hipGraphDestroy(graph);
+    hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
     if (ie != hipSuccess) {
         if (pdl_try) return retry_plain(hipGetErrorString(ie));
         err = std::string("verify: instantiate: ") + hipGetErrorString(ie);

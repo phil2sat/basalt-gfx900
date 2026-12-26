@@ -238,12 +238,6 @@ __global__ void __launch_bounds__(64) attn_prompt_kernel(const float* __restrict
     }
 }
 
-// A split every ~128 keys: a 2048 window starts 16 blocks a group (128 blocks over the card), a 4K global layer 32,
-// a long context 64.  Splitting the span partitions the keys (no extra KV read); only the partials grow.
-int splits_for(int64_t span) {
-    return (int) std::min<int64_t>(kMaxSplits, std::max<int64_t>(1, (span + 63) / 64));
-}
-
 // p % cap is an AND when the capacity is a power of two (the window 2048, a power-of-two context)
 int64_t mask_of(int64_t cap) { return (cap > 0 && (cap & (cap - 1)) == 0) ? cap - 1 : -1; }
 

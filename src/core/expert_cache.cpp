@@ -1,4 +1,5 @@
 // src/core/expert_cache.cpp - R4's slot storage and residency table.  Read the header first.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_cache.hpp"
@@ -194,7 +195,7 @@ bool ExpertCache::open_segmented(uint64_t want, std::string& err) {
 }
 
 void ExpertCache::release_segmented() {
-    if (base_ != nullptr) hipDeviceSynchronize();
+    if (base_ != nullptr) hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
     for (size_t i = 0; i < segs_.size(); ++i)
         if (segs_[i] != 0) vmm::unmap(base_ + seg_off_[i], (uint64_t) seg_size_[i], segs_[i]);
     if (base_ != nullptr && reserved_ > 0) vmm::release_range(base_, reserved_);
@@ -382,7 +383,7 @@ void ExpertCache::close() {
     if (!segs_.empty()) {
         release_segmented();
     } else if (base_ != nullptr) {
-        hipFree(base_);
+        hip_check_log(hipFree(base_), "hipFree");
         base_ = nullptr;
     }
     residency_.clear();

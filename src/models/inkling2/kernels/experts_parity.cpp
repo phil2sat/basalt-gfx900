@@ -7,6 +7,7 @@
 //     of 64 segments (the wide shape) and of 8 (the middle one); a call with experts off the card (the down writes the
 //     card's rows, the others come in, then the finish) against the same call with every expert on it;
 //   - --bench: us a call (gate/up + down) and GB/s of the experts' weights the call reads, at 1, 4, 8, 64, 256 and 320 rows.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/expert_rows.hpp"
@@ -42,12 +43,12 @@ int failures = 0;
 template <class T> T* dev(const std::vector<T>& h) {
     T* p = nullptr;
     cudaMalloc(&p, h.size() * sizeof(T) + 64);
-    basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hip_check_log(basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "device_copy");
     return p;
 }
 template <class T> std::vector<T> host(const T* d, size_t n) {
     std::vector<T> h(n);
-    basalt::core::device_copy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    hip_check_log(basalt::core::device_copy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "device_copy");
     return h;
 }
 template <class T> T* zeros(size_t n) {
@@ -343,7 +344,7 @@ void test_format(int type) {
         Call c = make_call(R, bf, 0);
         for (int sg = 0; sg < S; ++sg)
             for (int t = 0; t < T; ++t) c.pos[(size_t) (sg * T + t)] = 40 + 13 * sg + t;
-        basalt::core::device_copy(c.d_pos, c.pos.data(), c.pos.size() * 4, cudaMemcpyHostToDevice);
+        hip_check_log(basalt::core::device_copy(c.d_pos, c.pos.data(), c.pos.size() * 4, cudaMemcpyHostToDevice), "device_copy");
         std::vector<std::vector<float>> rings(S);
         Segments segs;
         segs.at.n = S;
@@ -364,12 +365,12 @@ void test_format(int type) {
             Call one = make_call(T, bf, 0);
             std::copy(c.ids.begin() + (size_t) sg * T * K, c.ids.begin() + (size_t) (sg + 1) * T * K, one.ids.begin());
             std::copy(c.w.begin() + (size_t) sg * T * K, c.w.begin() + (size_t) (sg + 1) * T * K, one.w.begin());
-            basalt::core::device_copy(one.d_ids, one.ids.data(), one.ids.size() * 4, cudaMemcpyHostToDevice);
-            basalt::core::device_copy(one.d_w, one.w.data(), one.w.size() * 4, cudaMemcpyHostToDevice);
-            basalt::core::device_copy(one.xh, c.xh + (size_t) sg * T * E, (size_t) T * E * 2, cudaMemcpyDeviceToDevice);
-            basalt::core::device_copy(one.d_resid, c.d_resid + (size_t) sg * T * E, (size_t) T * E * 4, cudaMemcpyDeviceToDevice);
-            basalt::core::device_copy(one.d_taps, c.d_taps, (size_t) E * kConv * 4, cudaMemcpyDeviceToDevice);
-            basalt::core::device_copy(one.d_pos, c.d_pos + sg * T, (size_t) T * 4, cudaMemcpyDeviceToDevice);
+            hip_check_log(basalt::core::device_copy(one.d_ids, one.ids.data(), one.ids.size() * 4, cudaMemcpyHostToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(one.d_w, one.w.data(), one.w.size() * 4, cudaMemcpyHostToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(one.xh, c.xh + (size_t) sg * T * E, (size_t) T * E * 2, cudaMemcpyDeviceToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(one.d_resid, c.d_resid + (size_t) sg * T * E, (size_t) T * E * 4, cudaMemcpyDeviceToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(one.d_taps, c.d_taps, (size_t) E * kConv * 4, cudaMemcpyDeviceToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(one.d_pos, c.d_pos + sg * T, (size_t) T * 4, cudaMemcpyDeviceToDevice), "device_copy");
             float* ring1 = dev(rings[(size_t) sg]);
             run(X, one, finish_of(one, ring1), X.dtable, st);
             cudaStreamSynchronize(st);
@@ -400,7 +401,7 @@ void test_format(int type) {
         std::vector<float> pre((size_t) c.rows * K * E, 0.f);   // the off-card pairs' rows, as the merge leaves them
         for (int i = 0; i < c.rows * K; ++i)
             if (!off[(size_t) c.ids[(size_t) i]]) std::copy(part.begin() + (size_t) i * E, part.begin() + (size_t) (i + 1) * E, pre.begin() + (size_t) i * E);
-        basalt::core::device_copy(c2.part, pre.data(), pre.size() * 4, cudaMemcpyHostToDevice);
+        hip_check_log(basalt::core::device_copy(c2.part, pre.data(), pre.size() * 4, cudaMemcpyHostToDevice), "device_copy");
         float* ring2 = dev(ring0);
         moe_plan(c2.d_ids, c2.rows, K, NE, doff, c2.ptr, c2.start, c2.ng, c2.dst, c2.tok, st);
         ExpertCall e = expert_call(X, c2, doff);
@@ -445,7 +446,7 @@ void bench(int type, bool same) {
         if (same) {
             for (int r = 0; r < R; ++r)
                 for (int q = 0; q < K; ++q) c.ids[(size_t) r * K + q] = 3 + 7 * q;
-            basalt::core::device_copy(c.d_ids, c.ids.data(), c.ids.size() * 4, cudaMemcpyHostToDevice);
+            hip_check_log(basalt::core::device_copy(c.d_ids, c.ids.data(), c.ids.size() * 4, cudaMemcpyHostToDevice), "device_copy");
         }
         float* ring = zeros<float>((size_t) kConvRing * E);
         MoeFinish f = finish_of(c, ring);

@@ -1,4 +1,5 @@
 // src/core/expert_tier.cpp - the routed-expert tiers.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/log.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -47,16 +48,16 @@ ExpertTier::~ExpertTier() {
         std::string e;
         for (const auto& p : peers_) p->read_wait(e);
     }
-    if (copy_stream_) hipStreamSynchronize(copy_stream_);
-    if (out_stream_) hipStreamSynchronize(out_stream_);
-    if (fetch_stream_) hipStreamSynchronize(fetch_stream_);
-    for (hipEvent_t e : events_) hipEventDestroy(e);
-    for (hipEvent_t e : out_events_) hipEventDestroy(e);
-    if (fetch_ev_) hipEventDestroy(fetch_ev_);
-    if (gap_ev_) hipEventDestroy(gap_ev_);
-    if (copy_stream_) hipStreamDestroy(copy_stream_);
-    if (out_stream_) hipStreamDestroy(out_stream_);
-    if (fetch_stream_) hipStreamDestroy(fetch_stream_);
+    if (copy_stream_) hip_check_log(hipStreamSynchronize(copy_stream_), "hipStreamSynchronize");
+    if (out_stream_) hip_check_log(hipStreamSynchronize(out_stream_), "hipStreamSynchronize");
+    if (fetch_stream_) hip_check_log(hipStreamSynchronize(fetch_stream_), "hipStreamSynchronize");
+    for (hipEvent_t e : events_) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+    for (hipEvent_t e : out_events_) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+    if (fetch_ev_) hip_check_log(hipEventDestroy(fetch_ev_), "hipEventDestroy");
+    if (gap_ev_) hip_check_log(hipEventDestroy(gap_ev_), "hipEventDestroy");
+    if (copy_stream_) hip_check_log(hipStreamDestroy(copy_stream_), "hipStreamDestroy");
+    if (out_stream_) hip_check_log(hipStreamDestroy(out_stream_), "hipStreamDestroy");
+    if (fetch_stream_) hip_check_log(hipStreamDestroy(fetch_stream_), "hipStreamDestroy");
     for (size_t l = 0; l < ram_.size(); ++l) {
         if (ram_[l] == nullptr) continue;
         if (l < ram_pins_.size()) core::unpin_ram(ram_[l], ram_pins_[l]);
@@ -64,13 +65,13 @@ ExpertTier::~ExpertTier() {
     ram_allocations_.clear();
     platform::free_aligned(act_);
     if (held_ev_) {
-        hipEventSynchronize(held_ev_);
-        hipEventDestroy(held_ev_);
+        hip_check_log(hipEventSynchronize(held_ev_), "hipEventSynchronize");
+        hip_check_log(hipEventDestroy(held_ev_), "hipEventDestroy");
     }
-    hipFree(held_dev_);
-    hipFreeHost(held_pin_);
-    hipFree(route_counts_);
-    hipFree(zero_row_);
+    hip_check_log(hipFree(held_dev_), "hipFree");
+    hip_check_log(hipFreeHost(held_pin_), "hipFreeHost");
+    hip_check_log(hipFree(route_counts_), "hipFree");
+    hip_check_log(hipFree(zero_row_), "hipFree");
 }
 
 bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& reads, std::string& err) {
@@ -178,7 +179,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     owner_.assign((size_t) base_slots(), -1);
     busy_.assign((size_t) base_slots(), 0);
     int lo_prio = 0, hi_prio = 0;
-    hipDeviceGetStreamPriorityRange(&lo_prio, &hi_prio);
+    hip_check_log(hipDeviceGetStreamPriorityRange(&lo_prio, &hi_prio), "hipDeviceGetStreamPriorityRange");
     if (hipEventCreateWithFlags(&fetch_ev_, hipEventDisableTiming) != hipSuccess ||
         hipEventCreateWithFlags(&gap_ev_, hipEventDisableTiming) != hipSuccess ||
         hipStreamCreateWithFlags(&copy_stream_, hipStreamNonBlocking) != hipSuccess ||
@@ -327,7 +328,7 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
     d.max_rows = (int64_t) s_.share_max_tokens * s_.top_k;
     d.n_expert = n_expert_;
     int main_dev = 0;
-    hipGetDevice(&main_dev);
+    hip_check_log(hipGetDevice(&main_dev), "hipGetDevice");
     // the share runs on the card that holds the block's homes: start_peer hands it device pointers into that card's slots
     const int dev = peers_[card]->device();
     auto share = std::make_unique<prefill::PeerShare>();
@@ -339,7 +340,7 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
 // Each layer's prompt-share prices, from the main card and the card that holds the layer (blocks_ is set).
 void ExpertTier::fill_share_rates() {
     int main_dev = 0;
-    hipGetDevice(&main_dev);
+    hip_check_log(hipGetDevice(&main_dev), "hipGetDevice");
     const core::DeviceRates r0 = core::device_rates(main_dev);
     // a row of a layer's products is three matrices of n_embd x n_ff multiply-adds
     const double macs = 3.0 * (double) s_.n_embd * (double) s_.n_ff;
@@ -575,7 +576,7 @@ bool ExpertTier::open_route(std::string& err) {
 
 void ExpertTier::publish_held(hipStream_t stream) {
     if (held_dev_ == nullptr) return;
-    hipEventSynchronize(held_ev_);   // the last publish's copies have read the staging
+    hip_check_log(hipEventSynchronize(held_ev_), "hipEventSynchronize");   // the last publish's copies have read the staging
     const size_t ne = (size_t) n_expert_;
     for (int l = 0; l < n_layers_;) {
         // a run of layers that changed goes out in one copy
@@ -596,10 +597,10 @@ void ExpertTier::publish_held(hipStream_t stream) {
         }
         int hi = l + 1;
         while (hi < n_layers_ && changed(hi)) ++hi;
-        hipMemcpyAsync(held_dev_ + (size_t) l * ne, held_pin_ + (size_t) l * ne, (size_t) (hi - l) * ne * 4, hipMemcpyHostToDevice, stream);
+        hip_check_log(hipMemcpyAsync(held_dev_ + (size_t) l * ne, held_pin_ + (size_t) l * ne, (size_t) (hi - l) * ne * 4, hipMemcpyHostToDevice, stream), "hipMemcpyAsync");
         l = hi + 1;   // layer hi was checked (and is unchanged, or past the end)
     }
-    hipEventRecord(held_ev_, stream);
+    hip_check_log(hipEventRecord(held_ev_, stream), "hipEventRecord");
 }
 
 kernels::ResidentTabs ExpertTier::held_tabs(int layer) const {
@@ -1028,7 +1029,7 @@ int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, hipStream_t stre
     const uint64_t piece = whole ? bytes : core::policy::kPieceBytes;
     const auto pieces = [&](uint8_t* to, const uint8_t* from, hipMemcpyKind kind) {
         for (uint64_t off = 0; off < bytes; off += piece)
-            hipMemcpyAsync(to + off, from + off, std::min(piece, bytes - off), kind, stream);
+            hip_check_log(hipMemcpyAsync(to + off, from + off, std::min(piece, bytes - off), kind, stream), "hipMemcpyAsync");
     };
     if (home) {   // the home's bytes first: the stream keeps the order
         place = spare_[(size_t) layer];
@@ -1045,7 +1046,7 @@ int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, hipStream_t stre
     }
     if (home) pieces(ram_[(size_t) layer] + (size_t) place * bytes, dst, hipMemcpyDeviceToHost);
     pieces(dst, src, hipMemcpyHostToDevice);
-    hipEventRecord(events_[(size_t) ev], stream);
+    hip_check_log(hipEventRecord(events_[(size_t) ev], stream), "hipEventRecord");
     pending_.push_back({layer, e, slot, ev, home ? o : -1, place});
     return slot;
 }
@@ -1078,8 +1079,8 @@ void ExpertTier::issue_peer(int layer, int pieces) {
 
 void ExpertTier::issue(int layer, int pieces) {
     if (gap_marked_) {
-        hipStreamWaitEvent(copy_stream_, gap_ev_, 0);
-        hipStreamWaitEvent(out_stream_, gap_ev_, 0);
+        hip_check_log(hipStreamWaitEvent(copy_stream_, gap_ev_, 0), "hipStreamWaitEvent");
+        hip_check_log(hipStreamWaitEvent(out_stream_, gap_ev_, 0), "hipStreamWaitEvent");
         for (size_t c = 0; c < peers_.size(); ++c)   // every card with work queued waits for the gap (an event of any card is legal)
             for (const PeerMove& m : peer_moves_)
                 if (layer_card_[(size_t) m.layer] == (int) c) {
@@ -1101,20 +1102,20 @@ void ExpertTier::issue(int layer, int pieces) {
         for (; q.home_off < q.bytes; q.home_off += P) {
             hipMemcpyAsync(q.home_to + q.home_off, q.dst + q.home_off, std::min(P, q.bytes - q.home_off), hipMemcpyDeviceToHost,
                             out_stream_);
-            hipMemsetAsync(q.dst + q.home_off, 0, 4, out_stream_);   // out already; the pieces in overwrite it
+            hip_check_log(hipMemsetAsync(q.dst + q.home_off, 0, 4, out_stream_), "hipMemsetAsync");   // out already; the pieces in overwrite it
         }
-        hipEventRecord(out_events_[(size_t) q.p.event], out_stream_);
+        hip_check_log(hipEventRecord(out_events_[(size_t) q.p.event], out_stream_), "hipEventRecord");
     };
     const auto piece = [&](Queued& q) {   // one piece in, the first once the home's bytes are out
         if (q.home_to && q.off == 0) {
             out(q);
-            hipStreamWaitEvent(copy_stream_, out_events_[(size_t) q.p.event], 0);
+            hip_check_log(hipStreamWaitEvent(copy_stream_, out_events_[(size_t) q.p.event], 0), "hipStreamWaitEvent");
         }
-        hipMemsetAsync(q.dst + q.off, 0, 4, copy_stream_);   // the piece overwrites it
-        hipMemcpyAsync(q.dst + q.off, q.src + q.off, std::min(P, q.bytes - q.off), hipMemcpyHostToDevice, copy_stream_);
+        hip_check_log(hipMemsetAsync(q.dst + q.off, 0, 4, copy_stream_), "hipMemsetAsync");   // the piece overwrites it
+        hip_check_log(hipMemcpyAsync(q.dst + q.off, q.src + q.off, std::min(P, q.bytes - q.off), hipMemcpyHostToDevice, copy_stream_), "hipMemcpyAsync");
         q.off += P;
         if (q.off >= q.bytes) {
-            hipEventRecord(events_[(size_t) q.p.event], copy_stream_);
+            hip_check_log(hipEventRecord(events_[(size_t) q.p.event], copy_stream_), "hipEventRecord");
             pending_.push_back(q.p);
         }
     };
@@ -1139,8 +1140,8 @@ void ExpertTier::issue_after(int layer, hipEvent_t ev) {
     for (const Queued& q : queue_) main = main || q.p.layer == layer;
     for (const PeerMove& m : peer_moves_) far = far || (m.layer == layer && m.in_off < m.bytes);
     if (!main && !far) return;
-    hipStreamWaitEvent(copy_stream_, ev, 0);
-    hipStreamWaitEvent(out_stream_, ev, 0);
+    hip_check_log(hipStreamWaitEvent(copy_stream_, ev, 0), "hipStreamWaitEvent");
+    hip_check_log(hipStreamWaitEvent(out_stream_, ev, 0), "hipStreamWaitEvent");
     if (far) peer_for(layer)->copies_after(ev);
     gap_marked_ = false;
     if (far) issue_peer(layer, 0);
@@ -1198,11 +1199,11 @@ int ExpertTier::fetch(int layer, Lookup& lk, const Use* use) {
         --cpu_;
         ++fetched_;
     }
-    if (started) hipEventRecord(fetch_ev_, fetch_stream_);
+    if (started) hip_check_log(hipEventRecord(fetch_ev_, fetch_stream_), "hipEventRecord");
     return started;
 }
 
-void ExpertTier::await_fetch(hipStream_t main) { hipStreamWaitEvent(main, fetch_ev_, 0); }
+void ExpertTier::await_fetch(hipStream_t main) { hip_check_log(hipStreamWaitEvent(main, fetch_ev_, 0), "hipStreamWaitEvent"); }
 
 void ExpertTier::promote(int layer, const Lookup& lk) {
     if (s_.diag_tier_frozen) return;
@@ -1241,7 +1242,7 @@ bool ExpertTier::recalled() const {
 
 void ExpertTier::restore(bool ranked_too) {
     if (recall_.empty()) recall_.resize((size_t) n_layers_);
-    hipDeviceSynchronize();   // a slot arena opened or mapped again is zeroed off the copy stream: the copies go after it
+    hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");   // a slot arena opened or mapped again is zeroed off the copy stream: the copies go after it
     const int64_t nb = base_slots(), promoted = promoted_;
     for (int l = 0; l < n_layers_; ++l) {
         const int64_t lo = base_lo_[(size_t) l], xlo = nb + (int64_t) l * ext_per_layer_;
@@ -1593,7 +1594,7 @@ void ExpertTier::grow() {
     busy_.resize((size_t) slot_total(), 0);
     basalt::log::info(s_.area.c_str(), "VRAM expert tier %lld of %d experts per layer (%lld beside the prompt workspaces)",
                  (long long) (per_layer_ + n), n_expert_, (long long) per_layer_);
-    hipDeviceSynchronize();   // the arena's zeroing is not ordered against the copy stream
+    hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");   // the arena's zeroing is not ordered against the copy stream
     if (recalled()) {   // what a shrink or lend took off the card goes back first
         restore(true);
         return;

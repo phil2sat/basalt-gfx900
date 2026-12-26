@@ -1,5 +1,6 @@
 // src/models/inkling2/kernels/dflash2_parity.cpp - CPU vs GPU parity & solo/batched bit-identity tests for Inkling 2's
 // DFlash 2 block-diffusion drafter kernels (dflash2_kernels.hpp), both plain and inside PdlScope. Exit 77 without a GPU.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -64,7 +65,7 @@ std::vector<uint16_t> bf16s(const std::vector<float>& v) {
 template <class T> T* dev(const std::vector<T>& h) {
     T* p = nullptr;
     cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16));
-    basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    hip_check_log(basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "device_copy");
     return p;
 }
 
@@ -79,7 +80,7 @@ template <class T> T* zeros(size_t n) {
 template <class T> std::vector<T> host(const T* d, size_t n) {
     std::vector<T> h(n);
     cudaDeviceSynchronize();
-    basalt::core::device_copy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    hip_check_log(basalt::core::device_copy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "device_copy");
     return h;
 }
 

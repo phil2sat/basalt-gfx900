@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -47,7 +48,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     // (the sync below also orders this layer's writes of slot/src/bounds after the previous
     // layer's kernels that read them)
     if (grp_mapped) copy_i32(m.grp_dev, m.ids, T * K, m.cs);
-    else hipMemcpyAsync(m.ids_host.data(), m.ids, (size_t) T * K * 4, hipMemcpyDeviceToHost, m.cs);
+    else hip_check_log(hipMemcpyAsync(m.ids_host.data(), m.ids, (size_t) T * K * 4, hipMemcpyDeviceToHost, m.cs), "hipMemcpyAsync");
     // CPU share (small chunks, experts with a host copy): the layer's activations go to the host on
     // their own stream while the routing is read
     if (!cpu_download()) return false;
@@ -55,7 +56,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     // work), not the host: the watchdog's report says so (only its text changes)
     core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
                       l, p0);
-    hipStreamSynchronize(m.cs);
+    hip_check_log(hipStreamSynchronize(m.cs), "hipStreamSynchronize");
     core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);
@@ -111,8 +112,8 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         copy_i32(m.slot_dev, m.grp_dev + m.grp_tk, T * K, m.cs);
         copy_i32(m.src_dev, m.grp_dev + 2 * m.grp_tk, T * K, m.cs);
     } else {
-        hipMemcpyAsync(m.slot_dev, m.slot_host.data(), (size_t) T * K * 4, hipMemcpyHostToDevice, m.cs);
-        hipMemcpyAsync(m.src_dev, m.src_host.data(), (size_t) T * K * 4, hipMemcpyHostToDevice, m.cs);
+        hip_check_log(hipMemcpyAsync(m.slot_dev, m.slot_host.data(), (size_t) T * K * 4, hipMemcpyHostToDevice, m.cs), "hipMemcpyAsync");
+        hip_check_log(hipMemcpyAsync(m.src_dev, m.src_host.data(), (size_t) T * K * 4, hipMemcpyHostToDevice, m.cs), "hipMemcpyAsync");
     }
     // the experts, in id order: resident ones from VRAM, the others through the staging ring
     for (int32_t e = 0; e < m.g->n_expert; ++e)

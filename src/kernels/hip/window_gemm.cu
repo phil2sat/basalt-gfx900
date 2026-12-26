@@ -1,6 +1,7 @@
 // src/kernels/hip/window_gemm.cu - see include/basalt/kernels/window_gemm.hpp: the activation packs, the plan and the
 // dispatch to the kernel instantiations (window_gemm_f8.cu, window_gemm_nvfp4.cu).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
+#include "basalt/kernels/hip_check.hpp"
 #include "window_gemm_kernels.hpp"
 
 #include <hip/hip_bf16.h>
@@ -136,12 +137,12 @@ int sm_count() {
     static std::mutex mu;
     static std::map<int, int> known;
     int dev = plan_dev.load(std::memory_order_relaxed);
-    if (dev < 0) hipGetDevice(&dev);
+    if (dev < 0) hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     std::lock_guard<std::mutex> lock(mu);
     const auto it = known.find(dev);
     if (it != known.end()) return it->second;
     int v = 0;
-    hipDeviceGetAttribute(&v, hipDeviceAttributeMultiprocessorCount, dev);
+    hip_check_log(hipDeviceGetAttribute(&v, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
     return known[dev] = v > 0 ? v : 1;
 }
 
@@ -151,7 +152,7 @@ int resident(const Kernel& k) {
     static std::mutex mu;
     static std::map<std::pair<int, const void*>, int> known;   // per device and kernel: blocks per SM
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     int per_sm = 0;
     {
         std::lock_guard<std::mutex> lock(mu);
@@ -159,8 +160,8 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-            hipFuncSetAttribute(reinterpret_cast<const void*>(k.fn), hipFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(k.fn), k.threads, k.smem);
+            hip_check_log(hipFuncSetAttribute(reinterpret_cast<const void*>(k.fn), hipFuncAttributeMaxDynamicSharedMemorySize, k.smem), "hipFuncSetAttribute");
+            hip_check_log(hipOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, reinterpret_cast<const void*>(k.fn), k.threads, k.smem), "hipOccupancyMaxActiveBlocksPerMultiprocessor");
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);
         }

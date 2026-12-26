@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -84,7 +85,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
     pp->cap_rows = pp->T_max * K;
     int prim = 0;
-    hipGetDevice(&prim);
+    hip_check_log(hipGetDevice(&prim), "hipGetDevice");
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
@@ -92,7 +93,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     size_t fb = 0, tb = 0;
     {
         const core::OnDevice od(pp->dev);
-        basalt::core::gpu_mem_info(&fb, &tb);
+        hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
     }
     if (!ok) {
         (void) hipGetLastError();

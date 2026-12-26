@@ -1,5 +1,6 @@
 // src/models/hy4flash/model.cpp - loads a Hy4-flash pack: the dense tensors to the main card, the embedding to host memory,
 // the routed experts to RAM.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "models/hy4flash/model.hpp"
 
@@ -223,7 +224,7 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
     // the context: refused when its caches would take more than half of what the weights leave
     {
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        hip_check_log(basalt::core::gpu_mem_info(&free_b, &total_b), "gpu_mem_info");
         int sparse = 0;
         for (int l = 0; l < g.n_layers; ++l) sparse += !g.swa[(size_t) l];
         const int n_sessions = std::max(req.sessions, 1);

@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 
 #include <cstdlib>
@@ -271,34 +272,34 @@ void Verifier::dm_free() {
     }
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
-        if (d->ps) { hipStreamSynchronize(d->ps); hipStreamDestroy(d->ps); }
+        if (d->ps) { hip_check_log(hipStreamSynchronize(d->ps), "hipStreamSynchronize"); hipStreamDestroy(d->ps); }
         for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
-            if (p) hipFree(p);
+            if (p) hip_check_log(hipFree(p), "hipFree");
     }
     for (DecMoe::XPeer& x : d->xp) {
         {
             const OnDevice on(x.dev);
-            if (x.ps) { hipStreamSynchronize(x.ps); hipStreamDestroy(x.ps); }
+            if (x.ps) { hip_check_log(hipStreamSynchronize(x.ps), "hipStreamSynchronize"); hipStreamDestroy(x.ps); }
             for (void* p : {(void*) x.ptab, (void*) x.lay, x.pscr, (void*) x.parr, (void*) x.rq, (void*) x.rs})
-                if (p) hipFree(p);
+                if (p) hip_check_log(hipFree(p), "hipFree");
         }
-        if (x.res) hipFree(x.res);
+        if (x.res) hip_check_log(hipFree(x.res), "hipFree");
         for (void* h : {(void*) x.h_ring, (void*) x.h_w})
-            if (h) hipFreeHost(h);
+            if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
     }
-    if (d->st_s) { hipStreamSynchronize(d->st_s); hipStreamDestroy(d->st_s); }
+    if (d->st_s) { hip_check_log(hipStreamSynchronize(d->st_s), "hipStreamSynchronize"); hipStreamDestroy(d->st_s); }
     for (hipEvent_t e : {d->st_fork, d->st_join})
-        if (e) hipEventDestroy(e);
+        if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
                     (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts})
-        if (p) hipFree(p);
-    if (d->stage_host) hipFreeHost(d->stage_host);
-    if (d->pin) hipFreeHost(d->pin);
-    if (d->landed_pin) hipFreeHost(d->landed_pin);
+        if (p) hip_check_log(hipFree(p), "hipFree");
+    if (d->stage_host) hip_check_log(hipFreeHost(d->stage_host), "hipFreeHost");
+    if (d->pin) hip_check_log(hipFreeHost(d->pin), "hipFreeHost");
+    if (d->landed_pin) hip_check_log(hipFreeHost(d->landed_pin), "hipFreeHost");
     for (void* h : {(void*) d->h_ring, (void*) d->h_x, (void*) d->h_xq, (void*) d->h_w, (void*) d->h_rows})
-        if (h) hipFreeHost(h);
+        if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
     delete d;
     dm_ = nullptr;
 }

@@ -261,7 +261,7 @@ void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols,
 
 Context::Context() {
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     ctx_ = new ggml_backend_cuda_context(dev);
 }
 Context::~Context() { delete (ggml_backend_cuda_context*) ctx_; }

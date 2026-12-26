@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -41,7 +42,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok || ce != hipSuccess) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         if (pdl_try) return retry_plain(!ok ? rerr : hipGetErrorString(ce));
         err = !ok ? rerr : std::string("verify: end batch capture: ") + hipGetErrorString(ce);
         return false;
@@ -56,11 +57,11 @@ bool Verifier::capture_batch(int R, std::string& err) {
 
 bool Verifier::instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::string& err, bool priority) {
     const hipError_t ie = priority ? hipGraphInstantiateWithFlags(&ex, graph, hipGraphInstantiateFlagUseNodePriority)
-                                    : hipGraphInstantiateWithFlags(&ex, graph, 0);
-    hipGraphDestroy(graph);
+                                    : hip_check_log(hipGraphInstantiateWithFlags(&ex, graph, 0), "hipGraphInstantiateWithFlags");
+    hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
     if (ie != hipSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + hipGetErrorString(ie); return false; }
-    hipGraphUpload(ex, cs_);
-    hipStreamSynchronize(cs_);
+    hip_check_log(hipGraphUpload(ex, cs_), "hipGraphUpload");
+    hip_check_log(hipStreamSynchronize(cs_), "hipStreamSynchronize");
     return true;
 }
 
@@ -120,11 +121,11 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         return false;
     }
     if (ce != hipSuccess) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         err = std::string("verify: batch commit capture: ") + hipGetErrorString(ce);
         return false;
     }

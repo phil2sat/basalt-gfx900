@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -41,67 +42,67 @@ Verifier::~Verifier() {
         Verifier* me = this;
         slot.compare_exchange_strong(me, nullptr);
     }
-    if (cs_) hipStreamSynchronize(cs_);
-    if (cm_) hipStreamSynchronize(cm_);
-    if (sh_cs_) hipStreamSynchronize(sh_cs_);
-    if (sh_hi_) hipStreamSynchronize(sh_hi_);
-    if (sh_hi2_) hipStreamSynchronize(sh_hi2_);
-    if (ring_hi_) hipStreamSynchronize(ring_hi_);
+    if (cs_) hip_check_log(hipStreamSynchronize(cs_), "hipStreamSynchronize");
+    if (cm_) hip_check_log(hipStreamSynchronize(cm_), "hipStreamSynchronize");
+    if (sh_cs_) hip_check_log(hipStreamSynchronize(sh_cs_), "hipStreamSynchronize");
+    if (sh_hi_) hip_check_log(hipStreamSynchronize(sh_hi_), "hipStreamSynchronize");
+    if (sh_hi2_) hip_check_log(hipStreamSynchronize(sh_hi2_), "hipStreamSynchronize");
+    if (ring_hi_) hip_check_log(hipStreamSynchronize(ring_hi_), "hipStreamSynchronize");
     for (hipStream_t q : qs_)
-        if (q) hipStreamSynchronize(q);
+        if (q) hip_check_log(hipStreamSynchronize(q), "hipStreamSynchronize");
     dm_free();
     for (auto& e : exec_)
-        if (e) hipGraphExecDestroy(e);
+        if (e) hip_check_log(hipGraphExecDestroy(e), "hipGraphExecDestroy");
     for (auto& e : exec_nr_)
-        if (e) hipGraphExecDestroy(e);
-    if (commit_exec_) hipGraphExecDestroy(commit_exec_);
+        if (e) hip_check_log(hipGraphExecDestroy(e), "hipGraphExecDestroy");
+    if (commit_exec_) hip_check_log(hipGraphExecDestroy(commit_exec_), "hipGraphExecDestroy");
     for (auto& kv : solo_sets_) {
         for (auto& e : kv.second.exec)
-            if (e) hipGraphExecDestroy(e);
+            if (e) hip_check_log(hipGraphExecDestroy(e), "hipGraphExecDestroy");
         for (auto& e : kv.second.exec_nr)
-            if (e) hipGraphExecDestroy(e);
-        if (kv.second.commit) hipGraphExecDestroy(kv.second.commit);
+            if (e) hip_check_log(hipGraphExecDestroy(e), "hipGraphExecDestroy");
+        if (kv.second.commit) hip_check_log(hipGraphExecDestroy(kv.second.commit), "hipGraphExecDestroy");
     }
     for (auto& kv : exec_bm_)
-        if (kv.second) hipGraphExecDestroy(kv.second);
+        if (kv.second) hip_check_log(hipGraphExecDestroy(kv.second), "hipGraphExecDestroy");
     for (auto& kv : commit_bm_)
-        if (kv.second) hipGraphExecDestroy(kv.second);
-    if (arena_b_) hipFree(arena_b_);
-    if (logit_bias_device_) hipFree(logit_bias_device_);
-    if (row_bias_device_) hipFree(row_bias_device_);
-    if (lp_buf_) hipFree(lp_buf_);
-    if (h_commitb_) hipFreeHost(h_commitb_);
-    if (h_segb_) hipFreeHost(h_segb_);
-    if (h_qseg_) hipFreeHost(h_qseg_);
-    if (cs_) hipStreamDestroy(cs_);
-    if (cm_) hipStreamDestroy(cm_);
-    if (ev_commit_go_) hipEventDestroy(ev_commit_go_);
-    if (commit_ctl_) hipFree(commit_ctl_);
-    if (lz_s_) hipStreamDestroy(lz_s_);
-    if (lz_fork_) hipEventDestroy(lz_fork_);
-    if (lz_join_) hipEventDestroy(lz_join_);
-    if (sh_cs_) hipStreamDestroy(sh_cs_);
-    if (sh_hi_) hipStreamDestroy(sh_hi_);
-    if (sh_hi2_) hipStreamDestroy(sh_hi2_);
-    if (ev_sh2_) hipEventDestroy(ev_sh2_);
-    if (ring_hi_) hipStreamDestroy(ring_hi_);
-    if (ple_s_) hipStreamDestroy(ple_s_);
-    if (ev_ple_fork_) hipEventDestroy(ev_ple_fork_);
-    if (ev_ple_join_) hipEventDestroy(ev_ple_join_);
+        if (kv.second) hip_check_log(hipGraphExecDestroy(kv.second), "hipGraphExecDestroy");
+    if (arena_b_) hip_check_log(hipFree(arena_b_), "hipFree");
+    if (logit_bias_device_) hip_check_log(hipFree(logit_bias_device_), "hipFree");
+    if (row_bias_device_) hip_check_log(hipFree(row_bias_device_), "hipFree");
+    if (lp_buf_) hip_check_log(hipFree(lp_buf_), "hipFree");
+    if (h_commitb_) hip_check_log(hipFreeHost(h_commitb_), "hipFreeHost");
+    if (h_segb_) hip_check_log(hipFreeHost(h_segb_), "hipFreeHost");
+    if (h_qseg_) hip_check_log(hipFreeHost(h_qseg_), "hipFreeHost");
+    if (cs_) hip_check_log(hipStreamDestroy(cs_), "hipStreamDestroy");
+    if (cm_) hip_check_log(hipStreamDestroy(cm_), "hipStreamDestroy");
+    if (ev_commit_go_) hip_check_log(hipEventDestroy(ev_commit_go_), "hipEventDestroy");
+    if (commit_ctl_) hip_check_log(hipFree(commit_ctl_), "hipFree");
+    if (lz_s_) hip_check_log(hipStreamDestroy(lz_s_), "hipStreamDestroy");
+    if (lz_fork_) hip_check_log(hipEventDestroy(lz_fork_), "hipEventDestroy");
+    if (lz_join_) hip_check_log(hipEventDestroy(lz_join_), "hipEventDestroy");
+    if (sh_cs_) hip_check_log(hipStreamDestroy(sh_cs_), "hipStreamDestroy");
+    if (sh_hi_) hip_check_log(hipStreamDestroy(sh_hi_), "hipStreamDestroy");
+    if (sh_hi2_) hip_check_log(hipStreamDestroy(sh_hi2_), "hipStreamDestroy");
+    if (ev_sh2_) hip_check_log(hipEventDestroy(ev_sh2_), "hipEventDestroy");
+    if (ring_hi_) hip_check_log(hipStreamDestroy(ring_hi_), "hipStreamDestroy");
+    if (ple_s_) hip_check_log(hipStreamDestroy(ple_s_), "hipStreamDestroy");
+    if (ev_ple_fork_) hip_check_log(hipEventDestroy(ev_ple_fork_), "hipEventDestroy");
+    if (ev_ple_join_) hip_check_log(hipEventDestroy(ev_ple_join_), "hipEventDestroy");
     for (hipStream_t q : qs_)
-        if (q) hipStreamDestroy(q);
+        if (q) hip_check_log(hipStreamDestroy(q), "hipStreamDestroy");
     for (hipEvent_t e : qev_)
-        if (e) hipEventDestroy(e);
-    if (ev_ring_) hipEventDestroy(ev_ring_);
-    if (ev_ring_join_) hipEventDestroy(ev_ring_join_);
-    if (commit_done_) hipEventDestroy(commit_done_);
-    if (ev_fork_) hipEventDestroy(ev_fork_);
-    if (ev_join_) hipEventDestroy(ev_join_);
-    if (arena_) hipFree(arena_);
+        if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+    if (ev_ring_) hip_check_log(hipEventDestroy(ev_ring_), "hipEventDestroy");
+    if (ev_ring_join_) hip_check_log(hipEventDestroy(ev_ring_join_), "hipEventDestroy");
+    if (commit_done_) hip_check_log(hipEventDestroy(commit_done_), "hipEventDestroy");
+    if (ev_fork_) hip_check_log(hipEventDestroy(ev_fork_), "hipEventDestroy");
+    if (ev_join_) hip_check_log(hipEventDestroy(ev_join_), "hipEventDestroy");
+    if (arena_) hip_check_log(hipFree(arena_), "hipFree");
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_};
     for (void* h : hosts)
-        if (h) hipFreeHost(h);
+        if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
 }
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -113,7 +114,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (slot.load() == this || slot.compare_exchange_strong(none, this)) break;
     }
     release_gpu_fn().store(&release_live_verifiers);
-    hipGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
+    hip_check_log(hipGetDevice(&device_), "hipGetDevice");   // a layer split's stage on another GPU: its streams, graphs and buffers live there
     basalt::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
     basalt::kernels::hc_fused_init();
     basalt::kernels::wait_abort_init();
@@ -268,14 +269,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: the device arena (" + std::to_string(count.used >> 20) + " MiB) does not fit";
         return false;
     }
-    hipMemset(arena_, 0, count.used);
+    hip_check_log(hipMemset(arena_, 0, count.used), "hipMemset");
     prof_on_ = diagnostics().profile;
     if (prof_on_) decode_gaps().host_on = true;
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);
     if (prof_on_) {
         const size_t np = (size_t) g.n_layers * kProfPer + 8;
         if (hipMalloc((void**) &prof_, np * 8) != hipSuccess) { prof_on_ = false; prof_ = nullptr; (void) hipGetLastError(); }
-        else { hipMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
+        else { hip_check_log(hipMemset(prof_, 0, np * 8), "hipMemset"); prof_h_.assign(np, 0); }
     }
     Bump real;
     real.base = (uint8_t*) arena_;
@@ -283,7 +284,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     sink_.staging_cap = kStagingBlobs;
     (void) TS;
     int cs_least = 0, cs_greatest = 0;
-    hipDeviceGetStreamPriorityRange(&cs_least, &cs_greatest);
+    hip_check_log(hipDeviceGetStreamPriorityRange(&cs_least, &cs_greatest), "hipDeviceGetStreamPriorityRange");
     const int cs_prio = main_high_ ? cs_greatest : 0;
     if (hipStreamCreateWithPriority(&cs_, hipStreamNonBlocking, cs_prio) != hipSuccess ||
         hipStreamCreateWithFlags(&sh_cs_, hipStreamNonBlocking) != hipSuccess) {
@@ -316,7 +317,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     {
         int sms = 0;
-        hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, device_ >= 0 ? device_ : 0);
+        hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, device_ >= 0 ? device_ : 0), "hipDeviceGetAttribute");
         fin_blocks_ = sms;
         mid_max_t_ = sms < 160 ? basalt::kernels::kMidChainMaxT : 4;
     }

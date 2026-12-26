@@ -162,8 +162,8 @@ int sb_of(int type) {
 
 int sms_now() {
     int dev = 0, sms = 0;
-    hipGetDevice(&dev);
-    hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
+    hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
     return sms > 0 ? sms : 1;
 }
 

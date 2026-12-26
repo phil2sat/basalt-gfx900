@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -61,7 +62,7 @@ int weights(Context& context) {
         // missing is held by something else: say how much was free
         (void) hipGetLastError();
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        hip_check_log(basalt::core::gpu_mem_info(&free_b, &total_b), "gpu_mem_info");
         basalt::log::error("basalt generate", "hipMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
                              "MiB VRAM free on this GPU. The arena is allocated first, before the KV and expert "
                              "caches: another program (or an engine that is still exiting) holds the rest - "

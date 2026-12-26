@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -22,7 +23,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_download() {
     if (cpu_maybe) {
         const size_t want = (size_t) T * N;
         if (m.cpu_x_n < want) {
-            if (m.cpu_x) hipFreeHost(m.cpu_x);
+            if (m.cpu_x) hip_check_log(hipFreeHost(m.cpu_x), "hipFreeHost");
             m.cpu_x = nullptr;
             m.cpu_x_n = 0;
             if (hipHostMalloc((void**) &m.cpu_x, want * sizeof(float), hipHostMallocDefault) != hipSuccess) {
@@ -32,16 +33,16 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_download() {
             m.cpu_x_n = want;
         }
         if (m.cpu_s == nullptr) {
-            hipStreamCreateWithFlags(&m.cpu_s, hipStreamNonBlocking);
-            hipEventCreateWithFlags(&m.cpu_ev_in, hipEventDisableTiming);
-            hipEventCreateWithFlags(&m.cpu_ev_x, hipEventDisableTiming);
-            hipEventCreate(&m.cpu_gev[0]);
-            hipEventCreate(&m.cpu_gev[1]);
+            hip_check_log(hipStreamCreateWithFlags(&m.cpu_s, hipStreamNonBlocking), "hipStreamCreateWithFlags");
+            hip_check_log(hipEventCreateWithFlags(&m.cpu_ev_in, hipEventDisableTiming), "hipEventCreateWithFlags");
+            hip_check_log(hipEventCreateWithFlags(&m.cpu_ev_x, hipEventDisableTiming), "hipEventCreateWithFlags");
+            hip_check_log(hipEventCreate(&m.cpu_gev[0]), "hipEventCreate");
+            hip_check_log(hipEventCreate(&m.cpu_gev[1]), "hipEventCreate");
         }
-        hipEventRecord(m.cpu_ev_in, m.cs);
-        hipStreamWaitEvent(m.cpu_s, m.cpu_ev_in, 0);
-        hipMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), hipMemcpyDeviceToHost, m.cpu_s);
-        hipEventRecord(m.cpu_ev_x, m.cpu_s);
+        hip_check_log(hipEventRecord(m.cpu_ev_in, m.cs), "hipEventRecord");
+        hip_check_log(hipStreamWaitEvent(m.cpu_s, m.cpu_ev_in, 0), "hipStreamWaitEvent");
+        hip_check_log(hipMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), hipMemcpyDeviceToHost, m.cpu_s), "hipMemcpyAsync");
+        hip_check_log(hipEventRecord(m.cpu_ev_x, m.cpu_s), "hipEventRecord");
     }
     return true;
 }
@@ -83,7 +84,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
     if (rows_cpu > 0) {
         const size_t want = (size_t) rows_cpu * N;
         if (m.cpu_rows_n < want) {
-            if (m.cpu_rows) hipFreeHost(m.cpu_rows);
+            if (m.cpu_rows) hip_check_log(hipFreeHost(m.cpu_rows), "hipFreeHost");
             m.cpu_rows = nullptr;
             m.cpu_rows_n = 0;
             const size_t cap = want * 2;   // headroom: few reallocations
@@ -120,7 +121,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
         }
         cpu_fut = std::async(std::launch::async, [&m = m, &cf, &cpu_ms = cpu_ms, q2, T = T, &owner = owner]() -> bool {
             const auto t0 = Clock::now();
-            hipEventSynchronize(m.cpu_ev_x);   // the activations are on the host
+            hip_check_log(hipEventSynchronize(m.cpu_ev_x), "hipEventSynchronize");   // the activations are on the host
             for (int64_t t = 0; t < T; ++t) {
                 if (!m.cpu_need[(size_t) t]) continue;
                 if (q2) kc::act_quant_any(m.cpu_x + (size_t) t * N, (int) N, m.cpu_actq[(size_t) t]);

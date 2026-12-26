@@ -202,3 +202,7 @@ target_include_directories(model_museglimmer PRIVATE ${_gpu_include_directories}
 target_include_directories(model_museglimmer PRIVATE ${_gpu_include_directories})
 target_include_directories(model_museglimmer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_museglimmer PUBLIC model tokenizer serve_shared model_museglimmer_engine engine_session grammar model_museglimmer_prefill spec ${_gpu_runtime_target})
+
+# the vision encoder sidecar (bin/basalt-vision) is built with this project: the pack carries the projector in its
+# `vision/mmproj` section later; the library is linked the way qwen4exp's is
+target_link_libraries(model_museglimmer PUBLIC vision_hip)

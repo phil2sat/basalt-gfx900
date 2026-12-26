@@ -814,18 +814,18 @@ static void prepare_cols() {
     int screen = 0, rows = 0;
     grids<NC>(screen, rows);
     hipFuncAttributes fa;
-    hipFuncGetAttributes(&fa, (const void*) q80p_screen_kernel<NC>);
-    hipFuncGetAttributes(&fa, (const void*) q80p_rows_kernel<NC>);
-    hipFuncGetAttributes(&fa, (const void*) q80p_list_kernel<NC>);
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_screen_kernel<NC>), "hipFuncGetAttributes");
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_rows_kernel<NC>), "hipFuncGetAttributes");
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_list_kernel<NC>), "hipFuncGetAttributes");
 }
 
 void q80p_vhead_prepare() {
     prepare_cols<1>(); prepare_cols<2>(); prepare_cols<3>(); prepare_cols<4>();
     prepare_cols<5>(); prepare_cols<6>(); prepare_cols<7>(); prepare_cols<8>();
     hipFuncAttributes fa;
-    hipFuncGetAttributes(&fa, (const void*) q80p_post_kernel);
-    hipFuncGetAttributes(&fa, (const void*) q80p_fetch_kernel);
-    hipFuncGetAttributes(&fa, (const void*) q80p_merge_kernel);
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_post_kernel), "hipFuncGetAttributes");
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_fetch_kernel), "hipFuncGetAttributes");
+    hip_check_log(hipFuncGetAttributes(&fa, (const void*) q80p_merge_kernel), "hipFuncGetAttributes");
     check("q80p_vhead_prepare");
 }
 

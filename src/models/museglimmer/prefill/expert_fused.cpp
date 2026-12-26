@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -45,7 +46,7 @@ bool Prefill::Run::Chunk::Experts::fused() {
         if (k > k0) {
             // one copy stream, in order: the batch's last blob covers the others
             wait_issued(k - 1);
-            hipStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
+            hip_check_log(hipStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0), "hipStreamWaitEvent");
         }
         if (fused_nat) {
             const auto& f = lay.fmt[(size_t) l];
@@ -56,7 +57,7 @@ bool Prefill::Run::Chunk::Experts::fused() {
             fused::experts(b, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
         }
         for (size_t kk = k0; kk < k; ++kk) {
-            hipEventRecord(m.used[kk % (size_t) m.ring], m.cs);
+            hip_check_log(hipEventRecord(m.used[kk % (size_t) m.ring], m.cs), "hipEventRecord");
             m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
         }
         if (k > k0) {

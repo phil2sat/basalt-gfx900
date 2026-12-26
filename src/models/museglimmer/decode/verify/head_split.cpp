@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -160,19 +161,19 @@ void Verifier::hs_init() {
 void Verifier::hs_free() {
     if (hs_dev_ >= 0 || hs_w_ != nullptr || hs_s_ != nullptr) {
         const OnDevice on(dm_ != nullptr && dm_->pdev >= 0 ? dm_->pdev : hs_dev_);
-        if (hs_s_) { hipStreamSynchronize(hs_s_); hipStreamDestroy(hs_s_); }
-        if (dm_ != nullptr && dm_->ps != nullptr) hipStreamSynchronize(dm_->ps);   // the peer's share of a window
-        if (hs_out_) hipEventDestroy(hs_out_);
-        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) hipFree(p);
+        if (hs_s_) { hip_check_log(hipStreamSynchronize(hs_s_), "hipStreamSynchronize"); hipStreamDestroy(hs_s_); }
+        if (dm_ != nullptr && dm_->ps != nullptr) hip_check_log(hipStreamSynchronize(dm_->ps), "hipStreamSynchronize");   // the peer's share of a window
+        if (hs_out_) hip_check_log(hipEventDestroy(hs_out_), "hipEventDestroy");
+        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) hip_check_log(hipFree(p), "hipFree");
     }
     {
         const OnDevice on(device_);
-        if (hs_cs_) { hipStreamSynchronize(hs_cs_); hipStreamDestroy(hs_cs_); }
-        if (hs_y0_) hipFree(hs_y0_);
-        if (hs_in_) hipEventDestroy(hs_in_);
-        if (hs_fork_) hipEventDestroy(hs_fork_);
-        if (hs_post_) hipEventDestroy(hs_post_);
-        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) hipFreeHost(p);
+        if (hs_cs_) { hip_check_log(hipStreamSynchronize(hs_cs_), "hipStreamSynchronize"); hipStreamDestroy(hs_cs_); }
+        if (hs_y0_) hip_check_log(hipFree(hs_y0_), "hipFree");
+        if (hs_in_) hip_check_log(hipEventDestroy(hs_in_), "hipEventDestroy");
+        if (hs_fork_) hip_check_log(hipEventDestroy(hs_fork_), "hipEventDestroy");
+        if (hs_post_) hip_check_log(hipEventDestroy(hs_post_), "hipEventDestroy");
+        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) hip_check_log(hipFreeHost(p), "hipFreeHost");
     }
     hs_rows_ = 0; hs_dev_ = -1;
     hs_two_ = false;

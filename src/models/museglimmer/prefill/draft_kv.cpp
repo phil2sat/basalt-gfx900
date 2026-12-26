@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -137,7 +138,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         rms_rows(emb, w_ne, nb, Nn, Nn, EPS, m.cs);
         if (!q8) to_f16(emb, en16, nb * Nn, m.cs);
         proj(emb, en16, w_fe, e2, nb, Nn, Nn, 0);
-        hipMemcpyAsync(hn, R_rows + (size_t) b0 * HCN, (size_t) nb * HCN * 4, hipMemcpyDefault, m.cs);   // (or pinned host rows)
+        hip_check_log(hipMemcpyAsync(hn, R_rows + (size_t) b0 * HCN, (size_t) nb * HCN * 4, hipMemcpyDefault, m.cs), "hipMemcpyAsync");   // (or pinned host rows)
         rms_rows(hn, w_nh, nb, HCN, HCN, EPS, m.cs);
         if (!q8) to_f16(hn, hn16, nb * HCN, m.cs);
         proj(hn, hn16, w_fh, h2, nb * g.hc, Nn, Nn, 1);   // every stream through fc_hidden

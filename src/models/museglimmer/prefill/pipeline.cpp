@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -17,7 +18,7 @@ bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
     Impl& m = *impl_;
     if (m.hand[0] != nullptr && m.hand[1] != nullptr && m.hand_rows >= rows) return true;
     for (int b = 0; b < 2; ++b) {
-        if (m.hand[b] != nullptr) hipFreeHost(m.hand[b]);
+        if (m.hand[b] != nullptr) hip_check_log(hipFreeHost(m.hand[b]), "hipFreeHost");
         m.hand[b] = nullptr;
     }
     m.hand_rows = 0;

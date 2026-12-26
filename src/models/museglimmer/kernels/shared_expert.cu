@@ -140,8 +140,8 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
         native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
         if (stream2 != nullptr) {
             native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
-            hipEventRecord((hipEvent_t) join, (hipStream_t) stream2);
-            hipStreamWaitEvent(cs, (hipEvent_t) join, 0);
+            hip_check_log(hipEventRecord((hipEvent_t) join, (hipStream_t) stream2), "hipEventRecord");
+            hip_check_log(hipStreamWaitEvent(cs, (hipEvent_t) join, 0), "hipStreamWaitEvent");
         } else {
             native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
         }

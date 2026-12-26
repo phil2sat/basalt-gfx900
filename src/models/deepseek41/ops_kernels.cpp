@@ -1,5 +1,6 @@
 // src/models/deepseek41/ops_kernels.cpp - the layer ops built from the kernel groups' entry points: attention
 // (window ring, compressor, indexer, query path, sparse MQA, grouped output) with per-layer state owned here.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -163,11 +164,11 @@ public:
         float tab[kRopePairs];
         rope_freq_table(RopeParams{}, tab);
         if (!alloc((void**) &freq_[0], sizeof(tab))) return oom(err);
-        basalt::core::device_copy(freq_[0], tab, sizeof(tab), cudaMemcpyHostToDevice);
+        hip_check_log(basalt::core::device_copy(freq_[0], tab, sizeof(tab), cudaMemcpyHostToDevice), "device_copy");
         rope_freq_table(RopeParams{g_.comp_rope_base, 1.f / g_.yarn_factor, 1.f, g_.yarn_beta_fast, g_.yarn_beta_slow,
                                    g_.yarn_orig_ctx}, tab);
         if (!alloc((void**) &freq_[1], sizeof(tab))) return oom(err);
-        basalt::core::device_copy(freq_[1], tab, sizeof(tab), cudaMemcpyHostToDevice);
+        hip_check_log(basalt::core::device_copy(freq_[1], tab, sizeof(tab), cudaMemcpyHostToDevice), "device_copy");
         rope_[0] = rope_table_window();
         rope_[1] = rope_table_compressed(g_.comp_rope_base, g_.yarn_factor, g_.yarn_beta_fast, g_.yarn_beta_slow, g_.yarn_orig_ctx);
 

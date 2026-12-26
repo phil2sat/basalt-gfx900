@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -25,8 +26,8 @@ namespace detail {
 void prof_mark(const char* tag, void* stream) {
     if (!prof_on()) return;
     hipEvent_t e;
-    hipEventCreate(&e);
-    hipEventRecord(e, static_cast<hipStream_t>(stream));
+    hip_check_log(hipEventCreate(&e), "hipEventCreate");
+    hip_check_log(hipEventRecord(e, static_cast<hipStream_t>(stream)), "hipEventRecord");
     prof_events().push_back({tag, e});
 }
 
@@ -44,7 +45,7 @@ void prof_report() {
     }
     for (auto& [k, val] : ms)
         basalt::log::info("basalt prefill prof", "%-14s %8.1f ms  (%d x, %.2f ms avg)", k.c_str(), val, cnt[k], val / cnt[k]);
-    for (auto& e : v) hipEventDestroy(e.e);
+    for (auto& e : v) hip_check_log(hipEventDestroy(e.e), "hipEventDestroy");
     v.clear();
 }
 }  // namespace detail

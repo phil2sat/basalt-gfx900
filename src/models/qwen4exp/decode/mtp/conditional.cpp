@@ -43,7 +43,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     hipGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
     if (exec) {
-        hipGraphExecDestroy(exec);
+        hip_check_log(hipGraphExecDestroy(exec), "hipGraphExecDestroy");
         exec = nullptr;
     }
     using namespace basalt::kernels;
@@ -72,7 +72,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         hipGraph_t g0 = nullptr;
         const bool ended = hipStreamEndCapture(cs_, &g0) == hipSuccess;
         ok = rec && ended && g0 != nullptr && hipGraphAddChildGraphNode(&prev, top, nullptr, 0, g0) == hipSuccess;
-        if (g0) hipGraphDestroy(g0);
+        if (g0) hip_check_log(hipGraphDestroy(g0), "hipGraphDestroy");
     }
     for (int j = 1; ok && j < steps; ++j) {
         hipGraphNodeParams np{};
@@ -101,9 +101,9 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         prev = node;
     }
     if (ok) ok = hipGraphInstantiate(&exec, top, 0) == hipSuccess;
-    if (top) hipGraphDestroy(top);
+    if (top) hip_check_log(hipGraphDestroy(top), "hipGraphDestroy");
     if (ok) {
-        hipGraphUpload(exec, cs_);
+        hip_check_log(hipGraphUpload(exec, cs_), "hipGraphUpload");
         ok = hipStreamSynchronize(cs_) == hipSuccess;
     }
     if (!ok) {
@@ -111,7 +111,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); one graph per "
                              "step from now on",
                      hipGetErrorString(e), err.empty() ? "" : ", ", err.c_str());
-        if (exec) hipGraphExecDestroy(exec);
+        if (exec) hip_check_log(hipGraphExecDestroy(exec), "hipGraphExecDestroy");
         exec = nullptr;
         cond_off_ = true;
         return false;

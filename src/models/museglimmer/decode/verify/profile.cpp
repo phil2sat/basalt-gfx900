@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -96,40 +97,40 @@ void DecodeEvents::enable(size_t max_windows) {
     on = true;
     // align the host clock to the event clock: poll an event's completion tightly, keep the smallest offset
     auto host_ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-    hipEventCreate(&cal);
-    hipEventRecord(cal, nullptr);
-    hipEventSynchronize(cal);
+    hip_check_log(hipEventCreate(&cal), "hipEventCreate");
+    hip_check_log(hipEventRecord(cal, nullptr), "hipEventRecord");
+    hip_check_log(hipEventSynchronize(cal), "hipEventSynchronize");
     cal_host = 1e30;
     hipEvent_t e;
-    hipEventCreate(&e);
+    hip_check_log(hipEventCreate(&e), "hipEventCreate");
     for (int i = 0; i < 200; ++i) {
-        hipEventRecord(e, nullptr);
+        hip_check_log(hipEventRecord(e, nullptr), "hipEventRecord");
         while (hipEventQuery(e) == hipErrorNotReady) {}
         const double h = host_ms();
         float t = 0;
-        hipEventElapsedTime(&t, cal, e);
+        hip_check_log(hipEventElapsedTime(&t, cal, e), "hipEventElapsedTime");
         cal_host = std::min(cal_host, h - (double) t);
     }
-    hipEventDestroy(e);
+    hip_check_log(hipEventDestroy(e), "hipEventDestroy");
 }
 
 void DecodeEvents::record(Kind k, hipStream_t s, size_t ahead) {
     if (!on) return;
     const size_t i = (window + ahead) * kKinds + k;
     if (i >= ev.size() || ev[i] == nullptr) return;
-    hipEventRecord(ev[i], s);
+    hip_check_log(hipEventRecord(ev[i], s), "hipEventRecord");
     set[i] = 1;
 }
 
 std::string DecodeEvents::report() {
     if (!on) return {};
-    hipDeviceSynchronize();
+    hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
     std::vector<double> v[8];
     std::vector<std::pair<double, unsigned>> idle;
     std::vector<size_t> idle_w;
     auto at = [&](size_t w, int k) { return ev[w * kKinds + k]; };
     auto ok = [&](size_t w, int k) { return w * kKinds + k < set.size() && set[w * kKinds + k]; };
-    auto el = [&](hipEvent_t a, hipEvent_t b) { float ms = 0; hipEventElapsedTime(&ms, a, b); return (double) ms; };
+    auto el = [&](hipEvent_t a, hipEvent_t b) { float ms = 0; hip_check_log(hipEventElapsedTime(&ms, a, b), "hipEventElapsedTime"); return (double) ms; };
     for (size_t w = 1; w + 1 <= window; ++w) {
         bool all = ok(w + 1, kVerifyPre) && ok(w + 1, kRunEntry);
         for (int k = 0; k < kRunEntry; ++k) all = all && ok(w, k);
@@ -251,7 +252,7 @@ std::string DecodeEvents::report() {
 
 void Verifier::collect_profile() {
     const ModelGeometry& g = *g_;
-    basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, hipMemcpyDeviceToHost);
+    hip_check_log(basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, hipMemcpyDeviceToHost), "device_copy");
     const int64_t L = g.n_layers;
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
     // the derived columns read stamps the hc-read kernels write themselves or the next layer's first; a slot no kernel

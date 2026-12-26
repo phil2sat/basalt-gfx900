@@ -880,7 +880,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
         if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) { (void) hipGetLastError(); dev = 0; }
         if (grid_of[dev] == 0) {
             int sms = 0;
-            hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+            hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
             grid_of[dev] = 2 * (sms > 0 ? sms : 64);
         }
         const dim3 g((unsigned) grid_of[dev]);

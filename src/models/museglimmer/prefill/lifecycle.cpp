@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -32,26 +33,26 @@ void Prefill::reset() {
 void Prefill::release() {
     if (!impl_) return;
     if (impl_->warm.fut.valid()) impl_->warm.fut.wait();
-    if (impl_->cs) hipStreamSynchronize(impl_->cs);
-    if (impl_->copy) hipStreamSynchronize(impl_->copy);
+    if (impl_->cs) hip_check_log(hipStreamSynchronize(impl_->cs), "hipStreamSynchronize");
+    if (impl_->copy) hip_check_log(hipStreamSynchronize(impl_->copy), "hipStreamSynchronize");
     for (int i = 0; i < RING_MAX; ++i) {
-        if (impl_->copied[i]) hipEventDestroy(impl_->copied[i]);
-        if (impl_->used[i]) hipEventDestroy(impl_->used[i]);
+        if (impl_->copied[i]) hip_check_log(hipEventDestroy(impl_->copied[i]), "hipEventDestroy");
+        if (impl_->used[i]) hip_check_log(hipEventDestroy(impl_->used[i]), "hipEventDestroy");
     }
     for (int b = 0; b < 2; ++b) {
-        if (impl_->hand[b]) hipFreeHost(impl_->hand[b]);
-        if (impl_->ple_copied[b]) hipEventDestroy(impl_->ple_copied[b]);
-        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) hipFreeHost(impl_->ple_emb_host[b]);
+        if (impl_->hand[b]) hip_check_log(hipFreeHost(impl_->hand[b]), "hipFreeHost");
+        if (impl_->ple_copied[b]) hip_check_log(hipEventDestroy(impl_->ple_copied[b]), "hipEventDestroy");
+        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) hip_check_log(hipFreeHost(impl_->ple_emb_host[b]), "hipFreeHost");
     }
-    if (impl_->copy) hipStreamDestroy(impl_->copy);
-    if (impl_->grp_host) hipFreeHost(impl_->grp_host);
+    if (impl_->copy) hip_check_log(hipStreamDestroy(impl_->copy), "hipStreamDestroy");
+    if (impl_->grp_host) hip_check_log(hipFreeHost(impl_->grp_host), "hipFreeHost");
     for (float* p : {impl_->cpu_x, impl_->cpu_rows})
-        if (p) hipFreeHost(p);
-    if (impl_->cpu_s) hipStreamDestroy(impl_->cpu_s);
+        if (p) hip_check_log(hipFreeHost(p), "hipFreeHost");
+    if (impl_->cpu_s) hip_check_log(hipStreamDestroy(impl_->cpu_s), "hipStreamDestroy");
     for (hipEvent_t e : {impl_->cpu_ev_in, impl_->cpu_ev_x, impl_->cpu_gev[0], impl_->cpu_gev[1], impl_->ahead_ev})
-        if (e) hipEventDestroy(e);
-    if (impl_->guess_host) hipFreeHost(impl_->guess_host);
-    for (void* p : impl_->owned) hipFree(p);
+        if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+    if (impl_->guess_host) hip_check_log(hipFreeHost(impl_->guess_host), "hipFreeHost");
+    for (void* p : impl_->owned) hip_check_log(hipFree(p), "hipFree");
 }
 
 void Prefill::set_session(core::SessionState& ss) { impl_->ss = &ss; }
@@ -67,7 +68,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
-    hipGetDevice(&m.device);
+    hip_check_log(hipGetDevice(&m.device), "hipGetDevice");
     if (stage_le_ < 0) stage_le_ = g.n_layers;
     if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
         err = "prefill: the stage's layer range is wrong";
@@ -108,7 +109,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     {
         const size_t need = 3 * T * K + (size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2));
         if (m.grp_n < need) {
-            if (m.grp_host) hipFreeHost(m.grp_host);
+            if (m.grp_host) hip_check_log(hipFreeHost(m.grp_host), "hipFreeHost");
             m.grp_host = m.grp_dev = nullptr;
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
@@ -119,7 +120,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
                 m.grp_n = need;
                 m.grp_tk = T * K;
             } else {                              // the copies, as before
-                if (h) hipFreeHost(h);
+                if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
                 (void) hipGetLastError();
             }
         }

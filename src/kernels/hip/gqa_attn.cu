@@ -1744,7 +1744,7 @@ __global__ void __launch_bounds__(HD) prompt_i8_merge_kernel(const float* __rest
 // the current device, for a per-device shared-memory opt-in
 int opt_in_device() {
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "gqa_prompt_attn: device %d out of range", dev);
         std::exit(1);
@@ -1786,8 +1786,8 @@ std::atomic<int> plan_device{-1};   // gqa_prompt_plan_device
 I8Plan plan_prompt_i8(int n_head, int64_t T, int64_t cells, size_t split_floats) {
     constexpr int kMaxSplits = 8;
     int dev = plan_device.load(std::memory_order_relaxed), sms = 0;
-    if (dev < 0) hipGetDevice(&dev);
-    hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev);
+    if (dev < 0) hip_check_log(hipGetDevice(&dev), "hipGetDevice");
+    hip_check_log(hipDeviceGetAttribute(&sms, hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
     sms = std::max(sms, 1);
     const auto waves = [&](int64_t blocks) { return (double) ((blocks + sms - 1) / sms); };
     const double keys = (double) cells;

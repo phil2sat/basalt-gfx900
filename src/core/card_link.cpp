@@ -1,4 +1,5 @@
 // src/core/card_link.cpp - see include/basalt/core/card_link.hpp.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/card_link.hpp"
 
@@ -14,7 +15,7 @@ namespace basalt::core {
 int enable_peer_access(int n, int& tried) {
     int pairs = 0, prev = 0;
     tried = 0;
-    hipGetDevice(&prev);
+    hip_check_log(hipGetDevice(&prev), "hipGetDevice");
     for (int a = 0; a < n; ++a)
         for (int b = 0; b < n; ++b) {
             int can = 0;
@@ -43,13 +44,13 @@ double probe_h2d_gbps(std::string* samples) {
     constexpr int kBursts = 4;
     void* h = nullptr;
     void* d = nullptr;
-    if (hipMallocHost(&h, kBytes) != hipSuccess) return -1.0;
+    if (hipHostMalloc(&h, kBytes) != hipSuccess) return -1.0;
     if (hipMalloc(&d, kBytes) != hipSuccess) {
-        hipFreeHost(h);
+        hip_check_log(hipFreeHost(h), "hipFreeHost");
         return -1.0;
     }
     std::memset(h, 0, kBytes);   // fault the pages in before timing
-    hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice);   // warmup: context up, copy engine primed
+    hip_check_log(hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice), "hipMemcpyAsync");   // warmup: context up, copy engine primed
     float ms[kBursts] = {};
     // the bursts run back to back on the stream, an event between each two
     hipEvent_t ev[kBursts + 1];
@@ -57,15 +58,15 @@ double probe_h2d_gbps(std::string* samples) {
     while (n_ev <= kBursts && hipEventCreate(&ev[n_ev]) == hipSuccess) ++n_ev;
     bool ok = n_ev == kBursts + 1;
     if (ok) {
-        hipEventRecord(ev[0]);
+        hip_check_log(hipEventRecord(ev[0]), "hipEventRecord");
         for (int b = 0; b < kBursts; ++b) {
-            hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice);
-            hipEventRecord(ev[b + 1]);
+            hip_check_log(hipMemcpyAsync(d, h, kBytes, hipMemcpyHostToDevice), "hipMemcpyAsync");
+            hip_check_log(hipEventRecord(ev[b + 1]), "hipEventRecord");
         }
         ok = hipEventSynchronize(ev[kBursts]) == hipSuccess;
         for (int b = 0; b < kBursts && ok; ++b) ok = hipEventElapsedTime(&ms[b], ev[b], ev[b + 1]) == hipSuccess;
     }
-    for (int i = 0; i < n_ev; ++i) hipEventDestroy(ev[i]);
+    for (int i = 0; i < n_ev; ++i) hip_check_log(hipEventDestroy(ev[i]), "hipEventDestroy");
     double bw = -1.0;
     if (samples != nullptr) samples->clear();
     for (int b = 0; b < kBursts && ok; ++b) {
@@ -78,8 +79,8 @@ double probe_h2d_gbps(std::string* samples) {
         }
     }
     if (!ok) (void) (void) hipGetLastError();
-    hipFree(d);
-    hipFreeHost(h);
+    hip_check_log(hipFree(d), "hipFree");
+    hip_check_log(hipFreeHost(h), "hipFreeHost");
     return bw;
 }
 

@@ -69,10 +69,10 @@ bool Gemm::prepare_handle(std::string& err) {
 
 Gemm::~Gemm() {
     if (handle_) hipblasDestroy((hipblasHandle_t) handle_);
-    if (convert_) hipFree(convert_);
+    if (convert_) hip_check_log(hipFree(convert_), "hipFree");
     if (!external_) {
-        if (scratch_) hipFree(scratch_);
-        if (workspace_) hipFree(workspace_);
+        if (scratch_) hip_check_log(hipFree(scratch_), "hipFree");
+        if (workspace_) hip_check_log(hipFree(workspace_), "hipFree");
     }
 }
 

@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -74,7 +75,7 @@ void Verifier::apply_lazy() {
     lz_pending_ = false;
     const basalt::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
     basalt::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
-    hipEventRecord(commit_done_, cm_);
+    hip_check_log(hipEventRecord(commit_done_, cm_), "hipEventRecord");
     commit_pending_ = true;
 }
 
@@ -88,7 +89,7 @@ bool Verifier::commit_begun() const {
 
 void Verifier::order_after_commit(bool solo) {
     if (!solo) apply_lazy();
-    if (commit_pending_) hipStreamWaitEvent(cs_, commit_done_, 0);
+    if (commit_pending_) hip_check_log(hipStreamWaitEvent(cs_, commit_done_, 0), "hipStreamWaitEvent");
 }
 
 // The commit on its own stream: the epoch's counters, the indexer and PLE commits, then the GDN items from `kCommitBlocks`
@@ -142,15 +143,15 @@ bool Verifier::capture_commit(std::string& err) {
     hipGraph_t graph = nullptr;
     const hipError_t ce = hipStreamEndCapture(cm_, &graph);
     if (!ok) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         return false;
     }
     if (ce != hipSuccess || hipGraphInstantiateWithFlags(&commit_exec_, graph, 0) != hipSuccess) {
-        if (graph) hipGraphDestroy(graph);
+        if (graph) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
         err = std::string("verify: commit capture: ") + hipGetErrorString(ce);
         return false;
     }
-    hipGraphDestroy(graph);
+    hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
     return true;
 }
 
@@ -168,8 +169,8 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         h_commit_[2 + max_t_] = (int32_t) commit_epoch_;
         std::atomic_thread_fence(std::memory_order_seq_cst);
         // after the window that produced the rows, on the commit's own stream
-        hipEventRecord(ev_commit_go_, cs_);
-        hipStreamWaitEvent(cm_, ev_commit_go_, 0);
+        hip_check_log(hipEventRecord(ev_commit_go_, cs_), "hipEventRecord");
+        hip_check_log(hipStreamWaitEvent(cm_, ev_commit_go_, 0), "hipStreamWaitEvent");
         decode_events().record(DecodeEvents::kCommitPre, cm_);
         const hipError_t le = hipGraphLaunch(commit_exec_, cm_);
         decode_events().record(DecodeEvents::kCommitPost, cm_);

@@ -1,5 +1,6 @@
 
 // src/models/qwen4exp/decode/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -657,8 +658,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             std::vector<float> hc((size_t) max_cells * (s.n_rot / 2)), hs((size_t) max_cells * (s.n_rot / 2));
             basalt::kernels::build_rope_table((int) s.n_rot, basalt::kernels::rope_scaling(), (int) max_cells,
                                               hc.data(), hs.data());
-            basalt::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, hipMemcpyHostToDevice);
-            basalt::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, hipMemcpyHostToDevice);
+            hip_check_log(basalt::core::device_copy(st.cos_tab, hc.data(), hc.size() * 4, hipMemcpyHostToDevice), "device_copy");
+            hip_check_log(basalt::core::device_copy(st.sin_tab, hs.data(), hs.size() * 4, hipMemcpyHostToDevice), "device_copy");
         }
         st.owns_rope = true;
         if (s.n_rot == 64)   // the native and prompt-path rope kernels read it (mrope.hpp)
@@ -669,13 +670,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     if (p.mode == 0) {
         std::vector<int32_t> tab((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) tab[(size_t) i] = (int32_t) i;
-        basalt::core::device_copy(st.page_table, tab.data(), tab.size() * 4, hipMemcpyHostToDevice);
+        hip_check_log(basalt::core::device_copy(st.page_table, tab.data(), tab.size() * 4, hipMemcpyHostToDevice), "device_copy");
     } else if (p.mode == 1) {
         basalt::kernels::kv_stream_reset(st.map, nullptr);
     } else {
         basalt::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
     }
-    hipDeviceSynchronize();
+    hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
     return c.used;
 }
 
@@ -694,31 +695,31 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     const int64_t pages = st.kv_arena != nullptr ? st.kv_arena->cells() / s.page_size : st.n_slots;
     const size_t rows = (size_t) pages * s.n_head_kv * s.page_size;
     if (st.kv_hybrid) {
-        hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
-        hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
-        hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
+        hip_check_log(hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs), "hipMemsetAsync");
     } else if (st.kv_q4) {
-        hipMemsetAsync(st.k_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
-        hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
+        hip_check_log(hipMemsetAsync(st.k_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.v_q4, 0, rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs), "hipMemsetAsync");
     } else if (st.kv_int8) {
-        hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs);
-        hipMemsetAsync(st.v_q, 0, rows * s.head_dim, cs);
-        hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
-        hipMemsetAsync(st.v_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs);
+        hip_check_log(hipMemsetAsync(st.k_q, 0, rows * s.head_dim, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.v_q, 0, rows * s.head_dim, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.k_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.v_scale, 0, rows * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2, cs), "hipMemsetAsync");
     } else {
-        hipMemsetAsync(st.k_pool, 0, rows * s.head_dim * 2, cs);
-        hipMemsetAsync(st.v_pool, 0, rows * s.head_dim * 2, cs);
+        hip_check_log(hipMemsetAsync(st.k_pool, 0, rows * s.head_dim * 2, cs), "hipMemsetAsync");
+        hip_check_log(hipMemsetAsync(st.v_pool, 0, rows * s.head_dim * 2, cs), "hipMemsetAsync");
     }
     // A streamed state starts over with nothing resident. Its host copy is not cleared (GBs over PCIe per new
     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
     // carries the unwritten cells past the end, which nothing reads.
     if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
-    hipMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
-    hipMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+    hip_check_log(hipMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs), "hipMemsetAsync");
+    hip_check_log(hipMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs), "hipMemsetAsync");
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
     const int64_t pooled_rows =
         st.kv_arena != nullptr ? std::min(st.idx_pooled_rows, st.kv_arena->cells() / s.idx_block + 2) : st.idx_pooled_rows;
-    hipMemsetAsync(st.idx_pooled, 0, (size_t) pooled_rows * s.idx_dim * 4, cs);
+    hip_check_log(hipMemsetAsync(st.idx_pooled, 0, (size_t) pooled_rows * s.idx_dim * 4, cs), "hipMemsetAsync");
 }
 
 namespace {
@@ -908,16 +909,16 @@ void stage_timing_name(int slot, const char* name) {
 }
 
 static void st_begin(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) hipEventRecord(g_st.a[layer][slot], (hipStream_t) stream);
+    if (g_st.on && layer < 64) hip_check_log(hipEventRecord(g_st.a[layer][slot], (hipStream_t) stream), "hipEventRecord");
 }
 
 static void st_end(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) hipEventRecord(g_st.b[layer][slot], (hipStream_t) stream);
+    if (g_st.on && layer < 64) hip_check_log(hipEventRecord(g_st.b[layer][slot], (hipStream_t) stream), "hipEventRecord");
 }
 
 void stage_timing_report(int64_t n_layers) {
     if (!g_st.on) return;
-    hipDeviceSynchronize();
+    hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
     double tot[STAGE_SLOTS] = {};
     for (int s = 0; s < g_st.nslots; ++s) {
         for (int64_t l = 0; l < n_layers && l < 64; ++l) {
@@ -1091,7 +1092,7 @@ uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
 auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (hipHostMalloc(h, n, hipHostMallocMapped) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostMalloc(%s) failed", what);            return false;        }        if (hipHostGetDevicePointer(d, *h, 0) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
-void doorbell_free(Doorbell& db) {    if (db.h_x_f) hipFreeHost(db.h_x_f);    if (db.h_ids) hipFreeHost(db.h_ids);    if (db.h_weights) hipFreeHost(db.h_weights);    if (db.h_seq) hipFreeHost(db.h_seq);    if (db.h_flag) hipFreeHost(db.h_flag);    db = Doorbell{};}
+void doorbell_free(Doorbell& db) {    if (db.h_x_f) hip_check_log(hipFreeHost(db.h_x_f), "hipFreeHost");    if (db.h_ids) hipFreeHost(db.h_ids);    if (db.h_weights) hipFreeHost(db.h_weights);    if (db.h_seq) hipFreeHost(db.h_seq);    if (db.h_flag) hipFreeHost(db.h_flag);    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;
     if (db.h_flag) *(volatile uint32_t*) db.h_flag = 0;

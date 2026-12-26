@@ -5,6 +5,7 @@
 // caches (kernels/attn_prompt.cu), the rest are the decode forward's kernels over all the rows. A chunk leaves the caches as
 // the decode forward leaves them: a full visit's cells, a sliding-window visit's ring (the chunk's keys are staged, then
 // its last positions moved in) and the convolution rings' last kConvRing positions.
+#include "basalt/kernels/hip_check.hpp"
 #include "models/inkling2/prompt.hpp"
 
 #include "basalt/kernels/dense_ops.hpp"
@@ -1034,7 +1035,7 @@ private:
         }
         const int64_t rem = take - first_part;
         if (rem > 0) {
-            hipMemcpyPeerAsync(dst_base, dst_dev, src_base, src_dev, (size_t) rem * cell_bytes, s);
+            hip_check_log(hipMemcpyPeerAsync(dst_base, dst_dev, src_base, src_dev, (size_t) rem * cell_bytes, s), "hipMemcpyPeerAsync");
         }
     }
 
@@ -1062,11 +1063,11 @@ private:
                 pp_copy_wrapped_swa(sh.v, dev0_, peer_c.v, dev1_, sh.cap, pos, swa_keep, cell_bytes, p2p_s0_);
             } else {
                 const size_t full_bytes = (size_t) pos * cell_bytes;
-                hipMemcpyPeerAsync(sh.k, dev0_, peer_c.k, dev1_, full_bytes, p2p_s0_);
-                hipMemcpyPeerAsync(sh.v, dev0_, peer_c.v, dev1_, full_bytes, p2p_s0_);
+                hip_check_log(hipMemcpyPeerAsync(sh.k, dev0_, peer_c.k, dev1_, full_bytes, p2p_s0_), "hipMemcpyPeerAsync");
+                hip_check_log(hipMemcpyPeerAsync(sh.v, dev0_, peer_c.v, dev1_, full_bytes, p2p_s0_), "hipMemcpyPeerAsync");
             }
-            hipMemcpyPeerAsync(sh.k_ring, dev0_, peer_c.k_ring, dev1_, kv_ring_bytes, p2p_s0_);
-            hipMemcpyPeerAsync(sh.v_ring, dev0_, peer_c.v_ring, dev1_, kv_ring_bytes, p2p_s0_);
+            hip_check_log(hipMemcpyPeerAsync(sh.k_ring, dev0_, peer_c.k_ring, dev1_, kv_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(sh.v_ring, dev0_, peer_c.v_ring, dev1_, kv_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
         }
 
         cudaSetDevice(dev1_);
@@ -1080,11 +1081,11 @@ private:
                 pp_copy_wrapped_swa(sh.v, dev1_, local_c.v, dev0_, sh.cap, pos, swa_keep, cell_bytes, p2p_s1_);
             } else {
                 const size_t full_bytes = (size_t) pos * cell_bytes;
-                hipMemcpyPeerAsync(sh.k, dev1_, local_c.k, dev0_, full_bytes, p2p_s1_);
-                hipMemcpyPeerAsync(sh.v, dev1_, local_c.v, dev0_, full_bytes, p2p_s1_);
+                hip_check_log(hipMemcpyPeerAsync(sh.k, dev1_, local_c.k, dev0_, full_bytes, p2p_s1_), "hipMemcpyPeerAsync");
+                hip_check_log(hipMemcpyPeerAsync(sh.v, dev1_, local_c.v, dev0_, full_bytes, p2p_s1_), "hipMemcpyPeerAsync");
             }
-            hipMemcpyPeerAsync(sh.k_ring, dev1_, local_c.k_ring, dev0_, kv_ring_bytes, p2p_s1_);
-            hipMemcpyPeerAsync(sh.v_ring, dev1_, local_c.v_ring, dev0_, kv_ring_bytes, p2p_s1_);
+            hip_check_log(hipMemcpyPeerAsync(sh.k_ring, dev1_, local_c.k_ring, dev0_, kv_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(sh.v_ring, dev1_, local_c.v_ring, dev0_, kv_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
         }
         cudaSetDevice(dev0_);
         cudaStreamSynchronize(p2p_s0_);
@@ -1107,10 +1108,10 @@ private:
                 pp_copy_wrapped_swa(local_c.k, dev0_, sh.k, dev1_, sh.cap, end_pos, swa_keep, cell_bytes, p2p_s1_);
                 pp_copy_wrapped_swa(local_c.v, dev0_, sh.v, dev1_, sh.cap, end_pos, swa_keep, cell_bytes, p2p_s1_);
             }
-            hipMemcpyPeerAsync(local_c.k_ring, dev0_, sh.k_ring, dev1_, kv_ring_bytes, p2p_s1_);
-            hipMemcpyPeerAsync(local_c.v_ring, dev0_, sh.v_ring, dev1_, kv_ring_bytes, p2p_s1_);
-            hipMemcpyPeerAsync(local_c.a_ring, dev0_, peer_c.a_ring, dev1_, am_ring_bytes, p2p_s1_);
-            hipMemcpyPeerAsync(local_c.m_ring, dev0_, peer_c.m_ring, dev1_, am_ring_bytes, p2p_s1_);
+            hip_check_log(hipMemcpyPeerAsync(local_c.k_ring, dev0_, sh.k_ring, dev1_, kv_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(local_c.v_ring, dev0_, sh.v_ring, dev1_, kv_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(local_c.a_ring, dev0_, peer_c.a_ring, dev1_, am_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(local_c.m_ring, dev0_, peer_c.m_ring, dev1_, am_ring_bytes, p2p_s1_), "hipMemcpyPeerAsync");
         }
     }
 
@@ -1136,10 +1137,10 @@ private:
                 pp_copy_wrapped_swa(peer_c.k, dev1_, sh.k, dev0_, sh.cap, end_pos, swa_keep, cell_bytes, p2p_s0_);
                 pp_copy_wrapped_swa(peer_c.v, dev1_, sh.v, dev0_, sh.cap, end_pos, swa_keep, cell_bytes, p2p_s0_);
             }
-            hipMemcpyPeerAsync(peer_c.k_ring, dev1_, sh.k_ring, dev0_, kv_ring_bytes, p2p_s0_);
-            hipMemcpyPeerAsync(peer_c.v_ring, dev1_, sh.v_ring, dev0_, kv_ring_bytes, p2p_s0_);
-            hipMemcpyPeerAsync(peer_c.a_ring, dev1_, local_c.a_ring, dev0_, am_ring_bytes, p2p_s0_);
-            hipMemcpyPeerAsync(peer_c.m_ring, dev1_, local_c.m_ring, dev0_, am_ring_bytes, p2p_s0_);
+            hip_check_log(hipMemcpyPeerAsync(peer_c.k_ring, dev1_, sh.k_ring, dev0_, kv_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(peer_c.v_ring, dev1_, sh.v_ring, dev0_, kv_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(peer_c.a_ring, dev1_, local_c.a_ring, dev0_, am_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
+            hip_check_log(hipMemcpyPeerAsync(peer_c.m_ring, dev1_, local_c.m_ring, dev0_, am_ring_bytes, p2p_s0_), "hipMemcpyPeerAsync");
         }
 
         cudaSetDevice(dev1_);

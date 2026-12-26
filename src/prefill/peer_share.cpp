@@ -103,7 +103,7 @@ struct PeerShare::Impl {
         cv.wait(lk, [&] { return jobs.empty() && !busy; });
     }
     void work() {
-        hipSetDevice(peer);
+        hip_check_log(hipSetDevice(peer), "hipSetDevice");
         for (;;) {
             std::function<void()> f;
             {
@@ -175,7 +175,7 @@ struct PeerShare::Impl {
         ctx->run(p, ps);
         L.act(gu, h, l, ps);
         mmq::quantize(h, nullptr, hq, L.d_type, d.n_ff, d.n_ff, l.rows, ps);
-        hipStreamWaitEvent(ps, ev_out[b], 0);   // the last rows out of this buffer have left
+        hip_check_log(hipStreamWaitEvent(ps, ev_out[b], 0), "hipStreamWaitEvent");   // the last rows out of this buffer have left
         mmq::Product q = p;
         q.w = l.stage + L.down_off + L.d_stride * (size_t) l.q0;
         q.type = L.d_type;
@@ -207,35 +207,35 @@ struct PeerShare::Impl {
             for (hipStream_t s : {s_stage, s_prod, s_out})
                 if (s) (void) hipStreamQuery(s);
             for (hipStream_t s : {s_stage, s_prod, s_out})
-                if (s) hipStreamSynchronize(s);
+                if (s) hip_check_log(hipStreamSynchronize(s), "hipStreamSynchronize");
         }
         if (main >= 0) {
             const core::OnDevice od(main);
             for (hipStream_t s : {s_main, s_rows})
-                if (s) hipStreamSynchronize(s);
+                if (s) hip_check_log(hipStreamSynchronize(s), "hipStreamSynchronize");
         }
         if (peer >= 0) {
             const core::OnDevice od(peer);
             for (hipStream_t s : {s_stage, s_prod, s_out})
-                if (s) hipStreamDestroy(s);
-            if (ev_xin) hipEventDestroy(ev_xin);
+                if (s) hip_check_log(hipStreamDestroy(s), "hipStreamDestroy");
+            if (ev_xin) hip_check_log(hipEventDestroy(ev_xin), "hipEventDestroy");
             for (int b = 0; b < kMaxBufs; ++b)
                 for (hipEvent_t e : {ev_staged[b], ev_free[b], ev_done[b], ev_out[b]})
-                    if (e) hipEventDestroy(e);
+                    if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
             ctx.reset();
-            for (void* p : dev_peer) hipFree(p);
+            for (void* p : dev_peer) hip_check_log(hipFree(p), "hipFree");
         }
         if (main >= 0) {
             const core::OnDevice od(main);
             for (hipStream_t s : {s_main, s_rows})
-                if (s) hipStreamDestroy(s);
+                if (s) hip_check_log(hipStreamDestroy(s), "hipStreamDestroy");
             for (hipEvent_t e : {ev_x, ev_xq, ev_end})
-                if (e) hipEventDestroy(e);
+                if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
             for (hipEvent_t e : ev_rows)
-                if (e) hipEventDestroy(e);
-            if (dxq) hipFree(dxq);
+                if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
+            if (dxq) hip_check_log(hipFree(dxq), "hipFree");
         }
-        for (void* p : host) hipFreeHost(p);
+        for (void* p : host) hip_check_log(hipFreeHost(p), "hipFreeHost");
     }
 };
 
@@ -323,7 +323,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         m->main = main_device;
         const core::OnDevice od(main_device);
         int lo = 0, hi = 0;
-        hipDeviceGetStreamPriorityRange(&lo, &hi);
+        hip_check_log(hipDeviceGetStreamPriorityRange(&lo, &hi), "hipDeviceGetStreamPriorityRange");
         ok = ok && hipStreamCreateWithFlags(&m->s_main, hipStreamNonBlocking) == hipSuccess &&
              hipStreamCreateWithPriority(&m->s_rows, hipStreamNonBlocking, hi) == hipSuccess &&
              hipEventCreateWithFlags(&m->ev_x, hipEventDisableTiming) == hipSuccess &&

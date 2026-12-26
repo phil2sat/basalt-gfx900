@@ -2,8 +2,10 @@
 // Host translation units (the parity tests) read reference halves with HIP's names.
 #include <hip/hip_fp16.h>
 #include <cstring>
-inline __half __ushort_as_half(uint16_t bits) { __half h; std::memcpy(&h, &bits, 2); return h; }
-inline uint16_t __half_as_ushort(__half h) { uint16_t b; std::memcpy(&b, &h, 2); return b; }
+// `__builtin_bit_cast` and not `std::memcpy`: HIP's `__half` has a protected member, so a memcpy trips
+// `-Wclass-memaccess` ("copying an object of type 'struct __half' ... from an array of 'uint16_t'").
+inline __half __ushort_as_half(uint16_t bits) { return __builtin_bit_cast(__half, bits); }
+inline uint16_t __half_as_ushort(__half h) { return __builtin_bit_cast(uint16_t, h); }
 #endif
 
 // include/basalt/kernels/hip_ops.hpp - device operations HIP's own headers do not declare for gfx900.
@@ -160,3 +162,5 @@ __device__ __forceinline__ void trap_device() {
 }  // namespace basalt::kernels
 
 #endif  // device-only file
+
+#include "basalt/kernels/hip_check.hpp"

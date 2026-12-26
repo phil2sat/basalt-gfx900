@@ -2730,7 +2730,10 @@ constexpr int kDownSub8Rows = 32;
 template<int TD, bool DEP = false, bool SKIP_HOT = false, int NC = kGrpNc<TD>, int ROWS = kDownSub8Rows,
          bool STAGE_HQ = false>
 #if defined(__HIP_PLATFORM_AMD__)
-__global__ void __launch_bounds__(ROWS * 8, (STAGE_HQ && ROWS == 32) ? 4 : ((STAGE_HQ && ROWS == 16) ? 8 : 1))
+// gfx900 cannot meet 8 blocks/SIMD for the 128-thread staged copies: the 16-row forms reach 4 blocks (and 3 for NC 8)
+// at their register use, so the target says what the card actually achieves instead of asking for an occupancy the
+// linker then reports as missed.
+__global__ void __launch_bounds__(ROWS * 8, (STAGE_HQ && ROWS == 32) ? 4 : ((STAGE_HQ && ROWS == 16) ? 3 : 1))
 #else
 __global__ void __launch_bounds__(ROWS * 8)
 #endif
@@ -3787,8 +3790,8 @@ __global__ void __launch_bounds__(256, 2) native_down_stream_kernel(const unsign
 int sm_count() {
     static int sms[64] = {};
     int dev = 0;
-    hipGetDevice(&dev);
-    if (sms[dev] == 0) hipDeviceGetAttribute(&sms[dev], hipDeviceAttributeMultiprocessorCount, dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
+    if (sms[dev] == 0) hip_check_log(hipDeviceGetAttribute(&sms[dev], hipDeviceAttributeMultiprocessorCount, dev), "hipDeviceGetAttribute");
     return sms[dev];
 }
 
@@ -3805,7 +3808,7 @@ bool stream_smem_one() {
 void stream_smem() {
     static bool set[64] = {};
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     if (set[dev]) return;
     set[dev] = stream_smem_one<40, 1>() && stream_smem_one<40, 2>() && stream_smem_one<46, 1>() && stream_smem_one<46, 2>();
 }

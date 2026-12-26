@@ -814,7 +814,7 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
                const QsaShapes& s, float* attn, int64_t n_q, hipStream_t st) {
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device (a layer split runs this on several)
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     const int bytes = (int) sizeof(Smem3<F16>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
@@ -845,7 +845,7 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
             const QsaShapes& s, float* attn, int64_t n_q, hipStream_t st) {
     static std::atomic<bool> attr[64];   // per device, as above
     int dev = 0;
-    hipGetDevice(&dev);
+    hip_check_log(hipGetDevice(&dev), "hipGetDevice");
     const int bytes = (int) sizeof(Smem<KV_MODE>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {

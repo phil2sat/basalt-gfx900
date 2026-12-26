@@ -106,17 +106,17 @@ bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int
     if (n_embd < 1 || n_embd > (int64_t) THREADS * MAXK) { err = "control vector: unsupported n_embd"; return false; }
     if (s.empty() || dir.size() != s.size() * (size_t) n_embd) { err = "control vector: bad table sizes"; return false; }
     int prev = 0;   // a new vector replaces the old one on every device
-    hipGetDevice(&prev);
+    hip_check_log(hipGetDevice(&prev), "hipGetDevice");
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].dir == nullptr) continue;
-        hipSetDevice(d);
-        hipDeviceSynchronize();
-        hipFree(g_dev[d].dir);
-        hipFree(g_dev[d].s);
-        hipFree(g_dev[d].on);
+        hip_check_log(hipSetDevice(d), "hipSetDevice");
+        hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");
+        hip_check_log(hipFree(g_dev[d].dir), "hipFree");
+        hip_check_log(hipFree(g_dev[d].s), "hipFree");
+        hip_check_log(hipFree(g_dev[d].on), "hipFree");
         g_dev[d] = DevTables{};
     }
-    hipSetDevice(prev);
+    hip_check_log(hipSetDevice(prev), "hipSetDevice");
     g_dir_host = dir;
     g_s_host = s;
     g_on_host = true;
@@ -140,15 +140,15 @@ bool cvec_replicate(std::string& err) { return !g_cvec.loaded() || upload_here(e
 void cvec_set_enabled(bool on) {
     if (!g_cvec.loaded() || on == g_on_host) return;
     int prev = 0;
-    hipGetDevice(&prev);
+    hip_check_log(hipGetDevice(&prev), "hipGetDevice");
     const int v = on ? 1 : 0;
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].on == nullptr) continue;
-        hipSetDevice(d);
-        hipDeviceSynchronize();   // nothing in flight may still read the flag
-        basalt::core::device_copy(g_dev[d].on, &v, sizeof(int), hipMemcpyHostToDevice);
+        hip_check_log(hipSetDevice(d), "hipSetDevice");
+        hip_check_log(hipDeviceSynchronize(), "hipDeviceSynchronize");   // nothing in flight may still read the flag
+        hip_check_log(basalt::core::device_copy(g_dev[d].on, &v, sizeof(int), hipMemcpyHostToDevice), "device_copy");
     }
-    hipSetDevice(prev);
+    hip_check_log(hipSetDevice(prev), "hipSetDevice");
     g_on_host = on;
 }
 
