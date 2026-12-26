@@ -445,3 +445,38 @@ GPU-Arbeit im selben Layer ueberlagert (GPU braucht 210 us nach dem Doorbell bis
 
 Konsequenz: CPU/GPU-Transfer, Experten-Prefetch und Pool-Aufteilung sind **nicht** der Hebel; der Posten ist
 abgehakt. Auch die Zahl der CPU-Experten (0,41 je Layer) ist kein Thema mehr.
+
+## Abschluss Kernel- und Tokensuche Qwen4Exp (2025-12-26)
+
+**Ergebnis: 31,85 t/s steady** (Median-Tokenzeit der zweiten Haelfte, 1200 Token Streaming, Hitrate 95,5 %),
+Session-Start 30,92 t/s. Jede uebernommene Aenderung ist bitgleich verifiziert (Parity-Suiten bzw. Hash der
+generierten Tokens unveraendert).
+
+| Aenderung | Commit | Effekt |
+|---|---|---|
+| QSA-Decode-Attention: Value-Pass auf zwei Head-Gruppen (512 Threads) | `38b534ae` | 78 -> 47 us je Chunk-Kernel, 102 -> 70 us je Call; `attention` im Profil 1,08 -> 0,64 ms |
+| Q8_0-Einzeilenkern: eine Ausgabezeile je Block (`BASALT_Q80_ROWS`), 1,9x bei 4096 Zeilen | `936ff9b1` | `z` 2,09 -> 0,99 ms, `out-proj` 1,24 -> 1,32 (Rauschen) |
+| hc-Read: `kHcSplit` statt `kHcStaged` (LDS-Staging kostete je Block eine Aktivierungskopie) | `fbfd18fd` | Read 88,9 -> 77,9 us |
+| hc-`up`: Epilog je Zeile parallel statt seriell auf Lane 0 | `9c5f5a08` | Read 77,9 -> 69,6 us; Motor 30,92 -> 31,46 t/s |
+| CPU-Experten: Gate-dann-Up-Streaming + Prefetch 8 Bloecke | `b042674f` | Expertenstream 12,9 -> 14,4 GB/s; Motor -> 31,79 t/s |
+| Shared-Expert Gate/Up in einem Launch (`native_mmvq_pair`) | `d739cf35` | bitgleich, im Motor neutral (31,85) |
+| MoE-T=1-Hit-Kernel (`dm_hit_gu_kernel`/`dm_hit_down_kernel`) wieder im Baum, Schalter `BASALT_DM_HIT=1`, Default aus | `57fb91a8` | gemessen kein Gewinn (30,87 gegen 30,92) |
+
+**Gemessen und verworfen** (nicht wiederholen): MoE-Hit-Kernel; `gr_down_reg` (isoliert 6,7 us schneller, im Ablauf
+11,5 us langsamer); hc-Warpzahlen 4/2; `UPM_COLS` 4/2/1; 1-Zeilen-Prefetch im `up`; mehrzeilige CPU-Q8_0-Dots
+(L3 +32 %, DDR3 -14 %); `--pool-workers 6`; `checkpoint-pool-mib 512`; Prefetch-Abstaende 24/32/48;
+`waitCPU` als Engpass (real 0,09 ms/Token laut `--wait-stats`).
+
+**Was am Motor noch offen bleibt, aber nicht ohne Numerik-Entscheidung geht:** hc-`down` mit mehr Bloecken
+(33 auf 64 CUs, ~40 us isoliert) — nicht bitgleich aufteilbar; `--spec 2` (MTP) ist aus (Nutzer-Setting).
+
+**Der Expert-Profile (`data/profiles/qwen4exp-40x256.prof`)**: Binaerdatei, Kopf 5 x uint32
+{version=1, n_layers=40, n_expert=256, slots=10240, n_ranked=10240}, danach `n_ranked` Paare (uint16 layer,
+uint16 expert) in Rangfolge. Es ist die **Routing-Haeufigkeit** aller (Layer, Experte)-Paare aus echtem Betrieb
+(`--expert-profile-save`/`-save-every`, aus den Nutzungszaehlern des adaptiven Tiers). Beim Laden fuellt
+`load/cache_fill.cpp` den VRAM-Experten-Cache **einmalig** in dieser Reihenfolge (Log: "pre-filled 3703 of 3703
+slots from the profile"), bis die Kapazitaet voll ist; danach findet die Decode-Zuteilung keinen Platz mehr, d. h.
+jeder nicht im Profil gefuehrte Experte bleibt ein CPU-Miss. Das Profil ist damit die **Richtlinie** (welche
+Experten im VRAM wohnen), nicht nur ein Hinweis.
+
+**Tokensuche/Kernelarbeit Qwen4Exp: abgeschlossen.**
