@@ -18,10 +18,13 @@ __global__ void rope_kernel(float* values, int n_heads, int head_dim, int64_t po
     const float inv = powf(theta, -(2.0f * pair) / head_dim);
     float s, c;
     sincosf(static_cast<float>(position) * inv, &s, &c);
-    const int at = h * head_dim + 2 * pair;
-    const float x = values[at], y = values[at + 1];
-    values[at] = x * c - y * s;
-    values[at + 1] = x * s + y * c;
+    // Match transformers' rotate_half / NeoX layout: pair dimension i with i + head_dim / 2.
+    const int base = h * head_dim;
+    const int half = head_dim / 2;
+    const float x = values[base + pair];
+    const float y = values[base + half + pair];
+    values[base + pair] = x * c - y * s;
+    values[base + half + pair] = x * s + y * c;
 }
 __global__ void cache_kv_kernel(const float* k, const float* v, float* kc, float* vc,
                                 int row_values, int position) {

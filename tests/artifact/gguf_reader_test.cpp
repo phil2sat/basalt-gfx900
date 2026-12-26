@@ -59,17 +59,6 @@ std::filesystem::path write_gguf(const std::vector<std::string>& names) {
 int main() {
     std::printf("gguf_reader_test\n");
     {
-        int elems = 0, bytes = 0;
-        const bool known = basalt::block_geometry(41, elems, bytes);
-        basalt::TensorInfo tensor;
-        tensor.shape = {128, 512};
-        tensor.type = 41;
-        check(known && elems == 128 && bytes == 18, "Q1_0 GGUF block geometry is 128 values / 18 bytes");
-        check(basalt::tensor_payload_bytes(tensor) == 512ull * 18ull,
-              "Q1_0 tensor payload size follows GGUF block geometry");
-    }
-
-    {
         const auto path = write_gguf({"blk.0.attn_q.weight", "blk.0.attn_k.weight"});
         std::string err;
         size_t n = 0;

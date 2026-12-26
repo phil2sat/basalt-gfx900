@@ -5,7 +5,7 @@
 
 namespace basalt::kernels {
 
-// Native GGUF Q1_0, Q2_0, Q4_0, Q5_0, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL
+// Native GGUF Q2_0, Q4_0, Q5_0, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL
 // and IQ4_XS / HIP Q8_1 adapters, pinned to llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d, generic MMVQ.
 // All pointers are device pointers, at least 4-byte aligned, with no overlap.
@@ -85,9 +85,6 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
 void native_q5_k_f32(const void* weights, const float* x, void* scratch_q8_1,
                      float* y, int n_in, int n_out, int ncols, void* stream);
 
-// Q1_0 is 128 sign-only values per 18-byte block; Q8_1 activations remain the shared input format.
-void native_q1_0_mmvq(const void* weights, const void* x_q8_1, float* y,
-                      int n_in, int n_out, int ncols, void* stream);
 void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream);
 

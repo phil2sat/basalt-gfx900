@@ -106,9 +106,12 @@ bool test_rope(hipStream_t stream) {
             const float inv = std::pow(theta, -2.0f * p / hd);
             const float angle = position * inv;
             const float c = std::cos(angle), s = std::sin(angle);
-            const size_t i = static_cast<size_t>(h * hd + p * 2);
-            const float a = x[i], b = x[i + 1];
-            x[i] = a * c - b * s; x[i + 1] = a * s + b * c;
+            const size_t base = static_cast<size_t>(h * hd);
+            const size_t i = base + static_cast<size_t>(p);
+            const size_t j = base + static_cast<size_t>(hd / 2 + p);
+            const float a = x[i], b = x[j];
+            x[i] = a * c - b * s;
+            x[j] = a * s + b * c;
         }
     };
     reference(eq, heads); reference(ek, kv_heads);

@@ -207,10 +207,6 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
         elems = 64;
         bytes = 36;
         return true;
-    case 41:   // Q1_0: one scale plus 128 sign bits
-        elems = 128;
-        bytes = 18;
-        return true;
     case 42:
         elems = 64;
         bytes = 18;

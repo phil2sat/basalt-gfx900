@@ -68,7 +68,6 @@ struct Case {
 
 // the types a head or a projection can have in this model
 const Case CASES[] = {
-    {"Q1_0", 41, 2048, 512, 128, 18, {0, -1}},
     {"Q4_0", 2, 2048, 512, 32, 18, {0, -1}},          // Q40Block: half d
     {"Q8_0", 8, 2048, 512, 32, 34, {0, -1}},          // Q80Block: half d
     {"Q4_K", 12, 2048, 512, 256, 144, {0, 2}},        // Q4KBlock: half2 dm
