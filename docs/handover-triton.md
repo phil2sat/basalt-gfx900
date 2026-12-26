@@ -682,3 +682,27 @@ Regel fuer alle weiteren Schritte: jede Aenderung ist eine AENDERUNG an der vorh
 geschrieben. Wo ein shared Kernel die Muse-Form nicht kann (z.B. `gqa_window_attn`: GMAX 8 Query-Heads je KV-Head,
 Muse hat 16), wird der vorhandene Kernel erweitert (Schleife ueber die Kopfgruppen im Block / Lead-Stride) statt ein
 zweiter daneben gesetzt.
+
+### Der Andockpunkt: was qwen4exp liefert, was Muse einsetzt
+
+Die gesamte Ansteuerung bleibt qwen4exp und wird NICHT angefasst: `decode/session.cpp` (SessionState, Graphs,
+Capture/Replay, Zero, Copy-Cells), `decode/kv_arena.cpp` (elastische KV-Pools), `decode/verify/*` (Fenster-Verify,
+Batch-Runden, Commit/Rewind), `serve/mgm_*` (Slots, Prompt-Cache, Checkpoints, Konversation, Parken, Sampling),
+`load/*` (Plan, `place_start`, `WeightTable`, `NativeDense`, Sessions), `prefill/gemm_hip.cu` + `projection.cpp`
+(GEMM ueber hipBLAS).  Auch `gemv_quantized`/`plane_ptrs`/`project_bf16`/`s_gemv`/`native_mmvq` in `decode/layer.cpp`
+bleiben.
+
+Ausgetauscht wird nur die Layer-Mathe an genau drei Stellen in `decode/layer.cpp`:
+- `block_layer(...)`        : eine Schicht = Attention-Sublayer + SwiGLU-FFN (Muse), statt hc+GDN/QSA+MoE.
+- `block_layer_pre/post(...)`: fuer den Capture-Pfad; bei Muse (keine CPU-Experten, kein Doorbell) ist `pre` die
+                              ganze Schicht und `post` leer.
+- `embed_row`/`lm_head`     : bleiben in der Struktur; `embed_row` = `dequant_f32` + gewichtslose RMS-Norm
+                              (Kernel aus dem .bak: `rms_norm_rows_noweight`), `lm_head` = `native_mmvq`-Head +
+                              `logit_scale` + Softcap 20 (Kernel `logit_softcap` aus dem .bak).
+Die Attention selbst: `attn_qk_prepare` (shared, `rot == 0` fuer die 13 globalen Layer, `RopeSpec::consecutive`) +
+die getesteten Fenster-/Global-Kernels aus dem .bak (`attn_decode`, `attn_prompt`, `attn_gate_mul`).
+
+Session-seitig bleiben `SessionState`/`session_init`/`session_token`/`session_capture_*` wie sie sind; geaendert wird
+nur die je-Schicht-Auswahl: jedes der 52 Layer ist eine Attention-Schicht, die KV-Zellen je Layer sind
+`layer_kv_cells(g, l, max_cells)` (Ring 2048 auf 39, Kontext auf 13), der `is_qsa_layer`-Zweig wird zum
+`is_global_layer`-Zweig (dieselbe Menge: jeder 4. Layer) und der GDN-Zweig entfaellt, weil es keine GDN-Schicht gibt.
