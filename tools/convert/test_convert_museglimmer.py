@@ -119,6 +119,13 @@ class MuseGlimmerArchTest(unittest.TestCase):
         self.arch.split_source(model, metadata())
         self.arch.check(metadata(), {})
 
+    def test_q1_0_embedding_is_supported_by_the_native_decoder(self):
+        source = tensors()
+        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 41, "Q1_0", 0)
+        model = FakeModel(source)
+        self.arch.split_source(model, metadata())
+        self.arch.check(metadata(), {})
+
     def test_q4_0_embedding_is_rejected_without_an_embedding_decoder(self):
         source = tensors()
         source[0] = TensorInfo("token_embd.weight", [6656, 202048], 2, "Q4_0", 0)

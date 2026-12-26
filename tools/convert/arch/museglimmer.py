@@ -24,15 +24,15 @@ EXPECTED_PATTERN = [i % 4 != 3 for i in range(LAYERS)]
 
 # GGML types currently covered by the native GFX900 MMVQ implementation.
 NATIVE_MATRIX_TYPES = frozenset({
-    "Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K",
+    "Q1_0", "Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K",
     "IQ2_XXS", "IQ2_XS", "IQ3_XXS", "IQ1_S", "IQ4_NL", "IQ3_S", "IQ2_S",
     "IQ4_XS", "IQ1_M", "Q2_0",
 })
 NATIVE_VECTOR_TYPES = frozenset({"F32", "F16", "BF16"})
 # iq_embed_rows supports the i-quants, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, Q5_0/Q5_1/Q8_0, Q2_0 and BF16.
-# Q4_0, Q1_0, MXFP4, MXFP8 and NVIDIA-specific encodings have no matching embedding decoder.
+# Q4_0, MXFP4, MXFP8 and NVIDIA-specific encodings have no matching embedding decoder.
 NATIVE_EMBED_TYPES = frozenset({
-    "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q2_0",
+    "Q1_0", "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q2_0",
     "IQ2_XXS", "IQ2_XS", "IQ3_XXS", "IQ1_S", "IQ4_NL", "IQ3_S",
     "IQ2_S", "IQ4_XS", "IQ1_M", "BF16",
 })
