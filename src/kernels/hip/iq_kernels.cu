@@ -3077,6 +3077,20 @@ __device__ void dq_iq4_xs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     }
 }
 template<typename dst_t>
+__device__ void dq_q1_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    // One 256-value dequantization tile contains two 128-value Q1_0 blocks.
+    const block_q1_0* x = (const block_q1_0*) vx + ibs * 2 + tid / 16;
+    const int byte = tid % 16;
+    const float d = (float) x->d;
+    const uint8_t bits = x->qs[byte];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const float value = (bits & (1u << j)) ? d : -d;
+        yy[(tid / 16) * 128 + byte * 8 + j] = cvt<dst_t>(value);
+    }
+}
+
+template<typename dst_t>
 __device__ void dq_q2_0(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     // one "superblock" = 256 values = 4 blocks of 64; thread tid writes 8 values
     const block_q2_0* x = (const block_q2_0*) vx + ibs * 4;
@@ -3255,6 +3269,7 @@ __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs,
         case 23: dq_iq4_xs(vx, ibs, y, tid); break;
         case 10: dq_q2_k(vx, ibs, y, tid); break;
         case 11: dq_q3_k(vx, ibs, y, tid); break;
+        case 41: dq_q1_0(vx, ibs, y, tid); break;
         case 42: dq_q2_0(vx, ibs, y, tid); break;
         case 12: dq_q4_k(vx, ibs, y, tid); break;
         case 13: dq_q5_k(vx, ibs, y, tid); break;
@@ -3853,10 +3868,11 @@ bool iq_mmvq_mma_available() { return mmvq_mma_sms() > 0; }
 long iq_mmvq_mma_launches() { return g_mmvq_mma_launches.load(std::memory_order_relaxed); }
 
 bool iq_supported(int t) noexcept { return is_iq(t); }
-bool embed_type_supported(int t) noexcept { return is_iq(t) || t == 14 || t == 30; }   // Q6_K: the embedding and the expert gate/up
+bool embed_type_supported(int t) noexcept { return is_iq(t) || t == 14 || t == 30 || t == 41; }   // Q6_K: the embedding and the expert gate/up
 
 size_t iq_row_bytes(int t, int64_t n) noexcept {
     switch (t) {
+        case 41: return (size_t) (n / 128) * sizeof(block_q1_0);
         case 16: return (size_t) (n / 256) * sizeof(block_iq2_xxs);
         case 17: return (size_t) (n / 256) * sizeof(block_iq2_xs);
         case 18: return (size_t) (n / 256) * sizeof(block_iq3_xxs);

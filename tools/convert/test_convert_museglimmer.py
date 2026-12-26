@@ -1,8 +1,12 @@
 """Native GGUF conversion contract for Muse Glimmer on GFX900."""
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import arch as A
 import model_sections as S
@@ -108,11 +112,25 @@ class MuseGlimmerArchTest(unittest.TestCase):
         with self.assertRaises(S.ConvertError):
             self.arch.split_source(FakeModel(source), metadata())
 
-    def test_q8_embedding_is_rejected_when_no_embedding_decoder_exists(self):
+    def test_q8_embedding_is_supported_by_the_native_iq_embed_decoder(self):
         source = tensors()
         source[0] = TensorInfo("token_embd.weight", [6656, 202048], 8, "Q8_0", 0)
+        model = FakeModel(source)
+        self.arch.split_source(model, metadata())
+        self.arch.check(metadata(), {})
+
+    def test_q4_0_embedding_is_rejected_without_an_embedding_decoder(self):
+        source = tensors()
+        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 2, "Q4_0", 0)
         with self.assertRaises(S.ConvertError):
-            self.arch.split_source(FakeModel(source), metadata())
+            self.arch.split_source(FakeModel(source))
+
+    def test_q8_output_projection_is_supported_by_native_mmvq(self):
+        source = tensors()
+        source[1] = TensorInfo("output.weight", [6656, 202048], 8, "Q8_0", 1 << 20)
+        model = FakeModel(source)
+        self.arch.split_source(model, metadata())
+        self.arch.check(metadata(), {})
 
     def test_quantized_suffix_is_kept_in_default_name(self):
         self.assertEqual(
