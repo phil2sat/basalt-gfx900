@@ -16,7 +16,10 @@
 #ifdef BASALT_MODEL_DEEPSEEK41
 #include "models/deepseek41/adapter.hpp"
 #endif
-namespace basalt::program::tokenizer {\nvoid pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends);\nvoid pretok_llama4(const char* text, size_t size, std::vector<size_t>& ends);\n}
+namespace basalt::program::tokenizer {
+void pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends);
+void pretok_llama4(const char* text, size_t size, std::vector<size_t>& ends);
+}
 
 using basalt::program::Tokenizer;
 
@@ -27,7 +30,8 @@ constexpr PreTok kJoyai = basalt::models::deepseek41::pretok_joyai;
 #else
 constexpr PreTok kJoyai = nullptr;
 #endif
-constexpr PreTok kQwen35 = basalt::program::tokenizer::pretok_qwen35;\nconstexpr PreTok kLlama4 = basalt::program::tokenizer::pretok_llama4;
+constexpr PreTok kQwen35 = basalt::program::tokenizer::pretok_qwen35;
+constexpr PreTok kLlama4 = basalt::program::tokenizer::pretok_llama4;
 }  // namespace
 
 namespace {
@@ -143,11 +147,12 @@ void synthetic() {
     CHECK((llama4_pieces("1234567") == std::vector<std::string>{"123", "456", "7"}));
     CHECK((llama4_pieces("a1234") == std::vector<std::string>{"a", "123", "4"}));
     CHECK((llama4_pieces("abcXYZ") == std::vector<std::string>{"abc", "XYZ"}));
-    CHECK((llama4_pieces("foo/bar\\r\\n") == std::vector<std::string>{"foo", "/bar", "\\r\\n"}));
+    CHECK((llama4_pieces("foo/bar\r\n") == std::vector<std::string>{"foo", "/bar", "\r\n"}));
     CHECK((llama4_pieces("a   b  ") == std::vector<std::string>{"a  ", " b", "  "}));
-    CHECK((llama4_pieces(" \\t\\r\\n  x") == std::vector<std::string>{" \\t\\r\\n", " ", " x"}));
-    CHECK((llama4_pieces("caf\\xC3\\xA9 中文") == std::vector<std::string>{"caf\\xC3\\xA9", " 中文"}));
-\n    // qwen35 pre-tokenizer edge cases: contractions, numbers, punctuation + CRLF, whitespace lookahead, Unicode, invalid UTF-8
+    CHECK((llama4_pieces(" \t\r\n  x") == std::vector<std::string>{" \t\r\n", " ", " x"}));
+    CHECK((llama4_pieces("caf\xC3\xA9 中文") == std::vector<std::string>{"caf\xC3\xA9", " 中文"}));
+
+    // qwen35 pre-tokenizer edge cases: contractions, numbers, punctuation + CRLF, whitespace lookahead, Unicode, invalid UTF-8
     auto pieces = [](std::string_view s) {
         std::vector<size_t> ends;
         kQwen35(s.data(), s.size(), ends);
