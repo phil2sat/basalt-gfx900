@@ -69,6 +69,10 @@ struct Q20Block {
     half d;
     uint8_t qs[16];
 };
+struct Q10Block {
+    half d;
+    uint8_t qs[16];
+};
 struct Q3KBlock {
     uint8_t hmask[32];
     uint8_t qs[64];
@@ -316,6 +320,66 @@ __device__ __forceinline__ float q2_q8_dot(const Q20Block* __restrict__ w,
     }
     const float d8 = __low2float(chunk->ds);
     return d2 * d8 * sumi;
+}
+
+// Q1_0: each 128-value block stores 128 sign bits and one fp16 mean-absolute scale.
+// A Q8_1 activation block covers 32 values, so one Q1_0 block is four Q8_1 dots.
+__device__ __forceinline__ float q1_q8_dot(const Q10Block* __restrict__ w,
+                                           const Q81Block* __restrict__ x, int iqs) {
+    // Q1_0 blocks are 18 bytes, so their sign plane is only 2-byte aligned.
+    const uint16_t* q16 = reinterpret_cast<const uint16_t*>(w->qs) + iqs * 2;
+    const uint32_t signs = uint32_t(q16[0]) | (uint32_t(q16[1]) << 16);
+    const int* q8 = reinterpret_cast<const int*>(x->qs);
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int nibble = int((signs >> (j * 4)) & 0x0f);
+        const int packed = ((nibble & 0x01) ? 0x01 : 0xff) |
+                          ((nibble & 0x02) ? 0x0100 : 0xff00) |
+                          ((nibble & 0x04) ? 0x010000 : 0xff0000) |
+                          ((nibble & 0x08) ? 0x01000000 : 0xff000000);
+        sumi = DP4A(q8[j], packed, sumi);
+    }
+    return float(w->d) * __low2float(x->ds) * float(sumi);
+}
+
+template<bool SmallK>
+__launch_bounds__(WARPS * WARP, 1)
+__global__ void native_q1_0_mmvq_kernel(const Q10Block* __restrict__ w,
+                                        const Q81Block* __restrict__ x,
+                                        float* __restrict__ y, int n_in, int n_out) {
+    constexpr int ROWS = SmallK ? WARPS : 1;
+    constexpr int BLOCKS_PER_ITER = WARPS * WARP;
+    const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
+    const int row0 = ROWS * int(blockIdx.x);
+    const int blocks_per_row = n_in / 128;
+    float tmp[ROWS] = {};
+    for (int kbx = tid; kbx < blocks_per_row; kbx += BLOCKS_PER_ITER) {
+#pragma unroll
+        for (int iqs = 0; iqs < 4; ++iqs) {
+#pragma unroll
+            for (int i = 0; i < ROWS; ++i) {
+                if (row0 + i < n_out) {
+                    const std::size_t block = std::size_t(row0 + i) * blocks_per_row + kbx;
+                    tmp[i] += q1_q8_dot(w + block, x + kbx * 4 + iqs, iqs);
+                }
+            }
+        }
+    }
+    __shared__ float partial[WARPS - 1][ROWS][WARP];
+    if (threadIdx.y > 0) {
+#pragma unroll
+        for (int i = 0; i < ROWS; ++i) partial[threadIdx.y - 1][i][threadIdx.x] = tmp[i];
+    }
+    __syncthreads();
+    if (threadIdx.y > 0) return;
+#pragma unroll
+    for (int i = 0; i < ROWS; ++i) {
+#pragma unroll
+        for (int l = 0; l < WARPS - 1; ++l) tmp[i] += partial[l][i][threadIdx.x];
+        tmp[i] = warp_sum(tmp[i]);
+        if (threadIdx.x == i && row0 + i < n_out) y[row0 + i] = tmp[i];
+    }
 }
 
 // Q2_0 generic MMVQ: QK=64, QI=2, VDR=1, 64 blocks per iteration.
@@ -2651,6 +2715,37 @@ void native_q5_k_f32(const void* weights, const float* x, void* scratch_q8_1,
     native_q5_k_mmvq(weights, scratch_q8_1, y, n_in, n_out, ncols, stream);
 }
 
+void native_q1_0_mmvq(const void* weights, const void* x_q8_1, float* y,
+                      int n_in, int n_out, int ncols, void* stream) {
+    validate_shape(n_in, ncols, 128);
+    if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    validate_stream(stream);
+    // Keep multi-column calls bitwise identical to repeated one-column calls.
+    if (ncols > 1) {
+        const auto* x = static_cast<const uint8_t*>(x_q8_1);
+        const std::size_t column_bytes = native_q8_1_bytes(n_in, 1);
+        for (int column = 0; column < ncols; ++column) {
+            native_q1_0_mmvq(weights, x + std::size_t(column) * column_bytes,
+                             y + std::size_t(column) * n_out, n_in, n_out, 1, stream);
+        }
+        return;
+    }
+    const auto* w = static_cast<const Q10Block*>(weights);
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const auto s = static_cast<hipStream_t>(stream);
+    const dim3 threads(WARP, WARPS);
+    if (n_in / 128 < WARPS * WARP) {
+        const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
+        native_q1_0_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+    } else {
+        native_q1_0_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+    }
+    launch_check();
+}
+
 void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream) {
     validate_shape(n_in, ncols, 64);
@@ -3499,7 +3594,7 @@ void native_iq4_nl_mmvq(const void* weights, const void* x_q8_1, float* y,
 }
 
 bool native_mmvq_supported(int ggml_type) noexcept {
-    return ggml_type == 2 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
+    return ggml_type == 41 || ggml_type == 2 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
            ggml_type == 12 || ggml_type == 13 || ggml_type == 14 || ggml_type == 20 ||
            ggml_type == 23 || ggml_type == 42 || ggml_type == 16 || ggml_type == 17 || ggml_type == 18 ||
            ggml_type == 21 || ggml_type == 22 || ggml_type == 29 || ggml_type == 10 || ggml_type == 19;
@@ -3508,6 +3603,7 @@ bool native_mmvq_supported(int ggml_type) noexcept {
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
     int block_elems, block_bytes;
     switch (ggml_type) {
+    case 41: block_elems = 128; block_bytes = 18; break;
     case 2: block_elems = 32; block_bytes = 18; break;
     case 6: block_elems = 32; block_bytes = 22; break;
     case 7: block_elems = 32; block_bytes = 24; break;
@@ -3552,6 +3648,7 @@ void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void*
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
+    case 41: native_q1_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 7: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
