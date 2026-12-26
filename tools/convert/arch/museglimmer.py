@@ -38,6 +38,7 @@ NATIVE_EMBED_TYPES = frozenset({
     "IQ2_S", "IQ4_XS", "IQ1_M",
 })
 NVIDIA_ONLY_TYPES = frozenset({"NVFP4", "NVFP4_PLANES"})
+NATIVE_PRETOKS = frozenset({"gpt-4o", "llama4"})
 
 
 class MuseGlimmer(Arch):
@@ -107,10 +108,17 @@ class MuseGlimmer(Arch):
         tokens = kv.get("tokenizer.ggml.tokens")
         if not isinstance(tokens, list) or len(tokens) != VOCAB_SIZE:
             raise S.ConvertError(f"Muse Glimmer requires its {VOCAB_SIZE}-token GPT-2 BPE vocabulary")
+        if kv.get("tokenizer.ggml.model") != "gpt2":
+            raise S.ConvertError("Muse Glimmer requires tokenizer.ggml.model='gpt2'")
+        if kv.get("tokenizer.ggml.pre") not in NATIVE_PRETOKS:
+            raise S.ConvertError(
+                "Muse Glimmer requires tokenizer.ggml.pre='gpt-4o' or 'llama4' for its o200k tokenizer"
+            )
         if int(kv.get(prefix + "expert_count", 0) or 0) != 0:
             raise S.ConvertError("this Muse Glimmer port supports the dense text model, not an MoE variant")
 
-        for key in ("rope.freq_base", "rope.freq_base_swa"):
+        for key in ("rope.freq_base", "rope.freq_base_swa", "attention.layer_norm_rms_epsilon",
+                    "attention.post_norm_epsilon"):
             value = kv.get(prefix + key)
             if value is not None:
                 try:

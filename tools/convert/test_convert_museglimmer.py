@@ -16,6 +16,8 @@ from gguf_reader import TensorInfo
 def metadata():
     return {
         "general.architecture": "muse-glimmer",
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "gpt-4o",
         "muse-glimmer.block_count": 52,
         "muse-glimmer.embedding_length": 6656,
         "muse-glimmer.feed_forward_length": 19968,
@@ -40,7 +42,7 @@ class FakeModel:
 
 def tensors():
     result = [
-        TensorInfo("token_embd.weight", [6656, 202048], 12, "Q4_K", 0),
+        TensorInfo("token_embd.weight", [6656, 202048], 14, "Q6_K", 0),
         TensorInfo("output.weight", [6656, 202048], 14, "Q6_K", 1 << 20),
         TensorInfo("output_norm.weight", [6656], 30, "BF16", 2 << 20),
     ]
@@ -77,6 +79,14 @@ class MuseGlimmerArchTest(unittest.TestCase):
         self.arch.split_source(model, metadata())
         self.arch.check(metadata(), {})
         self.assertEqual(self.arch.not_in_dense, frozenset(model.where))
+
+    def test_wrong_tokenizer_pre_is_refused(self):
+        kv = metadata()
+        kv["tokenizer.ggml.pre"] = "qwen35"
+        model = FakeModel(tensors())
+        self.arch.split_source(model, kv)
+        with self.assertRaises(S.ConvertError):
+            self.arch.check(kv, {})
 
     def test_wrong_head_geometry_is_refused(self):
         model = FakeModel(tensors())
