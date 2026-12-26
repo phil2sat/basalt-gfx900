@@ -112,12 +112,24 @@ class MuseGlimmerArchTest(unittest.TestCase):
         with self.assertRaises(S.ConvertError):
             self.arch.split_source(FakeModel(source), metadata())
 
-    def test_q8_embedding_is_supported_by_the_native_iq_embed_decoder(self):
+    def test_q6_k_embedding_is_supported_by_the_native_decoder(self):
         source = tensors()
-        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 8, "Q8_0", 0)
+        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 14, "Q6_K", 0)
         model = FakeModel(source)
         self.arch.split_source(model, metadata())
         self.arch.check(metadata(), {})
+
+    def test_q8_embedding_is_rejected_without_an_embedding_decoder(self):
+        source = tensors()
+        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 8, "Q8_0", 0)
+        with self.assertRaises(S.ConvertError):
+            self.arch.split_source(FakeModel(source), metadata())
+
+    def test_q5_embedding_is_rejected_without_an_embedding_decoder(self):
+        source = tensors()
+        source[0] = TensorInfo("token_embd.weight", [6656, 202048], 6, "Q5_0", 0)
+        with self.assertRaises(S.ConvertError):
+            self.arch.split_source(FakeModel(source), metadata())
 
     def test_q1_0_embedding_is_supported_by_the_native_decoder(self):
         source = tensors()

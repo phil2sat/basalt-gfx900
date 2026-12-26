@@ -29,12 +29,13 @@ NATIVE_MATRIX_TYPES = frozenset({
     "IQ4_XS", "IQ1_M", "Q2_0",
 })
 NATIVE_VECTOR_TYPES = frozenset({"F32", "F16", "BF16"})
-# iq_embed_rows supports the i-quants, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, Q5_0/Q5_1/Q8_0, Q2_0 and BF16.
-# Q4_0, MXFP4, MXFP8 and NVIDIA-specific encodings have no matching embedding decoder.
+# Keep this set identical to embed_type_supported() in src/kernels/hip/iq_kernels.cu:
+# the native embedding decoder accepts IQ formats, Q6_K, BF16 and the repository's Q1_0 extension.
+# Other formats may have a row-size helper or MMVQ decoder without having an embedding-row decoder.
 NATIVE_EMBED_TYPES = frozenset({
-    "Q1_0", "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q2_0",
+    "Q1_0", "Q6_K", "BF16",
     "IQ2_XXS", "IQ2_XS", "IQ3_XXS", "IQ1_S", "IQ4_NL", "IQ3_S",
-    "IQ2_S", "IQ4_XS", "IQ1_M", "BF16",
+    "IQ2_S", "IQ4_XS", "IQ1_M",
 })
 NVIDIA_ONLY_TYPES = frozenset({"NVFP4", "NVFP4_PLANES"})
 
