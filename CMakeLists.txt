@@ -639,6 +639,11 @@ set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
 add_library(kernels STATIC ${_kernels_hip_sources}
                            src/ngram/ple_reader.cpp)
 target_link_libraries(kernels PUBLIC core artifact)
+
+# Muse Glimmer's isolated native GFX900 HIP kernels and parity tests.
+if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
+  include(src/models/museglimmer/kernels.cmake)
+endif()
 # ---- engine -----------------------------------------------------
 # The COMPOSED layer lives here and not in `core`, because it calls kernels and `kernels`
 # already links `core` - putting `gdn_layer` in core would make the two mutually dependent.  A third

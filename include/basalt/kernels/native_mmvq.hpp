@@ -21,7 +21,7 @@ namespace basalt::kernels {
 // 64 for Q2_0, or 256 for the other formats. n_out must be positive. Weights remain
 // unmodified row-major GGUF blocks: Q3_K=110, Q4_K=144, Q5_K=176, Q6_K=210 and
 // IQ4_XS=136 bytes per 256 elements; Q2_0 is 18 bytes per 64 elements.
-// Q4_0/IQ4_NL=18, Q5_0=22, Q8_0=34 bytes per 32 elements.
+// Q4_0/IQ4_NL=18, Q5_0=22, Q8_0=34 bytes per 32 elements; Q2_K=84 and IQ1_S=50 per 256.
 // Q8_1 scratch has 36 bytes per 32 elements, with no extra row padding here.
 // Input floats must be finite, and their block scales/sums representable in FP16.
 std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
