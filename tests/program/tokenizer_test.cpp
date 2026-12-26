@@ -16,7 +16,7 @@
 #ifdef BASALT_MODEL_DEEPSEEK41
 #include "models/deepseek41/adapter.hpp"
 #endif
-namespace basalt::program::tokenizer { void pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends); }
+namespace basalt::program::tokenizer {\nvoid pretok_qwen35(const char* text, size_t size, std::vector<size_t>& ends);\nvoid pretok_llama4(const char* text, size_t size, std::vector<size_t>& ends);\n}
 
 using basalt::program::Tokenizer;
 
@@ -27,7 +27,7 @@ constexpr PreTok kJoyai = basalt::models::deepseek41::pretok_joyai;
 #else
 constexpr PreTok kJoyai = nullptr;
 #endif
-constexpr PreTok kQwen35 = basalt::program::tokenizer::pretok_qwen35;
+constexpr PreTok kQwen35 = basalt::program::tokenizer::pretok_qwen35;\nconstexpr PreTok kLlama4 = basalt::program::tokenizer::pretok_llama4;
 }  // namespace
 
 namespace {
@@ -127,7 +127,27 @@ void synthetic() {
     std::string bad;
     CHECK(!t.load("{\"a\":1", "", "[]", bad));
 
-    // qwen35 pre-tokenizer edge cases: contractions, numbers, punctuation + CRLF, whitespace lookahead, Unicode, invalid UTF-8
+
+    // GPT-4o/o200k splitter: cased words, contractions, number triplets, punctuation and Unicode.
+    auto llama4_pieces = [](std::string_view value) {
+        std::vector<size_t> ends;
+        kLlama4(value.data(), value.size(), ends);
+        std::vector<std::string> pieces;
+        size_t start = 0;
+        for (size_t end : ends) { pieces.emplace_back(value.substr(start, end - start)); start = end; }
+        return pieces;
+    };
+    CHECK((llama4_pieces("HelloWorld") == std::vector<std::string>{"Hello", "World"}));
+    CHECK((llama4_pieces("NASA HTTP") == std::vector<std::string>{"NASA", " HTTP"}));
+    CHECK((llama4_pieces("it's YOU'RE") == std::vector<std::string>{"it's", " YOU'RE"}));
+    CHECK((llama4_pieces("1234567") == std::vector<std::string>{"123", "456", "7"}));
+    CHECK((llama4_pieces("a1234") == std::vector<std::string>{"a", "123", "4"}));
+    CHECK((llama4_pieces("abcXYZ") == std::vector<std::string>{"abc", "XYZ"}));
+    CHECK((llama4_pieces("foo/bar\\r\\n") == std::vector<std::string>{"foo", "/bar", "\\r\\n"}));
+    CHECK((llama4_pieces("a   b  ") == std::vector<std::string>{"a  ", " b", "  "}));
+    CHECK((llama4_pieces(" \\t\\r\\n  x") == std::vector<std::string>{" \\t\\r\\n", " ", " x"}));
+    CHECK((llama4_pieces("caf\\xC3\\xA9 中文") == std::vector<std::string>{"caf\\xC3\\xA9", " 中文"}));
+\n    // qwen35 pre-tokenizer edge cases: contractions, numbers, punctuation + CRLF, whitespace lookahead, Unicode, invalid UTF-8
     auto pieces = [](std::string_view s) {
         std::vector<size_t> ends;
         kQwen35(s.data(), s.size(), ends);
@@ -151,10 +171,14 @@ int parity(const std::string& dir, const std::string& golden) {
     Tokenizer t;
     std::string err;
     const auto t0 = std::chrono::steady_clock::now();
-    // the rule the pack names
-    const PreTok pre = read_all(dir + "/tokenizer.json").find("\"pre\": \"joyai-llm\"") != std::string::npos ? kJoyai : kQwen35;
+    // Select only pre-tokenizers implemented by this build; never silently tokenize using Qwen rules.
+    const std::string tokenizer_json = read_all(dir + "/tokenizer.json");
+    PreTok pre = nullptr;
+    if (tokenizer_json.find("\\"pre\\": \\"joyai-llm\\"") != std::string::npos) pre = kJoyai;
+    else if (tokenizer_json.find("\\"pre\\": \\"llama4\\"") != std::string::npos) pre = kLlama4;
+    else if (tokenizer_json.find("\\"pre\\": \\"qwen35\\"") != std::string::npos) pre = kQwen35;
     if (pre == nullptr) {
-        std::fprintf(stderr, "the pre-tokenizer of this pack belongs to a model this build left out\n");
+        std::fprintf(stderr, "the pre-tokenizer of this pack is not implemented by this build\\n");
         return 1;
     }
     t.set_pretokenize(pre);
