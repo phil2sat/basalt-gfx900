@@ -29,9 +29,10 @@ NATIVE_MATRIX_TYPES = frozenset({
     "IQ4_XS", "IQ1_M", "Q2_0",
 })
 NATIVE_VECTOR_TYPES = frozenset({"F32", "F16", "BF16"})
-# iq_embed_rows supports IQ types, Q6_K and BF16 (not Q4_0/Q5_0/Q8_0).
+# iq_embed_rows supports the i-quants, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K, Q5_0/Q5_1/Q8_0, Q2_0 and BF16.
+# Q4_0, Q1_0, MXFP4, MXFP8 and NVIDIA-specific encodings have no matching embedding decoder.
 NATIVE_EMBED_TYPES = frozenset({
-    "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q2_0",
+    "Q5_0", "Q5_1", "Q8_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q2_0",
     "IQ2_XXS", "IQ2_XS", "IQ3_XXS", "IQ1_S", "IQ4_NL", "IQ3_S",
     "IQ2_S", "IQ4_XS", "IQ1_M", "BF16",
 })
@@ -66,14 +67,20 @@ class MuseGlimmer(Arch):
                 "Muse Glimmer GFX900 has no native kernel for these GGUF tensor encodings: " +
                 ", ".join(unsupported[:8])
             )
-        for name in ("token_embd.weight", "output.weight"):
-            tensor = self.source_tensors.get(name)
-            if tensor is None:
-                raise S.ConvertError(f"missing required tensor {name}")
-            if tensor.type_name not in NATIVE_EMBED_TYPES:
-                raise S.ConvertError(
-                    f"{name} uses {tensor.type_name}; no GFX900 embedding-row kernel supports this format"
-                )
+        embedding = self.source_tensors.get("token_embd.weight")
+        if embedding is None:
+            raise S.ConvertError("missing required tensor token_embd.weight")
+        if embedding.type_name not in NATIVE_EMBED_TYPES:
+            raise S.ConvertError(
+                f"token_embd.weight uses {embedding.type_name}; no GFX900 embedding-row kernel supports this format"
+            )
+        output = self.source_tensors.get("output.weight")
+        if output is None:
+            raise S.ConvertError("missing required tensor output.weight")
+        if output.type_name not in NATIVE_MATRIX_TYPES and output.type_name not in NATIVE_VECTOR_TYPES:
+            raise S.ConvertError(
+                f"output.weight uses {output.type_name}; no native GFX900 output-projection kernel supports this format"
+            )
         self.not_in_dense = frozenset(model.where)
 
     def check(self, kv: dict, own: dict) -> None:
