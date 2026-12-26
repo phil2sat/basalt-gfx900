@@ -4,7 +4,7 @@
 
 # Every model that ships: the architecture ids, as `general.architecture` names them.
 # Only the model adapters maintained and tested by this GFX900 HIP branch.
-set(BASALT_BUILTIN_MODELS qwen4exp mistral5)
+set(BASALT_BUILTIN_MODELS qwen4exp mistral5 museglimmer)
 
 # BASALT_MODELS is required, with no default: a configure that leaves it out stops and says how to set it. "all" follows
 # BASALT_BUILTIN_MODELS, so a build folder picks up a model added later. The cache keeps the word, not the list: a list

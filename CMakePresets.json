@@ -15,7 +15,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BASALT_BACKEND": "HIP",
         "BASALT_HIP_ARCH": "gfx900",
-        "BASALT_MODELS": "qwen4exp;mistral5",
+        "BASALT_MODELS": "qwen4exp;museglimmer",
         "BUILD_TESTING": "OFF"
       }
     }
