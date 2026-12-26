@@ -33,8 +33,8 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
             std::memcpy(bh, m.bounds_host.data(), m.bounds_host.size() * 4);
             copy_i32(m.bounds_dev, m.grp_dev + 3 * m.grp_tk, (int64_t) m.bounds_host.size(), m.cs);
         } else {
-            hipMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
-                            hipMemcpyHostToDevice, m.cs);
+            hip_check_log(hipMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
+                            hipMemcpyHostToDevice, m.cs), "hipMemcpyAsync");
         }
         if (fp4_l) {   // the activations as FP4, once per token: the gate/up product reads a row's token
             const Fp4Ptrs fp = fp4_ptrs(m.Xq, m.Hq, m.T, m.g->n_expert);

@@ -18,6 +18,7 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/layer.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
@@ -255,8 +256,8 @@ private:
     bool pf_open_ = false;
     void pf_fork(hipStream_t from);
     void prefetch_end(hipStream_t cs);
-    void fork(hipStream_t cs) { hipEventRecord(ev_fork_, cs); hipStreamWaitEvent(cs2_, ev_fork_, 0); }
-    void join(hipStream_t cs) { hipEventRecord(ev_join_, cs2_); hipStreamWaitEvent(cs, ev_join_, 0); }
+    void fork(hipStream_t cs) { hip_check_log(hipEventRecord(ev_fork_, cs), "hipEventRecord"); hip_check_log(hipStreamWaitEvent(cs2_, ev_fork_, 0), "hipStreamWaitEvent"); }
+    void join(hipStream_t cs) { hip_check_log(hipEventRecord(ev_join_, cs2_), "hipEventRecord"); hip_check_log(hipStreamWaitEvent(cs, ev_join_, 0), "hipStreamWaitEvent"); }
     /// the round: the catch-up's K/V append runs on the second stream while the draft row's query projection runs (its
     /// q8_1 row in xqr_); joined before the draft row's attention
     bool kv_defer_ = false, kv_open_ = false;

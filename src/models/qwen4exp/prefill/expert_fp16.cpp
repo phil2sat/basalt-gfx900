@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"

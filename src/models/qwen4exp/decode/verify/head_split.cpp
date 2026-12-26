@@ -161,14 +161,14 @@ void Verifier::hs_init() {
 void Verifier::hs_free() {
     if (hs_dev_ >= 0 || hs_w_ != nullptr || hs_s_ != nullptr) {
         const OnDevice on(dm_ != nullptr && dm_->pdev >= 0 ? dm_->pdev : hs_dev_);
-        if (hs_s_) { hip_check_log(hipStreamSynchronize(hs_s_), "hipStreamSynchronize"); hipStreamDestroy(hs_s_); }
+        if (hs_s_) { hip_check_log(hipStreamSynchronize(hs_s_), "hipStreamSynchronize"); hip_check_log(hipStreamDestroy(hs_s_), "hipStreamDestroy"); }
         if (dm_ != nullptr && dm_->ps != nullptr) hip_check_log(hipStreamSynchronize(dm_->ps), "hipStreamSynchronize");   // the peer's share of a window
         if (hs_out_) hip_check_log(hipEventDestroy(hs_out_), "hipEventDestroy");
         for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) hip_check_log(hipFree(p), "hipFree");
     }
     {
         const OnDevice on(device_);
-        if (hs_cs_) { hip_check_log(hipStreamSynchronize(hs_cs_), "hipStreamSynchronize"); hipStreamDestroy(hs_cs_); }
+        if (hs_cs_) { hip_check_log(hipStreamSynchronize(hs_cs_), "hipStreamSynchronize"); hip_check_log(hipStreamDestroy(hs_cs_), "hipStreamDestroy"); }
         if (hs_y0_) hip_check_log(hipFree(hs_y0_), "hipFree");
         if (hs_in_) hip_check_log(hipEventDestroy(hs_in_), "hipEventDestroy");
         if (hs_fork_) hip_check_log(hipEventDestroy(hs_fork_), "hipEventDestroy");

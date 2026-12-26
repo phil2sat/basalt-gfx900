@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"

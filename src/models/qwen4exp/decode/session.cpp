@@ -192,8 +192,8 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
         for (int64_t c = 0; c < g.hc; ++c)
-            hipMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
-                            hipMemcpyDeviceToDevice, cs);
+            hip_check_log(hipMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
+                            hipMemcpyDeviceToDevice, cs), "hipMemcpyAsync");
     } else {
         hip_check_log(hipMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs), "hipMemsetAsync");
     }
@@ -576,7 +576,7 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     struct Cleanup {
         std::vector<hipEvent_t>* v;
         float* p;
-        ~Cleanup() { for (auto& e : *v) hip_check_log(hipEventDestroy(e), "hipEventDestroy"); hipFree(p); }
+        ~Cleanup() { for (auto& e : *v) hip_check_log(hipEventDestroy(e), "hipEventDestroy"); hip_check_log(hipFree(p), "hipFree"); }
     } cleanup{&ev, saved};
 
     double t[5] = {0, 0, 0, 0, 0};

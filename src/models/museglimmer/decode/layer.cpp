@@ -1101,7 +1101,7 @@ uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
 auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (hipHostMalloc(h, n, hipHostMallocMapped) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostMalloc(%s) failed", what);            return false;        }        if (hipHostGetDevicePointer(d, *h, 0) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
-void doorbell_free(Doorbell& db) {    if (db.h_x_f) hip_check_log(hipFreeHost(db.h_x_f), "hipFreeHost");    if (db.h_ids) hipFreeHost(db.h_ids);    if (db.h_weights) hipFreeHost(db.h_weights);    if (db.h_seq) hipFreeHost(db.h_seq);    if (db.h_flag) hipFreeHost(db.h_flag);    db = Doorbell{};}
+void doorbell_free(Doorbell& db) {    if (db.h_x_f) hip_check_log(hipFreeHost(db.h_x_f), "hipFreeHost");    if (db.h_ids) hip_check_log(hipFreeHost(db.h_ids), "hipFreeHost");    if (db.h_weights) hip_check_log(hipFreeHost(db.h_weights), "hipFreeHost");    if (db.h_seq) hip_check_log(hipFreeHost(db.h_seq), "hipFreeHost");    if (db.h_flag) hip_check_log(hipFreeHost(db.h_flag), "hipFreeHost");    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;
     if (db.h_flag) *(volatile uint32_t*) db.h_flag = 0;
@@ -1303,8 +1303,8 @@ uint64_t dump_stride_floats(const ModelGeometry& g) {
 static void dump_slot(float* dump, const ModelGeometry& g, int64_t layer, const float* src, uint64_t off,
                       uint64_t n, void* stream) {
     if (dump == nullptr || src == nullptr || n == 0) return;
-    hipMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
-                    hipMemcpyDeviceToHost, (hipStream_t) stream);
+    hip_check_log(hipMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
+                                 hipMemcpyDeviceToHost, (hipStream_t) stream), "hipMemcpyAsync");
 }
 static void dump_half(const BlockBuffers& bb, const ModelGeometry& g, int64_t layer, const float* src,
                       uint64_t off, uint64_t n, void* stream) {

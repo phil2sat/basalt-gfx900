@@ -1100,8 +1100,8 @@ void ExpertTier::issue(int layer, int pieces) {
     const auto out = [&](Queued& q) {   // every piece out of the home q replaces, and the event behind them
         if (!q.home_to || q.home_off >= q.bytes) return;
         for (; q.home_off < q.bytes; q.home_off += P) {
-            hipMemcpyAsync(q.home_to + q.home_off, q.dst + q.home_off, std::min(P, q.bytes - q.home_off), hipMemcpyDeviceToHost,
-                            out_stream_);
+            hip_check_log(hipMemcpyAsync(q.home_to + q.home_off, q.dst + q.home_off, std::min(P, q.bytes - q.home_off), hipMemcpyDeviceToHost,
+                            out_stream_), "hipMemcpyAsync");
             hip_check_log(hipMemsetAsync(q.dst + q.home_off, 0, 4, out_stream_), "hipMemsetAsync");   // out already; the pieces in overwrite it
         }
         hip_check_log(hipEventRecord(out_events_[(size_t) q.p.event], out_stream_), "hipEventRecord");
@@ -1414,8 +1414,8 @@ void ExpertTier::keep_hottest(const std::vector<int64_t>& keep) {
             while (owner_[(size_t) d] >= 0 && hot[(size_t) owner_[(size_t) d]]) ++d;
             const int e = owner_[(size_t) src];
             if (owner_[(size_t) d] >= 0) res_[base + owner_[(size_t) d]] = -1;
-            hipMemcpyAsync(const_cast<uint8_t*>(slot_ptr((int32_t) d)), slot_ptr(src), s_.layers[(size_t) l].blob_bytes, hipMemcpyDeviceToDevice,
-                            copy_stream_);
+            hip_check_log(hipMemcpyAsync(const_cast<uint8_t*>(slot_ptr((int32_t) d)), slot_ptr(src), s_.layers[(size_t) l].blob_bytes, hipMemcpyDeviceToDevice,
+                            copy_stream_), "hipMemcpyAsync");
             owner_[(size_t) d] = e;
             res_[base + e] = (int32_t) d;
             owner_[(size_t) src] = -1;

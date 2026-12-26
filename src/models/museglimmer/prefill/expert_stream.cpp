@@ -72,8 +72,8 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     if (via != nullptr) {
         if (m.stage_live[sl]) hip_check_log(hipStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0), "hipStreamWaitEvent");
         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], via, (size_t) lay.blob_bytes(l), m.copy);
-        else hipMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device,
-                                 (size_t) lay.blob_bytes(l), m.copy);
+        else hip_check_log(hipMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device,
+                                 (size_t) lay.blob_bytes(l), m.copy), "hipMemcpyPeerAsync");
         ++owner.stats_.experts_dma;
     } else if (pinned) {
         // DMA straight from the page-locked arena: the copy stream only waits for the slot

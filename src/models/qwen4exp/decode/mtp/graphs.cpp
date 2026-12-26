@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
@@ -36,7 +37,7 @@ bool finish_capture(hipStream_t cs, bool ok, hipGraphExec_t& exec, const char* w
     (void) hipGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
     const hipError_t ue = hipGraphUpload(exec, cs);
-    const hipError_t se = ue != hipSuccess ? ue : hip_check_log(hipStreamSynchronize(cs), "hipStreamSynchronize");
+    const hipError_t se = ue != hipSuccess ? ue : hipStreamSynchronize(cs);
     if (se != hipSuccess) {
         (void) hipGraphExecDestroy(exec);
         exec = nullptr;

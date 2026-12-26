@@ -57,7 +57,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
 
 bool Verifier::instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::string& err, bool priority) {
     const hipError_t ie = priority ? hipGraphInstantiateWithFlags(&ex, graph, hipGraphInstantiateFlagUseNodePriority)
-                                    : hip_check_log(hipGraphInstantiateWithFlags(&ex, graph, 0), "hipGraphInstantiateWithFlags");
+                                    : hipGraphInstantiateWithFlags(&ex, graph, 0);
     hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
     if (ie != hipSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + hipGetErrorString(ie); return false; }
     hip_check_log(hipGraphUpload(ex, cs_), "hipGraphUpload");

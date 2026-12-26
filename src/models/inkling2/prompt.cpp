@@ -1029,9 +1029,9 @@ private:
         const int64_t mod_first = first % cap;
         const int64_t first_part = std::min(take, cap - mod_first);
         if (first_part > 0) {
-            hipMemcpyPeerAsync(static_cast<uint8_t*>(dst_base) + (size_t) mod_first * cell_bytes, dst_dev,
+            hip_check_log(hipMemcpyPeerAsync(static_cast<uint8_t*>(dst_base) + (size_t) mod_first * cell_bytes, dst_dev,
                                static_cast<const uint8_t*>(src_base) + (size_t) mod_first * cell_bytes, src_dev,
-                               (size_t) first_part * cell_bytes, s);
+                               (size_t) first_part * cell_bytes, s), "hipMemcpyPeerAsync");
         }
         const int64_t rem = take - first_part;
         if (rem > 0) {
@@ -1505,8 +1505,8 @@ private:
                     cudaEventRecord(ev_live_ready_[s][out_id], stream_);
                     ensure_p2p_s1_ready();
                     cudaStreamWaitEvent(p2p_s0_, ev_live_ready_[s][out_id], 0);
-                    hipMemcpyPeerAsync(pp_buf(b1_, stp.out, s), dev1_, pp_buf(b_, stp.out, s), dev0_,
-                                       (size_t) rows * E * 4, p2p_s0_);
+                    hip_check_log(hipMemcpyPeerAsync(pp_buf(b1_, stp.out, s), dev1_, pp_buf(b_, stp.out, s), dev0_,
+                                       (size_t) rows * E * 4, p2p_s0_), "hipMemcpyPeerAsync");
                 }
             }
             if (pc >= 0) cudaEventRecord(prof_ev0_[pc][1], stream_);
@@ -1535,10 +1535,10 @@ private:
                 const VisitCache& sh = pp_vc0_[(size_t) slot];
                 const size_t off = (size_t) pos0 * cell_half_bytes;
                 const size_t bytes = (size_t) rows * cell_half_bytes;
-                hipMemcpyPeerAsync(static_cast<uint8_t*>(peer_c.k) + off, dev1_, static_cast<const uint8_t*>(sh.k) + off,
-                                   dev0_, bytes, p2p_s0_);
-                hipMemcpyPeerAsync(static_cast<uint8_t*>(peer_c.v) + off, dev1_, static_cast<const uint8_t*>(sh.v) + off,
-                                   dev0_, bytes, p2p_s0_);
+                hip_check_log(hipMemcpyPeerAsync(static_cast<uint8_t*>(peer_c.k) + off, dev1_, static_cast<const uint8_t*>(sh.k) + off,
+                                   dev0_, bytes, p2p_s0_), "hipMemcpyPeerAsync");
+                hip_check_log(hipMemcpyPeerAsync(static_cast<uint8_t*>(peer_c.v) + off, dev1_, static_cast<const uint8_t*>(sh.v) + off,
+                                   dev0_, bytes, p2p_s0_), "hipMemcpyPeerAsync");
             }
 
             // --- GPU 1 compute: embed X0 (parallel!) + Stage 1 ---
@@ -1600,8 +1600,8 @@ private:
             if (ds_->on()) {
                 if (ds_armed[(size_t) s]) cudaStreamWaitEvent(p2p_s1_, ev_ds_done_[s], 0);
                 for (int dk : pp_s1_ds_slots_) {
-                    hipMemcpyPeerAsync(ds_->tap(dk) + (size_t) s * kPpMaxChunk * E, dev0_, pp_ds_s1_tmp_[s][(size_t) dk],
-                                       dev1_, (size_t) rows * E * 4, p2p_s1_);
+                    hip_check_log(hipMemcpyPeerAsync(ds_->tap(dk) + (size_t) s * kPpMaxChunk * E, dev0_, pp_ds_s1_tmp_[s][(size_t) dk],
+                                       dev1_, (size_t) rows * E * 4, p2p_s1_), "hipMemcpyPeerAsync");
                 }
             }
             for (int slot = 0; slot < (int) vc_->size(); ++slot) {
@@ -1611,10 +1611,10 @@ private:
                 const VisitCache& sh = pp_vc1_[(size_t) slot];
                 const size_t off = (size_t) pos0 * cell_half_bytes;
                 const size_t bytes = (size_t) rows * cell_half_bytes;
-                hipMemcpyPeerAsync(static_cast<uint8_t*>(local_c.k) + off, dev0_,
-                                   static_cast<const uint8_t*>(sh.k) + off, dev1_, bytes, p2p_s1_);
-                hipMemcpyPeerAsync(static_cast<uint8_t*>(local_c.v) + off, dev0_,
-                                   static_cast<const uint8_t*>(sh.v) + off, dev1_, bytes, p2p_s1_);
+                hip_check_log(hipMemcpyPeerAsync(static_cast<uint8_t*>(local_c.k) + off, dev0_,
+                                   static_cast<const uint8_t*>(sh.k) + off, dev1_, bytes, p2p_s1_), "hipMemcpyPeerAsync");
+                hip_check_log(hipMemcpyPeerAsync(static_cast<uint8_t*>(local_c.v) + off, dev0_,
+                                   static_cast<const uint8_t*>(sh.v) + off, dev1_, bytes, p2p_s1_), "hipMemcpyPeerAsync");
             }
             if (ds_->on()) {
                 cudaEventRecord(ev_tap_sent_[s], p2p_s1_);

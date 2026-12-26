@@ -1,4 +1,5 @@
 // src/models/inkling2/kernels/tp2_comm.cu - Dual-R9700 P2P AllReduce & head logits synchronization kernels.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/inkling2/tp2_comm.hpp"
 
 #include "basalt/log.hpp"

@@ -39,7 +39,7 @@ bool Prefill::Run::Chunk::start_stream() {
         const size_t bytes = (size_t) g.n_layers * g.n_expert * sizeof(uint32_t);
         route_snapshot.stream = cs;
         uint32_t* counts = nullptr;
-        if (hipMallocHost((void**) &counts, bytes) == hipSuccess) {
+        if (hipHostMalloc((void**) &counts, bytes) == hipSuccess) {
             route_snapshot.ready.resize((size_t) g.n_layers, nullptr);
             bool ready = true;
             for (hipEvent_t& event : route_snapshot.ready) {

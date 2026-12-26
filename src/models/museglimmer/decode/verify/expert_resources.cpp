@@ -234,7 +234,7 @@ bool Verifier::dm_init(std::string& err) {
         int st_least = 0, st_greatest = 0;   // the copy's blocks go first as the FFN read's leave the SMs
         bool sok = hipMalloc((void**) &d->stage_src, (size_t) LE * 8) == hipSuccess &&
                    hipMemset(d->stage_src, 0, (size_t) LE * 8) == hipSuccess &&
-                   hipMallocHost((void**) &d->stage_host, (size_t) LE * 8) == hipSuccess &&
+                   hipHostMalloc((void**) &d->stage_host, (size_t) LE * 8) == hipSuccess &&
                    hipMalloc((void**) &d->stage_k, kt.size() * 4) == hipSuccess &&
                    basalt::core::device_copy(d->stage_k, kt.data(), kt.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
                    hipDeviceGetStreamPriorityRange(&st_least, &st_greatest) == hipSuccess &&
@@ -272,14 +272,14 @@ void Verifier::dm_free() {
     }
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
-        if (d->ps) { hip_check_log(hipStreamSynchronize(d->ps), "hipStreamSynchronize"); hipStreamDestroy(d->ps); }
+        if (d->ps) { hip_check_log(hipStreamSynchronize(d->ps), "hipStreamSynchronize"); hip_check_log(hipStreamDestroy(d->ps), "hipStreamDestroy"); }
         for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
             if (p) hip_check_log(hipFree(p), "hipFree");
     }
     for (DecMoe::XPeer& x : d->xp) {
         {
             const OnDevice on(x.dev);
-            if (x.ps) { hip_check_log(hipStreamSynchronize(x.ps), "hipStreamSynchronize"); hipStreamDestroy(x.ps); }
+            if (x.ps) { hip_check_log(hipStreamSynchronize(x.ps), "hipStreamSynchronize"); hip_check_log(hipStreamDestroy(x.ps), "hipStreamDestroy"); }
             for (void* p : {(void*) x.ptab, (void*) x.lay, x.pscr, (void*) x.parr, (void*) x.rq, (void*) x.rs})
                 if (p) hip_check_log(hipFree(p), "hipFree");
         }
@@ -287,7 +287,7 @@ void Verifier::dm_free() {
         for (void* h : {(void*) x.h_ring, (void*) x.h_w})
             if (h) hip_check_log(hipFreeHost(h), "hipFreeHost");
     }
-    if (d->st_s) { hip_check_log(hipStreamSynchronize(d->st_s), "hipStreamSynchronize"); hipStreamDestroy(d->st_s); }
+    if (d->st_s) { hip_check_log(hipStreamSynchronize(d->st_s), "hipStreamSynchronize"); hip_check_log(hipStreamDestroy(d->st_s), "hipStreamDestroy"); }
     for (hipEvent_t e : {d->st_fork, d->st_join})
         if (e) hip_check_log(hipEventDestroy(e), "hipEventDestroy");
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,

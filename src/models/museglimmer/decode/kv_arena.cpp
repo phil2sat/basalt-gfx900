@@ -1,4 +1,5 @@
 // src/models/museglimmer/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"

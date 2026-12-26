@@ -1,3 +1,4 @@
+#include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
@@ -228,7 +229,7 @@ int token_path(Context& context) {
     // copy on the current device's legacy stream.
     auto res_put = [&host_res](int32_t* dst) -> hipError_t {
         const hipError_t e = basalt::core::device_copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), hipMemcpyHostToDevice);
-        return e != hipSuccess ? e : hip_check_log(hipStreamSynchronize(hipStreamLegacy), "hipStreamSynchronize");
+        return e != hipSuccess ? e : hipStreamSynchronize(hipStreamLegacy);
     };
     int32_t* d_res = nullptr;
     int32_t* d_hit_count = nullptr;
