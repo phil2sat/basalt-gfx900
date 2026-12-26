@@ -1,6 +1,9 @@
-// GFX900 Wave64 Muse Glimmer GQA and RoPE parity against scalar references.
+// GFX900 Wave64 Muse Glimmer GQA and NeoX RoPE parity against scalar references.
 #include "basalt/models/museglimmer/kernels.hpp"
+#include "basalt/kernels/f16_bits.hpp"
+
 #include <hip/hip_runtime.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -15,128 +18,196 @@ bool ok(hipError_t status, const char* operation) {
     std::printf("FAIL: %s: %s\n", operation, hipGetErrorString(status));
     return false;
 }
+
 float max_error(const std::vector<float>& a, const std::vector<float>& b) {
-    float e = 0.0f;
-    for (size_t i = 0; i < a.size(); ++i) e = std::max(e, std::abs(a[i] - b[i]));
-    return e;
+    float error = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) error = std::max(error, std::abs(a[i] - b[i]));
+    return error;
 }
-void reference_gqa(const std::vector<float>& q, const std::vector<float>& k,
-                   const std::vector<float>& v, std::vector<float>& out,
-                   int heads, int kv_heads, int hd, int begin, int end, float scale) {
-    const int group = heads / kv_heads;
+
+void reference_gqa(const std::vector<float>& q, const std::vector<uint16_t>& k,
+                   const std::vector<uint16_t>& v, std::vector<float>& out,
+                   int heads, int kv_heads, int head_dim, int begin, int end, float scale) {
+    const int grouping = heads / kv_heads;
     std::vector<double> scores(static_cast<size_t>(end - begin));
-    for (int h = 0; h < heads; ++h) {
-        const int kh = h / group;
-        const size_t qr = static_cast<size_t>(h) * hd;
-        double max_score = -INFINITY;
-        for (int p = begin; p < end; ++p) {
-            const size_t kr = (static_cast<size_t>(p) * kv_heads + kh) * hd;
+    for (int head = 0; head < heads; ++head) {
+        const int kv_head = head / grouping;
+        const size_t query_row = static_cast<size_t>(head) * head_dim;
+        double maximum = -INFINITY;
+        for (int position = begin; position < end; ++position) {
+            const size_t key_row = (static_cast<size_t>(position) * kv_heads + kv_head) * head_dim;
             double dot = 0.0;
-            for (int d = 0; d < hd; ++d) dot += static_cast<double>(q[qr + d]) * k[kr + d];
-            scores[static_cast<size_t>(p - begin)] = dot * scale;
-            max_score = std::max(max_score, scores[static_cast<size_t>(p - begin)]);
-        }
-        double sum = 0.0;
-        for (double& s : scores) {
-            s = std::exp(s - max_score);
-            sum += s;
-        }
-        for (int d = 0; d < hd; ++d) {
-            double value = 0.0;
-            for (int p = begin; p < end; ++p) {
-                const size_t vr = (static_cast<size_t>(p) * kv_heads + kh) * hd;
-                value += scores[static_cast<size_t>(p - begin)] * v[vr + d];
+            for (int d = 0; d < head_dim; ++d) {
+                dot += static_cast<double>(q[query_row + d]) *
+                       basalt::kernels::f32_from_f16(k[key_row + d]);
             }
-            out[qr + d] = static_cast<float>(value / sum);
+            scores[static_cast<size_t>(position - begin)] = dot * scale;
+            maximum = std::max(maximum, scores[static_cast<size_t>(position - begin)]);
+        }
+        double denominator = 0.0;
+        for (double& score : scores) {
+            score = std::exp(score - maximum);
+            denominator += score;
+        }
+        for (int d = 0; d < head_dim; ++d) {
+            double sum = 0.0;
+            for (int position = begin; position < end; ++position) {
+                const size_t value_row = (static_cast<size_t>(position) * kv_heads + kv_head) * head_dim;
+                sum += scores[static_cast<size_t>(position - begin)] *
+                       basalt::kernels::f32_from_f16(v[value_row + d]);
+            }
+            out[query_row + d] = static_cast<float>(sum / denominator);
         }
     }
 }
 
 bool test_gqa(hipStream_t stream) {
-    constexpr int heads = 32, kv_heads = 2, hd = 128, capacity = 24, begin = 5, end = 24;
-    const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
+    constexpr int heads = 32, kv_heads = 2, head_dim = 128, capacity = 24, begin = 5, end = 24;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
     std::mt19937 rng(12345);
-    std::uniform_real_distribution<float> dist(-0.75f, 0.75f);
-    std::vector<float> q(heads * hd), k(capacity * kv_heads * hd), v(k.size());
+    std::uniform_real_distribution<float> distribution(-0.75f, 0.75f);
+    std::vector<float> q(heads * head_dim);
+    std::vector<uint16_t> k(capacity * kv_heads * head_dim), v(k.size());
     std::vector<float> expected(q.size()), actual(q.size());
-    for (float& x : q) x = dist(rng);
-    for (float& x : k) x = dist(rng);
-    for (float& x : v) x = dist(rng);
-    reference_gqa(q, k, v, expected, heads, kv_heads, hd, begin, end, scale);
+    for (float& value : q) value = distribution(rng);
+    for (uint16_t& value : k) value = basalt::kernels::f16_from_f32(distribution(rng));
+    for (uint16_t& value : v) value = basalt::kernels::f16_from_f32(distribution(rng));
+    reference_gqa(q, k, v, expected, heads, kv_heads, head_dim, begin, end, scale);
 
-    float *dq = nullptr, *dk = nullptr, *dv = nullptr, *dout = nullptr;
-    bool allocated = ok(hipMalloc(reinterpret_cast<void**>(&dq), q.size() * sizeof(float)), "allocate query") &&
-        ok(hipMalloc(reinterpret_cast<void**>(&dk), k.size() * sizeof(float)), "allocate key cache") &&
-        ok(hipMalloc(reinterpret_cast<void**>(&dv), v.size() * sizeof(float)), "allocate value cache") &&
-        ok(hipMalloc(reinterpret_cast<void**>(&dout), actual.size() * sizeof(float)), "allocate output");
+    float* device_q = nullptr;
+    uint16_t* device_k = nullptr;
+    uint16_t* device_v = nullptr;
+    float* device_output = nullptr;
+    const bool allocated =
+        ok(hipMalloc(reinterpret_cast<void**>(&device_q), q.size() * sizeof(float)), "allocate query") &&
+        ok(hipMalloc(reinterpret_cast<void**>(&device_k), k.size() * sizeof(uint16_t)), "allocate F16 key cache") &&
+        ok(hipMalloc(reinterpret_cast<void**>(&device_v), v.size() * sizeof(uint16_t)), "allocate F16 value cache") &&
+        ok(hipMalloc(reinterpret_cast<void**>(&device_output), actual.size() * sizeof(float)), "allocate output");
     bool passed = allocated;
     if (passed) {
-        passed = ok(hipMemcpyAsync(dq, q.data(), q.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy query") &&
-                 ok(hipMemcpyAsync(dk, k.data(), k.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy keys") &&
-                 ok(hipMemcpyAsync(dv, v.data(), v.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy values");
+        passed = ok(hipMemcpyAsync(device_q, q.data(), q.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy query") &&
+                 ok(hipMemcpyAsync(device_k, k.data(), k.size() * sizeof(uint16_t), hipMemcpyHostToDevice, stream), "copy F16 keys") &&
+                 ok(hipMemcpyAsync(device_v, v.data(), v.size() * sizeof(uint16_t), hipMemcpyHostToDevice, stream), "copy F16 values");
     }
     if (passed) {
-        gqa_decode(dq, dk, dv, dout, heads, kv_heads, hd, capacity, begin, end, scale, stream);
-        passed = ok(hipMemcpyAsync(actual.data(), dout, actual.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "read GQA") &&
+        gqa_decode(device_q, device_k, device_v, device_output, heads, kv_heads, head_dim,
+                   capacity, begin, end, scale, stream);
+        passed = ok(hipMemcpyAsync(actual.data(), device_output, actual.size() * sizeof(float),
+                                   hipMemcpyDeviceToHost, stream), "read GQA") &&
                  ok(hipStreamSynchronize(stream), "synchronize GQA");
     }
     if (passed) {
         const float error = max_error(expected, actual);
         passed = error < 5e-5f;
-        std::printf("%s   GQA 16:1 parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
+        std::printf("%s   F16-cache GQA 16:1 parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
     }
-    if (dq) hipFree(dq);
-    if (dk) hipFree(dk);
-    if (dv) hipFree(dv);
-    if (dout) hipFree(dout);
+    if (device_q) hipFree(device_q);
+    if (device_k) hipFree(device_k);
+    if (device_v) hipFree(device_v);
+    if (device_output) hipFree(device_output);
     return passed;
 }
 
 bool test_rope(hipStream_t stream) {
-    constexpr int heads = 2, kv_heads = 2, hd = 128, position = 137;
+    constexpr int heads = 2, kv_heads = 2, head_dim = 128, position = 137;
     constexpr float theta = 500000.0f;
     std::mt19937 rng(7);
-    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-    std::vector<float> q(heads * hd), k(kv_heads * hd), eq, ek;
-    for (float& x : q) x = dist(rng);
-    for (float& x : k) x = dist(rng);
-    eq = q; ek = k;
-    auto reference = [&](std::vector<float>& x, int n) {
-        for (int h = 0; h < n; ++h) for (int p = 0; p < hd / 2; ++p) {
-            const float inv = std::pow(theta, -2.0f * p / hd);
-            const float angle = position * inv;
-            const float c = std::cos(angle), s = std::sin(angle);
-            const size_t base = static_cast<size_t>(h * hd);
-            const size_t i = base + static_cast<size_t>(p);
-            const size_t j = base + static_cast<size_t>(hd / 2 + p);
-            const float a = x[i], b = x[j];
-            x[i] = a * c - b * s;
-            x[j] = a * s + b * c;
+    std::uniform_real_distribution<float> distribution(-1.0f, 1.0f);
+    std::vector<float> q(heads * head_dim), k(kv_heads * head_dim), expected_q, expected_k;
+    for (float& value : q) value = distribution(rng);
+    for (float& value : k) value = distribution(rng);
+    expected_q = q;
+    expected_k = k;
+    auto reference = [&](std::vector<float>& values, int count) {
+        for (int head = 0; head < count; ++head) {
+            for (int pair = 0; pair < head_dim / 2; ++pair) {
+                const float inverse = std::pow(theta, -2.0f * pair / head_dim);
+                const float angle = position * inverse;
+                const float cosine = std::cos(angle);
+                const float sine = std::sin(angle);
+                const size_t base = static_cast<size_t>(head * head_dim);
+                const size_t first = base + static_cast<size_t>(pair);
+                const size_t second = base + static_cast<size_t>(head_dim / 2 + pair);
+                const float a = values[first], b = values[second];
+                values[first] = a * cosine - b * sine;
+                values[second] = a * sine + b * cosine;
+            }
         }
     };
-    reference(eq, heads); reference(ek, kv_heads);
+    reference(expected_q, heads);
+    reference(expected_k, kv_heads);
 
-    float *dq = nullptr, *dk = nullptr;
-    bool allocated = ok(hipMalloc(reinterpret_cast<void**>(&dq), q.size() * sizeof(float)), "allocate RoPE query") &&
-                     ok(hipMalloc(reinterpret_cast<void**>(&dk), k.size() * sizeof(float)), "allocate RoPE key");
+    float* device_q = nullptr;
+    float* device_k = nullptr;
+    const bool allocated =
+        ok(hipMalloc(reinterpret_cast<void**>(&device_q), q.size() * sizeof(float)), "allocate RoPE query") &&
+        ok(hipMalloc(reinterpret_cast<void**>(&device_k), k.size() * sizeof(float)), "allocate RoPE key");
     bool passed = allocated;
     if (passed) {
-        passed = ok(hipMemcpyAsync(dq, q.data(), q.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy RoPE query") &&
-                 ok(hipMemcpyAsync(dk, k.data(), k.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy RoPE key");
+        passed = ok(hipMemcpyAsync(device_q, q.data(), q.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy RoPE query") &&
+                 ok(hipMemcpyAsync(device_k, k.data(), k.size() * sizeof(float), hipMemcpyHostToDevice, stream), "copy RoPE key");
     }
     if (passed) {
-        rope_qk(dq, dk, heads, kv_heads, hd, position, theta, stream);
-        passed = ok(hipMemcpyAsync(q.data(), dq, q.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "read RoPE query") &&
-                 ok(hipMemcpyAsync(k.data(), dk, k.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "read RoPE key") &&
+        rope_qk(device_q, device_k, heads, kv_heads, head_dim, position, theta, stream);
+        passed = ok(hipMemcpyAsync(q.data(), device_q, q.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "read RoPE query") &&
+                 ok(hipMemcpyAsync(k.data(), device_k, k.size() * sizeof(float), hipMemcpyDeviceToHost, stream), "read RoPE key") &&
                  ok(hipStreamSynchronize(stream), "synchronize RoPE");
     }
     if (passed) {
-        const float error = std::max(max_error(eq, q), max_error(ek, k));
+        const float error = std::max(max_error(expected_q, q), max_error(expected_k, k));
         passed = error < 2e-5f;
-        std::printf("%s   RoPE parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
+        std::printf("%s   NeoX half-rotation parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
     }
-    if (dq) hipFree(dq);
-    if (dk) hipFree(dk);
+    if (device_q) hipFree(device_q);
+    if (device_k) hipFree(device_k);
+    return passed;
+}
+
+bool test_post_ops(hipStream_t stream) {
+    constexpr int n = 4096;
+    constexpr float multiplier = 0.19611613513818404f;
+    constexpr float softcap = 20.0f;
+    std::vector<float> values(n), gate(n), expected(n), actual(n);
+    std::mt19937 rng(91);
+    std::uniform_real_distribution<float> distribution(-3.0f, 3.0f);
+    for (int i = 0; i < n; ++i) {
+        values[i] = distribution(rng);
+        gate[i] = distribution(rng);
+        expected[i] = values[i] / (1.0f + std::exp(-gate[i]));
+    }
+
+    float* device_values = nullptr;
+    float* device_gate = nullptr;
+    bool passed = ok(hipMalloc(reinterpret_cast<void**>(&device_values), n * sizeof(float)), "allocate sigmoid input") &&
+                  ok(hipMalloc(reinterpret_cast<void**>(&device_gate), n * sizeof(float)), "allocate sigmoid gate");
+    if (passed) {
+        passed = ok(hipMemcpyAsync(device_values, values.data(), n * sizeof(float), hipMemcpyHostToDevice, stream), "copy sigmoid input") &&
+                 ok(hipMemcpyAsync(device_gate, gate.data(), n * sizeof(float), hipMemcpyHostToDevice, stream), "copy sigmoid gate");
+    }
+    if (passed) {
+        sigmoid_mul(device_values, device_gate, n, stream);
+        passed = ok(hipMemcpyAsync(actual.data(), device_values, n * sizeof(float), hipMemcpyDeviceToHost, stream), "read sigmoid output") &&
+                 ok(hipStreamSynchronize(stream), "synchronize sigmoid");
+    }
+    if (passed) {
+        const float error = max_error(expected, actual);
+        passed = error < 2e-6f;
+        std::printf("%s   attention sigmoid gate parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
+    }
+
+    for (int i = 0; i < n; ++i) expected[i] = softcap * std::tanh(values[i] * multiplier / softcap);
+    if (passed) {
+        transform_logits(device_values, n, multiplier, softcap, stream);
+        passed = ok(hipMemcpyAsync(actual.data(), device_values, n * sizeof(float), hipMemcpyDeviceToHost, stream), "read transformed logits") &&
+                 ok(hipStreamSynchronize(stream), "synchronize logit transform");
+    }
+    if (passed) {
+        const float error = max_error(expected, actual);
+        passed = error < 2e-6f;
+        std::printf("%s   logit scale/softcap parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
+    }
+    if (device_values) hipFree(device_values);
+    if (device_gate) hipFree(device_gate);
     return passed;
 }
 }  // namespace
@@ -150,7 +221,7 @@ int main() {
     }
     hipStream_t stream = nullptr;
     if (!ok(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "create stream")) return 1;
-    const bool passed = test_gqa(stream) && test_rope(stream);
+    const bool passed = test_gqa(stream) && test_rope(stream) && test_post_ops(stream);
     hipStreamDestroy(stream);
     return passed ? 0 : 1;
 }
