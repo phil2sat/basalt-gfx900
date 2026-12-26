@@ -332,3 +332,16 @@ Der Schalter bleibt Default aus; die Kernel bleiben im Baum (Parity bitgleich be
 Messprotokoll für weitere A/B: `/tmp/bench.py` (greedy `temperature: 0`, `seed: 47`, sha256 über den Text),
 `/tmp/steady.py` (Streaming, erste 64 / Mitte / letzte 400 / Median-Tokenzeit). Kurze Bursts (100+ t/s am Anfang)
 sind kein Maß; über den ganzen Lauf gemittelt streut derselbe Build um ±4 %, im Median der zweiten Hälfte um ±0,01 t/s.
+
+## Greedy-Reproduzierbarkeit (2025-12-26): die Expertenplatzierung ist die Ursache, keine Race
+
+- Ohne Pin: zwei identische Requests (`temperature: 0, seed: 47`, 600 Token, gleicher Prozess) divergieren nach ~24
+  Zeichen (`Das Leuchten im Erz` gegen `Das Licht im Erz`), 129 gegen 155 Token.
+- Mit `--diag-fixed-experts` (Decode: kein Experte im VRAM, alles rechnet der CPU-Pool, Platzierung fest):
+  zwei identische Requests, 128 Token → **sha256 beide `a14c046717dfc457`**, Output byteidentisch.
+  (Dekodierrate dabei 1,5–1,8 t/s, Hitrate 0 % — die Variante taugt nur als Determinismus-Test.)
+- ⇒ Die Numerik des Motors ist reproduzierbar, solange die Platzierung feststeht; im Normalbetrieb kippt greedy,
+  weil der Cache-Zustand pro Request andere Experten auf CPU gegen GPU legt (CPU- und GPU-Experten addieren in
+  anderer Reihenfolge). Ein Output-Hash-Vergleich über Varianten braucht daher feste Platzierung.
+- Nebenbei: die Antworten des Modells stehen im Stream in `reasoning_content` (content bleibt null bis `</think>`);
+  der Bench-Client muss beides zusammensetzen, sonst zählt er null Token.
