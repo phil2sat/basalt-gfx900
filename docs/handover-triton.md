@@ -795,3 +795,21 @@ werden - und zwar mit demselben Apparat, der heute schon die Experten auslagert,
   Upstreams `places.cpp` (Q/Gate, K/V, Stream) zeigt, welche Tensor-Gruppen eine Layer-Einheit sind: die Offload-
   Einheit eines Layers ist genau diese Gruppe (attn_q/gate, attn_k/v, attn_output, q/k_norm, die 4 Normen,
   ffn_gate/up/down).
+
+### Pflicht: Placement portieren (Kernfunktionalitaet identisch, HIP statt CUDA)
+
+Upstreams Placement ist der Bauplan, der in unseren qwen4exp-Rahmen portiert wird (CUDA/NVFP4 -> HIP/GGUF-Bloecke):
+
+| upstream (`src/models/museglimmer/`) | was es tut | unser Ziel im Branch |
+|---|---|---|
+| `places.hpp` (`enum At {Q,Gate,K,V,O,MlpGate,MlpUp,Down,Stream}`, `place_of(layer, at)`, `embed_place(g)`, `adapter_places(g)`) | die Plaetze, die ein Adapter aendern darf; Q+Gate, K+V sind Zeilen der gestapelten Projektion, Stream ist das Residual nach dem Layer | Places-API unseres `adapter.hpp` mit denselben Orten fuellen (unser Rahmen hat die Adapter-Schnittstelle schon; Muse liefert die Orte) |
+| `placement.cpp`: `make_layer_slab` / `is_layer_proj_weight` / `layer_proj_slab_bytes` / `mlp_formats_mixed` / `packed_layer_weight_bytes` / `packed_card_weight_bytes` | **Layer = eine Einheit** (ein Slab je Layer), Karten-Gewichtsbytes inkl. Drafter und RoPE-Tabellen | `LayerSlab` ueber den GGUF-Blob-Bytes eines Layers (`attn_q/gate`, `attn_k/v`, `attn_output`, `q/k_norm`, 4 Normen, `ffn_gate/up/down`) - dieselbe Einheit, die `--n-gpu-layers` verschiebt und die die Tier-/Loan-Mechanik ein-/auslagert |
+| `conv_host_bytes` / `conv_bytes` / `global_layers` / `ring_cells` | KV-Bedarf: Ring (`ring_cells`) auf den sliding Layern, Kontext auf den globalen (`global_layers`: 13) | dieselbe Rechnung gegen `layer_kv_cells`, `KvArena`-Floor und `session_bytes` (haben wir: `load/cache_size.cpp`) |
+| `SingleCardPlacement`, `decide_single_card_placement`, `plan_single_card_placement`, `try_map_embedding`, `embedding_spill_fits` | VRAM-Bilanz (Gewichte + Workspace + Reserve + KV) und wenn es klemmt: **Embedding-Tabelle in Host-RAM** (gemappt/pinned), sonst nichts | in `load/cache_size.cpp`/`layer_plan.cpp`: dieselbe Bilanz; bei Knappheit zuerst Embedding auf Host (gemappt), dann **Layer-Offload** (`--n-gpu-layers`), statt wie heute mit "shortfall" abzulehnen |
+| `staging_fits`, `prompt_aliases_two`, `core::KvFloorPlan` | Prompt-Staging teilt/aliast Speicher mit dem KV-Floor, wenn es passt | unsere `prefill/staging.hpp` + `KvArena`-Floor (vorhanden) um dieselbe Aliasing-Entscheidung ergaenzen |
+| `split*.cpp` (Karten-Split), `placement.cpp` NVFP4/STQ-Slabs, `cuda_malloc_bytes` | NVIDIA-spezifisch (Multi-GPU-Split, FP4-Pack) | **nicht** portieren; HIP-Aequivalent ist unsere `KvArena`/`vmm`-Granularitaet (`core/vmm.hpp`) fuer Vram-Reserve und -Freigabe |
+
+`cuda_malloc_bytes(...)` -> die Granularitaets-Rundung unseres `core/vmm.hpp`; NVFP4/STQ-Slab-Bytes -> die
+GGUF-Block-Bytes des Tensors (die der Pack schon traegt).  Ergebnis muss dieselbe Funktion haben: Layer-Einheiten,
+Embedding-Spill, KV-Ring/Kontext-Bilanz, Staging-Aliasing, und darauf aufbauend `--n-gpu-layers` mit Anzeige wie die
+Experten-Schichten.
