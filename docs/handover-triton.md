@@ -606,3 +606,38 @@ zusammenlegen (Norm+SwiGLU+Quantize in einem Launch, q8_1 einmal je Eingabe stat
 **Nicht drin (offen):** Vision-Tower, DFlash-2-Drafter, `--kv fp8|int8|nvfp4`, `gpu-mode split`, `--parallel`.
 Der `muse`-Branch (Kollege) hat einen ersten Stand (Meta, Wave64-Attention) mit **interleaved** RoPE — das passt nicht
 zum llama.cpp-GGUF; dort ist `consecutive` noetig.
+
+## Muse Glimmer: der Weg ist der Port von qwen4exp (Neuausrichtung 2025-12-26)
+
+Die eigene Session/Modell-Neuschrift (`src/models/museglimmer/{session,model,pack}.cpp`, eigenes `attn.cu`) wird
+verworfen — sie hat genau die Fehler wiederholt, die in qwen4exp geloest sind (Serve-Watchdog-Heartbeat `progress_beat`
+je Layer, `pick_h_` als Host-Puffer, RoPE-Paarung, o200k-Pretokenizer, Checkpoints). **Basis ist qwen4exp** (Cache,
+Promptverarbeitung, Template, Slots, Checkpoints, KV-Arena, Kernel-Auswahl, Wave-Zuweisung, Ladepfad, Build); die
+Modell-Fakten kommen aus llama.cpp `src/models/muse-glimmer.cpp` und Upstream `src/models/museglimmer/`.
+
+Stand im Baum (uncommitted, kompiliert noch nicht): `src/models/museglimmer/` und
+`include/basalt/models/museglimmer/` sind die qwen4exp-Baeume mit umbenanntem Namespace/Include-Pfaden
+(`qwen4exp.`-Metadatenpraefix -> `muse-glimmer.`). Der letzte lauffaehige Stand (6,20 t/s Decode, Paritaet zu
+llama.cpp, Tests gruen, Docs) liegt in `de1dc179` (+ `3eea965c` K-quant-Rows-Default); die verworfenen Dateien liegen
+unter `/tmp/mg_keep/museglimmer_mine`.
+
+Naechste Schritte, in dieser Reihenfolge:
+1. `shape.hpp`/`geometry.hpp`: Muse-Geometrie (52 dichte Layer, 6656, 32/2 Heads x 128, Fenster 2048 auf 39 Layern,
+   global NoPE auf 13, FFN 19968, Vocab 202048) statt kFlash/kMoe/kA3b (GDN/Indexer/hc).
+2. `load/layer_plan.cpp` + `load/model.cpp`: Tensortabelle = Muse-Namen (`attn_q/k/v/output/gate`, `attn_q_norm/k_norm`,
+   `attn_norm`, `post_attention_norm`, `ffn_norm`, `post_ffw_norm`, `ffn_gate/up/down`, `token_embd`, `output`,
+   `output_norm`), kein Experten-Tier, kein `sources`/`cache_size`, Gewichte komplett ins VRAM.
+3. `decode/layer.cpp`: Layer-Mathe ersetzen (Attention-only, Ring-Fenster/global, qk-norm 3.87/1.0, sigmoid-Gate,
+   post-norms eps 1e-8, gewichtslose Embedding-Norm, SwiGLU, logit_scale + Softcap 20). Produkte ueber die vorhandenen
+   Pfade (`gemv_quantized`/`native_mmvq`, `dense_tc` wo passend).
+4. `prefill/`: Projektionen ueber `prefill::Gemm`/`mmq`; GDN/QSA/Experten/PLE-Dateien entfallen.
+5. `serve/`: `qfn_*` 1:1 behalten (Template, Prompt-Cache, Heartbeat, Sampling, Logit-Bias, Konversation, Parken,
+   Batching, Vision-Loan) und nur an die Dense-Session anbinden; Experten-Tier-Teile (`tiers.cpp`, `tier_profile.cpp`)
+   entfernen.
+6. Drafting (DFlash 2, `--spec 2` — Einstellung wie bei qwen4 MTP) und Vision-Tower modular wie qwen4
+   (`"vision": "dynamic"`, kein VRAM im Normalbetrieb, leiht sich Platz von einem/wenigen Layern).
+
+Verifiziert und unveraendert gueltig (bleiben): Converter-Arch `tools/convert/arch/museglimmer.py`,
+`--verify` ueber das Pack (731 Tensoren, OK), `serve/models/museglimmer.py` (ATEM-Dialect, 13 Tests),
+o200k-Pretokenizer-Port (`pretok_cased`, `tools/tokenizer.py` llama4), `attn_qk_prepare` mit `rot == 0` und
+`RopeSpec::consecutive`, `BASALT_KQ_ROWS` (Default 4: 188,2 -> 166,7 ms/Token, bitgleich).
