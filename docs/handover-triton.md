@@ -706,3 +706,50 @@ Session-seitig bleiben `SessionState`/`session_init`/`session_token`/`session_ca
 nur die je-Schicht-Auswahl: jedes der 52 Layer ist eine Attention-Schicht, die KV-Zellen je Layer sind
 `layer_kv_cells(g, l, max_cells)` (Ring 2048 auf 39, Kontext auf 13), der `is_qsa_layer`-Zweig wird zum
 `is_global_layer`-Zweig (dieselbe Menge: jeder 4. Layer) und der GDN-Zweig entfaellt, weil es keine GDN-Schicht gibt.
+
+### Stand des Ports (qwen4exp-Basis, umgebaut in place)
+
+Fertig umgebaut (qwen4exp-Struktur erhalten, nur Werte/Namen/Tabellen):
+- `include/basalt/models/museglimmer/shape.hpp`: qwen4exp-Shape-Tabelle mit der einen Muse-Form (6656/32/2/19968/2048).
+- `include/basalt/models/museglimmer/decode/layout.hpp`: `ModelGeometry` auf Muse (52 Layer, Fenster 2048, 13 globale
+  Layer = `is_qsa_layer` = `is_global_layer`, ssm_*/idx_*/hc/ple = 0, `n_expert = 0` -> `dense()`, plus rms_eps/post_eps/
+  rope_theta/logit_scale/softcap/rope_consecutive).  Neue Helfer: `layer_kv_cells`, `n_attn_states`,
+  `attn_state_index`, `attn_states_below`, `attn_state_cells_of` (qwen4exp: ein State je QSA-Layer; Muse: je Layer).
+- `src/models/museglimmer/decode/layout.cpp`: `check_one`/`check_all` mit Muse-Tensorliste (attn_q/-gate 4096, attn_k/v
+  256, attn_output, ffn_gate/up/down, 4 Layer-Normen + q/k-Norm; 13 global / 39 sliding).
+- `src/models/museglimmer/meta.hpp`: `geometry_from_meta` liest `muse-glimmer.*` (block_count, embedding_length,
+  feed_forward_length, head_count/kv, key_length, sliding_window, sliding_window_pattern gegen `is_global_layer`,
+  rope.dimension_count == head_dim, expert_count == 0; eps/theta/softcap/logit_scale als double-Keys), `validate_meta`,
+  `describe_meta`, `shape_of`/`select_shape`.
+- `src/models/museglimmer/decode/session.cpp`: je Layer ein `QsaState` (`attn_state_index`), Arena-Groesse und Carve
+  je State mit `attn_state_cells_of` (Ring 2048 auf den 39 sliding Layern, Kontext auf den 13 globalen), Prompt-Session
+  ebenso; `session_token`/`session_capture_token`/`session_capture` holen `qst = qsa_states[attn_state_index(g,l)]`.
+- `src/models/museglimmer/kernels/{attn.cu,glue.cu}` + `include/.../kernels/attn.hpp` = die .bak-Muse-Kernels.
+
+NAECHSTER SCHRITT (genau hier steht es):
+1. `kernels/attn.cu` capturable machen (qwen4exp captured jeden Layer als HIP-Graph, also darf kein Kernel-Argument
+   vom Token abhaengen):
+   - Position aus dem Device: `attn_decode`/`attn_decode_kernel`/`attn_prompt`/`attn_prompt_kernel` bekommen
+     `const int32_t* pos_dev` statt `int64_t pos0` (im Kernel `const int64_t pos0 = pos_dev[0];`; der Layer uebergibt
+     `qst.pos_dev`, das `qsa_step_fill`+Upload schon pro Token setzt).
+   - `splits` als Kapazitaet vom Aufrufer (`splits_for(window)` je Layer) statt host-seitig aus der Position.
+   - KV-Zugriff auf qwen4exp's gepooltes Layout: `[page][kv_head][page_size][head_dim]` mit `page_table`
+     (`page_size = 4`, `qsa_real_shapes()`): pro Key-Zelle `page = table[cell/page_size];
+     row = (page*kv_heads + kvh)*page_size + cell%page_size; addr = pool + row*head_dim`, wobei
+     `cell = p & cap_mask` (Ring) bzw. `p % cap`.  Also neue Kernel-Argumente `k_table, v_table, page_size, kv_heads`.
+2. `decode/layer.cpp`: Muse-Layer als `dense_layer(...)` (T=1, capturable) und Aufruf in `block_layer_pre` /
+   `block_layer_post` (Muse-Zweig: `g.hc == 0`), Reihenfolge:
+   `rms_norm_rows(res, attn_norm, xn)` -> q/k/v/gate ueber `gemv_quantized` (native Pfad: `w.native_data`,
+   `w.native_q8_1`, `x_f32`) -> `attn_qk_prepare(q, k, v, q_norm, k_norm, eps, rope, pos_dev, 1, 32, 2, q_out,
+   k_pool, v_pool, cell0=0, st, hd=128, gated=false, cap=st.max_cells, cell0_dev=<step pos>)` mit
+   `rope.rot = 128` (sliding) bzw. `0` (global, `is_global_layer`) und `rope.consecutive = true`,
+   `rope.theta = g.rope_theta` -> `attn_decode` -> `attn_gate_mul` -> o-Proj -> `rms_norm_rows(tmp, post_attention_norm,
+   tmp, 1, n, post_eps)` -> `add_scaled(res, tmp)` -> `rms_norm_rows(res, ffn_norm, xn)` -> gate/up ->
+   `swiglu_scaled(gu, up, nullptr, nullptr, hf, 1, n_ff, n_ff)` -> down -> post-norm (post_eps) -> `add_scaled(res, tmp)`.
+   `block_buffers_bytes`/`block_buffers_init`: Muse-Scratch in `BlockBuffers` ergaenzen (res, xn, q, gate, attn,
+   out_proj, kcur, vcur, gu, up, hf, tmp je einzeilig); `qst.pos_dev`/`qst.step` fuer die Positionen.
+   `block_layer_post` ist fuer Muse leer (keine CPU-Experten, kein Doorbell), `block_layer` ruft beides.
+3. `embed_row` (dequant_f32 + `rms_norm_rows_noweight`), `lm_head` (`rms_norm_rows` mit output_norm + native
+   Q6_K/Q5_K/Q8_0-Head ueber `gemv_quantized` + `logit_softcap(x, n_vocab, g.logit_scale, g.softcap)`).
+4. `museglimmer.cmake`: Quellliste = nur was Muse referenziert (die .bak-`attn.cu`/`glue.cu` dazu); die
+   qwen4exp-Kernel-Quellen bleiben im Baum, werden aber nicht gebaut.  Danach `model_museglimmer` bauen, Tests, Parity.
