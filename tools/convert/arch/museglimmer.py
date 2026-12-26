@@ -34,8 +34,11 @@ class MuseGlimmer(Arch):
     name = "museglimmer"
     gguf_architecture = "muse-glimmer"
     side_sections = False          # no hc8 (no hyper-connection matrices), no next-n block
-    mmproj_only = False            # the vision tower is not packed yet
-    projector_type = ""
+    mmproj_only = False
+    # the mmproj GGUF's own `clip.vision.projector_type` (llama.cpp's PROJECTOR_TYPE_MUSE_GLIMMER_1_5)
+    projector_type = "muse-glimmer-1.5"
+    # the vision encoder reads the projector's matrices as BF16/F32, llama.cpp writes them as F16 (as qwen4exp's)
+    vision_projector_types = True
 
     def license(self, kv):
         lic = {"name": "Apache License 2.0", "text": APACHE_TEXT}

@@ -813,3 +813,34 @@ Upstreams Placement ist der Bauplan, der in unseren qwen4exp-Rahmen portiert wir
 GGUF-Block-Bytes des Tensors (die der Pack schon traegt).  Ergebnis muss dieselbe Funktion haben: Layer-Einheiten,
 Embedding-Spill, KV-Ring/Kontext-Bilanz, Staging-Aliasing, und darauf aufbauend `--n-gpu-layers` mit Anzeige wie die
 Experten-Schichten.
+
+### FESTGELEGTER UMFANG: Text + Vision von Anfang an (User-Anweisung)
+
+Kein Text-only-Meilenstein.  Muse Glimmer 1.5 wird **vollstaendig** integriert: Text, Vision, KV-Cache und
+Speicherverwaltung als ein zusammenhaengender Modellpfad.
+
+**Modell-Datei:** `mradermacher/Muse-Glimmer-1.5-30B-GGUF` (BF16) als Quelle; mmproj liegt als
+`/models/museglimmer/Muse-Glimmer-1.5-30B.mmproj-f16.gguf` (`clip.vision.projector_type = muse-glimmer-1.5`,
+`image_size 896`, `patch_size 14`).  Pack-Arch = `museglimmer` (wie upstream basalt), GGUF-Arch = `muse-glimmer`.
+Pack neu gebaut mit `--mmproj` -> `vision/mmproj` + `vision/text_vocab` (wie qwen4exp), `tools/convert/arch/museglimmer.py`:
+`projector_type = "muse-glimmer-1.5"`, `vision_projector_types = True`.
+
+**Speicherverwaltung = qwen4exp-Mechanik, nicht eine Vision-Sonderloesung:**
+- Dynamisches GPU-Budget: ein GPU-Layer (Slot) wird fuer die Vision-Verarbeitung freigehalten.
+- Vision-Onload: Gewichte/Daten bei Bedarf auf die GPU (Leihe aus dem Dense-Layer-Cache, Borrowing wie
+  `qwen4exp/serve/vision.cpp` + `hy4flash/session.cpp` Shrinking/partielles/vollstaendiges Lending + Reclaim).
+- Encoder + Bildvorverarbeitung komplett auf der GPU.
+- Danach Vision-Speicher freigeben, Dense-Layer zurueckholen, Cache restaurieren, Text-Prefill, Decode.
+- Expert-Tier-Prinzip auf austauschbare **Dense-Layer** erweitern (Muse hat keine gerouteten Experten):
+  Dense Layer Cache mit `--n-gpu-layers`, Transfer/Sync nach dem Muster `core/expert_tier.*`,
+  `serve/loans.cpp`, `serve/tier_profile.cpp`, `load/cache_size.cpp`, `load/layer_plan.cpp`.
+- Freizugebende Menge aus dem tatsaechlichen Vision-Arena-Bedarf (inkl. dynamischer Bildaufloesung) berechnen, keine
+  feste Reserve.
+- KV: Session-/Cache-Verwaltung nach qwen4exp-Prinzip, F16 (Ring 2048 auf 39 Layern, Kontext auf 13).
+
+**Muse braucht einen eigenen Vision-Kernel** (HipEncoder ist nicht wiederverwendbar):
+50 ViT-Layer, 2D-RoPE, Sparse Window Attention mit periodischen Global-Attention-Layern, interpolierte Position
+Embeddings, Pixel-Shuffle Faktor 2, dreistufige Projektion auf 6656, temporale Patch-Verarbeitung fuer Video.
+Referenz: `~/llama.cpp/tools/mtmd/models/muse-glimmer.cpp` + `mtmd-image.cpp` (muse_glimmer grid/preprocess) +
+`mtmd-graph.cpp` (`mtmd_graph_muse_glimmer`); upstream basalt `src/models/museglimmer/vision/` +
+`tools/convert/checkpoint_museglimmer_vision.py` (Tensor-Namen `v.*`, Meta `<arch>.vision.*`).

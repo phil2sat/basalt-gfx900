@@ -385,7 +385,10 @@ def convert(a) -> None:
         die(str(e))
     arch = A.for_architecture(source_architecture(paths[0]))
     if not arch.side_sections:
-        given = [o for o, v in (("--mmproj", a.mmproj and not arch.mmproj_only), ("--mtp-source", a.mtp_source), ("--mtp-dense", a.mtp_dense),
+        # a pack without the hc8/next-n side sections carries no MTP drafter and no draft vocabulary.  Vision is NOT tied
+        # to that: a model whose arch names a projector (`projector_type`) packs its mmproj in `vision/` like any other.
+        given = [o for o, v in (("--mmproj", a.mmproj and not arch.mmproj_only and not arch.projector_type),
+                                ("--mtp-source", a.mtp_source), ("--mtp-dense", a.mtp_dense),
                                 ("--draft-vocab", a.draft_vocab))
                  if v]
         if given:
