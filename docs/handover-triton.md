@@ -480,3 +480,25 @@ jeder nicht im Profil gefuehrte Experte bleibt ein CPU-Miss. Das Profil ist dami
 Experten im VRAM wohnen), nicht nur ein Hinweis.
 
 **Tokensuche/Kernelarbeit Qwen4Exp: abgeschlossen.**
+
+## Expert-Profil: flaches Platzhalter-Profil gegen gelerntes gemessen (2025-12-26)
+
+Das ausgelieferte `data/profiles/qwen4exp-40x256.prof` ist **flach**: die Rangfolge ist die Identitaet
+(0,0),(0,1)...,(39,255) — Commit `f8d6d883` nennt es selbst einen Platzhalter ("Flat (every pair ranked,
+layer-major) so any --expert-cache takes a prefix; an adaptive run replaces it"). Kopf: 5 x uint32
+{version 1, 40 Layer, 256 Experten, 10240 Slots, 10240 Paare}, danach 10240 Paare (uint16 Layer, uint16 Experte).
+
+Gelerntes Profil erzeugt: standalone `basalt serve --expert-profile-save /tmp/q4_real.prof
+--expert-profile-save-every 0.5` (nicht ueber llama-swap — dessen systemd-Sandbox laesst /tmp nicht mitschreiben),
+6 verschiedene Prompts x 500 Token, danach 81940 Bytes, Rangfolge echt (Spitze (5,133),(4,14),(30,15)...).
+
+| Profil | t/s (3 Laeufe, Median 2. Haelfte) | Hitrate | VRAM-Tausch je Request |
+|---|---|---|---|
+| flach (ausgeliefert) | 31,89 / 31,74 / 31,74 = **31,79** | 95,5 % | ~6546 |
+| gelernt (3000 Token) | 31,96 / 31,67 / 31,74 = **31,79** | 95,1-95,5 % | ~5500-5700 |
+
+⇒ **Kein Unterschied.** Der adaptive Tier regelt die Platzierung innerhalb eines Requests so oder so auf ~95,5 %
+(3703 Slots fuer 10240 Paare = 36 % der Experten passen nur in den VRAM); das Profil bestimmt nur den Startzustand.
+Die 4-6 t/s liegen nicht im Profil. `basalt_config.json` steht wieder auf dem ausgelieferten Profil, das gelernte
+liegt als `/models/qwen4/qwen4exp-40x256-learned.prof` fuer spaetere Versuche daneben.
+Nebenbefund: `pkill -f "<befehlstext>"` killt auch die eigene Shell, wenn der Text in der Kommandozeile steht.
