@@ -3,7 +3,7 @@
 // The three element-wise steps of a Muse Glimmer layer that the shared set does not carry: the weightless RMS norm of
 // the embedding rows (the shared rms_norm_rows always multiplies by a weight), the sigmoid gate on the attention
 // output and the head's scale and tanh softcap.
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 
 #include "basalt/kernels/hip_ops.hpp"
 #include "basalt/kernels/pdl.hpp"

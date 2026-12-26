@@ -1,0 +1,144 @@
+// Arithmetic adapted from the MIT-licensed pinned ggml HIP
+// moe-weighted-reduction.cu at 3cf03257f219afbe7334045ff7c6a06ac68c627d.
+// MIT License
+// Copyright (c) 2023-2026 The ggml authors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+#include "basalt/models/museglimmer/kernels/native_moe.hpp"
+#include "basalt/models/museglimmer/kernels/dec_moe.hpp"
+#include "basalt/kernels/pdl.hpp"
+#include "basalt/core/diag.hpp"
+#include <hip/hip_runtime.h>
+#include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/hip_ops.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <stdexcept>
+
+namespace basalt::kernels {
+namespace {
+__global__ void combine(const float* __restrict__ parts, const float* __restrict__ weights,
+                        const float* __restrict__ shared, float* __restrict__ output,
+                        int64_t n_embd, int k) {
+    // blockIdx.y = the token of a multi-token launch (0 for the single one)
+    const int64_t tk = blockIdx.y;
+    parts += tk * k * n_embd; weights += tk * k; if (shared) shared += tk * n_embd; output += tk * n_embd;
+    const int64_t col = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (col >= n_embd) return;
+    float sum = parts[col] * weights[0];
+    for (int expert = 1; expert < k; ++expert) {
+        sum += parts[int64_t(expert) * n_embd + col] * weights[expert];
+    }
+    if (shared) sum += shared[col];
+    output[col] = sum;
+}
+bool valid_span(const void* p, size_t bytes) {
+    const auto address = reinterpret_cast<uintptr_t>(p);
+    return p && address % alignof(float) == 0 && bytes <= UINTPTR_MAX - address;
+}
+bool overlap(const void* a, size_t an, const void* b, size_t bn) {
+    const auto ap = reinterpret_cast<uintptr_t>(a), bp = reinterpret_cast<uintptr_t>(b);
+    return ap < bp + bn && bp < ap + an;
+}
+}
+void native_moe_combine(const float* parts, const float* weights, const float* shared,
+                        float* output, int64_t n_embd, int64_t k, void* stream) {
+    if (!stream || n_embd <= 0 || n_embd > std::numeric_limits<int>::max() || k < 1 || k > 15)
+        throw std::invalid_argument("native MoE combine requires a stream, positive width and 1..15 experts");
+    const size_t row_bytes = size_t(n_embd) * sizeof(float);
+    const size_t part_bytes = row_bytes * size_t(k), weight_bytes = size_t(k) * sizeof(float);
+    if (!valid_span(parts, part_bytes) || !valid_span(weights, weight_bytes) || !valid_span(output, row_bytes)
+            || (shared && !valid_span(shared, row_bytes))
+            || overlap(output, row_bytes, parts, part_bytes)
+            || overlap(output, row_bytes, weights, weight_bytes)
+            || (shared && overlap(output, row_bytes, shared, row_bytes)))
+        throw std::invalid_argument("native MoE combine requires aligned spans and disjoint output");
+    combine<<<unsigned((n_embd + 255) / 256), 256, 0, static_cast<hipStream_t>(stream)>>>(
+        parts, weights, shared, output, n_embd, int(k));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+}
+void native_moe_combine_multi(const float* parts, const float* weights, const float* shared, float* output,
+                              int64_t n_embd, int64_t k, int n_tok, void* stream) {
+    if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1)
+        throw std::invalid_argument("native MoE combine (multi) requires a stream, width, 1..15 experts, tokens");
+    combine<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0, static_cast<hipStream_t>(stream)>>>(
+        parts, weights, shared, output, n_embd, int(k));
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+}
+
+// DEC_MOE: combine's sum with each entry's row read from its tier (dec_moe.hpp), after the tiers this layer
+// uses have landed.  A VRAM row is +0.0 + row as the old path's hit add made it; the sum is combine's.
+namespace {
+// The shared expert's per-token gate as its own kernel applied it: a separate IEEE product, never fused into the sum.
+__device__ __forceinline__ float sh_mul(float a, float b) {
+    return __fmul_rn(a, b);
+}
+__global__ void dm_combine_kernel(const float* __restrict__ parts, const float* peer_rows, const float* cpu_rows,
+                                  const DmPlan* __restrict__ plan, const float* __restrict__ weights,
+                                  const float* __restrict__ shared, float* __restrict__ output, int64_t n_embd, int k,
+                                  const volatile uint32_t* peer_done, const volatile uint32_t* host_flag, uint32_t ring,
+                                  const float* __restrict__ sh_gate) {
+    __shared__ int s_kind[16];
+    const int64_t tk = blockIdx.y;
+    if (threadIdx.x == 0 && peer_done != nullptr) {
+        if (plan->counts[2] > 0) while (*peer_done < ring) basalt::kernels::sleep_short(100);
+        if (plan->counts[3] > 0) while (*host_flag < ring) basalt::kernels::sleep_short(100);
+        __threadfence_system();
+    }
+    if (threadIdx.x < k) s_kind[threadIdx.x] = plan->kind[tk * k + threadIdx.x];
+    __syncthreads();
+    const int64_t col = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (col >= n_embd) return;
+    weights += tk * k;
+    auto row = [&](int j) -> float {
+        const int64_t off = (tk * k + j) * n_embd + col;
+        const int kd = s_kind[j];
+        if ((unsigned) kd <= 1u) return __fadd_rn(0.0f, parts[off]);   // GPU0's own and its staged share
+        return basalt::kernels::load_cv(kd >= 2 ? peer_rows + off : cpu_rows + off);
+    };
+    float sum = row(0) * weights[0];
+    for (int expert = 1; expert < k; ++expert) {
+        sum += row(expert) * weights[expert];
+    }
+    if (shared) sum += sh_gate ? sh_mul(shared[tk * n_embd + col], sh_gate[tk]) : shared[tk * n_embd + col];
+    output[tk * n_embd + col] = sum;
+}
+constexpr bool dm_combine4_on() { return false; }
+}  // namespace
+
+void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
+                     const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
+                     const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
+                     void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
+                     unsigned* cpu_seen, const float* shared_gate) {
+    if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
+        (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
+        throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..15 experts, tokens");
+    dm_combine_kernel<<<dim3(unsigned((n_embd + 255) / 256), (unsigned) n_tok), 256, 0,
+                        static_cast<hipStream_t>(stream)>>>(parts, peer_rows_m, cpu_rows_m, plan, weights, shared,
+                                                             output, n_embd, int(k), peer_done_m, host_flag_m, ring,
+                                                             shared_gate);
+    const auto error = hipGetLastError();
+    if (error != hipSuccess) throw std::runtime_error(hipGetErrorString(error));
+}
+}

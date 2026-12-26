@@ -294,6 +294,49 @@ int main() {
         (void) hipFree(dg);
     }
 
+    // ---- the prompt kernel at the model's own chunk: 512 rows from position 3072 over the 2048 ring (the first wrap)
+    // and the global form (window = cap) at the same shape; a row is still what attn_decode gives at its position
+    for (const bool sliding : {true, false}) {
+        const int64_t cap = sliding ? kWindow : 8192;
+        const int64_t window = sliding ? kWindow : cap;
+        const int64_t pos0 = 3072;
+        const int T = 512;
+        std::vector<uint16_t> kc((size_t) cap * kKvHeads * kHeadDim), vc(kc.size());
+        for (size_t i = 0; i < kc.size(); ++i) {
+            kc[i] = f32_to_half(nd(rng) * 0.5f);
+            vc[i] = f32_to_half(nd(rng) * 0.5f);
+        }
+        std::vector<float> q((size_t) T * kHeads * kHeadDim);
+        for (float& x : q) x = nd(rng);
+        uint16_t *dk = dev<uint16_t>(kc.size()), *dv = dev<uint16_t>(vc.size());
+        float *dq = dev<float>(q.size()), *dout = dev<float>(q.size());
+        ck(hipMemcpy(dk, kc.data(), kc.size() * 2, hipMemcpyHostToDevice), "copy k");
+        ck(hipMemcpy(dv, vc.data(), vc.size() * 2, hipMemcpyHostToDevice), "copy v");
+        ck(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice), "copy q");
+        const auto t0 = std::chrono::steady_clock::now();
+        attn_prompt(dq, dk, dv, pos0, T, window, cap, nullptr, dout, st);
+        ck(hipStreamSynchronize(st), "prompt chunk sync");
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<float> out(q.size());
+        ck(hipMemcpy(out.data(), dout, out.size() * 4, hipMemcpyDeviceToHost), "copy out");
+        // a few rows against the reference (the first, one in the middle at the wrap, the last)
+        double worst = 0;
+        for (const int t : {0, 250, 511}) {
+            std::vector<double> ref((size_t) kHeads * kHeadDim);
+            ref_row(&q[(size_t) t * kHeads * kHeadDim], kc, vc, pos0 + t, window, cap, ref.data());
+            for (size_t i = 0; i < ref.size(); ++i)
+                worst = std::max(worst, std::fabs((double) out[(size_t) t * ref.size() + i] - ref[i]));
+        }
+        char what[200];
+        std::snprintf(what, sizeof what, "attn_prompt %s T=512 pos0=3072: max abs %.3g, %.1f ms",
+                      sliding ? "sliding (ring 2048)" : "global (8192)", worst, ms);
+        check(worst < 1e-4, what);
+        (void) hipFree(dk);
+        (void) hipFree(dv);
+        (void) hipFree(dq);
+        (void) hipFree(dout);
+    }
+
     // ---- the shared attn_qk_prepare at this model's head width: the two rotary modes (NeoX halves, llama.cpp's
     // consecutive pairs) and rot 0 (a global NoPE layer), with the weightless q/k norm scaled by the stored weights
     {

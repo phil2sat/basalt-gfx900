@@ -1,0 +1,125 @@
+// include/basalt/models/museglimmer/prefill/kernels.hpp - the element-wise and stateful kernels of a prompt chunk.
+//
+// T tokens at a time, all row-major with the token as the slow index.  The arithmetic mirrors the per-token native
+// kernels (the decode path), batched; where a step is a recurrence in time (the GDN conv and state, the PLE conv)
+// the kernel walks the chunk's tokens in order inside one launch.
+//
+// Every kernel is instantiated once per built shape (models/museglimmer/shape.hpp) and called through the active one, so
+// the widths below are the shape's and not a compile-time constant of the caller: the hyper-connection's n_embd and
+// hc_lr, the experts' width, the attention head count.
+#pragma once
+
+#include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/gdn_prompt.hpp"
+#include "basalt/models/museglimmer/kernels/kv_stream.hpp"
+#include "basalt/models/museglimmer/kernels/rope_scaling.hpp"
+
+#include <cstdint>
+
+namespace basalt::prefill {
+
+// ---- hyper-connection (n_embd and hc_lr of the active shape, hc 4)
+/// xn[t, c*n_embd + d] = R[t,c,d] * rsqrt(mean_d R[t,c,:]^2 + eps) * w_norm[c*n_embd + d]; also its BF16 image.
+/// `xn16_lo` (null: none) takes bf16(x - xn16): W.xn16 + W.xn16_lo is the product with ~16 mantissa bits of x.
+void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t* xn16, int64_t T, void* stream,
+             uint16_t* xn16_lo = nullptr);
+/// F-1: gr_norm without its FP32 output: the row scales rs[t*4 + c] and the BF16 image; gr_mix_r then reads R.
+void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                uint16_t* xn16_lo = nullptr);
+/// gr_mix with xn recomputed from R, rs and w_norm exactly as gr_norm computes it (the same bits); `mixed` may be null.
+void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
+              int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
+/// The up product gated = lo16 [T, hc_lr] . w_up [hc*n_embd, hc_lr]^T (BF16 in, FP32 accumulate) and gr_mix_r in one
+/// kernel: the gate rows stay in registers.  The m16n8k16 chain it is written on is tensor-core code, so a HIP
+/// build returns false (nothing run) and the caller's product plus gr_mix_r does the work.  Any output may be null.
+constexpr int64_t kUpMixMinT = 33;
+bool gr_up_mix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
+               float* mixed, uint16_t* mixed16, int64_t T, void* stream, uint16_t* mixed_h = nullptr,
+               uint16_t* mixed16_lo = nullptr);
+/// gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written - the same bits as
+/// the two calls, without reading R back.
+void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
+                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo = nullptr);
+/// lo16[t, k] = bf16(silu(lo[t, k] / hc))
+void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo = nullptr);
+/// mixed[t, d] = mean_c xn[t, c, d] * sigmoid(gated[t, c, d]); FP32, BF16 and FP16 (either image may be null).
+void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16, int64_t T, void* stream,
+            uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
+/// R[t, c, d] += bo[t, d] * 2 sigmoid(inj[t, c] / hc)   (inj has row stride inj_ld)
+void gr_write(float* R, const float* bo, const float* inj, int64_t inj_ld, int64_t T, void* stream);
+/// R[t, c, :] = e[t, :] for all four streams (the embedding broadcast).
+void gr_broadcast(const float* e, float* R, int64_t T, void* stream);
+/// The PLE block works on the FP32 rows of R: r_widen turns n BF16 values (in the first half of their FP32 allocation)
+/// into FP32 in place, r_narrow turns them back.
+void r_widen(uint16_t* R, int64_t n, void* stream);
+void r_narrow(uint16_t* R, int64_t n, void* stream);
+/// Loads the prompt path's kernel files now, at startup (each file's first launch loads it, milliseconds of host time
+/// that would otherwise stall the first prompt).
+void warm_prompt_kernels();
+
+// ---- GDN: the shared prompt kernels (basalt/kernels/gdn_prompt.hpp)
+using kernels::gdn_conv;
+using kernels::gdn_gates;
+using kernels::gdn_prompt_supported;
+using kernels::gdn_recurrence;
+using kernels::gdn_recurrence_bf16;
+using kernels::gdn_work_bytes;
+
+// ---- MoE
+/// softmax over the n_expert, top-k (ties to the lower id), weights renormalised over the k (the native router);
+/// `norm` false: the softmax probabilities as they are.
+void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream,
+           bool norm = true);
+/// hist[e] += the number of the `n` routed ids equal to e (ids outside [0, n_expert) are skipped).
+void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, void* stream);
+/// Expert blob (the engine pack layout, Q2_0) -> BF16 matrices: gate/up interleaved [2*n_ff, n_embd], down
+/// [n_embd, n_ff].
+void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream);
+/// Expert blob -> FP16 (Q2_0 values are exact in FP16).
+void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream);
+/// h16[n, r] = fp16(silu(gu[n, 2r]) * gu[n, 2r + 1])   (the interleaved expert gate/up)
+void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream);
+/// out[n, r] = fp16(silu(g[n, r]) * u[n, r]) of FP32 rows g and u (the shared expert or a dense FFN, gate and up
+/// separate); `width` 0: the expert width.  `out` may alias `g`.
+void swiglu_pair(const float* g, const float* u, uint16_t* out, int64_t n, void* stream, int64_t width = 0);
+/// The same over BF16 rows (the shared expert's gate and up land as BF16 rows on a native pack).
+void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* out, int64_t n, int64_t width, void* stream);
+/// dst[i] = src[i] for n int32s, as a kernel: either side may be mapped host memory, and the copy never waits
+/// behind the copy engine's queue (the prompt path's grouping tables, while the expert stream fills it).
+void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream);
+/// dst[0, n) = src[0, n) in 16-byte loads (both 16-byte aligned; src may be mapped host memory: read over PCIe by
+/// the kernel, not queued on a copy engine).
+void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream);
+/// Gather rows: dst16[i, :] = x16[src[i], :] (n rows of `width` BF16).
+void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int64_t n, int64_t width, void* stream);
+/// bo[t, :] = shared[t, :] * sigmoid(sg[t]) + sum_k w[t, k] * D[slot[t, k], :]
+void moe_combine(const float* D, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
+                 int64_t T, int64_t k, void* stream);
+
+// ---- QSA helpers
+/// In place: x[r, :] = x[r, :] * rsqrt(mean x^2 + eps) * w  over rows of `cols` (row stride `ld`).
+void rms_rows(float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, float eps, void* stream);
+/// NEOX rotary on the first 64 dims of each head: x [T, heads, dim] at positions pos0 + t.  The rope
+/// scaling (rope_scaling.hpp) rides in as the process config - none is today's arithmetic exactly.
+void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
+          const basalt::kernels::RopeScaling& scaling, void* stream);
+/// q_full [T, n_head, 2*head_dim] (q | gate per head) -> q [T, n_head, head_dim]
+void split_q(const float* q_full, float* q, int64_t T, void* stream);
+/// attn[t, h, d] *= sigmoid(q_full[t, h, head_dim + d]) -> out16 (fp16 bits: the o-projection is quantized)
+void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t T, void* stream);
+
+/// K and V of T consecutive cells (positions pos0..pos0+T-1; K normed and rotated) into the paged pools: FP16
+/// (`k_pool`/`v_pool`) or INT8 codes + FP16 scale per 64 (`k_q`...), the decode append's arithmetic.
+/// K, V: [T, n_head_kv, head_dim].
+void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
+               uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
+               void* stream, const basalt::kernels::KvHostPools* host = nullptr,
+               const basalt::kernels::KvHostPools* stage = nullptr);
+
+/// fp32 -> fp16 bits and fp32 -> bf16, n elements (the two activation images of the prompt GEMMs).
+void to_f16(const float* x, uint16_t* y, int64_t n, void* stream);
+void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo = nullptr);
+/// y[i] = float(x[i]) for n FP16 values (uint16_t bits).
+void h_to_f(const uint16_t* x, float* y, int64_t n, void* stream);
+
+}  // namespace basalt::prefill

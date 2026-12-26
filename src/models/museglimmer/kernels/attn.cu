@@ -9,7 +9,7 @@
 // 2l + 1, so a key row is one 32-bit half2 load a lane (256 contiguous bytes a wave), and the 16 query heads of a KV
 // head read the KV rows four at a time instead of sixteen.  The decode loop takes four keys a step: their dots reduce
 // over the wave as four independent shuffle chains, and the two exp() of the online softmax run on exp2f.
-#include "basalt/models/museglimmer/kernels.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/models/museglimmer/shape.hpp"
 
 #include "basalt/kernels/hip_ops.hpp"
