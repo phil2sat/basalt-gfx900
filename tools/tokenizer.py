@@ -75,12 +75,16 @@ TEKKEN_NUM3_PATTERNS = [
     r"|\s+(?!\S)"
     r"|\s+",
 ]
+# `llama4` and `gpt-4o` (Muse Glimmer's GGUFs name `llama4`): OpenAI's o200k expression, the one regex of the release's
+# tokenizer.json, which is INKLING2_PATTERNS (llama.cpp maps both names to LLAMA_VOCAB_PRE_TYPE_GPT4O). Its tokenizer.json
+# sets BPE ignore_merges, as a tiktoken-encoded vocabulary does: a piece that is a vocabulary entry is that one token.
 PRE_PATTERNS = {"joyai-llm": JOYAI_PATTERNS, "hy_v4": JOYAI_PATTERNS, "inkling2": INKLING2_PATTERNS,
-                "tekken-num3": TEKKEN_NUM3_PATTERNS}
-PRE_SOURCES = {"joyai-llm": "JOYAI_LLM", "hy_v4": "HY_V4", "inkling2": "GPT4O", "tekken-num3": "TEKKEN_NUM3"}
+                "tekken-num3": TEKKEN_NUM3_PATTERNS, "llama4": INKLING2_PATTERNS, "gpt-4o": INKLING2_PATTERNS}
+PRE_SOURCES = {"joyai-llm": "JOYAI_LLM", "hy_v4": "HY_V4", "inkling2": "GPT4O", "tekken-num3": "TEKKEN_NUM3",
+               "llama4": "GPT4O", "gpt-4o": "GPT4O"}
 # pre-tokenizers whose checkpoint sets Hugging Face BPE's ignore_merges: a piece that is a vocabulary entry is that token
 # (llama.cpp sets ignore_merges for the same pre-types)
-IGNORE_MERGES = {"inkling2", "tekken-num3"}
+IGNORE_MERGES = {"inkling2", "tekken-num3", "llama4", "gpt-4o"}
 
 
 class Tokenizer:
