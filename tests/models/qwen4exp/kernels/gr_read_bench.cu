@@ -189,6 +189,11 @@ int main(int argc, char** argv) {
 
     const unsigned dnb = (unsigned) ((LR + HC) + bn::WARPS - 1) / bn::WARPS;
     const size_t smem = (size_t) 2 * bn::H_TILE * sizeof(float);
+    timeit("down multi (kHcSplit: N floats smem)", [&](int i) {
+        set_w(i);
+        bn::gr_down_multi_kernel<bn::N><<<dim3(bn::DOWN_BLOCKS + 1), bn::THREADS, (size_t) bn::N * sizeof(float), st>>>(
+            m);
+    });
     timeit("norm split (grid 1x4)", [&](int i) {
         (void) i;
         bn::gr_norm_split_kernel<<<dim3(1u, (unsigned) HC), bn::THREADS, 0, st>>>(m);
