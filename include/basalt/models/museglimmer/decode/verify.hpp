@@ -654,6 +654,10 @@ private:
     float* hit_xs_ = nullptr;
     void* hit_scratch_ = nullptr;
     float *head_mixed_ = nullptr, *head_inj_ = nullptr, *head_logits_ = nullptr;
+    // Muse Glimmer's window scratch (a dense model: no hyper-connections, all weights native GGUF blocks):
+    // the sigmoid gate of the attention output (T*n_head*head_dim), swiglu(gate, up) (T*n_ff) and the attention's
+    // split partials (decode_work_floats(T))
+    float *muse_gate_ = nullptr, *muse_hf_ = nullptr, *muse_work_ = nullptr;
     // head split: GPU0 computes rows [0, hs_rows_), the peer the rest; hs_rows_ 0 means no split
     int hs_rows_ = 0, hs_dev_ = -1;
     void* hs_w_ = nullptr;           // peer: head rows [hs_rows_, n_vocab_)

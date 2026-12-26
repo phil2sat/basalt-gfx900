@@ -1,6 +1,7 @@
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
 #include "basalt/models/museglimmer/decode/native_head.hpp"
@@ -95,6 +96,11 @@ bool Verifier::WindowRecorder::inputs() {
                              row_codes, row_groups, v_.emb_, cs);
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
     }
+
+    // MUSE GLIMMER: the embedding rows carry a WEIGHTLESS RMS norm before layer 0, and the residual stream is `emb_`
+    // itself (one row per token, no hyper-connection copies: `inputs()` gathered into it above)
+    if (g.hc == 0)
+        basalt::models::museglimmer::rms_norm_rows_noweight(v_.emb_, v_.emb_, T, N, (float) g.rms_eps, cs);
 
     // per-layer state indices (GDN and QSA layers are numbered separately)
     gdn_idx.assign((size_t) g.n_layers, -1);

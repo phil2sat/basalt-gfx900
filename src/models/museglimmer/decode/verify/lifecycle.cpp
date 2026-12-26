@@ -1,6 +1,7 @@
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -170,7 +171,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     const uint64_t nG = (uint64_t) g.n_gdn_layers(), nQ = (uint64_t) g.n_qsa_layers();
     const uint64_t HS = (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::ple_hc_dim();
     const uint64_t TS = (uint64_t) (s.idx_block - 1) * ID;
-    const int max_in = (int) std::max<uint64_t>(std::max<uint64_t>(N, ZV), NH * HD);
+    // the widest projection INPUT the window quantizes: a dense model's down projection reads n_ff values
+    const int max_in = (int) std::max<uint64_t>({std::max<uint64_t>(N, ZV), (uint64_t) (NH * HD),
+                                                  g.dense() ? (uint64_t) g.n_ff : 0ull});
 
     // ---- mapped staging
     bool ok = mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_) &&
@@ -247,6 +250,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             basalt::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff),
             basalt::kernels::native_expert_scratch_bytes((int64_t) (T * K), g.n_ff)));
         head_mixed_ = b.take<float>(T * N); head_inj_ = b.take<float>(HC);
+        if (g.hc == 0) {   // Muse Glimmer: gate, swiglu output and the attention's split partials
+            muse_gate_ = b.take<float>(T * NH * HD);
+            muse_hf_ = b.take<float>(T * (uint64_t) g.n_ff);
+            muse_work_ = b.take<float>((uint64_t) basalt::models::museglimmer::decode_work_floats(T));
+        }
         sh_gate_ = b.take<float>(T * (uint64_t) g.n_ff);
         sh_up_ = b.take<float>(T * (uint64_t) g.n_ff); sh_g_ = b.take<float>(T + 4);
         head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);

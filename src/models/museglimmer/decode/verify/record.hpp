@@ -22,11 +22,18 @@ struct Verifier::WindowRecorder {
     bool inputs();
     bool ple_fork();
     bool pre(int64_t l);
+    // Muse Glimmer's layer (dense, no hyper-connections): the attention sublayer and the FFN sublayer of T rows
+    bool muse_pre(int64_t l);
+    bool muse_post(int64_t l);
+    /// one native GGUF projection of the window's T rows (quantize the activation into `xq_`, then the GEMV)
+    bool muse_proj(const WeightRef* w, const std::string& name, const float* x, float* y, int64_t n_in, int64_t n_out);
     bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split);
     bool qsa(int64_t l, const LayerView& v, bool read_q8);
     bool post(int64_t l);
     bool head();
     float* Rt(int t) const { return v_.R_ + (size_t) t * HC * N; }
+    /// Muse Glimmer's residual stream: ONE row per token (no hyper-connection copies), `emb_` itself.
+    float* Ht(int t) const { return v_.emb_ + (size_t) t * N; }
     void stamp(int64_t l, int i) const {
         if (v_.prof_on_) kernels::gpu_stamp(v_.prof_, (int) (l * kProfPer + i), cs);
     }

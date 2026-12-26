@@ -2,12 +2,14 @@
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/models/museglimmer/decode/native_head.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/museglimmer/kernels/fused_gr.hpp"
 #include "basalt/models/museglimmer/kernels/hc_fused.hpp"
 #include "basalt/models/museglimmer/kernels/cvec.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/museglimmer/kernels/q5k_head.hpp"
 #include "basalt/models/museglimmer/kernels/q6k_head.hpp"
 #include "basalt/models/museglimmer/kernels/q80_vhead.hpp"
@@ -23,7 +25,17 @@ bool Verifier::WindowRecorder::head() {
     using namespace basalt::kernels;
     // ---- the head, T columns, and the argmax of each
     stamp(g.n_layers, 0);
-    {
+    if (g.hc == 0) {
+        // MUSE GLIMMER: the residual stream under the final `output_norm` feeds the head, and the pack's logit scale and
+        // softcap (`20 tanh(logit_scale x / 20)`) apply to the logits after it
+        const WeightRef* wout = wt.find("output_norm.weight");
+        if (!wout || wout->kind != WeightKind::F32 || wout->data == nullptr) {
+            err = "verify: output_norm.weight is missing or not F32";
+            return false;
+        }
+        for (int t = 0; t < T; ++t)
+            rms_norm_rows(Ht(t), (const float*) wout->data, v_.head_mixed_ + (size_t) t * N, 1, N, (float) g.rms_eps, cs);
+    } else {
         const WeightRef *hn = wt.find("output_hc_norm.weight"), *hd = wt.find("output_hc_down.weight"),
                         *hu = wt.find("output_hc_up.weight");
         if (!hn || !hd || !hu) { err = "verify: an output_hc_* weight is missing"; return false; }
@@ -134,6 +146,9 @@ bool Verifier::WindowRecorder::head() {
                 return false;
             }
         }
+        if (g.hc == 0)
+            basalt::models::museglimmer::logit_softcap(v_.head_logits_, (int64_t) T * v_.n_vocab_,
+                                                        (float) g.logit_scale, (float) g.softcap, cs);
         // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
         // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
         // fresh draw counter: a captured sampler would bake them in and replay the same draws forever.

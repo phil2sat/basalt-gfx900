@@ -25,6 +25,8 @@ using namespace verify_detail;
 
 // post(l, group): experts, combine
 bool Verifier::WindowRecorder::post(int64_t l) {
+    // Muse Glimmer: the dense SwiGLU feed-forward (no router, no experts, no combine)
+    if (g.hc == 0) return muse_post(l);
     using namespace basalt::kernels;
     const int n = T;
     const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);

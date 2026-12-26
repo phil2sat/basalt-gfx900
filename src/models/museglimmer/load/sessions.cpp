@@ -369,7 +369,8 @@ int sessions(Context& context) {
         if (o.batch > 0) mtp.set_stores(o.batch, slot_cap);   // a draft K/V per batch slot
         // the draft layer's geometry: the pack's own when its drafter is the pack's next-n block, else the canonical
         // Flash-Next MTP head (512 experts), which a pruned target's geometry would not fit
-        const basalt::core::ModelGeometry& draft_geometry =
+        // (by value: `mtp_geometry` returns a geometry of its own, and a reference to that temporary would dangle)
+        const basalt::core::ModelGeometry draft_geometry =
             basalt::core::mtp_geometry(basalt::core::MtpFiles::from(srcs), g);
         // with a layer split across GPUs the drafter stays on GPU0 (the fastest card) and reads the last stage's
         // residual rows through a relay

@@ -38,6 +38,9 @@ using namespace verify_detail;
 // pre(l, group): up to the ring
 bool Verifier::WindowRecorder::pre(int64_t l) {
     using namespace basalt::kernels;
+    // MUSE GLIMMER: no hyper-connections, no GDN and no MoE - the layer is the dense attention sublayer, and its FFN
+    // runs in `post` (the two halves still split at the layer boundary, so the window's structure is unchanged)
+    if (g.hc == 0) return muse_pre(l);
     const int n = T;
     stamp(l, 0);
     const LayerView v(wt, l);

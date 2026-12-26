@@ -90,6 +90,7 @@ add_library(model_museglimmer_engine STATIC src/models/museglimmer/decode/layer.
   src/models/museglimmer/decode/verify/record_inputs.cpp
   src/models/museglimmer/decode/verify/record_layer.cpp
   src/models/museglimmer/decode/verify/record_moe.cpp
+  src/models/museglimmer/decode/verify/record_muse.cpp
   src/models/museglimmer/decode/verify/record_qsa.cpp
   src/models/museglimmer/decode/verify/sampling.cpp
   src/models/museglimmer/decode/mtp/helpers.cpp
