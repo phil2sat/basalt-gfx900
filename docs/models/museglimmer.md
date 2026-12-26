@@ -125,3 +125,8 @@ Kernel parity (`museglimmer_kernels_parity`, CPU reference in double): `attn_dec
    give the same bits on the 148-token prompt: `BASALT_MG_NOMMQ=1` A/B).
 6. **`gpu-mode split`** over several cards: upstream cuts the layers; here one card (the dense model fits one card as
    Q3_K_M).
+7. **Not implemented yet:** `--parallel` > 1 (batch slots; `max_slots` is 1), conversation parking to disk
+   (`save_cells`/`restore_cells`), SLEEP (`set_low_memory`), `basalt-probe` (`probe_env`), and the pack's own vision
+   tower. `row_logprobs` (the API's `logprobs`) and the checkpoint running state (prompt cache) work.
+8. **Diagnostics:** `BASALT_MG_TIMING=1` prints the GPU milliseconds of each forward phase (attn_proj, attn, attn_out,
+   ffn) to stderr; `BASALT_MG_NOMMQ=1` forces the 8-row `native_mmvq` loop for a prompt A/B.
