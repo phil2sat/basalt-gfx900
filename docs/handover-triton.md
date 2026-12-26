@@ -589,10 +589,19 @@ weil llama-server sonst ein zweites BOS anhaengt; `/v1/completions` mit `logprob
 - 148-Token-Chat-Prompt: Top-6 gleiche Tokens, Schwanz innerhalb 0.25 Nats (328 bei Logprob 0), Greedy-Text beginnt
   ` to=self<|message|>` wie llama.cpp.
 
-**Tempo** (WX 9100, Q3_K_M, 4096 Kontext, greedy): Prompt ~24 t/s, Decode ~5.5 t/s — llama.cpp (ROCm, gleicher GGUF):
-53 / 6.1 t/s. Der Prompt-Pfad (mmq, 512er Chunks) und die Attention sind die Hebel (Offene Punkte in
-`docs/models/museglimmer.md`): `attn_decode` 512 Zellen = 426 us (Shuffle-Kette, ~2.4 GB/s KV), `attn_prompt` T=12 =
-519 us; Kernel-Paritaet: Attention max abs 1.1e-7/1.5e-7, Glue 3e-7 (`museglimmer_kernels_parity`).
+**Tempo** (WX 9100, Q3_K_M, 4096 Kontext, greedy; llama.cpp = ROCm master 9835ebd03, gleicher GGUF, `-ngl 99`, ohne
+Flash-Attention, `--override-kv tokenizer.ggml.add_bos_token=bool:false`): Prompt 148 Tokens 24.4 gegen 45.3-46.6 t/s;
+Decode steady 300 Tokens 5.20 gegen 5.95 t/s (191 gegen 168 ms/Token, 3 Laeufe).
+
+Phasensplit je Decode-Token (`BASALT_MG_TIMING=1`): attn_proj 21.4 ms, attn 7.7 ms, attn_out 11.8 ms, FFN 129.1 ms
+(norm+gate 39.1, up 38.3, swiglu 0.7, down 48.9, post 2.1), head ~6.8 ms. Attention-Kernel (nach dem Umbau: 4 Query-Heads
+je Wave64-Block, half2-Paare, 4 Keys je Schritt, Splits alle 64 Keys): `attn_decode` 2048 Zellen 150 us, 4096 Zellen
+178 us; `attn_prompt` T=12 211 us — die Attention ist **nicht** mehr der Engpass (8 ms von 190). Der Engpass sind die
+Q3_K/Q4_K-GEMVs in `native_mmvq`: isoliert 94-127 GB/s (Q3_K 6656->19968 606 us, Q4_K 19968->6656 597 us), die drei
+FFN-GEMVs in der Reihenfolge des Motors 1906 us/Layer = 99 GB/s = 99 ms/Token gegen 129 ms gemessen -> ~30 ms/Token
+stecken in den Kleinkerneln und ihren Luecken (Norm, 3 Quantizes, SwiGLU, je ~15 Launches/Layer). Naechste Hebel:
+`native_mmvq` selbst (llama.cpp erreicht mit denselben Dateien 5.95 t/s = 81 GB/s ueber alles) und die Kleinkernel
+zusammenlegen (Norm+SwiGLU+Quantize in einem Launch, q8_1 einmal je Eingabe statt je Projektion).
 
 **Nicht drin (offen):** Vision-Tower, DFlash-2-Drafter, `--kv fp8|int8|nvfp4`, `gpu-mode split`, `--parallel`.
 Der `muse`-Branch (Kollege) hat einen ersten Stand (Meta, Wave64-Attention) mit **interleaved** RoPE — das passt nicht

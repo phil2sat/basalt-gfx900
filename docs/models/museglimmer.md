@@ -51,21 +51,41 @@ KV cache: fp16 (`--kv fp16`, the only format in this build), 1,024 bytes a posit
 
 ## Measured (WX 9100, Q3_K_M, 4096 context, greedy)
 
-| | basalt | llama.cpp (ROCm, same GGUF) |
+| | basalt | llama.cpp (ROCm master 9835ebd03, same GGUF, `-ngl 99`, no flash attention) |
 |---|---|---|
-| Prompt | ~24 t/s | ~53 t/s |
-| Decode | ~5.5 t/s | ~6.1 t/s |
+| Prompt, the model's 148-token chat prompt | 24.4 t/s | 45.3–46.6 t/s |
+| Decode, steady (300 tokens, 3 runs, median 2nd half) | **5.20 t/s** (191 ms/token) | **5.95 t/s** (168 ms/token) |
+| Decode, server-reported prompt cache | reused (prompt_n 2 on a repeat) | — |
 
-Parity of the first-token distribution (`--diag-logits` against llama.cpp's `/v1/completions` `logprobs`):
+Parity of the first-token distribution (our `/v1/chat/completions` `logprobs` against llama.cpp's `/v1/completions`
+`logprobs`; llama.cpp needs `--override-kv tokenizer.ggml.add_bos_token=bool:false` because the server otherwise prepends a
+second BOS to a prompt that already starts with one):
 
-- 1-token prompt (`<|begin_of_text|>`): top-6 logits within 0.01 nats of llama.cpp's (15 at -0.40, 40 at -2.46, ...).
+- 1-token prompt (`<|begin_of_text|>`): top-6 within 0.01 nats (15 -0.40, 40 -2.46, 198 -3.32, …).
 - 2-token prompt: top-5 the same tokens, within 0.02 nats.
-- the 148-token rendered chat prompt: top-6 the same tokens, within 0.25 nats at the tail (328 at logprob 0; then
-  200022, 1941, 153830, 38, 198) and the greedy text starts ` to=self<|message|>` like llama.cpp's.
+- the 148-token chat prompt: top-6 the same tokens in the same order within 0.26 nats — ` to` -0.0, `<|start|>` -13.06
+  (llama.cpp -12.88), ` user` -14.94 (-15.10), ` tothe` -15.11 (-15.23), `:` -15.85 (-15.77), `\n` -15.90 (-15.81) — and the
+  greedy reply starts ` to=self<|message|>` like llama.cpp's.
 
-Kernel parity (`museglimmer_kernels_parity`, CPU reference in double): `attn_decode` sliding/global max abs 1.1e-7,
-`attn_prompt` 1.5e-7, the glue 3e-7. Microbench in the same test: `attn_decode` T=1 window 64 = 58 µs, global 512 cells =
-426 µs, `attn_prompt` T=12 = 519 µs.
+Kernel parity (`museglimmer_kernels_parity`, CPU reference in double): `attn_decode` sliding 1.2e-7 / global 6.4e-8,
+`attn_prompt` 1.0e-7, the glue 3e-7, the shared `attn_qk_prepare` (NeoX, consecutive, NoPE) q 2e-6, fp16 K/V 1e-3 (one
+fp16 step). Microbench in the same test: `attn_decode` T=1 2048 cells 150 µs, 4096 cells 178 µs; `attn_prompt` T=12 211 µs.
+
+Decode phase split (`BASALT_MG_TIMING=1`, T=1, 4096 context, ms per token over the 52 layers):
+
+| phase | ms | note |
+|---|---|---|
+| attention projections (norm + q/k/v/gate) | 21.4 | isolated `native_mmvq`: q 100 µs, k/v 13 µs, gate 100 µs a layer (117 GB/s Q3_K) |
+| attention (qk prepare + kernel + gate) | 7.7 | 39 sliding × 150 µs + 13 global × 178 µs = 8.2 ms — matches the kernels |
+| o projection + post norm + add | 11.8 | isolated o 121 µs a layer (127 GB/s Q4_K) |
+| FFN (norm + gate + up + swiglu + down + post) | 129.1 | norm+gate 39.1, up 38.3, swiglu 0.7, down 48.9, post 2.1 |
+| head (Q6_K 6656 → 202048) | ~6.8 | isolated 6771 µs at 163 GB/s |
+
+Isolated `native_mmvq` bandwidths on this card (ncols 1): Q3_K 6656→19968 606 µs = 94 GB/s, Q3_K 6656→4096 100 µs = 117 GB/s,
+Q4_K 19968→6656 597 µs = 125 GB/s, Q4_K 4096→6656 121 µs = 127 GB/s, Q6_K 6656→202048 6771 µs = 163 GB/s; the FFN's three
+GEMVs in the engine's order with the quantize calls between them: 1906 µs a layer = 99 GB/s = 99 ms/token, against 129 ms
+measured in the engine — so ~30 ms/token of the FFN phase is the small kernels and their gaps (norm, 3 quantizes, swiglu),
+and the decode is bandwidth-bound in the Q3_K/Q4_K GEMVs, not in the attention.
 
 ## Settings
 
