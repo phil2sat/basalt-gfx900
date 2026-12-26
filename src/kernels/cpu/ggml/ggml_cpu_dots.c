@@ -402,7 +402,7 @@ static void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, co
 
     // Main loop
     for (; ib < nb; ++ib) {
-        if (ib + 8 < nb) _mm_prefetch((const char *) (x + ib + 8), _MM_HINT_T0);   // 544 B ahead: the stream from RAM
+        if (ib + 8 < nb) _mm_prefetch((const char *) (x + ib + 8), _MM_HINT_T0);   // 272 B ahead: the stream from RAM
         // Compute combined scale for the block
         const __m256 d = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x[ib].d) * GGML_CPU_FP16_TO_FP32(y[ib].d));
         __m256i qx = _mm256_loadu_si256((const __m256i *)x[ib].qs);
