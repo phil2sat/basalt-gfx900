@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shape.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -67,13 +68,16 @@ int model(Context& context) {
     context.loader = &loader;
     basalt::core::NativeEmbed native_embed;
     {
-        if ((o.spec < 2 && !no_spec) || (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
+        // a pack whose experts are native GGUF blocks runs them in verify windows only (--spec T >= 2); a DENSE pack
+        // (Muse Glimmer: no routed experts, every layer is the dense path) needs no draft window, only a prompt chunk
+        const bool native_experts = g.n_expert > 0;
+        if ((native_experts && o.spec < 2 && !no_spec) || (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
             basalt::log::error("basalt generate", "%s runs its experts in verify windows: it needs --spec T (T >= 2; "
                                  "--serve also takes 0) and --prefill CHUNK", o.model.c_str());
             return 2;
         }
         const auto embed_t0 = std::chrono::steady_clock::now();
-        if (!native_embed.load(o.native_shards, g.n_embd, 248320, reads, err)) {
+        if (!native_embed.load(o.native_shards, g.n_embd, basalt::models::museglimmer::kVocab, reads, err)) {
             return fatal_start_error(err);
         }
         basalt::core::set_native_embed(&native_embed);

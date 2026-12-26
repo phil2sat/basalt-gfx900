@@ -1,4 +1,4 @@
-"""Muse Glimmer 1.5 30B (`museglimmer`; GGUF architecture `muse-glimmer`), from a llama.cpp GGUF.
+"""Muse Glimmer 1.5 30B (`museglimmer`), from a GGUF whose architecture is `museglimmer`.
 
 Meta's dense 30B: 52 layers, 6656 wide, 32 query heads and 2 key/value heads of 128, a 2048-token sliding window on
 every layer but each fourth (3, 7, ..., 51), which attends every position with no rotary positions; SwiGLU MLP 19968
@@ -17,8 +17,9 @@ from pathlib import Path
 from . import Arch, gguf_stem, register
 
 APACHE_TEXT = (Path(__file__).resolve().parent.parent / "qwen4-apache-2.0.txt").read_text(encoding="utf-8")
-P = "muse-glimmer."
-Q = "museglimmer."   # the engine id (upstream basalt's ARCH): what the pack's metadata and keys carry
+# The one name: the GGUF's `general.architecture` (its header is our own: llama.cpp's spelling was rewritten to the
+# engine id), the metadata prefix, the pack's `meta.arch` and the adapter's `arch()`.
+P = "museglimmer."
 
 LAYERS = 52
 EMBD = 6656
@@ -33,7 +34,7 @@ GLOBAL_EVERY = 4          # layers 3, 7, ..., 51 are global (no rope)
 
 class MuseGlimmer(Arch):
     name = "museglimmer"
-    gguf_architecture = "muse-glimmer"
+    gguf_architecture = "museglimmer"
     side_sections = False          # no hc8 (no hyper-connection matrices), no next-n block
     mmproj_only = False
     # the mmproj GGUF's own `clip.vision.projector_type` (llama.cpp's PROJECTOR_TYPE_MUSE_GLIMMER_1_5)
@@ -75,20 +76,8 @@ class MuseGlimmer(Arch):
         if vocab != VOCAB:
             raise ConvertError(f"museglimmer has a vocabulary of {VOCAB}; the GGUF's is {vocab}")
 
-    def pack_kv(self, kv):
-        # upstream basalt's pack id is `museglimmer` and its metadata keys are `museglimmer.*`; llama.cpp's GGUF names
-        # the architecture `muse-glimmer`.  The pack is rewritten to the engine's id, so `general.architecture`, the
-        # metadata prefix, `meta.arch` and the adapter's `arch()` all say `museglimmer`.
-        out = {"general.architecture": self.name} if "general.architecture" in kv else {}
-        for k, v in kv.items():
-            if k.startswith(P):
-                out[Q + k[len(P):]] = v
-            elif k != "general.architecture":
-                out[k] = v
-        return out
-
     def meta_extra(self, kv, tensors, own):
-        geo = {k[len(Q):]: v for k, v in kv.items() if k.startswith(Q)}
+        geo = {k[len(P):]: v for k, v in kv.items() if k.startswith(P)}
         return {
             "arch": self.name,
             "geometry": geo,
@@ -96,4 +85,4 @@ class MuseGlimmer(Arch):
         }
 
 
-register(MuseGlimmer(), "muse-glimmer", "museglimmer")
+register(MuseGlimmer(), "museglimmer")

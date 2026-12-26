@@ -36,25 +36,14 @@ std::vector<std::string> models_of(const std::string& csv) {
 bool contains(const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); }
 }  // namespace
 
-namespace {
-// The alias names (`arch_aliases`) an adapter answers to, mapped to the adapter the table owns.
-std::map<std::string, const ModelAdapter*>& alias_table() {
-    static std::map<std::string, const ModelAdapter*> t;
-    return t;
-}
-}  // namespace
-
 void register_adapter(std::unique_ptr<ModelAdapter> a) {
     const std::string name = a->arch();
-    for (const char* alias : a->arch_aliases()) alias_table()[alias] = a.get();
     table()[name] = std::move(a);
 }
 
 const ModelAdapter* find_adapter(const std::string& arch) {
     const auto it = table().find(arch);
-    if (it != table().end()) return it->second.get();
-    const auto al = alias_table().find(arch);
-    return al == alias_table().end() ? nullptr : al->second;
+    return it == table().end() ? nullptr : it->second.get();
 }
 
 std::vector<std::string> adapter_names() {

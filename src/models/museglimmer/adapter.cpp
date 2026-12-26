@@ -1,7 +1,7 @@
 // museglimmer adapter. Decode, prefill and the drafter stay on the engine's own paths (core/verify, prefill,
 // mtp); this adapter owns the architecture guard, the geometry and the side-table/tokenizer descriptions.
 //
-// qwen4exp's adapter, adapted to Muse Glimmer: the architecture is `muse-glimmer` (the GGUF's name) and `museglimmer`
+// qwen4exp's adapter, adapted to Muse Glimmer: the architecture is `museglimmer`
 // (the pack's `meta.arch`), the tokenizer is o200k/llama4 (`pretok_cased` + `ignore_merges`), the tool dialect is ATEM
 // (`<atem:function_calls>`) and the reply has its own thinking channel.  There are no side tables (no per-layer
 // embeddings) and the pack carries no drafter (DFlash 2 is not packed yet).
@@ -20,7 +20,7 @@
 namespace basalt::models::museglimmer {
 namespace {
 
-constexpr const char* kPrefix = "muse-glimmer.";
+constexpr const char* kPrefix = "museglimmer.";
 
 /// The model's pre-tokenizer: o200k's pattern (llama.cpp's `llama4`/`gpt-4o` pre-tokenizer) and Hugging Face BPE's
 /// `ignore_merges` (a piece that is itself a vocabulary entry is that token).  With qwen35's pattern and no

@@ -471,9 +471,6 @@ def convert(a) -> None:
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
         if not arch.side_sections:
             arch.check(kv, own)   # on the SOURCE's metadata (the arch's own `<gguf>.*` names)
-        # the arch may rename its metadata keys to the engine's model id (Muse Glimmer: `muse-glimmer` -> `museglimmer`),
-        # after the checks that read the source's names have run
-        kv = arch.pack_kv(kv)
         for k, v in arch.sampling_kv.items():
             kv.setdefault(k, v)
         hf_meta = arch.hf_meta(hf_dir) if hf_dir else {}

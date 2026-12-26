@@ -359,10 +359,6 @@ public:
     virtual ~ModelAdapter() = default;
     /// Architecture name: the pack `meta.arch` and the GGUF `general.architecture`.
     virtual const char* arch() const = 0;
-    /// Other architecture names this adapter answers to: a pack whose GGUF names its architecture differently from the
-    /// engine's model id carries the GGUF's own name in `general.architecture` (Muse Glimmer: GGUF `muse-glimmer`, engine
-    /// id `museglimmer`), and the lookup by that name must find this adapter.
-    virtual std::vector<const char*> arch_aliases() const { return {}; }
     /// Refuses a file that is not this model; empty string when it is.
     virtual std::string validate(const GgufFile& meta) const = 0;
     /// Geometry from the file's metadata.

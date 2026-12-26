@@ -1,7 +1,7 @@
 // src/models/museglimmer/meta.hpp - what the file's metadata says about the model: free of the runtime, so a CPU test
 // can check it without linking the model.
 //
-// qwen4exp's reader, adapted to Muse Glimmer's keys: the pack carries the GGUF's `muse-glimmer.*` keys verbatim in its
+// qwen4exp's reader, adapted to Muse Glimmer's keys: the pack carries the GGUF's `museglimmer.*` keys in its
 // `geometry` section (see tools/convert/arch/museglimmer.py).  The widths that ARE the shape - hidden size, heads, head
 // width, FFN width, window - are checked against the built shape together; the layer count, the context and the norms'
 // numbers are the pack's own.
@@ -16,13 +16,12 @@
 
 namespace basalt::models::museglimmer {
 
-/// The architecture name the pack's `gguf_kv` carries: the engine's model id `museglimmer` (upstream basalt's id).  The
-/// converter renames llama.cpp's GGUF name `muse-glimmer` to it (tools/convert/arch/museglimmer.py:pack_kv).
-inline constexpr const char* kGgufArch = "museglimmer";
-/// The id the pack's `meta.arch` carries.
+/// The architecture name: the GGUF's `general.architecture`, the pack's `meta.arch` and the adapter's `arch()` are all
+/// this one id (upstream basalt's ARCH).
 inline constexpr const char* kArch = "museglimmer";
+inline constexpr const char* kGgufArch = kArch;
 
-/// A `muse-glimmer.<suffix>` metadata key: the GGUF's own name for it, which the pack carries in its `geometry`.
+/// A `museglimmer.<suffix>` metadata key: the pack carries the GGUF's keys under the engine's id.
 inline std::string kkey(const char* suffix) { return std::string(kGgufArch) + "." + suffix; }
 
 /// The index of the shape a geometry's widths make, or -1 when they are none of them (there is one built shape).
@@ -41,7 +40,7 @@ inline void select_shape(const core::ModelGeometry& g) {
     if (const int i = shape_of(g); i >= 0) active_shape_index_ref() = i;
 }
 
-/// The geometry a pack's metadata states.  Every width a kernel depends on is read from the `muse-glimmer.*` keys and
+/// The geometry a pack's metadata states.  Every width a kernel depends on is read from the `museglimmer.*` keys and
 /// checked against the built shape (`shape_of`); a pack whose metadata names another width is refused here with the
 /// key and the width the kernels are built for, instead of running a kernel on a shape it does not take.  A key the
 /// pack leaves out keeps the model's own value.
@@ -130,14 +129,10 @@ inline std::string geometry_from_meta(const Meta& g, core::ModelGeometry& out) {
 inline std::string validate_meta(const GgufFile& g) {
     const MetaValue* arch = g.get("general.architecture");
     if (!arch) return "missing general.architecture";
-    if (arch->s != kGgufArch && arch->s != kArch)
-        return "architecture is '" + arch->s + "', this adapter requires '" + kArch + "' (or '" + kGgufArch +
-               "' as the GGUF names it)";
-    for (const char* key : {"muse-glimmer.block_count", "muse-glimmer.embedding_length",
-                            "muse-glimmer.feed_forward_length", "muse-glimmer.attention.head_count",
-                            "muse-glimmer.attention.head_count_kv", "muse-glimmer.attention.key_length",
-                            "muse-glimmer.attention.sliding_window"})
-        if (!g.get(key)) return std::string("missing ") + key;
+    if (arch->s != kArch) return "architecture is '" + arch->s + "', this adapter requires '" + kArch + "'";
+    for (const char* key : {"block_count", "embedding_length", "feed_forward_length", "attention.head_count",
+                            "attention.head_count_kv", "attention.key_length", "attention.sliding_window"})
+        if (!g.get(kkey(key))) return std::string("missing ") + kkey(key);
     if (const MetaValue* t = g.get("tokenizer.ggml.tokens");
         t && t->type == MetaType::ARRAY && t->count != (uint64_t) kVocab)
         return "museglimmer's vocabulary is 202048 tokens";
@@ -156,7 +151,7 @@ inline model::ModelDesc describe_meta(const GgufFile& g) {
     d.n_expert_used = geometry.dense() ? 0 : geometry.n_expert_used;
     d.n_ff_exp = geometry.n_ff;
     d.n_vocab = kVocab;
-    if (const MetaValue* v = g.get("muse-glimmer.context_length")) d.context_length = (int64_t) v->u;
+    if (const MetaValue* v = g.get(kkey("context_length"))) d.context_length = (int64_t) v->u;
     return d;
 }
 

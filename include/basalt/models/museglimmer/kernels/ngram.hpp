@@ -38,11 +38,11 @@ namespace basalt::kernels {
 // width is n_embd / 16 (the table's ne0, PleTable::head_dim), the block's widths the active shape's (ple_n_embd).
 // Flash-Next's n_embd (the parity tests' oracle).  Engine code reads the active shape: ple_n_embd(), ple_hc_dim().
 inline constexpr int NG_N_EMBD = 2560;
-inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's muse-glimmer.embedding_length_per_layer_input, the widest row read
-inline constexpr int NGRAM_SIZE = 3;            // muse-glimmer.ple.ngram_size
-inline constexpr int HEADS_PER_NGRAM = 8;       // muse-glimmer.ple.heads_per_ngram
+inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's museglimmer.embedding_length_per_layer_input, the widest row read
+inline constexpr int NGRAM_SIZE = 3;            // museglimmer.ple.ngram_size
+inline constexpr int HEADS_PER_NGRAM = 8;       // museglimmer.ple.heads_per_ngram
 inline constexpr int PLE_N_HEADS = (NGRAM_SIZE - 1) * HEADS_PER_NGRAM;   // 16
-inline constexpr int PLE_CONV_KERNEL = 4;       // muse-glimmer.ple.conv_kernel
+inline constexpr int PLE_CONV_KERNEL = 4;       // museglimmer.ple.conv_kernel
 inline constexpr int32_t PLE_EOS_TOKEN_ID = 248044;
 inline constexpr int NG_HC = 4;                 // hyper_connection.count
 inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240
@@ -84,7 +84,7 @@ struct PleConsts {
     int32_t eos = PLE_EOS_TOKEN_ID;   ///< the id that ends a document: the history behind it is cut
 };
 PleConsts ple_artifact_consts();
-/// The constants a pack's metadata states (`muse-glimmer.ple.layer_multipliers`, `ple.head_vocab_sizes`, `ple.head_offsets`, and
+/// The constants a pack's metadata states (`museglimmer.ple.layer_multipliers`, `ple.head_vocab_sizes`, `ple.head_offsets`, and
 /// `ple.eos_token_id` when it names one),
 /// which are the n-gram hash of that model: another config hashes into another table. Empty string on success.
 std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out);

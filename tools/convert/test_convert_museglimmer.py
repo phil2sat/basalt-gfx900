@@ -15,30 +15,30 @@ from model_sections import ConvertError  # noqa: E402
 
 def metadata():
     return {
-        "general.architecture": "muse-glimmer",
+        "general.architecture": "museglimmer",
         "general.name": "Amuse-Glummer-30B-v1h",
-        "muse-glimmer.block_count": 52,
-        "muse-glimmer.embedding_length": 6656,
-        "muse-glimmer.feed_forward_length": 19968,
-        "muse-glimmer.attention.head_count": 32,
-        "muse-glimmer.attention.head_count_kv": 2,
-        "muse-glimmer.attention.key_length": 128,
-        "muse-glimmer.attention.value_length": 128,
-        "muse-glimmer.attention.sliding_window": 2048,
-        "muse-glimmer.attention.sliding_window_pattern": [i % 4 != 3 for i in range(52)],
-        "muse-glimmer.rope.freq_base": 500000.0,
-        "muse-glimmer.logit_scale": 0.1961161345243454,
-        "muse-glimmer.final_logit_softcapping": 20.0,
-        "muse-glimmer.context_length": 1048576,
+        "museglimmer.block_count": 52,
+        "museglimmer.embedding_length": 6656,
+        "museglimmer.feed_forward_length": 19968,
+        "museglimmer.attention.head_count": 32,
+        "museglimmer.attention.head_count_kv": 2,
+        "museglimmer.attention.key_length": 128,
+        "museglimmer.attention.value_length": 128,
+        "museglimmer.attention.sliding_window": 2048,
+        "museglimmer.attention.sliding_window_pattern": [i % 4 != 3 for i in range(52)],
+        "museglimmer.rope.freq_base": 500000.0,
+        "museglimmer.logit_scale": 0.1961161345243454,
+        "museglimmer.final_logit_softcapping": 20.0,
+        "museglimmer.context_length": 1048576,
         "tokenizer.ggml.tokens": ["x"] * 202048,
     }
 
 
 class MuseGlimmerArchTest(unittest.TestCase):
     def setUp(self):
-        self.arch = A.for_architecture("muse-glimmer")
+        self.arch = A.for_architecture("museglimmer")
 
-    def test_architecture_is_registered_under_both_names(self):
+    def test_architecture_is_registered_under_its_id(self):
         self.assertEqual(self.arch.name, "museglimmer")
         self.assertIs(A.for_architecture("museglimmer"), self.arch)
 
@@ -57,13 +57,13 @@ class MuseGlimmerArchTest(unittest.TestCase):
         self.arch.check(metadata(), {})
 
     def test_wrong_geometry_is_refused(self):
-        for key, value in (("muse-glimmer.block_count", 40),
-                           ("muse-glimmer.embedding_length", 4096),
-                           ("muse-glimmer.feed_forward_length", 11008),
-                           ("muse-glimmer.attention.head_count", 40),
-                           ("muse-glimmer.attention.head_count_kv", 8),
-                           ("muse-glimmer.attention.key_length", 64),
-                           ("muse-glimmer.attention.sliding_window", 4096)):
+        for key, value in (("museglimmer.block_count", 40),
+                           ("museglimmer.embedding_length", 4096),
+                           ("museglimmer.feed_forward_length", 11008),
+                           ("museglimmer.attention.head_count", 40),
+                           ("museglimmer.attention.head_count_kv", 8),
+                           ("museglimmer.attention.key_length", 64),
+                           ("museglimmer.attention.sliding_window", 4096)):
             kv = metadata()
             kv[key] = value
             with self.subTest(key=key), self.assertRaises(ConvertError):
@@ -71,16 +71,16 @@ class MuseGlimmerArchTest(unittest.TestCase):
 
     def test_routed_experts_are_refused(self):
         kv = metadata()
-        kv["muse-glimmer.expert_count"] = 256
+        kv["museglimmer.expert_count"] = 256
         with self.assertRaises(ConvertError):
             self.arch.check(kv, {})
 
     def test_sliding_pattern_must_be_global_every_fourth_layer(self):
         kv = metadata()
-        kv["muse-glimmer.attention.sliding_window_pattern"] = [True] * 52
+        kv["museglimmer.attention.sliding_window_pattern"] = [True] * 52
         with self.assertRaises(ConvertError):
             self.arch.check(kv, {})
-        kv["muse-glimmer.attention.sliding_window_pattern"] = [True] * 40
+        kv["museglimmer.attention.sliding_window_pattern"] = [True] * 40
         with self.assertRaises(ConvertError):
             self.arch.check(kv, {})
 
@@ -90,17 +90,8 @@ class MuseGlimmerArchTest(unittest.TestCase):
         with self.assertRaises(ConvertError):
             self.arch.check(kv, {})
 
-    def test_the_pack_kv_renames_the_gguf_arch_to_the_engine_id(self):
-        kv = metadata()
-        pack = self.arch.pack_kv(kv)
-        self.assertEqual(pack["general.architecture"], "museglimmer")
-        self.assertIn("museglimmer.block_count", pack)
-        self.assertFalse(any(k.startswith("muse-glimmer.") for k in pack))
-        # every key but the arch and its own prefix comes through unchanged
-        self.assertEqual(pack["tokenizer.ggml.tokens"], kv["tokenizer.ggml.tokens"])
-
     def test_meta_extra_carries_the_arch_geometry_and_license(self):
-        extra = self.arch.meta_extra(self.arch.pack_kv(metadata()), {}, {})
+        extra = self.arch.meta_extra(metadata(), {}, {})
         self.assertEqual(extra["arch"], "museglimmer")
         self.assertEqual(extra["geometry"]["block_count"], 52)
         self.assertEqual(extra["geometry"]["attention.sliding_window"], 2048)
@@ -115,8 +106,7 @@ class MuseGlimmerArchTest(unittest.TestCase):
         self.assertEqual(self.arch.default_name(Path("model.gguf"), metadata()), "Amuse-Glummer-30B-v1h")
 
     def test_the_pack_meta_is_json_serializable(self):
-        kv = metadata()
-        extra = self.arch.meta_extra(self.arch.pack_kv(kv), {}, {})
+        extra = self.arch.meta_extra(metadata(), {}, {})
         json.dumps(extra)   # the geometry holds only JSON values (no tensor objects)
 
 

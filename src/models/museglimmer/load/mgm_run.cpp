@@ -27,9 +27,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         basalt::core::model_sources(model_file, srcs);
         // the source tensors (embedding, PLE table, native projections, head) are served through the GGUF view of the file
         o.native_shards = {o.model};
-        if (srcs.dense.empty() || srcs.dense_index.empty() || srcs.experts.empty() || srcs.experts_layout.empty() ||
-            srcs.hc8.empty()) {
-            return fatal_start_error(o.model + " lacks the dense, dense.index, experts, experts.layout or hc8 section");
+        // a DENSE model (Muse Glimmer: no routed experts, no hyper-connection copies) has only the dense sections: the
+        // experts, experts.layout and hc8 ones exist in a MoE pack (qwen4exp) and are not demanded of it
+        if (srcs.dense.empty() || srcs.dense_index.empty()) {
+            return fatal_start_error(o.model + " lacks the dense or dense.index section");
+        }
+        const bool has_experts = !srcs.experts.empty();
+        if (has_experts && (srcs.experts_layout.empty() || srcs.hc8.empty())) {
+            return fatal_start_error(o.model + " has experts but lacks the experts.layout or hc8 section");
         }
         if (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) o.mtp = o.model;
         // the expert profile: the one --expert-profile names, else the engine's for this model when it has one
@@ -54,12 +59,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 }
             }
         }
-        // the 8-bit hyper-connection copies
+        // the 8-bit hyper-connection copies (a dense model has none: its path never reads them)
         std::map<std::string, basalt::core::Hc8Copy> table;
-        if (!basalt::core::hc8_read(srcs.hc8, table, merr)) {
-            return fatal_start_error(o.model + ": " + merr);
+        if (!srcs.hc8.empty()) {
+            if (!basalt::core::hc8_read(srcs.hc8, table, merr)) {
+                return fatal_start_error(o.model + ": " + merr);
+            }
+            basalt::core::hc8_set_table(std::move(table));
         }
-        basalt::core::hc8_set_table(std::move(table));
     }
     const basalt::core::PackFiles pack_files = basalt::core::PackFiles::from(srcs);
     const basalt::core::ExpertFiles expert_files = basalt::core::ExpertFiles::from(srcs);
@@ -142,16 +149,23 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     const bool no_spec = cli::normalize_speculation_options(o);
     basalt::core::layer_set_shared_early(true);
     {
-        // the source tensors hold the PLE table
-        try {
-            const basalt::GgufModel model(o.native_shards);
-            if (model.find("per_layer_token_embd.weight") == nullptr) {
-                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
+        // the source tensors hold the PLE table - a model that HAS per-layer embeddings (Muse Glimmer: none)
+        basalt::core::ModelGeometry g_ple;
+        {
+            const basalt::GgufFile meta_gguf(o.model);
+            (void) basalt::models::museglimmer::geometry_from_meta(meta_gguf, g_ple);
+        }
+        if (g_ple.ple_layer > 0) {
+            try {
+                const basalt::GgufModel model(o.native_shards);
+                if (model.find("per_layer_token_embd.weight") == nullptr) {
+                    basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
+                    return 2;
+                }
+            } catch (const std::exception& e) {
+                basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), e.what());
                 return 2;
             }
-        } catch (const std::exception& e) {
-            basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), e.what());
-            return 2;
         }
     }
     basalt::kernels::RopeScaling rope_cfg;
@@ -184,10 +198,13 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             if (!refused.empty()) return fatal_start_error(o.model + ": " + refused);
             basalt::models::museglimmer::select_shape(g0);
         }
+        // a DENSE pack (Muse Glimmer: no routed experts) carries no experts.layout section; `expert_layout` keeps its
+        // defaults (no formats) and the expert checks below run over no layer
         std::vector<uint8_t> text;
-        bool layout_ok = basalt::core::read_range(srcs.experts_layout, text, err) &&
-                         basalt::kernels::cpu::expert_layout_load_text(std::string(text.begin(), text.end()), g0.n_layers,
-                                                                       g0.n_expert, err, g0.n_embd, g0.n_ff);
+        bool layout_ok = srcs.experts_layout.empty() ||
+                         (basalt::core::read_range(srcs.experts_layout, text, err) &&
+                          basalt::kernels::cpu::expert_layout_load_text(std::string(text.begin(), text.end()), g0.n_layers,
+                                                                        g0.n_expert, err, g0.n_embd, g0.n_ff));
         if (!layout_ok) {
             return fatal_start_error(err);
         }

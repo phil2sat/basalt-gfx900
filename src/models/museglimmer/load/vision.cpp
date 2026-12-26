@@ -22,7 +22,7 @@ int vision(Context& context) {
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     {
-        // The n-gram hash constants are the PACK's (muse-glimmer.ple.layer_multipliers, head_vocab_sizes,
+        // The n-gram hash constants are the PACK's (museglimmer.ple.layer_multipliers, head_vocab_sizes,
         // head_offsets, eos_token_id): another config hashes into another table.  The artifact's are the
         // fallback for a pack that states none (ple_consts_from_meta reports the missing key).
         basalt::kernels::PleConsts ple_consts;

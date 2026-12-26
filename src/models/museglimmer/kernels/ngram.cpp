@@ -62,11 +62,11 @@ std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out) {
         return {};
     };
     PleConsts c{};
-    for (const std::string& e : {array("muse-glimmer.ple.layer_multipliers", NGRAM_SIZE, c.mult),
-                                array("muse-glimmer.ple.head_vocab_sizes", PLE_N_HEADS, c.vocab),
-                                array("muse-glimmer.ple.head_offsets", PLE_N_HEADS, c.offset)})
+    for (const std::string& e : {array("museglimmer.ple.layer_multipliers", NGRAM_SIZE, c.mult),
+                                array("museglimmer.ple.head_vocab_sizes", PLE_N_HEADS, c.vocab),
+                                array("museglimmer.ple.head_offsets", PLE_N_HEADS, c.offset)})
         if (!e.empty()) return e;
-    if (const MetaValue* v = g.get("muse-glimmer.ple.eos_token_id")) c.eos = (int32_t) v->u;
+    if (const MetaValue* v = g.get("museglimmer.ple.eos_token_id")) c.eos = (int32_t) v->u;
     out = c;
     return {};
 }
