@@ -29,6 +29,7 @@ public:
     model::Result prepare() override { return {}; }
     model::Result set_history(const int32_t* tokens, int64_t n) override;
     model::Result copy_logits(int row, float* out) override;
+    model::Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     model::Result set_logit_bias(const float* bias) override;
     size_t running_bytes() const override { return sizeof(int64_t) + kv_bytes_; }
     model::Result running_state(int64_t pos, bool save, core::RunningState& s) override;
@@ -40,6 +41,7 @@ public:
 
 private:
     /// Rows `tokens[0..n)` at positions `pos0..`, the products read once; `head_rows` of the last rows' logits (0: none).
+    void* alloc_dev(uint64_t bytes);
     bool forward(const int32_t* tokens, int n, int64_t pos0, int head_rows);
     /// y[n_rows][m.rows] = x[n_rows][m.cols] . m^T
     void project(const Mat& m, const float* x, float* y, int64_t n_rows);
@@ -62,6 +64,8 @@ private:
     void* mmq_ctx_ = nullptr;                       ///< prefill::mmq::Context
     std::vector<int64_t> mmq_loaded_;               ///< (type, rows) pairs whose MMQ tiles are loaded
     int32_t *ids_ = nullptr, *bounds_ = nullptr, *pos_d_ = nullptr, *pick_ = nullptr, *pick_h_ = nullptr, *hist_d_ = nullptr;
+    int32_t* lp_picks_ = nullptr;     ///< logprobs: the picks (device)
+    float *lp_scr_ = nullptr, *lp_out_ = nullptr;
     size_t hist_cap_ = 0;
     int history_len_ = 0;
     int head_rows_ = 0;

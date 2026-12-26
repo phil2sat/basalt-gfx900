@@ -5,6 +5,7 @@
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
@@ -74,6 +75,16 @@ bool check_hip(hipError_t e, const char* what, std::string& err) {
 int64_t pairs_key(const Mat& m) { return ((int64_t) m.type << 32) ^ m.rows; }
 
 }  // namespace
+
+void* Session::alloc_dev(uint64_t bytes) {
+    void* p = nullptr;
+    if (hipMalloc(&p, bytes) != hipSuccess) {
+        (void) hipGetLastError();
+        return nullptr;
+    }
+    dev_.push_back(p);
+    return p;
+}
 
 Session::Session(Model& model, std::string& err) : m_(model) {
     if (!check_hip(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "creating the session stream", err)) return;
@@ -377,6 +388,26 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
     int64_t saved = 0;
     std::memcpy(&saved, head, sizeof saved);
     if (saved != pos) return {model::Status::Error, "museglimmer: the checkpoint's position differs from the restore's"};
+    return {};
+}
+
+model::Result Session::row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) {
+    if (row0 < 0 || n < 1 || row0 + n > head_rows_)
+        return {model::Status::Error, "museglimmer: the session keeps the last window's logits only"};
+    if (top < 0 || top > bk::kLogprobMaxTop) return {model::Status::Error, "museglimmer: top is outside 0..20"};
+    if (!lp_out_) {
+        lp_picks_ = (int32_t*) alloc_dev((uint64_t) kWindowRows * 4);
+        lp_out_ = (float*) alloc_dev((uint64_t) kWindowRows * bk::kLogprobStride * 4);
+        lp_scr_ = (float*) alloc_dev((uint64_t) bk::row_logprobs_scratch_floats(kWindowRows, kVocab) * 4);
+        if (!lp_picks_ || !lp_out_ || !lp_scr_)
+            return {model::Status::Error, "museglimmer: out of device memory for the log probabilities"};
+    }
+    if (hipMemcpyAsync(lp_picks_, picks, (size_t) n * 4, hipMemcpyHostToDevice, stream_) != hipSuccess)
+        return {model::Status::Error, "museglimmer: copying the picks failed"};
+    bk::row_logprobs(logits_ + (size_t) row0 * kVocab, n, kVocab, lp_picks_, top, lp_out_, lp_scr_, stream_);
+    if (hipMemcpyAsync(out, lp_out_, (size_t) n * bk::kLogprobStride * 4, hipMemcpyDeviceToHost, stream_) != hipSuccess ||
+        hipStreamSynchronize(stream_) != hipSuccess)
+        return {model::Status::Error, "museglimmer: the log probabilities failed"};
     return {};
 }
 
