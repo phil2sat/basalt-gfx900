@@ -668,3 +668,17 @@ sessions/sources/cache_* — Dense: keine Experten, alle Gewichte ins VRAM), `de
 GDN/QSA/Experten/PLE raus), `serve/mgm_*` (an die Dense-Session anbinden, `tiers.cpp`/`tier_profile.cpp` raus),
 `kernels/` (nur Embedding-Norm, Attention Fenster/global, Softcap; Rest shared), `museglimmer.cmake` Kernel-Liste
 ausduennen, Tests.
+
+### Korrektur (Gesetz: umbauen, nicht erfinden)
+
+Die Loeschungen und der Neuschreib-Versuch von `decode/layer.{hpp,cpp}` waren ein Verstoss gegen die Vorgabe. Der
+Baum ist auf die vollstaendige qwen4exp-Basis zurueckgesetzt: `src/models/museglimmer/` und
+`include/basalt/models/museglimmer/` = qwen4exp 1:1, nur Namen umgestellt (`qfn_` -> `mgm_`, `qwen4exp` ->
+`museglimmer`, `muse-glimmer.`-Praefix). Keine Datei geloescht, keine eigenen Kernel im Modellbaum (die .bak-Dateien
+liegen nur unter /models/museglimmer-mine.bak).
+
+Regel fuer alle weiteren Schritte: jede Aenderung ist eine AENDERUNG an der vorhandenen qwen4exp-Datei
+(Geometrie-Konstanten, Tensornamen, Layer-Mathe, KV-Kapazitaet, Aufrufstellen); nichts wird geloescht oder neu
+geschrieben. Wo ein shared Kernel die Muse-Form nicht kann (z.B. `gqa_window_attn`: GMAX 8 Query-Heads je KV-Head,
+Muse hat 16), wird der vorhandene Kernel erweitert (Schleife ueber die Kopfgruppen im Block / Lead-Stride) statt ein
+zweiter daneben gesetzt.
