@@ -526,3 +526,25 @@ Tokens/Zeit ueber die zweite Haelfte (`/tmp/bench.py` rechnet das jetzt so).
 | `--spec-draft-p-min 0.6` | **nicht vorhanden**; stattdessen die gelernte `DraftPolicy` (`include/basalt/spec/draft_policy.hpp`), die Lookup- gegen MTP-Fenster und die Fenstergroesze nach erwarteten committeten Tokens je ms waehlt. `--relaxed-drafting P` ist etwas anderes (verlustbehaftetes Akzeptieren, nicht benutzen) |
 | `--spec-draft-prio 2`, `-prio-batch 2` | automatisch: Seitenzweige laufen auf Stream-Prioritaet -1 ("verify: side branches at stream priority -1"), kein Flag |
 | `--spec-draft-ngl 999` | entfaellt (eine GPU) |
+
+## `--spec-draft-p-min` in basalt: die kumulative Schwelle (`draft_cum.hpp`) (2025-12-26)
+
+llama.cpp bricht die Draft-Kette ab, wenn die Wahrscheinlichkeit eines Draft-Tokens unter `--spec-draft-p-min`
+faellt. basalt hat dasselbe als **kumulative** Regel (`include/basalt/core/draft_cum.hpp`):
+`draft_keep(probs, j, th)` = prod_{i<=j} acc(p_i) >= th, mit einer Annahmequoten-Tabelle `draft_cum_acc`
+(p<0.30 -> 0.12, p<0.50 -> 0.26, p<0.70 -> 0.43, p<0.80 -> 0.51, p<0.90 -> 0.59, p<0.95 -> 0.66, p<0.99 -> 0.79,
+sonst 0.96). Basis `kDraftCumBase0 = 0.35`, skaliert mit den im RAM liegenden Expertenbytes je Slot
+(`draft_cum_scale`, 1.0-1.5x); fuer diesen Pack (22,7 GiB / 10240 Paare = 2,38 MB je Slot) ist der Startwert **0,44**.
+Das entspricht fuer den ersten Draft etwa `p-min 0.6` (acc(0.6) = 0.43); faellt die Schwelle adaptiv auf 0,32, wenn
+die Annahme besser laeuft als die Tabelle sagt (`DraftCumAdapt`, 0,97-Decay, Rampe 0.9-1.1 Beobachtung/Erwartung).
+
+**A/B der Basisschwelle** (Schalter `BASALT_DRAFT_CUM_BASE`, nur Host; spec 2, je 2 Laeufe, 1200 Token):
+
+| Basis | Tokenrate 2. Haelfte | Ausgabe-Hash |
+|---|---|---|
+| 0,30 | 31,65 / 32,61 = 32,13 t/s | 7821e815 / 83077b39 |
+| 0,44 (Default) | 31,71 / 32,13 / 31,91 / 32,59 = 32,09 t/s | identisch |
+| 0,55 | 31,75 / 32,61 = 32,18 t/s | identisch |
+
+⇒ **Kein Unterschied** (Rauschen), und die Ausgaben sind in allen Varianten bitgleich — die Schwelle bestimmt nur,
+welche Drafts vorgeschlagen werden, nicht das Ergebnis. Der Schalter bleibt als A/B-Option im Code (Default = Regel).

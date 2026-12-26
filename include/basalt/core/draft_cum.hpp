@@ -12,6 +12,7 @@
 #include <hip/hip_runtime.h>
 
 #include <cmath>
+#include <cstdlib>
 
 #if defined(____HIPCC__) || defined(__HIPCC__)
 #define DRAFT_CUM_HD __host__ __device__
@@ -46,7 +47,21 @@ inline float draft_cum_scale() {
     const float t = (draft_cum_cpu_mb() - kLoMb) / (kHiMb - kLoMb);
     return 1.0f + (kMax - 1.0f) * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t);
 }
-inline float draft_cum_base() { return kDraftCumBase0 * draft_cum_scale(); }
+inline float draft_cum_base() {
+#if !defined(__HIP_DEVICE_COMPILE__)
+    // BASALT_DRAFT_CUM_BASE overrides the base threshold for an A/B (host only; the device reads the window's
+    // threshold through the recorded row, never this function)
+    static const float env = [] {
+        if (const char* e = std::getenv("BASALT_DRAFT_CUM_BASE")) {
+            const float v = (float) std::atof(e);
+            if (v > 0.0f && v <= 1.0f) return v;
+        }
+        return 0.0f;
+    }();
+    if (env > 0.0f) return env;
+#endif
+    return kDraftCumBase0 * draft_cum_scale();
+}
 
 /// Per-request threshold.  The threshold falls from the base toward kLo as the
 /// request's drafts are accepted more often than the bin table predicts: when they run well, longer windows pay.  The
