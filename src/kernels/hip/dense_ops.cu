@@ -431,7 +431,8 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
     xs[d] = y;
     __syncthreads();
     if (d < rope.rot) {
-        const int i = d < half ? d : d - half;
+        // consecutive pairs (llama.cpp's normal RoPE) or the two halves (NeoX)
+        const int i = rope.consecutive ? d / 2 : (d < half ? d : d - half);
         const float inv_freq = rope.inv_freq[i];
         const float ang = (float) pos[t * 3 + rope.axis[i]] * inv_freq;
         float sn, cs;
@@ -440,7 +441,10 @@ __global__ void __launch_bounds__(HDW) attn_qk_prepare_kernel(const In* q_full, 
             sn *= rope.mscale;
             cs *= rope.mscale;
         }
-        y = d < half ? y * cs - xs[d + half] * sn : y * cs + xs[d - half] * sn;
+        if (rope.consecutive)
+            y = ((d & 1) == 0) ? y * cs - xs[d ^ 1] * sn : y * cs + xs[d ^ 1] * sn;
+        else
+            y = d < half ? y * cs - xs[d + half] * sn : y * cs + xs[d - half] * sn;
     }
     // an NVFP4 cache holds the keys turned by the Hadamard transform, so the queries read against it are turned too (the
     // transform is orthonormal: every dot product is the same); the whole block takes this branch or none of it
@@ -837,7 +841,8 @@ void attn_qk_prepare(const float* q_full, const float* k, const float* v, const 
                      float* q_out, uint16_t* k_cache, uint16_t* v_cache, int64_t cell0, void* stream, int hd, bool gated,
                      int64_t cap, const int32_t* cell0_dev, KvInt8 q8, KvFar far_kv) {
     if (T <= 0) return;
-    if (rope.rot <= 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
+    // rot 0: a layer with no rotary positions (its queries and keys are normed and cached as they are)
+    if (rope.rot < 0 || rope.rot > hd || rope.rot % 2 || (hd != 128 && hd != 256)) {
         basalt::log::error("basalt", "attn_qk_prepare: a rotary width of %d in %d-wide heads", rope.rot, hd);
         std::exit(1);
     }

@@ -55,6 +55,9 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
 struct RopeSpec {
     int rot = 0;
     float theta = 0.0f;
+    /// The pairs: consecutive values (llama.cpp's "normal" RoPE: dims 2i and 2i + 1, what llama.cpp's GGUFs of such
+    /// models store) when true, else the two halves (dims i and i + rot / 2, NeoX: HF's rotate_half).
+    bool consecutive = false;
     int8_t axis[64] = {};      // per rotated pair
     RopeScaling scaling;       // its freq_base is theta's
     float inv_freq[64] = {};   // filled by attn_qk_prepare from theta, rot and scaling (the kernels read the table)
@@ -63,9 +66,10 @@ struct RopeSpec {
 
 /// One window's or chunk's query and key heads: q_full [T][n_head][2 hd] (query | gate per head; `gated` false:
 /// [T][n_head][hd], queries only), k and v [T][n_kv][hd]. Each q and k head is RMS-normed (q_norm / k_norm, with any
-/// offset folded) and rotated at its row's position (pos [T][3]); q goes to q_out [T][n_head][hd], k and v to the fp16
+/// offset folded) and rotated at its row's position (pos [T][3]); the pair i turns (2i, 2i+1) with `rope.consecutive` and
+/// (i, i + rot/2) otherwise. q goes to q_out [T][n_head][hd], k and v to the fp16
 /// cache at cells (cell0 + t) % cap (cap 0: cell0 + t; cache [cell][n_kv][hd]; cell0_dev: cell0 read from the device).
-/// hd 128 or 256. `q8`: K and V go to that int8 cache instead (gqa_attn.hpp); `far`: cells from far.at on go there.
+/// hd 128 or 256. `rope.rot == 0` is a layer with no rotary positions: normed, cached, no rotation. `q8`: K and V go to that int8 cache instead (gqa_attn.hpp); `far`: cells from far.at on go there.
 void attn_qk_prepare(const float* q_full, const float* k, const float* v, const float* q_norm, const float* k_norm,
                      float eps, const RopeSpec& rope, const int32_t* pos, int64_t T, int n_head, int n_kv,
                      float* q_out, uint16_t* k_cache, uint16_t* v_cache, int64_t cell0, void* stream, int hd = 256,
