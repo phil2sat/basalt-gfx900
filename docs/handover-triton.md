@@ -502,3 +502,27 @@ Gelerntes Profil erzeugt: standalone `basalt serve --expert-profile-save /tmp/q4
 Die 4-6 t/s liegen nicht im Profil. `basalt_config.json` steht wieder auf dem ausgelieferten Profil, das gelernte
 liegt als `/models/qwen4/qwen4exp-40x256-learned.prof` fuer spaetere Versuche daneben.
 Nebenbefund: `pkill -f "<befehlstext>"` killt auch die eigene Shell, wenn der Text in der Kommandozeile steht.
+
+## MTP an (`spec: 2`) und die llama.cpp-Draft-Flags (2025-12-26)
+
+`basalt_config.json`: `spec` 0 -> **2** (bleibt an), Server neu gestartet.
+
+| Einstellung | 1200 Token, Tokenrate 2. Haelfte (3 Laeufe) | Engine-Log | Acceptance |
+|---|---|---|---|
+| spec 0 (aus) | 31,55 / 31,51 / 31,60 = **31,55 t/s** | 31,5 t/s | – |
+| **spec 2** | 32,29 / 32,65 / 32,54 = **32,49 t/s** | 32,7 t/s | 376 von 553 = 68 % |
+| spec 3 | 31,68 / 31,71 / 31,29 = 31,56 t/s | 32,6 t/s | 453 von 682 = 66 % |
+
+⇒ **spec 2 ist das Optimum** (+0,9 t/s gegen aus); spec 3 bringt nichts mehr (mehr Verifikationsarbeit pro Fenster).
+Messhinweis: bei MTP kommen Tokens in Schueben, die Median-Luecke zwischen Chunks taeuscht (27 t/s) — maszgeblich ist
+Tokens/Zeit ueber die zweite Haelfte (`/tmp/bench.py` rechnet das jetzt so).
+
+**llama.cpp-Flags gegen basalt:**
+| llama.cpp | basalt |
+|---|---|
+| `--spec-type draft-mtp` | `--spec 2` (MTP-Drafter, Fenster bis 2; mit Suffix-Drafter bis 4) |
+| `--spec-ngram-map-k4v`, `-size-n/-m` | Suffix-/Prompt-Lookup-Drafter `--suffix-draft N` (Default 3, an) — kein n-gram-Statistik-Drafter, sondern Wiederholungssuche im Kontext; Auswahl ueber `DraftPolicy` (gelernte Erwartung Nutzen/Kosten je Fenstergroesze) |
+| `--spec-draft-n-max 2` | `--spec 2` |
+| `--spec-draft-p-min 0.6` | **nicht vorhanden**; stattdessen die gelernte `DraftPolicy` (`include/basalt/spec/draft_policy.hpp`), die Lookup- gegen MTP-Fenster und die Fenstergroesze nach erwarteten committeten Tokens je ms waehlt. `--relaxed-drafting P` ist etwas anderes (verlustbehaftetes Akzeptieren, nicht benutzen) |
+| `--spec-draft-prio 2`, `-prio-batch 2` | automatisch: Seitenzweige laufen auf Stream-Prioritaet -1 ("verify: side branches at stream priority -1"), kein Flag |
+| `--spec-draft-ngl 999` | entfaellt (eine GPU) |
