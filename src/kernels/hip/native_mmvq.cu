@@ -53,6 +53,23 @@ constexpr int QI = 32;
 constexpr int VDR = 2;
 constexpr int WARPS = 4;
 constexpr int WARP = 32;
+// Four output rows a block for the K-quant single-column kernels (Q3_K, Q4_K): the rows of one block read the activation
+// once, and Muse Glimmer's decode measured 188.2 -> 166.7 ms a token on the WX 9100 with bit-identical output
+// (ROWS 2: 191 ms, ROWS 8: 199 ms).  BASALT_KQ_ROWS=1|2|4|8 (read at startup, the setter overrides it, for tests and
+// sweeps) picks another geometry; 0 keeps the pinned one (one row a block, WARPS rows on the small-K path).  A row's
+// dot and its reduction are its own, so a row's bits never depend on the rows beside it.
+int g_kq_rows = -1;
+int kq_rows() {
+    if (g_kq_rows < 0) {
+        const char* e = std::getenv("BASALT_KQ_ROWS");
+        const int v = e ? std::atoi(e) : 4;
+        g_kq_rows = (v == 1 || v == 2 || v == 4 || v == 8) ? v : 0;
+    }
+    return g_kq_rows;
+}
+void native_mmvq_set_kq_rows(int rows) {
+    g_kq_rows = (rows == 1 || rows == 2 || rows == 4 || rows == 8) ? rows : 0;
+}
 constexpr int QUANT_THREADS = 256;
 
 struct Q5KBlock {
@@ -433,13 +450,12 @@ __device__ __forceinline__ float q3_q8_dot(const Q3KBlock* __restrict__ w,
     return q3_q8_dot_impl(vl, vh, u, w->scales, scale_offset, d, d8);
 }
 
-// Q3_K generic MMVQ: QK=256, QI=16, VDR=1, eight blocks per iteration.
-template<bool SmallK>
+// Q3_K generic MMVQ: QK=256, QI=16, VDR=1, eight blocks per iteration; ROWS output rows a block.
+template<int ROWS>
 __launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q3_k_mmvq_kernel(const Q3KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
-    constexpr int ROWS = SmallK ? WARPS : 1;
     constexpr int BLOCKS_PER_ITER = WARPS * WARP / 16;
     const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
     const int row0 = ROWS * int(blockIdx.x);
@@ -627,12 +643,11 @@ __device__ __forceinline__ float q4_q8_dot(const Q4KBlock* __restrict__ bq4,
 
 // The generic ncols=1 oracle uses 4 warps and 1 row (or 4 rows for small K),
 // eight weight blocks per K iteration, warp-ascending shared sum, then XOR tree.
-template<bool SmallK>
+template<int ROWS>
 __launch_bounds__(WARPS * WARP, 1)
 __global__ void native_q4_k_mmvq_kernel(const Q4KBlock* __restrict__ w,
                                         const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int n_in, int n_out) {
-    constexpr int ROWS = SmallK ? WARPS : 1;
     constexpr int BLOCKS_PER_ITER = VDR * WARPS * WARP / QI;
     const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
     const int row0 = ROWS * int(blockIdx.x);
@@ -2707,11 +2722,20 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
-    if (n_in / 256 < WARPS * WARP / 16) {
+    const int kqr = kq_rows();
+    if (kqr > 0) {
+        const auto grid = [&](int r) { return unsigned((std::size_t(n_out) + r - 1) / r); };
+        switch (kqr) {
+            case 2: native_q3_k_mmvq_kernel<2><<<grid(2), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            case 4: native_q3_k_mmvq_kernel<4><<<grid(4), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            case 8: native_q3_k_mmvq_kernel<8><<<grid(8), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            default: native_q3_k_mmvq_kernel<1><<<grid(1), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+        }
+    } else if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
-        native_q3_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        native_q3_k_mmvq_kernel<WARPS><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
     } else {
-        native_q3_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        native_q3_k_mmvq_kernel<1><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
     }
     launch_check();
 }
@@ -2766,11 +2790,20 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<hipStream_t>(stream);
     const dim3 threads(WARP, WARPS);
-    if (n_in / 256 < WARPS * WARP / 16) {
+    const int kqr = kq_rows();
+    if (kqr > 0) {
+        const auto grid = [&](int r) { return unsigned((std::size_t(n_out) + r - 1) / r); };
+        switch (kqr) {
+            case 2: native_q4_k_mmvq_kernel<2><<<grid(2), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            case 4: native_q4_k_mmvq_kernel<4><<<grid(4), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            case 8: native_q4_k_mmvq_kernel<8><<<grid(8), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+            default: native_q4_k_mmvq_kernel<1><<<grid(1), threads, 0, s>>>(w, x, y, n_in, n_out); break;
+        }
+    } else if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
-        native_q4_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        native_q4_k_mmvq_kernel<WARPS><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
     } else {
-        native_q4_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        native_q4_k_mmvq_kernel<1><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
     }
     launch_check();
 }

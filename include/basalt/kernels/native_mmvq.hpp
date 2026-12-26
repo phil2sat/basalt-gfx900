@@ -33,6 +33,12 @@ std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
 void native_mmvq_set_multi_exact(bool exact);
 bool native_mmvq_multi_exact();
 
+// BASALT_KQ_ROWS=1|2|4|8 (read at startup; the setter overrides it, for tests and sweeps): output rows one block of the
+// K-quant single-column (ncols == 1) kernels computes.  0: the pinned geometry (one row a block; WARPS rows on the
+// small-K path); the default is 4 (Muse Glimmer decode 188.2 -> 166.7 ms a token, bit-identical output).  A row's bits
+// do not change with the rows beside it (each row's dot and reduction are its own).
+void native_mmvq_set_kq_rows(int rows);
+
 // MMVQ_MMA=1 (read at startup; the setter overrides it, for tests): ncols > 1 IQ4_XS calls in exact mode
 // run on int8 tensor cores where the device has them (int8 MMA), every column still bitwise equal to a
 // single-column call. Set before graph capture; captured graphs keep the kernels they captured.
