@@ -15,6 +15,9 @@
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
+#include <cstring>
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <string>
@@ -48,6 +51,47 @@ T* dalloc(size_t n) {
     return p;
 }
 }  // namespace
+
+
+// Mustervariante: die down-Projektion ohne Shared-Memory-Staging. Jede Lane liest ihre 8 Aktivierungen je Chunk
+// direkt aus m.xn (L2-resident, 40 KB); die Chunk-Reihenfolge je Lane ist die des Plain-Reads und des gestagten
+// Reads (Chunk lane + 32k, k aufsteigend), also bitgleich.
+template <int WPB>
+__global__ void __launch_bounds__(WPB * 32) gr_down_reg_kernel(basalt::kernels::bench_a3b::GrMulti m) {
+    using namespace basalt::kernels::bench_a3b;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    constexpr int DBLOCKS = LR / WPB;
+    const bool inject_block = blockIdx.x == DBLOCKS;
+    const int row = inject_block ? warp : blockIdx.x * WPB + warp;
+    const bool active = !(inject_block && (m.a[0].w_inject == nullptr || warp >= HC));
+    const uint16_t* wrow = (inject_block ? m.a[0].w_inject : m.a[0].w_down) + (size_t) (active ? row : 0) * D;
+    const uint4* w4 = reinterpret_cast<const uint4*>(wrow);
+    const float4* xn4 = reinterpret_cast<const float4*>(m.xn);
+    constexpr int KCH = (D / 8) / 32;   // Chunks je Lane (k = 0..KCH-1)
+    float acc = 0.0f;
+    uint4 wv = __ldg(w4 + lane);
+    float4 xa = __ldg(xn4 + 2 * lane), xb = __ldg(xn4 + 2 * lane + 1);
+#pragma unroll 4
+    for (int k = 0; k < KCH; ++k) {
+        const uint4 wcur = wv;
+        const float4 xac = xa, xbc = xb;
+        if (k + 1 < KCH) {
+            const int jn = lane + 32 * (k + 1);
+            wv = __ldg(w4 + jn);
+            xa = __ldg(xn4 + 2 * jn);
+            xb = __ldg(xn4 + 2 * jn + 1);
+        }
+        acc += dot8v(wcur, xac, xbc);
+    }
+    acc = warp_sum(acc);
+    if (!active || lane != 0) return;
+    if (inject_block) {
+        m.a[0].inject_out[row] = acc;
+    } else {
+        const float x = acc / (float) HC;
+        m.a[0].lo[row] = x / (1.0f + __expf(-x));
+    }
+}
 
 int main(int argc, char** argv) {
     namespace bn = basalt::kernels::bench_a3b;
@@ -115,7 +159,7 @@ int main(int argc, char** argv) {
     auto timeit = [&](const char* name, auto&& fn) {
         for (int i = 0; i < 3; ++i) fn(i);
         ck(hipStreamSynchronize(st), "sync");
-        double tot = 0, best = 1e30;
+        std::vector<double> v;
         for (int i = 0; i < iters; ++i) {
             ck(hipMemsetAsync(evict, i & 0xff, eb, st), "flush");
             ck(hipEventRecord(e0, st), "rec");
@@ -124,11 +168,11 @@ int main(int argc, char** argv) {
             ck(hipEventSynchronize(e1), "sync");
             float ms = 0;
             ck(hipEventElapsedTime(&ms, e0, e1), "el");
-            const double us = ms * 1e3;
-            tot += us;
-            if (us < best) best = us;
+            v.push_back(ms * 1e3);
         }
-        std::printf("%-38s %8.2f us median, min %7.2f\n", name, tot / iters, best);
+        std::sort(v.begin(), v.end());
+        std::printf("%-38s p50 %8.2f  p90 %8.2f  min %7.2f us\n", name, v[v.size() / 2], v[v.size() * 9 / 10],
+                    v.front());
     };
 
     auto set_w = [&](int i) {
@@ -161,9 +205,46 @@ int main(int argc, char** argv) {
         set_w(i);
         bn::launch_staged<basalt::kernels::kFusedGrMaxT, 2>(3, m, dim3((unsigned) (LR / 2 + 1)), smem, st);
     });
+    timeit("down reg (33 blocks, 8 warps, kein LDS)", [&](int i) {
+        set_w(i);
+        gr_down_reg_kernel<8><<<dim3((unsigned) (LR / 8 + 1)), 256, 0, st>>>(m);
+    });
+    timeit("down reg (65 blocks, 4 warps, kein LDS)", [&](int i) {
+        set_w(i);
+        gr_down_reg_kernel<4><<<dim3((unsigned) (LR / 4 + 1)), 128, 0, st>>>(m);
+    });
+    timeit("down reg (129 blocks, 2 warps, kein LDS)", [&](int i) {
+        set_w(i);
+        gr_down_reg_kernel<2><<<dim3((unsigned) (LR / 2 + 1)), 64, 0, st>>>(m);
+    });
     timeit("up multi (UPM_BLOCKS)", [&](int i) {
         set_w(i);
         bn::gr_up_multi_kernel<<<dim3(bn::UPM_BLOCKS), bn::THREADS, 0, st>>>(m);
     });
+    // Bitvergleich der down-Ausgaenge (lo, inject_out): gestagter Produktionskernel gegen die Reg-Variante
+    {
+        set_w(0);
+        bn::launch_multi(m, bn::kHcStaged, st, nullptr, 0);
+        ck(hipStreamSynchronize(st), "sync");
+        std::vector<float> lo_a(LR), inj_a(HC);
+        ck(hipMemcpy(lo_a.data(), d_lo, LR * 4, hipMemcpyDeviceToHost), "d2h");
+        ck(hipMemcpy(inj_a.data(), d_inj, HC * 4, hipMemcpyDeviceToHost), "d2h");
+        for (int wpb : {8, 4, 2}) {
+            ck(hipMemset(d_lo, 0, LR * 4), "memset");
+            ck(hipMemset(d_inj, 0, HC * 4), "memset");
+            if (wpb == 8) gr_down_reg_kernel<8><<<dim3((unsigned) (LR / 8 + 1)), 256, 0, st>>>(m);
+            else if (wpb == 4) gr_down_reg_kernel<4><<<dim3((unsigned) (LR / 4 + 1)), 128, 0, st>>>(m);
+            else gr_down_reg_kernel<2><<<dim3((unsigned) (LR / 2 + 1)), 64, 0, st>>>(m);
+            ck(hipStreamSynchronize(st), "sync");
+            std::vector<float> lo_b(LR), inj_b(HC);
+            ck(hipMemcpy(lo_b.data(), d_lo, LR * 4, hipMemcpyDeviceToHost), "d2h");
+            ck(hipMemcpy(inj_b.data(), d_inj, HC * 4, hipMemcpyDeviceToHost), "d2h");
+            int bad = 0;
+            for (int i = 0; i < LR; ++i) bad += std::memcmp(&lo_a[i], &lo_b[i], 4) != 0;
+            for (int i = 0; i < HC; ++i) bad += std::memcmp(&inj_a[i], &inj_b[i], 4) != 0;
+            std::printf("down reg, %d warps/block: %s (%d von %d Werten verschieden)\n", wpb,
+                        bad == 0 ? "bitgleich zum gestagten Kernel" : "WEICHT AB", bad, LR + HC);
+        }
+    }
     return 0;
 }

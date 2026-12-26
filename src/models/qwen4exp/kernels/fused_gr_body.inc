@@ -895,13 +895,18 @@ void fused_gr_check() {
     int dev = 0;
     hipGetDevice(&dev);
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
-    const int want = kHcStaged;
+    // The split read is the fastest of the three on gfx900 (kA3b, T=1, cold, 100 iterations, p50):
+    // split 77.8 us, staged 88.9 us, plain 90.1 us (gr_read_bench.cu). The staged kernel's shared-memory tile
+    // staging costs every block a full copy of the activations (33 blocks x 40 KB against 4.2 MB of weights), which
+    // outweighs what the staging saves; a register variant without staging measured 33.2 us for the down kernel but
+    // 88.9 us for the whole read. The selftest still decides: a card whose split read differs falls back to plain.
+    const int want = kHcSplit;
     bool okv[4];
     std::string why[4];
     const bool ran = fused_gr_selftest(okv, why);
     int use = kHcPlain;
     if (want >= kHcStaged && okv[kHcStaged]) use = kHcStaged;
-    else if (okv[kHcSplit]) use = kHcSplit;
+    else if (want >= kHcSplit && okv[kHcSplit]) use = kHcSplit;
     g_variant[dev].store(use);
     if (!ran)
         basalt::log::warn("basalt hc", "HIP%d: the check of split/staged could not run (%s)", dev, why[0].c_str());

@@ -292,3 +292,24 @@ p50/p90 in µs, 4 MB Flush, 60 Iterationen, Median aus gespeicherten Einzelwerte
 
 ⇒ **Default ist jetzt eine Zeile je Block** (`5da0fae4`); `BASALT_Q80_ROWS=2|4` schaltet für ein A/B im Motor zurück.
 Erwartung im Motor: `out-proj` 1,24 ms und `z` 2,09 ms (beide 4096×2048) zusammen etwa halbiert → ~1,5 ms/Token.
+
+## hc-Read: Variantenwahl (2025-12-25, `gr_read_bench.cu`, kA3b, T=1, kalt, 100 Iterationen, p50/p90)
+
+| Variante | p50 | p90 |
+|---|---|---|
+| leerer Kernel (Sockel) | 7,7 | 8,3 |
+| **Read `kHcSplit`** (Norm je Stream, dann `gr_down_multi_kernel`) | **77,8** | 79,4 |
+| Read `kHcStaged` (mit LDS-Staging) | 88,9 | 91,6 |
+| Read `kHcPlain` | 90,2 | 92,9 |
+| `gr_down_staged` allein | 40,6 | 43,4 |
+| `gr_down_reg` (ohne LDS, 33 Blöcke) | 33,3 | 34,7 |
+| `gr_norm_split` (Grid 1×4) | 16,7 | 18,1 |
+| `gr_up_multi` (UPM_COLS 8) | 34,2 | 35,4 |
+
+- **Der Motor fährt jetzt `kHcSplit`** (vorher `kHcStaged`): −11 µs/Read × 80 Reads ≈ **−0,9 ms/Token**, vom
+  `fused_gr_selftest` weiterhin bitweise gegen den Plain-Read geprüft (Rückfall auf plain, wenn ein Bit abweicht).
+- Urasche: das LDS-Staging des gestagten Kerns kostet **jeden Block** eine volle Kopie der Aktivierungskacheln
+  (33 Blöcke × 40 KB gegen 4,2 MB Gewichte) und frisst den Gewinn wieder auf. Eine Register-Variante ohne Staging
+  (`gr_down_reg`, 33,3 µs allein) bringt im Gesamtablauf nichts (88,9 µs) — im Bench nachgestellt, nicht eingebaut.
+- 4 und 2 Warps/Block im gestagten Kern: 49,8 / 56,3 µs (verworfen). `gr_down_reg` bei 8 Warps bitgleich zum
+  gestagten Kern (0 von 260 Werten), bei 2 Warps 2 Abweichungen — deshalb bleibt die Split-Variante.
