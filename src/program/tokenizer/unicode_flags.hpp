@@ -11,7 +11,10 @@ enum CptFlag : uint16_t {
     kNumber = 0x0002,       // \p{N}
     kLetter = 0x0004,       // \p{L}
     kMark = 0x0010,         // \p{M}
-    kWhitespace = 0x0100,   // \s
+    kWhitespace = 0x0100,   // \\s
+    kLowercase = 0x0200,    // \\p{Ll}
+    kUppercase = 0x0400,    // \\p{Lu}
+    kTitlecase = 0x1000,    // \\p{Lt}   // \s
 };
 
 inline // A stray or truncated byte stands for U+FFFD and consumes one byte.
