@@ -22,7 +22,7 @@ struct Dims {
         : N(s.embd), D(4 * s.embd), C(s.conv()), ZV(s.value()), HV(s.gdn_v), FF(s.ff), NH(s.heads), IDXD(s.idx_dim),
           IDXQ(s.idx_q()), SFF(s.ff), LR(s.lr), K(10), NE(512) {}
 };
-inline Dims g_dims{basalt::models::museglimmer::kFlash};
+inline Dims g_dims{basalt::models::museglimmer::kMuse};
 inline void sync_dims(const core::ModelGeometry& g) {
     g_dims = Dims(basalt::models::museglimmer::active_shape());
     g_dims.FF = g.n_ff;               // the experts' width (a dense model's gated MLP is read from SFF)

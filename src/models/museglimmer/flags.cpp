@@ -23,15 +23,10 @@ constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log prob
 
 bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& code) {
     if (model::parse_rope_flag(a, args, o.rope)) {}
-    else if (model::parse_route_flag(a, args, o.route, code)) {}
+    // no router in this model: qwen4exp's --route-* flags are not accepted
     else if (a == "--prompt-cache-every") o.prompt_cache_every = std::max(0LL, std::atoll(args.next("--prompt-cache-every")));
     else if (a == "--dump-residual") o.dump_residual = args.next("--dump-residual");
     else if (a == "--dump-mixed") o.dump_mixed = args.next("--dump-mixed");
-    else if (a == "--dump-routing") o.dump_routing = args.next("--dump-routing");
-    else if (a == "--ple-io") o.ple_io = args.next("--ple-io");
-    else if (a == "--ple-row-cache") o.ple_row_cache = std::atoll(args.next("--ple-row-cache"));
-    else if (a == "--ple-inflight") o.ple_inflight = std::atoi(args.next("--ple-inflight"));
-    else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
     else if (a == "--kv") o.kv = args.next("--kv");
     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
     else if (a == "--no-capture") o.no_capture = true;
@@ -147,7 +142,22 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
 
 std::optional<int> finish_flags(Options& o) {
     if (o.diag_gpu_check) {
-        basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
+        basalt::log::error("basalt generate", "--diag-gpu-check does not run in the serving engine; tools/gpu_identity.py compares its greedy tokens");
+        return 2;
+    }
+    // MUSE GLIMMER'S OWN LIMITS: the KV format is the pack's fp16 cache (no int8/q4 forms for it yet), the pack carries
+    // no drafter (DFlash 2 is not packed), and the vision tower is not packed either
+    if (!o.kv.empty() && o.kv != "fp16" && o.kv != "bf16") {
+        basalt::log::error("basalt museglimmer", "--kv %s is unsupported; use fp16", o.kv.c_str());
+        return 2;
+    }
+    o.kv = "fp16";
+    if (o.spec > 1) {
+        basalt::log::error("basalt museglimmer", "the pack carries no drafter (DFlash 2 is not packed yet)");
+        return 2;
+    }
+    if (o.vision) {
+        basalt::log::error("basalt museglimmer", "the vision tower is not packed yet: this build reads text only");
         return 2;
     }
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check
@@ -160,7 +170,9 @@ std::optional<int> finish_flags(Options& o) {
         std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
         o.lossy.push_back({"--relaxed-drafting", effect});
     }
-    return model::finish_route_flags(o, kTopK, kRoutePriorBare, "basalt");
+    (void) kTopK;
+    (void) kRoutePriorBare;
+    return std::nullopt;
 }
 
 }  // namespace basalt::models::museglimmer
