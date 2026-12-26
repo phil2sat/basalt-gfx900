@@ -1,4 +1,6 @@
 #include "basalt/core/device_copy.hpp"
+
+#include <cstdlib>
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -79,7 +81,11 @@ bool Verifier::dm_init(std::string& err) {
         (void) hipGetLastError();
         d->landed_pin = nullptr;
     }
+    // The VRAM share's kernels (dec_moe_vram's kind; -1 keeps the glue path): 0 lets dec_moe_vram pick its own
+    // geometry, which for Q8_0/Q8_0 at one token per entry is the llama.cpp T=1 hit pair (one output row a wave,
+    // GLU in the gate/up epilogue). Off by default until it is measured in the engine; BASALT_DM_HIT=1 turns it on.
     d->vram = -1;
+    if (const char* hit = std::getenv("BASALT_DM_HIT"); hit != nullptr && hit[0] == '1' && hit[1] == '\0') d->vram = 0;
     if (ok && hits_.slot_off != nullptr && hits_.n_slots > 0)
         ok = hipMalloc((void**) &d->slot_off, (size_t) hits_.n_slots * 8) == hipSuccess &&
              basalt::core::device_copy(d->slot_off, hits_.slot_off, (size_t) hits_.n_slots * 8, hipMemcpyHostToDevice) == hipSuccess;

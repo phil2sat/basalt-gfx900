@@ -1,4 +1,5 @@
 #include "basalt/kernels/wave32.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 // src/models/qwen4exp/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
 #pragma once
@@ -396,6 +397,20 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
     float* gate = (float*) scratch;
     float* up = gate + (size_t) kDmCap * L.n_ff;
     int blocks = 0;
+    // llama.cpp's T=1 geometry (mmvq.cu:1421): one output row a block, one physical wave64 a row, the GLU of the
+    // gate/up pair in the epilogue, grid (nrows, entries); the down projection the same shape. Q8_0 gate/up/down and
+    // one token per entry only; the grid spans n_tok * k rows, the VRAM share only plan->counts[1] entries (the
+    // kernels return past it). dec_moe_parity <pack>: bitwise equal to native_expert_grouped at T=1, 3 and 8.
+    if (kind - 1 == 1 && L.gu_type == 8 && L.up_type == 8 && L.d_type == 8 && L.n_embd % 32 == 0 && L.n_ff % 32 == 0) {
+        hipStream_t s = (hipStream_t) stream;
+        block_q8_1* hq = (block_q8_1*) (up + (size_t) kDmCap * L.n_ff);
+        dm_hit_gu_kernel<8><<<dim3((unsigned) (L.n_ff / 2), (unsigned) cap), 64, 0, s>>>(plan,
+                                                                                         (const block_q8_1*) xq, L, gate);
+        native_quantize_q8_1(gate, hq, (int) L.n_ff, cap, stream);
+        dm_hit_down_kernel<8><<<dim3((unsigned) (L.n_embd / 2), (unsigned) cap), 64, 0, s>>>(plan, hq, L, out);
+        check("dec_moe_vram/hit");
+        return;
+    }
     if (kind >= 2) {   // NR = kind - 1 rows a warp for gate/up, then native_expert_grouped's SwiGLU and down launches
         hipStream_t s = (hipStream_t) stream;
         const int NR = kind - 1;

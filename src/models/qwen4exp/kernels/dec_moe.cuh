@@ -1559,5 +1559,62 @@ int dm_vram_blocks() {
     return known[dev];
 }
 
+// ---------------------------------------------------------------- llama.cpp's T=1 hit geometry
+// mmvq.cu:1421 at ncols_dst == 1: one row a block, 128 threads (2 waves of 64), grid = (nrows, entries); the GLU of
+// the gate/up pair in the epilogue (mmvq.cu:965), the down kernel the same shape.  The entries come from the device
+// plan (group of the entry -> blob), the activation row from plan->tok[e].
+template<int TG>
+__global__ void __launch_bounds__(64) dm_hit_gu_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ xq,
+                                                       NativeExpertLayout L, float* __restrict__ sw) {
+    // 64 threads = one physical wave: two logical 32-lane groups, one output row each (row_dot_multi's width).
+    const int r = (int) blockIdx.x * 2 + (int) (threadIdx.x >> 5), e = (int) blockIdx.y;
+    if (r >= (int) L.n_ff) return;
+    if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
+    const int ng = plan->counts[0];
+    int g = 0;
+    while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
+    const unsigned long long blob = plan->ptr[g];
+    const int lane = (int) threadIdx.x & 31;
+    float sg[1] = {0.0f}, su[1] = {0.0f};
+    if (blob != 0ull) {
+        const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
+        const int off1[1] = { plan->tok[e] * xb };
+        const uint8_t* base = (const uint8_t*) blob;
+        row_dot_multi<TG, 1, true, false, 0>(base + (size_t) r * L.gu_row, xq, off1, 1, nb, lane, sg);
+        row_dot_multi<TG, 1, true, false, 0>(base + (size_t) (L.n_ff + r) * L.gu_row, xq, off1, 1, nb, lane, su);
+        tail_scale<TG>(sg, expert_out_scale<TG>(blob, L, 0));
+        tail_scale<TG>(su, expert_out_scale<TG>(blob, L, 1));
+    }
+    // row_dot_multi's warp_sum is the 32-lane logical group's: a wider block would run the same dot in every group
+    // and double gate and up before SwiGLU. One 32-lane group is the complete reduction.
+    if (lane == 0) {
+        const float gv = sg[0], uv = su[0];
+        sw[(size_t) e * L.n_ff + r] = (gv / (1.0f + __expf(-gv))) * uv;
+    }
+}
+
+template<int TD>
+__global__ void __launch_bounds__(64) dm_hit_down_kernel(const DmPlan* __restrict__ plan, const block_q8_1* __restrict__ hq,
+                                                         NativeExpertLayout L, float* __restrict__ out) {
+    const int r = (int) blockIdx.x * 2 + (int) (threadIdx.x >> 5), e = (int) blockIdx.y;
+    if (r >= (int) L.n_embd) return;
+    if (e >= plan->counts[1]) return;   // the grid spans n_tok * k rows, the VRAM share only counts[1] entries
+    const int ng = plan->counts[0];
+    int g = 0;
+    while (g + 1 < ng && e >= plan->start[g + 1]) ++g;
+    const unsigned long long blob = plan->ptr[g];
+    const int lane = (int) threadIdx.x & 31;
+    float s[1] = {0.0f};
+    if (blob != 0ull) {
+        const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
+        const int off1[1] = { e * hb };
+        const uint8_t* wr = (const uint8_t*) blob + L.down_off + (size_t) r * L.d_row;
+        row_dot_multi<TD, 1, true, false, 0>(wr, hq, off1, 1, nb, lane, s);
+        tail_scale<TD>(s, expert_out_scale<TD>(blob, L, 2));
+    }
+    // The dot above is already the 32-lane group's full reduction; a second group would be a duplicate.
+    if (lane == 0) out[(size_t) plan->dst[e] * L.n_embd + r] = s[0];
+}
+
 }  // namespace
 }  // namespace basalt::kernels
