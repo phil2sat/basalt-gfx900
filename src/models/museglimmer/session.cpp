@@ -33,8 +33,8 @@ constexpr int64_t kSlack = 128;   // rows past the last a product's row map may 
 struct Timing {
     bool on = false;
     std::vector<hipEvent_t> ev;   // kPhases events a layer, kPhases - 1 intervals
-    static constexpr int kPhases = 5;
-    double attn_proj = 0, attn = 0, attn_out = 0, ffn = 0;
+    static constexpr int kPhases = 9;
+    double attn_proj = 0, attn = 0, attn_out = 0, ffn = 0, up = 0, glu = 0, down = 0, post = 0;
     Timing() {
         const char* v = std::getenv("BASALT_MG_TIMING");
         on = v != nullptr && v[0] == '1';
@@ -50,10 +50,10 @@ struct Timing {
     }
     void collect() {
         if (!on) return;
-        attn_proj = attn = attn_out = ffn = 0;
+        attn_proj = attn = attn_out = ffn = up = glu = down = post = 0;
         for (int l = 0; l < kLayers; ++l) {
-            double ms[4] = {};
-            for (int i = 0; i < 4; ++i) {
+            double ms[8] = {};
+            for (int i = 0; i < 8; ++i) {
                 float t = 0.0f;
                 (void) hipEventElapsedTime(&t, ev[(size_t) l * kPhases + i], ev[(size_t) l * kPhases + i + 1]);
                 ms[i] = (double) t;
@@ -62,6 +62,10 @@ struct Timing {
             attn += ms[1];
             attn_out += ms[2];
             ffn += ms[3];
+            up += ms[4];
+            glu += ms[5];
+            down += ms[6];
+            post += ms[7];
         }
     }
 };
@@ -259,12 +263,16 @@ bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows)
         tm.mark(l, 3, stream_);
         bk::rms_norm_rows(h_, w.ffn_norm, xn_, n, kEmbd, eps, stream_);
         project(w.ffn_gate, xn_, gu_, n);
+        tm.mark(l, 4, stream_);
         project(w.ffn_up, xn_, up_, n);
+        tm.mark(l, 5, stream_);
         bk::swiglu_scaled(gu_, up_, nullptr, nullptr, hf_, n, kFf, kFf, stream_);
+        tm.mark(l, 6, stream_);
         project(w.ffn_down, hf_, tmp_, n);
+        tm.mark(l, 7, stream_);
         bk::rms_norm_rows(tmp_, w.post_ffn_norm, tmp_, n, kEmbd, kPostEps, stream_);
         bk::add_scaled(h_, tmp_, nullptr, (int64_t) n * kEmbd, stream_);
-        tm.mark(l, 4, stream_);
+        tm.mark(l, 8, stream_);
     }
     if (head_rows > 0) {
         const int64_t first = (int64_t) n - head_rows;
@@ -275,8 +283,10 @@ bool Session::forward(const int32_t* tokens, int n, int64_t pos0, int head_rows)
     if (tm.on) {
         (void) hipStreamSynchronize(stream_);
         tm.collect();
-        std::fprintf(stderr, "mg timing (n=%d): attn_proj %.2f attn %.2f attn_out %.2f ffn %.2f ms\n", n, tm.attn_proj,
-                     tm.attn, tm.attn_out, tm.ffn);
+        std::fprintf(stderr,
+                     "mg timing (n=%d): attn_proj %.2f attn %.2f attn_out %.2f | ffn %.2f (norm+gate %.2f up %.2f "
+                     "glu %.2f down %.2f post %.2f) ms\n", n, tm.attn_proj, tm.attn, tm.attn_out,
+                     tm.ffn + tm.up + tm.glu + tm.down + tm.post, tm.ffn, tm.up, tm.glu, tm.down, tm.post);
     }
     return true;
 }
