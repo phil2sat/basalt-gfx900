@@ -97,6 +97,22 @@ __global__ void sigmoid_mul_kernel(float* values, const float* gate, int64_t n) 
     if (i < n) values[i] *= 1.0f / (1.0f + expf(-gate[i]));
 }
 
+__global__ void interleaved_to_neox_kernel(const float* source, float* destination, int n_heads, int head_dim) {
+    const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const int64_t total = static_cast<int64_t>(n_heads) * head_dim;
+    if (index >= total) return;
+    const int head = static_cast<int>(index / head_dim);
+    const int dim = static_cast<int>(index % head_dim);
+    const int half = head_dim / 2;
+    const int interleaved_dim = dim < half ? 2 * dim : 2 * (dim - half) + 1;
+    destination[index] = source[static_cast<int64_t>(head) * head_dim + interleaved_dim];
+}
+
+__global__ void offset_values_kernel(float* values, int64_t n, float offset) {
+    const int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) values[i] += offset;
+}
+
 __global__ void transform_logits_kernel(float* logits, int64_t n, float multiplier, float softcap) {
     const int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -155,6 +171,29 @@ void sigmoid_mul(float* values, const float* gate, int64_t n, void* stream) {
     hipLaunchKernelGGL(sigmoid_mul_kernel, dim3(static_cast<unsigned>((n + threads - 1) / threads)),
                        dim3(threads), 0, static_cast<hipStream_t>(stream), values, gate, n);
     check_status(hipGetLastError(), "Muse Glimmer attention sigmoid gate launch");
+}
+
+void interleaved_to_neox(const float* interleaved, float* neox, int n_heads, int head_dim, void* stream) {
+    if (n_heads <= 0) return;
+    if (!interleaved || !neox || head_dim != 128) {
+        throw std::invalid_argument("Muse Glimmer Q/K layout conversion requires non-null buffers and head_dim=128");
+    }
+    constexpr int threads = 256;
+    const int64_t n = static_cast<int64_t>(n_heads) * head_dim;
+    hipLaunchKernelGGL(interleaved_to_neox_kernel, dim3(static_cast<unsigned>((n + threads - 1) / threads)),
+                       dim3(threads), 0, static_cast<hipStream_t>(stream), interleaved, neox, n_heads, head_dim);
+    check_status(hipGetLastError(), "Muse Glimmer interleaved-to-NeoX conversion launch");
+}
+
+void offset_values(float* values, int64_t n, float offset, void* stream) {
+    if (n <= 0) return;
+    if (!values || !std::isfinite(offset)) {
+        throw std::invalid_argument("Muse Glimmer norm offset received invalid arguments");
+    }
+    constexpr int threads = 256;
+    hipLaunchKernelGGL(offset_values_kernel, dim3(static_cast<unsigned>((n + threads - 1) / threads)),
+                       dim3(threads), 0, static_cast<hipStream_t>(stream), values, n, offset);
+    check_status(hipGetLastError(), "Muse Glimmer norm offset launch");
 }
 
 void transform_logits(float* logits, int64_t n, float multiplier, float softcap, void* stream) {

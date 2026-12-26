@@ -163,6 +163,42 @@ bool test_rope(hipStream_t stream) {
     return passed;
 }
 
+
+bool test_qk_layout(hipStream_t stream) {
+    constexpr int heads = 3, head_dim = 128;
+    std::vector<float> source(heads * head_dim), expected(source.size()), actual(source.size());
+    for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<float>(i) * 0.125f - 9.0f;
+    for (int h = 0; h < heads; ++h) {
+        const size_t base = static_cast<size_t>(h * head_dim);
+        for (int d = 0; d < head_dim / 2; ++d) {
+            expected[base + d] = source[base + 2 * d];
+            expected[base + head_dim / 2 + d] = source[base + 2 * d + 1];
+        }
+    }
+    float* device_source = nullptr;
+    float* device_destination = nullptr;
+    bool passed = ok(hipMalloc(reinterpret_cast<void**>(&device_source), source.size() * sizeof(float)), "allocate interleaved Q/K") &&
+                  ok(hipMalloc(reinterpret_cast<void**>(&device_destination), source.size() * sizeof(float)), "allocate NeoX Q/K");
+    if (passed) {
+        passed = ok(hipMemcpyAsync(device_source, source.data(), source.size() * sizeof(float), hipMemcpyHostToDevice, stream),
+                    "copy interleaved Q/K");
+    }
+    if (passed) {
+        interleaved_to_neox(device_source, device_destination, heads, head_dim, stream);
+        passed = ok(hipMemcpyAsync(actual.data(), device_destination, actual.size() * sizeof(float),
+                                   hipMemcpyDeviceToHost, stream), "read NeoX Q/K") &&
+                 ok(hipStreamSynchronize(stream), "synchronize Q/K layout conversion");
+    }
+    if (passed) {
+        const float error = max_error(expected, actual);
+        passed = error == 0.0f;
+        std::printf("%s   GGUF interleaved-to-NeoX layout parity (max error %.8g)\n", passed ? "ok" : "FAIL", error);
+    }
+    if (device_source) hipFree(device_source);
+    if (device_destination) hipFree(device_destination);
+    return passed;
+}
+
 bool test_post_ops(hipStream_t stream) {
     constexpr int n = 4096;
     constexpr float multiplier = 0.19611613513818404f;
@@ -197,6 +233,10 @@ bool test_post_ops(hipStream_t stream) {
 
     for (int i = 0; i < n; ++i) expected[i] = softcap * std::tanh(values[i] * multiplier / softcap);
     if (passed) {
+        passed = ok(hipMemcpyAsync(device_values, values.data(), n * sizeof(float), hipMemcpyHostToDevice, stream),
+                    "restore logits before transform");
+    }
+    if (passed) {
         transform_logits(device_values, n, multiplier, softcap, stream);
         passed = ok(hipMemcpyAsync(actual.data(), device_values, n * sizeof(float), hipMemcpyDeviceToHost, stream), "read transformed logits") &&
                  ok(hipStreamSynchronize(stream), "synchronize logit transform");
@@ -221,7 +261,7 @@ int main() {
     }
     hipStream_t stream = nullptr;
     if (!ok(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "create stream")) return 1;
-    const bool passed = test_gqa(stream) && test_rope(stream) && test_post_ops(stream);
+    const bool passed = test_gqa(stream) && test_rope(stream) && test_qk_layout(stream) && test_post_ops(stream);
     hipStreamDestroy(stream);
     return passed ? 0 : 1;
 }

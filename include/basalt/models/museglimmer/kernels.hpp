@@ -18,6 +18,12 @@ void gqa_decode(const float* q, const uint16_t* k_cache, const uint16_t* v_cache
 // values[i] *= sigmoid(gate[i]).
 void sigmoid_mul(float* values, const float* gate, int64_t n, void* stream);
 
+// Convert the official GGUF interleaved Q/K projection layout to the NeoX layout consumed by attn_qk_prepare.
+void interleaved_to_neox(const float* interleaved, float* neox, int n_heads, int head_dim, void* stream);
+
+// Apply the source converter's norm-weight offset without rewriting the original GGUF tensor blocks.
+void offset_values(float* values, int64_t n, float offset, void* stream);
+
 // logits[i] = multiplier * logits[i], optionally followed by softcap * tanh(logits / softcap).
 void transform_logits(float* logits, int64_t n, float multiplier, float softcap, void* stream);
 
