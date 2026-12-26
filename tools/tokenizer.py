@@ -1,6 +1,6 @@
 """The reference byte-level BPE tokenizer, read back from the model's `tokenizer/` directory.
 
-The GGUF metadata carries the whole tokenizer (gpt2 model, tokens, merges, token types, `qwen35` pre-tokenizer,
+The GGUF metadata carries the whole tokenizer (gpt2 model, tokens, merges, token types, model-specific pre-tokenizers such as `llama4`,
 chat template), so no weights are needed. Any byte maps to a printable character, so there is no UNK token, and
 `decode(encode(s)) == s` is the check that catches byte-offset, merge-order and pre-tokenizer mistakes.
 """
@@ -76,8 +76,9 @@ TEKKEN_NUM3_PATTERNS = [
     r"|\s+",
 ]
 PRE_PATTERNS = {"joyai-llm": JOYAI_PATTERNS, "hy_v4": JOYAI_PATTERNS, "inkling2": INKLING2_PATTERNS,
-                "tekken-num3": TEKKEN_NUM3_PATTERNS}
-PRE_SOURCES = {"joyai-llm": "JOYAI_LLM", "hy_v4": "HY_V4", "inkling2": "GPT4O", "tekken-num3": "TEKKEN_NUM3"}
+                "llama4": INKLING2_PATTERNS, "tekken-num3": TEKKEN_NUM3_PATTERNS}
+PRE_SOURCES = {"joyai-llm": "JOYAI_LLM", "hy_v4": "HY_V4", "inkling2": "GPT4O",
+               "llama4": "GPT4O", "tekken-num3": "TEKKEN_NUM3"}
 # pre-tokenizers whose checkpoint sets Hugging Face BPE's ignore_merges: a piece that is a vocabulary entry is that token
 # (llama.cpp sets ignore_merges for the same pre-types)
 IGNORE_MERGES = {"inkling2", "tekken-num3"}
