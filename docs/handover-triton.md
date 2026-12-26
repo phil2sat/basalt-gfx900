@@ -426,3 +426,22 @@ Stream-Event mehr). `shared_expert_parity`: 0 failures.
 Motor (3 Laeufe, 1200 Token): 32,10 / 31,80 / 31,66 = **31,85 t/s** gegen 31,79 vorher — **im Rauschen**, die
 Ausgabe-Hashes sind unveraendert. Bleibt drin (ein Launch und ein Event weniger je Layer), bringt aber nichts Messbares:
 der Launch-Sockel ist im Graph-Betrieb offenbar kleiner als die 2 us aus dem Einzelkernel-Bench.
+
+## waitCPU ist kein Engpass — `--wait-stats` (2025-12-26)
+
+Das Stage-Profil nennt `waitCPU` 1,20 ms/Fenster (GDN 0,89 + QSA 0,31). `--wait-stats` (Zaehler im
+`dm_wait_kernel`, Bericht alle 200 Fenster) zeigt dagegen:
+
+```
+peer 0 : 40.00 layers/window, 8.8-9.9 % waited, wait 1.9-2.4 us/layer (past GPU0: peer 0.00, CPU 2.35)
+         GPU0 done 210.6 us after the doorbell, 8.8-9.9 % with CPU entries
+total:   0.074-0.159 ms/window waited (the peer past GPU0 0.000, the CPU pool 0.094)
+```
+
+⇒ Die GPU wartet **0,09 ms/Token** auf den CPU-Pool, nicht 1,2 ms: bei ~9 % der Layer (rund 4 von 40) liegt ein
+CPU-Experte an, und der GPU-Stall ist dann nur ~2 us — die CPU-Experten sind praktisch vollstaendig von der
+GPU-Arbeit im selben Layer ueberlagert (GPU braucht 210 us nach dem Doorbell bis zum Ende ihres MoE-Teils, die CPU
+~80 us). Die 1,20 ms im Stage-Profil sind zum groessten Teil Stempel- und Ring-/Doorbell-Launch-Kosten, nicht Warten.
+
+Konsequenz: CPU/GPU-Transfer, Experten-Prefetch und Pool-Aufteilung sind **nicht** der Hebel; der Posten ist
+abgehakt. Auch die Zahl der CPU-Experten (0,41 je Layer) ist kein Thema mehr.
