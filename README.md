@@ -2,7 +2,7 @@
 
 Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch supports only the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. NVIDIA GPUs, CUDA toolkits and RDNA targets are not supported. Multi-GPU stays in the tree: a second GFX900 card can take the peer expert tier, a layer split (incl. the GDN mixer split by key head) or a vocabulary head split.
 
-The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`) and **Mistral 5** (`mistral5`). The server exposes the OpenAI and Anthropic APIs. Details: [ROCm / GFX900](docs/rocm-gfx900.md).
+The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`), **Mistral 5** (`mistral5`) and **Muse Glimmer 1.5 30B** (`museglimmer`, from a llama.cpp `muse-glimmer` GGUF; text only, see [docs/models/museglimmer.md](docs/models/museglimmer.md)). The server exposes the OpenAI and Anthropic APIs. Details: [ROCm / GFX900](docs/rocm-gfx900.md).
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
@@ -82,6 +82,7 @@ What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the
 |---|---|---|
 | Qwen4Exp / Qwen4-Flash-Next | `qwen4exp` | HIP on `gfx900` |
 | Mistral 5 | `mistral5` | HIP on `gfx900` |
+| Muse Glimmer 1.5 30B (dense, text) | `museglimmer` | HIP on `gfx900` |
 
 ## Video
 

@@ -325,3 +325,18 @@ python3 tools/convert/dspark_ernie55_attach.py --checkpoint ERNIE-5.5-Flash-Prev
 - `tokenizer/*` and `meta`: the release's BPE vocabulary, merges, token types, metadata and license.
 - 155.27 GiB total: `experts` 133.88 GiB, `gguf` 11.08 GiB, `dspark` 10.28 GiB, tokenizer and metadata 0.01 GiB. How each tensor
   rounds and what it costs in quality: [precision](precision/ernie55.md).
+
+## Muse Glimmer pack
+
+From a llama.cpp GGUF of the `muse-glimmer` architecture (any quant of the release; the card must hold every byte):
+
+```sh
+python3 tools/convert/convert.py --gguf Amuse-Glummer-30B-v1h-Q3_K_M.gguf \
+    --out Amuse-Glummer-30B-v1h-Q3_K_M.basalt --name "Amuse-Glummer-30B-v1h Q3_K_M"
+```
+
+- `gguf`: every tensor, norms included, as the GGUF stores it (Q3_K/Q4_K/Q5_K/Q6_K projections and embedding/head, F32
+  norms). `dense`: the F32 norms' pool copy (the converter writes the float tensors there too). `dense.index`: v3, the
+  quantized rows marked native. No `experts`, no `hc8`, no `mtp/*`, no `vision/*`.
+- `meta`: `arch` `museglimmer`, `geometry` (the `muse-glimmer.*` keys), `license` (Apache-2.0, the base model's).
+- The pack is 0.01 GiB larger than the GGUF's tensors (sections, header, tokenizer). Q3_K_M: 12.77 GiB.

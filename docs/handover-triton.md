@@ -548,3 +548,52 @@ die Annahme besser laeuft als die Tabelle sagt (`DraftCumAdapt`, 0,97-Decay, Ram
 
 ⇒ **Kein Unterschied** (Rauschen), und die Ausgaben sind in allen Varianten bitgleich — die Schwelle bestimmt nur,
 welche Drafts vorgeschlagen werden, nicht das Ergebnis. Der Schalter bleibt als A/B-Option im Code (Default = Regel).
+
+## Muse Glimmer 1.5 30B (dense) auf gfx900 — Port, Stand 2025-12-26
+
+Quelle: `BeaverAI/Amuse-Glummer-30B-v1h-GGUF` (TheDrummer-Finetune von `meta-models/Muse-Glimmer-1.5-30B`) als GGUF,
+**keine NVIDIA-Formate**: jeder Tensor behaelt seine GGUF-Bytes (Q3_K/Q4_K/Q5_K/Q6_K, F32-Norms). Referenz fuer die
+Mathematik und die GGUF-Konventionen: llama.cpp `src/models/muse-glimmer.cpp` (ROCm-Build in `~/llama.cpp`), Upstream
+`jesdga95/basalt` `src/models/museglimmer/` (CUDA/FP4 — nur als Vorlage gelesen, nicht kopiert), Mathe-nah: qwen4exp-Pfade.
+
+**Quant-Wahl:** Q3_K_M (13.68 GB, 12.73 GiB Gewichte) passt auf die 15.98 GiB der Karte (32K Kontext: 0.46 GiB KV +
+~0.3 GiB Scratch); Q4_K_M (16.94 GB) wird beim Start mit der Fehlmenge abgelehnt (die Pruefung laeuft *vor* dem Platzieren).
+
+**Pack:** `tools/convert/arch/museglimmer.py` (GGUF-Arch `muse-glimmer` -> Pack-Id `museglimmer`, keine Side-Sections).
+`--gguf … --out …`, 9 Sections, 12.77 GiB, 68 s. `docs/models/museglimmer.md` beschreibt Geometrie, Kernel, Messungen.
+
+**Kernels — nichts neu erfunden:**
+- Decode-Projektionen: `native_mmvq` auf `native_quantize_q8_1` (qwen4exp-Dense-Pfad), ncols 1..8.
+- Prompt-Projektionen: `prefill::mmq` (qwen4exp-Prompt-Experten-Pfad), A/B `BASALT_MG_NOMMQ=1` (8-Zeilen-`native_mmvq`
+  Schleife) gibt auf dem 148-Token-Prompt bitgleiche Picks.
+- q/k-Norm + RoPE + KV-Write: shared `attn_qk_prepare` (hd 128). Zwei Erweiterungen dort noetig: `rot == 0` (NoPE der
+  globalen Layer) und `RopeSpec::consecutive` (llama.cpp "normal RoPE": Paare (2i, 2i+1)) — **die GGUFs sind in
+  llama.cpp-Layout gespeichert, HF `rotate_half` (NeoX, Paare (i, i+64)) ist fuer diesen GGUF falsch**.
+- Eigene Kernel nur fuer die Attention (`attn_decode`/`attn_prompt`: 32 Heads ueber 2 KV-Heads x 128, kausal, Ring
+  `p % cap`, Decode zusaetzlich mit bis zu 8 Key-Splits je Head) und drei Glue-Ops (`rms_norm_rows_noweight`,
+  `attn_gate_mul`, `logit_softcap`) — die shared `gqa_*`-Kernel koennen G=16 nicht (GMAX=8) bzw. hd nur 256 im Decode.
+
+**Zwei vermeidbare Fehler, die Zeit gekostet haben (Lehre):**
+1. *Tokenisierung*: `tools/tokenizer.py` fiel fuer `tokenizer.ggml.pre = llama4` auf das qwen35-Muster zurueck (154 statt
+   148 Tokens) -> das Modell redete Unsinn. Fix: o200k-Muster + `ignore_merges` fuer `llama4`/`gpt-4o` (wie Upstream),
+   C++-Seite: Upstreams `pretok_cased.{hpp,cpp}` + `unicode_flags.{hpp,cpp}` + `pretok_qwen35.cpp` geportert.
+2. *RoPE-Paarung* (oben): mit NeoX waren die Top-5 dieselben, aber 0.3 Nats daneben; mit `consecutive` 0.02 Nats.
+
+Ausserdem: `pick_h_` muss `hipHostMalloc` (Host) sein, nicht `hipMalloc` — `std::memcpy` darauf war der SIGSEGV
+("SIGSEGV at 0x7f… in reading the prompt").
+
+**Paritaet gegen llama.cpp** (ROCm `~/llama.cpp`, gleicher GGUF, `--override-kv tokenizer.ggml.add_bos_token=bool:false`,
+weil llama-server sonst ein zweites BOS anhaengt; `/v1/completions` mit `logprobs`):
+- 1 Token (`<|begin_of_text|>`): Top-6 innerhalb 0.01 Nats (15 -0.40, 40 -2.46, 198 -3.32, …).
+- 2 Tokens: Top-5 gleiche Tokens, innerhalb 0.02 Nats.
+- 148-Token-Chat-Prompt: Top-6 gleiche Tokens, Schwanz innerhalb 0.25 Nats (328 bei Logprob 0), Greedy-Text beginnt
+  ` to=self<|message|>` wie llama.cpp.
+
+**Tempo** (WX 9100, Q3_K_M, 4096 Kontext, greedy): Prompt ~24 t/s, Decode ~5.5 t/s — llama.cpp (ROCm, gleicher GGUF):
+53 / 6.1 t/s. Der Prompt-Pfad (mmq, 512er Chunks) und die Attention sind die Hebel (Offene Punkte in
+`docs/models/museglimmer.md`): `attn_decode` 512 Zellen = 426 us (Shuffle-Kette, ~2.4 GB/s KV), `attn_prompt` T=12 =
+519 us; Kernel-Paritaet: Attention max abs 1.1e-7/1.5e-7, Glue 3e-7 (`museglimmer_kernels_parity`).
+
+**Nicht drin (offen):** Vision-Tower, DFlash-2-Drafter, `--kv fp8|int8|nvfp4`, `gpu-mode split`, `--parallel`.
+Der `muse`-Branch (Kollege) hat einen ersten Stand (Meta, Wave64-Attention) mit **interleaved** RoPE — das passt nicht
+zum llama.cpp-GGUF; dort ist `consecutive` noetig.
