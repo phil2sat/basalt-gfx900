@@ -658,7 +658,11 @@ Erledigt im qwen4exp-Baum unter `src/models/museglimmer/` (weiterhin uncommitted
   `muse-glimmer` + `museglimmer`, o200k-Pretokenizer `pretok_cased {true,false}` + ignore_merges, TokenNames,
   ATEM-ToolForm/ReplyForm, keine PLE-Side-Tables, `planned_spec` 0).
 
-Offen (Reihenfolge): `flags.cpp`/`options.hpp` (MoE-/Experten-/PLE-Flags raus), `load/*` (layer_plan/weights/model/
+- `flags.cpp`: Router-Flags (`--route-prior`/`--route-tail-skip`, `finish_route_flags`) entfernt; `--kv` wird auf
+  `fp16` geprueft (alles andere abgelehnt); der Rest der qwen4exp-Flags bleibt stehen (Experten-Flags sind auf einem
+  dichten Modell wirkungslos und fallen beim Ausduennen der Load-/Serve-Pfade weg).
+
+Offen (Reihenfolge): `options.hpp` (unbenutzte Experten-Felder ausduennen), `load/*` (layer_plan/weights/model/
 sessions/sources/cache_* — Dense: keine Experten, alle Gewichte ins VRAM), `decode/layer.{hpp,cpp}` (Muse-Layer-Mathe),
 `decode/session.cpp` + `kv_arena` (Ring 2048 auf 39 Layern, global 13), `prefill/*` (Projektionen via `prefill::Gemm`,
 GDN/QSA/Experten/PLE raus), `serve/mgm_*` (an die Dense-Session anbinden, `tiers.cpp`/`tier_profile.cpp` raus),
