@@ -16,8 +16,9 @@
 
 namespace basalt::models::museglimmer {
 
-/// The architecture name the GGUF metadata (and so the pack's `gguf_kv`) carries.
-inline constexpr const char* kGgufArch = "muse-glimmer";
+/// The architecture name the pack's `gguf_kv` carries: the engine's model id `museglimmer` (upstream basalt's id).  The
+/// converter renames llama.cpp's GGUF name `muse-glimmer` to it (tools/convert/arch/museglimmer.py:pack_kv).
+inline constexpr const char* kGgufArch = "museglimmer";
 /// The id the pack's `meta.arch` carries.
 inline constexpr const char* kArch = "museglimmer";
 

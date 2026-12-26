@@ -73,6 +73,12 @@ class Arch:
     def default_name(self, first_gguf, kv: dict, sections_from: bool = False) -> str:
         raise NotImplementedError
 
+    def pack_kv(self, kv):
+        """The pack's metadata from the source's: an arch whose GGUF names it differently from the engine's model id
+        (Muse Glimmer: GGUF `muse-glimmer`, id `museglimmer`) renames `general.architecture` and its `<arch>.*` keys
+        here, so the pack is uniform with the engine (meta.arch, the key prefix, the adapter's arch())."""
+        return kv
+
     def meta_extra(self, kv: dict, tensors: dict, own: dict) -> dict:
         """Keys added to `meta`: `tensors` are the `gguf` tensors' entries, `own` the own-section tensors' ones."""
         return {}

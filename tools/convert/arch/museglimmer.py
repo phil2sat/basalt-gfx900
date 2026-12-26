@@ -18,6 +18,7 @@ from . import Arch, gguf_stem, register
 
 APACHE_TEXT = (Path(__file__).resolve().parent.parent / "qwen4-apache-2.0.txt").read_text(encoding="utf-8")
 P = "muse-glimmer."
+Q = "museglimmer."   # the engine id (upstream basalt's ARCH): what the pack's metadata and keys carry
 
 LAYERS = 52
 EMBD = 6656
@@ -74,8 +75,20 @@ class MuseGlimmer(Arch):
         if vocab != VOCAB:
             raise ConvertError(f"museglimmer has a vocabulary of {VOCAB}; the GGUF's is {vocab}")
 
+    def pack_kv(self, kv):
+        # upstream basalt's pack id is `museglimmer` and its metadata keys are `museglimmer.*`; llama.cpp's GGUF names
+        # the architecture `muse-glimmer`.  The pack is rewritten to the engine's id, so `general.architecture`, the
+        # metadata prefix, `meta.arch` and the adapter's `arch()` all say `museglimmer`.
+        out = {"general.architecture": self.name} if "general.architecture" in kv else {}
+        for k, v in kv.items():
+            if k.startswith(P):
+                out[Q + k[len(P):]] = v
+            elif k != "general.architecture":
+                out[k] = v
+        return out
+
     def meta_extra(self, kv, tensors, own):
-        geo = {k[len(P):]: v for k, v in kv.items() if k.startswith(P)}
+        geo = {k[len(Q):]: v for k, v in kv.items() if k.startswith(Q)}
         return {
             "arch": self.name,
             "geometry": geo,

@@ -90,8 +90,17 @@ class MuseGlimmerArchTest(unittest.TestCase):
         with self.assertRaises(ConvertError):
             self.arch.check(kv, {})
 
+    def test_the_pack_kv_renames_the_gguf_arch_to_the_engine_id(self):
+        kv = metadata()
+        pack = self.arch.pack_kv(kv)
+        self.assertEqual(pack["general.architecture"], "museglimmer")
+        self.assertIn("museglimmer.block_count", pack)
+        self.assertFalse(any(k.startswith("muse-glimmer.") for k in pack))
+        # every key but the arch and its own prefix comes through unchanged
+        self.assertEqual(pack["tokenizer.ggml.tokens"], kv["tokenizer.ggml.tokens"])
+
     def test_meta_extra_carries_the_arch_geometry_and_license(self):
-        extra = self.arch.meta_extra(metadata(), {}, {})
+        extra = self.arch.meta_extra(self.arch.pack_kv(metadata()), {}, {})
         self.assertEqual(extra["arch"], "museglimmer")
         self.assertEqual(extra["geometry"]["block_count"], 52)
         self.assertEqual(extra["geometry"]["attention.sliding_window"], 2048)
@@ -107,7 +116,7 @@ class MuseGlimmerArchTest(unittest.TestCase):
 
     def test_the_pack_meta_is_json_serializable(self):
         kv = metadata()
-        extra = self.arch.meta_extra(kv, {}, {})
+        extra = self.arch.meta_extra(self.arch.pack_kv(kv), {}, {})
         json.dumps(extra)   # the geometry holds only JSON values (no tensor objects)
 
 

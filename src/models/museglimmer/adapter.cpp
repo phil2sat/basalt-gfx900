@@ -33,10 +33,6 @@ class Adapter final : public model::ModelAdapter {
 public:
     const char* arch() const override { return "museglimmer"; }
 
-    // the pack's GGUF names its architecture `muse-glimmer` (llama.cpp's name for this model); the engine's model id and
-    // the pack's `meta.arch` are `museglimmer` (upstream basalt's id), so the lookup by the GGUF name finds this adapter
-    std::vector<const char*> arch_aliases() const override { return {"muse-glimmer"}; }
-
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
 
     model::ModelDesc describe(const GgufFile& g) const override { return describe_meta(g); }

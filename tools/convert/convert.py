@@ -446,6 +446,7 @@ def convert(a) -> None:
                               ple_path=getattr(a, "ple", None))
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
+        kv = arch.pack_kv(kv)   # the arch may rename its metadata keys to the engine's model id
         # a source GGUF without `tokenizer.chat_template` (llama.cpp's models ship none for some architectures): the
         # architecture supplies the model's own template, written into the pack's tokenizer/ and meta.gguf_kv
         arch_template = None

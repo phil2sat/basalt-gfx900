@@ -175,7 +175,7 @@ bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
         hip_check_log(hipGetDevice(&prev), "hipGetDevice");
         const int d = ordinal < 0 ? prev : ordinal;
         void* p = nullptr;
-        hipError_t e = d == prev ? hipSuccess : hip_check_log(hipSetDevice(d), "hipSetDevice");
+        hipError_t e = d == prev ? hipSuccess : hipSetDevice(d);
         if (e == hipSuccess) {
             e = hipMalloc(&p, 1ull << 20);
             if (e == hipSuccess) hip_check_log(hipFree(p), "hipFree");
