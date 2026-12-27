@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 namespace basalt::models::museglimmer::core {
 using namespace verify_detail;

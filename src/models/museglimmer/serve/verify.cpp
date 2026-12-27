@@ -161,8 +161,21 @@ int QfnRuntime::init_verify() {
     for (const auto& xpe : xpeers)
         if (xpe->valid()) ver.add_peer(xpe.get());
     ver.set_cpu_warm(drive.d.pool, drive.d.src);
-    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max({o.spec, o.batch, 2}), err) ||
-        (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err))) {
+    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max({o.spec, o.batch, 2}), err)) {
+        basalt::log::error("basalt serve", "%s", err.c_str());
+        return 1;
+    }
+    if (o.spec > 1) {
+        if (dflash == nullptr || !dflash->present()) {
+            basalt::log::error("basalt serve", "DFlash speculation was requested but the embedded assistant is unavailable");
+            return 1;
+        }
+        if (!ver.set_target_taps(dflash->geometry().target_layers, err)) {
+            basalt::log::error("basalt serve", "configuring DFlash target hidden-state taps failed: %s", err.c_str());
+            return 1;
+        }
+    }
+    if (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err)) {
         basalt::log::error("basalt serve", "%s", err.c_str());
         return 1;
     }
