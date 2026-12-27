@@ -10,7 +10,6 @@
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
 #include "../meta.hpp"
 
 #include <hip/hip_runtime.h>
@@ -229,7 +228,7 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
     enum Slot : size_t {
         TargetFeatures, Encoder, Quant, KeyScratch, ValueScratch, Hidden, Norm, Conv, Dynamic,
         Query, QueryRotated, AttentionOutput, Projection, Gate, Up, Logits, SelectorGate, Lattice,
-        GqaScratch, Positions, BlockTokens, DraftTokens, Key0, Value0, Key1, Value1, Key2, Value2,
+        Positions, BlockTokens, DraftTokens, Key0, Value0, Key1, Value1, Key2, Value2,
         Key3, Value3, Key4, Value4, Count
     };
     (void) sizeof(Slot);
@@ -249,8 +248,6 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
         return false;
     }
     const uint64_t quant_bytes = (uint64_t) basalt::kernels::native_q8_1_bytes((int) (hidden * taps), 8);
-    const uint64_t gqa_floats = basalt::kernels::gqa_decode_scratch_floats(cache_cells, (int) block,
-                                                                            (int) g.query_heads, (int) g.head_dim);
     if (!add(Quant, quant_bytes) ||
         !add(KeyScratch, block * kv_width * sizeof(float)) ||
         !add(ValueScratch, block * kv_width * sizeof(float)) ||
@@ -267,7 +264,6 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
         !add(Logits, block * vocab * sizeof(float)) ||
         !add(SelectorGate, block * (uint64_t) g.selector_rank * sizeof(float)) ||
         !add(Lattice, block * hidden * sizeof(float)) ||
-        !add(GqaScratch, gqa_floats * sizeof(float)) ||
         !add(Positions, block * 3ull * sizeof(int32_t)) ||
         !add(BlockTokens, block * sizeof(int32_t)) ||
         !add(DraftTokens, (block - 1ull) * sizeof(int32_t))) {
@@ -364,14 +360,13 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
     logits_ = (float*) at(15);
     selector_gate_ = (float*) at(16);
     lattice_ = (float*) at(17);
-    gqa_scratch_ = (float*) at(18);
-    positions_ = (int32_t*) at(19);
-    block_tokens_ = (int32_t*) at(20);
-    draft_tokens_ = (int32_t*) at(21);
+    positions_ = (int32_t*) at(18);
+    block_tokens_ = (int32_t*) at(19);
+    draft_tokens_ = (int32_t*) at(20);
     cache_cells_ = cache_cells;
     for (int layer = 0; layer < 5; ++layer) {
-        key_cache_[layer] = (uint16_t*) at(22 + layer * 2);
-        value_cache_[layer] = (uint16_t*) at(23 + layer * 2);
+        key_cache_[layer] = (uint16_t*) at(21 + layer * 2);
+        value_cache_[layer] = (uint16_t*) at(22 + layer * 2);
     }
     const hipError_t zeroed = hipMemset(arena_, 0, (size_t) bytes_);
     if (zeroed != hipSuccess) {
@@ -384,7 +379,7 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         key_scratch_ = nullptr;
         value_scratch_ = nullptr;
         hidden_ = norm_ = conv_ = dynamic_ = query_ = query_rotated_ = attention_output_ = projection_ = nullptr;
-        gate_ = up_ = logits_ = selector_gate_ = lattice_ = gqa_scratch_ = nullptr;
+        gate_ = up_ = logits_ = selector_gate_ = lattice_ = nullptr;
         positions_ = block_tokens_ = draft_tokens_ = nullptr;
         cache_cells_ = 0;
         for (int layer = 0; layer < 5; ++layer) key_cache_[layer] = value_cache_[layer] = nullptr;
