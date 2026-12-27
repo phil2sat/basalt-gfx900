@@ -39,4 +39,14 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
 void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
                           int32_t* tokens, void* stream);
 
+
+/// Run DFlash-2's non-causal block attention over one shared anchor window.
+/// Queries are [rows][query_heads][head_dim], the fp16 cache is [cell][kv_heads][head_dim],
+/// and every query row attends [max(0, pos0 - window + 1), hi).
+/// The kernel is specialized for gfx900 wave64 and head_dim 128; it needs no scratch storage.
+void dflash_block_attn(const float* q, const uint16_t* key_cache, const uint16_t* value_cache,
+                       int rows, int query_heads, int kv_heads, int head_dim,
+                       int64_t pos0, int64_t hi, int64_t window, int64_t cache_capacity,
+                       float* out, void* stream);
+
 }  // namespace basalt::models::museglimmer::kernels
