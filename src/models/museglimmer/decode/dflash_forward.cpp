@@ -5,7 +5,6 @@
 
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
 #include <hip/hip_runtime.h>
@@ -269,11 +268,10 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
         if (query_scale != 1.0f)
             basalt::models::museglimmer::kernels::dflash_scale(
                 query_rotated, (int64_t) rows * q_width, query_scale, cs);
-        basalt::kernels::gqa_window_attn(
+        basalt::models::museglimmer::kernels::dflash_block_attn(
             query_rotated, session.key_cache(layer), session.value_cache(layer),
-            (int) geometry_.query_heads, (int) geometry_.kv_heads, (int) geometry_.head_dim,
-            pos0, rows, attention_hi, geometry_.sliding_window, cache_cap,
-            session.gqa_scratch(), cache_cap, attention_output, cs, true);
+            rows, (int) geometry_.query_heads, (int) geometry_.kv_heads, (int) geometry_.head_dim,
+            pos0, attention_hi, geometry_.sliding_window, cache_cap, attention_output, cs);
         if (value_scale != 1.0f)
             basalt::models::museglimmer::kernels::dflash_scale(
                 attention_output, (int64_t) rows * q_width, value_scale, cs);
