@@ -293,7 +293,6 @@ int weights(Context& context) {
     }
 
     basalt::models::museglimmer::core::SessionState ss;
-    basalt::models::museglimmer::core::NativeDenseStream dense_stream;
     ss.dense_stream = &dense_stream;
     context.dense_stream = &dense_stream;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to GPU0's own layer range (the carve)
