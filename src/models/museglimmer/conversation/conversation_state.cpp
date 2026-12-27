@@ -133,8 +133,6 @@ bool metadata_bytes(const ConversationCheckpoint& c, size_t& total) {
     return true;
 }
 
-namespace {
-
 constexpr int64_t kDenseRingPageCells = 4;
 constexpr uint32_t kDenseRingDeltaMagic = 0x44524B56u;
 constexpr uint32_t kDenseRingDeltaVersion = 1;
@@ -418,6 +416,8 @@ public:
     }
 };
 
+} // namespace
+
 class DenseKvRingManager {
 public:
     std::vector<DenseRingLayer> layers;
@@ -628,7 +628,6 @@ public:
     }
 };
 
-} // namespace
 
 bool conversation_ring_prepare_write(SessionState& session, const ModelGeometry& g, int64_t pos0,
                                      int64_t count, void* stream, std::string& error) {
@@ -718,7 +717,6 @@ bool conversation_ring_apply_delta(const std::shared_ptr<ConversationCheckpointE
     return out != nullptr;
 }
 
-} // namespace
 
 bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z, std::string& error) {
     z = {};

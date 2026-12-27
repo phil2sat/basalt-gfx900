@@ -11,6 +11,14 @@
 
 namespace basalt::models::museglimmer::core {
 
+// True for the dense Muse geometry whose sliding K/V state is a modulo-position ring.
+inline bool conversation_kv_only_dense(const ModelGeometry& g) {
+    return g.dense() && g.ssm_state_size == 0 && g.ssm_k_heads == 0 && g.ssm_v_heads == 0 &&
+           g.ssm_d_conv == 0 && g.ssm_conv_channels == 0 && g.ssm_value_dim == 0 &&
+           g.idx_q_heads == 0 && g.idx_key_dim == 0 && g.idx_top_k == 0 && g.idx_block == 0 &&
+           g.hc == 0 && g.hc_lr == 0 && g.ple_layer == 0 && g.ple_dim == 0 && g.ple_eos == 0;
+}
+
 // Caller synchronizes the device before saving, and after restoring all layers.
 // include_index is false for the draft layer (its attention has no indexer).
 size_t conversation_kv_bytes(const QsaState& state, const ModelGeometry& g, int64_t upto, bool include_index);

@@ -35,13 +35,9 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
         error = "conversation snapshot: invalid K/V extent";
         return false;
     }
-    const bool kv_only_dense = g.dense() && g.ssm_state_size == 0 && g.ssm_k_heads == 0 &&
-                               g.ssm_v_heads == 0 && g.ssm_d_conv == 0 && g.ssm_conv_channels == 0 &&
-                               g.ssm_value_dim == 0 && g.idx_q_heads == 0 && g.idx_key_dim == 0 &&
-                               g.idx_top_k == 0 && g.idx_block == 0 && g.hc == 0 && g.hc_lr == 0 &&
-                               g.ple_layer == 0 && g.ple_dim == 0 && g.ple_eos == 0;
     // Sliding dense Muse layers store a modulo-position ring, so snapshots hold only the backed cells.
-    const int64_t extent = kv_only_dense ? std::min<int64_t>(upto, st.max_cells) : upto;
+    const bool dense_ring = conversation_conversation_kv_only_dense(g);
+    const int64_t extent = dense_ring ? std::min<int64_t>(upto, st.max_cells) : upto;
     if (!valid_extent(st, extent, error)) return false;
     if (st.kv_hybrid && (st.kv_mode != 0 || st.kv_q4 || st.kv_int8)) {
         error = "conversation snapshot: hybrid K8V4 requires an identity layout and distinct format flags";
@@ -179,7 +175,7 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
     const int64_t whole_cells = (unchanged_tokens / l.page_size) * l.page_size;
     image.format = l.format;
     image.cells = l.cells;
-    image.ring = kv_only_dense(g) && upto > st.max_cells;
+    image.ring = conversation_kv_only_dense(g) && upto > st.max_cells;
     image.extent_tokens = upto;
     image.heads = g.n_head_kv;
     image.head_dim = g.head_dim;
@@ -208,7 +204,7 @@ bool conversation_kv_validate(const ConversationKv& image, const QsaState& st, c
                               int64_t upto, bool index, std::string& error) {
     Layout l{};
     const int64_t extent = image.ring ? image.extent_tokens : upto;
-    if (image.ring && (!kv_only_dense(g) || image.extent_tokens <= st.max_cells || image.extent_tokens < upto)) {
+    if (image.ring && (!conversation_kv_only_dense(g) || image.extent_tokens <= st.max_cells || image.extent_tokens < upto)) {
         error = "conversation snapshot: invalid sliding-ring extent";
         return false;
     }
