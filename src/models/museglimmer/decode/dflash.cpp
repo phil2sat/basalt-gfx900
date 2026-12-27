@@ -9,6 +9,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -367,10 +368,10 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
             err = "DFlash: invalid sliding-window or RoPE metadata";
             return false;
         }
-        const MetaValue* hidden_act = draft->get("dflash.hidden_act");
+        const MetaValue* hidden_act = draft->get("dflash.hidden_activation");
         if (hidden_act != nullptr &&
-            (hidden_act->type != MetaType::STRING || (hidden_act->s != "silu" && hidden_act->s != "swiglu"))) {
-            err = "DFlash: unsupported hidden activation (Muse Glimmer DFlash requires SiLU/SwiGLU)";
+            (hidden_act->type != MetaType::STRING || hidden_act->s != "silu")) {
+            err = "DFlash: Muse Glimmer DFlash-2 requires the SiLU hidden activation";
             return false;
         }
 
