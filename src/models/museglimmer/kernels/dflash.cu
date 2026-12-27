@@ -382,6 +382,23 @@ void dflash_store_kv(const float* key_rows, const float* value_rows, const float
     check_launch("store_kv");
 }
 
+void dflash_block_attn(const float* q, const uint16_t* key_cache, const uint16_t* value_cache,
+                       int rows, int query_heads, int kv_heads, int head_dim,
+                       int64_t pos0, int64_t hi, int64_t window, int64_t cache_capacity,
+                       float* out, void* stream) {
+    if (!q || !key_cache || !value_cache || !out || !stream ||
+        rows != 16 || query_heads != 32 || kv_heads != 8 || head_dim != 128 ||
+        pos0 < 0 || hi - pos0 != rows || window <= 0 ||
+        cache_capacity < window + rows - 1) {
+        std::fprintf(stderr, "DFlash block attention: invalid Muse Glimmer geometry or buffer\n");
+        std::abort();
+    }
+    hipLaunchKernelGGL(dflash_block_attn_kernel, dim3((unsigned) kv_heads, (unsigned) rows),
+                       dim3(kWave), 0, (hipStream_t) stream, q, key_cache, value_cache,
+                       rows, query_heads, kv_heads, pos0, hi, window, cache_capacity, out);
+    check_launch("block_attention");
+}
+
 void dflash_conv2(const float* x, const float* dynamic, const float* base, float* out,
                   int rows, int hidden, int group_size, int kernel_size, int side, void* stream) {
     if (rows <= 0 || hidden <= 0 || group_size <= 0 || hidden % group_size != 0 ||
