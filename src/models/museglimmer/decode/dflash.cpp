@@ -2,7 +2,7 @@
 #include "basalt/models/museglimmer/decode/dflash.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
-#include "models/museglimmer/meta.hpp"
+#include "../meta.hpp"
 
 #include <algorithm>
 #include <initializer_list>

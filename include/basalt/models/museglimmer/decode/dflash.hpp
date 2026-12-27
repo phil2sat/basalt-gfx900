@@ -40,7 +40,7 @@ public:
     DFlashModel(const DFlashModel&) = delete;
     DFlashModel& operator=(const DFlashModel&) = delete;
 
-    bool inspect(const FileRange& section, const std::string& target_gguf_path,
+    bool inspect(const basalt::core::FileRange& section, const std::string& target_gguf_path,
                  const ModelGeometry& target, std::string& err);
 
     bool present() const { return (bool) gguf_; }
@@ -49,10 +49,10 @@ public:
     uint64_t device_bytes() const { return device_bytes_; }
     size_t tensor_count() const { return tensor_count_; }
     const GgufFile* gguf() const { return gguf_.get(); }
-    const FileRange& section() const { return section_; }
+    const basalt::core::FileRange& section() const { return section_; }
 
 private:
-    FileRange section_;
+    basalt::core::FileRange section_;
     std::unique_ptr<GgufFile> gguf_;
     DFlashGeometry geometry_;
     uint64_t weight_bytes_ = 0;
