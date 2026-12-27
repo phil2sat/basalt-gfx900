@@ -648,11 +648,11 @@ bool conversation_ring_copy_current(SessionState& source, SessionState& target,
     // window has no ring map, while a longer target may need a fresh one after the copy.
     auto target_map = DenseKvRingManager::make(target, g, error);
     if (!error.empty()) return false;
-    if (!target_map) {
-        target.kv_versions.reset();
+    if (!target_map || target_map->layers.empty()) {
+        target.kv_versions = std::move(target_map);
         return true;
     }
-    if (!source.kv_versions) {
+    if (!source.kv_versions || source.kv_versions->layers.empty()) {
         target.kv_versions = std::move(target_map);
         return true;
     }
