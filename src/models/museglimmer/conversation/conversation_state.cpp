@@ -248,7 +248,8 @@ bool conversation_checkpoint_save_layers(ConversationCheckpoint& c, const Sessio
         g0 < part.gdn_ord0 || g1 > part.gdn_ord0 + part.gdn_alloc || q0 < part.qsa_ord0 ||
         q1 > part.qsa_ord0 + part.qsa_alloc || (q1 > q0 && !part.qsa_states))
         return fail(error, "a layer range's running state outside the checkpoint or the session");
-    const size_t row = g.n_gdn_layers() > 0 ? z.gdn / (size_t) g.n_gdn_layers() : 0;
+    const size_t row = !kv_only_dense(g) && g.n_gdn_layers() > 0
+                           ? z.gdn / (size_t) g.n_gdn_layers() : 0;
     if (g1 > g0 && !copy(c.state_a.data() + (size_t) g0 * row,
                          reinterpret_cast<const uint8_t*>(part.gdn_state) + (size_t) (g0 - part.gdn_ord0) * row,
                          (size_t) (g1 - g0) * row, error))
