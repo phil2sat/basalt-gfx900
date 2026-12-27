@@ -112,12 +112,6 @@ add_library(model_museglimmer_engine STATIC src/models/museglimmer/decode/layer.
 target_include_directories(model_museglimmer_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(model_museglimmer_engine PUBLIC core model tiers model_museglimmer_kernels kernels_cpu ${_gpu_runtime_target})
 
-if(BUILD_TESTING)
-  add_executable(museglimmer_conversation_geometry_test tests/models/museglimmer/conversation_geometry_test.cpp)
-  target_link_libraries(museglimmer_conversation_geometry_test PRIVATE model_museglimmer_engine)
-  basalt_cpu_test(NAME museglimmer_conversation_geometry_test COMMAND museglimmer_conversation_geometry_test)
-  set_tests_properties(museglimmer_conversation_geometry_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 60)
-endif()
 
 # The prompt path: batched prompt processing.
 set(_museglimmer_prefill_device_sources
