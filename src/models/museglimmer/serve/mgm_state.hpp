@@ -259,6 +259,7 @@ private:
     using Context::err;
     using Context::n_vocab;
     using Context::grammar_vocab;
+    using Context::dflash;
     friend class Request;
     basalt::models::museglimmer::prefill::Prefill sp{};
     void* borrow{};

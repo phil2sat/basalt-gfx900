@@ -18,6 +18,7 @@ namespace basalt::core { class ModelFile; }
 
 namespace basalt::models::museglimmer::core {
 class MtpDrafter;
+class DFlashModel;
 }  // namespace basalt::models::museglimmer::core
 namespace basalt::models::museglimmer::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
@@ -65,6 +66,7 @@ struct Context {
     std::vector<int64_t>& slot_cap;
     bool& slot0_is_solo;
     basalt::models::museglimmer::core::MtpDrafter& mtp;
+    basalt::models::museglimmer::core::DFlashModel* dflash = nullptr;
     const bool& mtp_on;
     const basalt::models::museglimmer::core::QsaState* const& mtp_kv;
     const int64_t& n_vocab;

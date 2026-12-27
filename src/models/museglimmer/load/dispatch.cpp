@@ -181,6 +181,7 @@ int dispatch(Context& context) {
             .slot_cap = slot_cap,
             .slot0_is_solo = slot0_is_solo,
             .mtp = mtp,
+            .dflash = context.dflash,
             .mtp_on = mtp_on,
             .mtp_kv = mtp_kv,
             .n_vocab = n_vocab,
