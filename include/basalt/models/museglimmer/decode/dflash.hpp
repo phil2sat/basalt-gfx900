@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace basalt { class GgufFile; }
+namespace basalt::core { class LoadPlan; }
 
 namespace basalt::models::museglimmer::core {
 struct ModelGeometry;   // the Muse geometry (decode/layout.hpp), not the shared basalt::core one

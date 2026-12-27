@@ -4,6 +4,8 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
 #include "basalt/models/museglimmer/decode/native_dense.hpp"
+#include "basalt/models/museglimmer/decode/native_head.hpp"
+#include "basalt/models/museglimmer/kernels/cvec.hpp"
 #include "record.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include <algorithm>

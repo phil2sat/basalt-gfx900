@@ -1,4 +1,5 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/verify.cpp - verify operations for the persistent engine.

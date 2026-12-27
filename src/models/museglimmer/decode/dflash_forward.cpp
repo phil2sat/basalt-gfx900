@@ -353,3 +353,4 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
     return true;
 }
 
+}  // namespace basalt::models::museglimmer::core

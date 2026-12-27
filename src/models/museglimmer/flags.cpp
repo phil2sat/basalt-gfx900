@@ -153,10 +153,8 @@ std::optional<int> finish_flags(Options& o) {
         return 2;
     }
     o.kv = "fp16";
-    if (o.spec > 1) {
-        basalt::log::error("basalt museglimmer", "the pack carries no drafter (DFlash 2 is not packed yet)");
-        return 2;
-    }
+    // `--spec > 1` runs the pack's DFlash-2 assistant (the `dflash/gguf` section); a pack without that section is
+    // refused by the loader, which is where the model file is known
     if (o.vision) {
         basalt::log::error("basalt museglimmer", "the vision tower is not packed yet: this build reads text only");
         return 2;

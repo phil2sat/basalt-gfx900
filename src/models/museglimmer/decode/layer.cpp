@@ -1109,7 +1109,12 @@ uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.
 auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (hipHostMalloc(h, n, hipHostMallocMapped) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostMalloc(%s) failed", what);            return false;        }        if (hipHostGetDevicePointer(d, *h, 0) != hipSuccess) {            basalt::log::error("basalt", "doorbell_init: hipHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    // a dense model (Muse Glimmer: no routed experts) has k 0: the id and weight regions still get one word, so the
     // mapped pointers exist (hipHostMalloc(0) yields a region hipHostGetDevicePointer cannot map)
     const size_t ids_bytes = (size_t) (k > 0 ? k : 1) * 4;
-    if (!alloc(ids_bytes, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc(ids_bytes, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
+    if (!alloc(ids_bytes, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;
+    if (!alloc(ids_bytes, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;
+    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;
+    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;
+    return bytes;
+}
 void doorbell_free(Doorbell& db) {    if (db.h_x_f) hip_check_log(hipFreeHost(db.h_x_f), "hipFreeHost");    if (db.h_ids) hip_check_log(hipFreeHost(db.h_ids), "hipFreeHost");    if (db.h_weights) hip_check_log(hipFreeHost(db.h_weights), "hipFreeHost");    if (db.h_seq) hip_check_log(hipFreeHost(db.h_seq), "hipFreeHost");    if (db.h_flag) hip_check_log(hipFreeHost(db.h_flag), "hipFreeHost");    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;

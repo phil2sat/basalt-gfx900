@@ -3,6 +3,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
