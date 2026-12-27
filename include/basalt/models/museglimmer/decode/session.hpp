@@ -31,6 +31,7 @@ namespace basalt::models::museglimmer::core {
 
 class DenseKvRingManager;
 class NativeDenseStream;
+class DFlashModel;
 class DFlashSession;
 
 /// Everything a sequence needs that is NOT a weight: the per-layer state, the block scratch, and the pinned
@@ -75,6 +76,7 @@ struct SessionState {
     const Doorbell* db = nullptr;
     NativeDenseStream* dense_stream = nullptr;  ///< optional fixed-slot source for streamed native target projections
     DFlashSession* dflash_session = nullptr;    ///< optional single-sequence DFlash state owned by DFlashModel
+    DFlashModel* dflash_model = nullptr;        ///< model weights and prompt-injection encoder
 
     // ================================ THE PLE, AND IT IS SEQUENCE STATE ================================
     //

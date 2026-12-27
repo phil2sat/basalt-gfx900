@@ -306,6 +306,7 @@ int weights(Context& context) {
     basalt::models::museglimmer::core::SessionState ss;
     ss.dense_stream = &dense_stream;
     ss.dflash_session = dflash_requested ? context.dflash->session() : nullptr;
+    ss.dflash_model = dflash_requested ? context.dflash : nullptr;
     context.dense_stream = &dense_stream;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to GPU0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every

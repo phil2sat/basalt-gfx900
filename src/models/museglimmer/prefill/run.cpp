@@ -77,7 +77,12 @@ bool Prefill::Run::Chunk::execute() {
     for (int64_t l = LB; l < LE; ++l) {
         if (!layer(l)) return false;
     }
-    if (ss.dflash_session != nullptr && !ss.dflash_session->finish_prefill_chunk(err)) return false;
+    if (ss.dflash_session != nullptr) {
+        if (!ss.dflash_session->finish_prefill_chunk(err)) return false;
+        if (ss.dflash_model == nullptr ||
+            !ss.dflash_model->encode_prefill_chunk(*ss.dflash_session, (void*) m.cs, err))
+            return false;
+    }
     return true;
 }
 

@@ -71,6 +71,10 @@ public:
     bool capture_target_layer(int64_t layer, const float* hidden_rows, void* stream, std::string& err);
     bool finish_prefill_chunk(std::string& err);
     void mark_prefill_consumed() { features_ready_ = false; }
+    float* encoder_hidden() { return encoder_hidden_; }
+    void* quant_scratch() { return quant_scratch_; }
+    float* key_scratch() { return key_scratch_; }
+    float* value_scratch() { return value_scratch_; }
 
     bool initialized() const { return arena_ != nullptr; }
     bool features_ready() const { return features_ready_; }
@@ -90,6 +94,10 @@ private:
     DFlashGeometry geometry_;
     void* arena_ = nullptr;
     float* target_features_ = nullptr;
+    float* encoder_hidden_ = nullptr;
+    void* quant_scratch_ = nullptr;
+    float* key_scratch_ = nullptr;
+    float* value_scratch_ = nullptr;
     uint16_t* key_cache_[5] = {};
     uint16_t* value_cache_[5] = {};
     uint64_t bytes_ = 0;
@@ -122,6 +130,7 @@ public:
     bool loaded() const { return device_weights_ != nullptr; }
     const DFlashTensor* find(const std::string& name) const;
     bool create_session(int64_t max_prompt_rows, std::string& err);
+    bool encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }

@@ -5,11 +5,14 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/hip_check.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/dense_ops.hpp"
 #include "../meta.hpp"
 
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -186,12 +189,13 @@ bool dflash_add_region(uint64_t& total, uint64_t bytes, uint64_t& offset) {
 }
 
 bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_t& bytes,
-                           uint64_t& feature_offset, uint64_t key_offsets[5],
-                           uint64_t value_offsets[5], std::string& err) {
+                           uint64_t& feature_offset, uint64_t& encoder_offset, uint64_t& quant_offset,
+                           uint64_t& key_scratch_offset, uint64_t& value_scratch_offset,
+                           uint64_t key_offsets[5], uint64_t value_offsets[5], std::string& err) {
     bytes = 0;
     feature_offset = 0;
     if (prompt_rows < 1 || g.layers != 5 || g.hidden < 1 || g.kv_heads < 1 ||
-        g.head_dim < 1 || g.sliding_window < 1) {
+        g.head_dim != 128 || g.rope_dimension_count != 128 || g.sliding_window < 1) {
         err = "DFlash session: invalid geometry or prompt-row capacity";
         return false;
     }
@@ -206,8 +210,20 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
         err = "DFlash session: buffer size overflow or invalid tap count";
         return false;
     }
-    if (!dflash_add_region(bytes, rows * taps * hidden * sizeof(float), feature_offset)) {
-        err = "DFlash session: target feature buffer size overflow";
+    if (!dflash_add_region(bytes, rows * taps * hidden * sizeof(float), feature_offset) ||
+        !dflash_add_region(bytes, rows * hidden * sizeof(float), encoder_offset)) {
+        err = "DFlash session: target feature or encoder buffer size overflow";
+        return false;
+    }
+    if (hidden * taps > (uint64_t) INT_MAX) {
+        err = "DFlash session: encoder input width exceeds native quantizer limits";
+        return false;
+    }
+    const uint64_t quant_bytes = (uint64_t) basalt::kernels::native_q8_1_bytes((int) (hidden * taps), 8);
+    if (!dflash_add_region(bytes, quant_bytes, quant_offset) ||
+        !dflash_add_region(bytes, 8ull * kv_width * sizeof(float), key_scratch_offset) ||
+        !dflash_add_region(bytes, 8ull * kv_width * sizeof(float), value_scratch_offset)) {
+        err = "DFlash session: projection scratch allocation size overflow";
         return false;
     }
     for (int layer = 0; layer < 5; ++layer) {
@@ -238,8 +254,11 @@ DFlashSession::~DFlashSession() {
 
 bool DFlashSession::plan_bytes(const DFlashGeometry& geometry, int64_t max_prompt_rows,
                                uint64_t& bytes, std::string& err) {
-    uint64_t feature_offset = 0, key_offsets[5] = {}, value_offsets[5] = {};
-    return dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, key_offsets, value_offsets, err);
+    uint64_t feature_offset = 0, encoder_offset = 0, quant_offset = 0;
+    uint64_t key_scratch_offset = 0, value_scratch_offset = 0;
+    uint64_t key_offsets[5] = {}, value_offsets[5] = {};
+    return dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, encoder_offset, quant_offset,
+                                 key_scratch_offset, value_scratch_offset, key_offsets, value_offsets, err);
 }
 
 bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows, int device, std::string& err) {
@@ -247,9 +266,12 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         err = "DFlash session: already initialized";
         return false;
     }
-    uint64_t feature_offset = 0, key_offsets[5] = {}, value_offsets[5] = {};
+    uint64_t feature_offset = 0, encoder_offset = 0, quant_offset = 0;
+    uint64_t key_scratch_offset = 0, value_scratch_offset = 0;
+    uint64_t key_offsets[5] = {}, value_offsets[5] = {};
     uint64_t bytes = 0;
-    if (!dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, key_offsets, value_offsets, err))
+    if (!dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, encoder_offset, quant_offset,
+                               key_scratch_offset, value_scratch_offset, key_offsets, value_offsets, err))
         return false;
     if (bytes == 0 || bytes > (uint64_t) (std::numeric_limits<size_t>::max)()) {
         err = "DFlash session: invalid device allocation size";
@@ -279,6 +301,10 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
     max_prompt_rows_ = max_prompt_rows;
     device_ = device;
     target_features_ = (float*) ((uint8_t*) arena_ + feature_offset);
+    encoder_hidden_ = (float*) ((uint8_t*) arena_ + encoder_offset);
+    quant_scratch_ = (void*) ((uint8_t*) arena_ + quant_offset);
+    key_scratch_ = (float*) ((uint8_t*) arena_ + key_scratch_offset);
+    value_scratch_ = (float*) ((uint8_t*) arena_ + value_scratch_offset);
     for (int layer = 0; layer < 5; ++layer) {
         key_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + key_offsets[layer]);
         value_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + value_offsets[layer]);
@@ -289,6 +315,10 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         (void) hipFree(arena_);
         arena_ = nullptr;
         target_features_ = nullptr;
+        encoder_hidden_ = nullptr;
+        quant_scratch_ = nullptr;
+        key_scratch_ = nullptr;
+        value_scratch_ = nullptr;
         for (int layer = 0; layer < 5; ++layer) key_cache_[layer] = value_cache_[layer] = nullptr;
         bytes_ = 0;
         device_ = -1;
@@ -391,6 +421,103 @@ bool DFlashModel::create_session(int64_t max_prompt_rows, std::string& err) {
     auto session = std::make_unique<DFlashSession>();
     if (!session->init(geometry_, max_prompt_rows, device_, err)) return false;
     session_ = std::move(session);
+    return true;
+}
+
+
+bool DFlashModel::encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err) {
+    if (!loaded() || !session.initialized() || !session.features_ready() || stream == nullptr) {
+        err = "DFlash prefill encoder requires loaded weights, a completed five-tap chunk and an explicit stream";
+        return false;
+    }
+    if (session.device() != device_) {
+        err = "DFlash prefill encoder and sequence state belong to different HIP devices";
+        return false;
+    }
+
+    const int rows = (int) session.feature_rows();
+    const int hidden = (int) geometry_.hidden;
+    const int input_width = hidden * (int) geometry_.target_layers.size();
+    const int kv_width = (int) geometry_.kv_heads * (int) geometry_.head_dim;
+    if (rows < 1 || session.feature_rows() > session.max_prompt_rows() ||
+        session.encoder_hidden() == nullptr || session.quant_scratch() == nullptr ||
+        session.key_scratch() == nullptr || session.value_scratch() == nullptr) {
+        err = "DFlash prefill encoder: invalid session workspace or row count";
+        return false;
+    }
+
+    const DFlashTensor* fc = find("fc.weight");
+    const DFlashTensor* enc_norm = find("enc.output_norm.weight");
+    if (fc == nullptr || enc_norm == nullptr || fc->data == nullptr || enc_norm->data == nullptr ||
+        fc->shape.size() < 2 || fc->shape[0] != (uint64_t) input_width ||
+        fc->shape[1] != (uint64_t) hidden || enc_norm->shape.empty() ||
+        enc_norm->shape[0] != (uint64_t) hidden || enc_norm->type != 0 ||
+        !basalt::kernels::native_mmvq_supported((int) fc->type)) {
+        err = "DFlash prefill encoder: fc.weight or enc.output_norm.weight has an unsupported type or shape";
+        return false;
+    }
+
+    const hipStream_t cs = (hipStream_t) stream;
+    float* const encoder = session.encoder_hidden();
+    try {
+        for (int row = 0; row < rows; row += 8) {
+            const int ncols = std::min(8, rows - row);
+            const float* input = session.target_features() + (int64_t) row * input_width;
+            float* output = encoder + (int64_t) row * hidden;
+            basalt::kernels::native_quantize_q8_1(input, session.quant_scratch(), input_width, ncols, cs);
+            basalt::kernels::native_mmvq((int) fc->type, fc->data, session.quant_scratch(),
+                                         output, input_width, hidden, ncols, cs);
+        }
+        basalt::kernels::rms_norm_rows(encoder, (const float*) enc_norm->data, encoder,
+                                       rows, hidden, geometry_.rms_epsilon, cs);
+
+        for (int layer = 0; layer < 5; ++layer) {
+            const std::string base = "blk." + std::to_string(layer) + ".";
+            const DFlashTensor* wk = find(base + "attn_k.weight");
+            const DFlashTensor* wv = find(base + "attn_v.weight");
+            const DFlashTensor* kn = find(base + "attn_k_norm.weight");
+            if (wk == nullptr || wv == nullptr || kn == nullptr ||
+                wk->data == nullptr || wv->data == nullptr || kn->data == nullptr ||
+                wk->shape.size() < 2 || wv->shape.size() < 2 ||
+                wk->shape[0] != (uint64_t) hidden || wk->shape[1] != (uint64_t) kv_width ||
+                wv->shape[0] != (uint64_t) hidden || wv->shape[1] != (uint64_t) kv_width ||
+                kn->shape.empty() || kn->shape[0] != (uint64_t) geometry_.head_dim || kn->type != 0 ||
+                !basalt::kernels::native_mmvq_supported((int) wk->type) ||
+                !basalt::kernels::native_mmvq_supported((int) wv->type)) {
+                err = "DFlash prefill encoder: invalid K/V projection or K-norm tensor in " + base;
+                return false;
+            }
+
+            for (int row = 0; row < rows; row += 8) {
+                const int ncols = std::min(8, rows - row);
+                const float* input = encoder + (int64_t) row * hidden;
+                float* key = session.key_scratch();
+                float* value = session.value_scratch();
+                basalt::kernels::native_quantize_q8_1(input, session.quant_scratch(), hidden, ncols, cs);
+                basalt::kernels::native_mmvq((int) wk->type, wk->data, session.quant_scratch(),
+                                             key, hidden, kv_width, ncols, cs);
+                basalt::kernels::native_mmvq((int) wv->type, wv->data, session.quant_scratch(),
+                                             value, hidden, kv_width, ncols, cs);
+                basalt::models::museglimmer::kernels::dflash_store_kv(
+                    key, value, (const float*) kn->data,
+                    session.key_cache(layer), session.value_cache(layer),
+                    ncols, (int) geometry_.kv_heads, (int) geometry_.head_dim,
+                    session.feature_pos() + row, geometry_.sliding_window,
+                    (int) geometry_.rope_dimension_count, geometry_.rope_theta, geometry_.rope_scale,
+                    geometry_.rms_epsilon, cs);
+            }
+        }
+    } catch (const std::exception& error) {
+        err = std::string("DFlash prefill encoder: ") + error.what();
+        return false;
+    }
+
+    const hipError_t status = hipPeekAtLastError();
+    if (status != hipSuccess) {
+        err = std::string("DFlash prefill encoder: ") + hipGetErrorString(status);
+        return false;
+    }
+    session.mark_prefill_consumed();
     return true;
 }
 

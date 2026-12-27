@@ -1,6 +1,7 @@
 #include "basalt/models/museglimmer/kernels/dflash.hpp"
 
 #include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <cmath>
@@ -12,6 +13,8 @@ namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int kThreads = 256;
+constexpr int kWave = 64;
+constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
 
 void check_launch(const char* name) {
     const hipError_t error = hipPeekAtLastError();
@@ -21,6 +24,47 @@ void check_launch(const char* name) {
     }
 }
 
+
+
+__global__ void dflash_store_kv_kernel(const float* __restrict__ key_rows,
+                                       const float* __restrict__ value_rows,
+                                       const float* __restrict__ key_norm,
+                                       uint16_t* __restrict__ key_cache,
+                                       uint16_t* __restrict__ value_cache,
+                                       int kv_heads, int head_dim, int64_t pos0, int64_t window,
+                                       int rope_dims, float theta, float rope_scale, float rms_epsilon) {
+    const int row = (int) blockIdx.x;
+    const int head = (int) blockIdx.y;
+    const int lane = (int) threadIdx.x;
+    if (head_dim != 128 || rope_dims != 128) return;
+
+    const float* k = key_rows + ((int64_t) row * kv_heads + head) * head_dim;
+    const float* v = value_rows + ((int64_t) row * kv_heads + head) * head_dim;
+    const float k0 = k[lane];
+    const float k1 = k[lane + 64];
+    float sum = fmaf(k0, k0, k1 * k1);
+#pragma unroll
+    for (int offset = 32; offset > 0; offset >>= 1)
+        sum += __shfl_xor_sync(kFullMask, sum, offset, kWave);
+    const float inv = rsqrtf(sum * (1.0f / (float) head_dim) + rms_epsilon);
+    const float n0 = k0 * inv * key_norm[lane];
+    const float n1 = k1 * inv * key_norm[lane + 64];
+
+    const int64_t pos = pos0 + row;
+    const float angle = ((float) pos / rope_scale) *
+                        powf(theta, -2.0f * (float) lane / (float) rope_dims);
+    float sn = 0.0f, cs = 1.0f;
+    __sincosf(angle, &sn, &cs);
+    const float rk0 = fmaf(-n1, sn, n0 * cs);
+    const float rk1 = fmaf(n0, sn, n1 * cs);
+
+    const uint64_t cell = (uint64_t) (pos % window);
+    const uint64_t base = (cell * (uint64_t) kv_heads + (uint64_t) head) * (uint64_t) head_dim;
+    key_cache[base + (uint64_t) lane] = __half_as_ushort(__float2half_rn(rk0));
+    key_cache[base + (uint64_t) lane + 64] = __half_as_ushort(__float2half_rn(rk1));
+    value_cache[base + (uint64_t) lane] = __half_as_ushort(__float2half_rn(v[lane]));
+    value_cache[base + (uint64_t) lane + 64] = __half_as_ushort(__float2half_rn(v[lane + 64]));
+}
 
 __global__ void dflash_capture_tap_kernel(const float* __restrict__ hidden,
                                           float* __restrict__ features,
@@ -209,6 +253,23 @@ void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int
                        dim3((unsigned) ((total + kThreads - 1) / kThreads)), dim3(kThreads), 0,
                        (hipStream_t) stream, hidden_rows, features, rows, hidden, tap, tap_count);
     check_launch("capture_target_tap");
+}
+
+
+void dflash_store_kv(const float* key_rows, const float* value_rows, const float* key_norm,
+                     uint16_t* key_cache, uint16_t* value_cache, int rows, int kv_heads, int head_dim,
+                     int64_t pos0, int64_t window, int rope_dims, float theta, float rope_scale,
+                     float rms_epsilon, void* stream) {
+    if (rows <= 0 || kv_heads <= 0 || head_dim != 128 || rope_dims != 128 || pos0 < 0 ||
+        window <= 0 || theta <= 1.0f || rope_scale <= 0.0f ||
+        !key_rows || !value_rows || !key_norm || !key_cache || !value_cache || !stream) {
+        std::fprintf(stderr, "DFlash K/V store: invalid arguments\\n");
+        std::abort();
+    }
+    hipLaunchKernelGGL(dflash_store_kv_kernel, dim3((unsigned) rows, (unsigned) kv_heads), dim3(kWave),
+                       0, (hipStream_t) stream, key_rows, value_rows, key_norm, key_cache, value_cache,
+                       kv_heads, head_dim, pos0, window, rope_dims, theta, rope_scale, rms_epsilon);
+    check_launch("store_kv");
 }
 
 void dflash_conv2(const float* x, const float* dynamic, const float* base, float* out,
