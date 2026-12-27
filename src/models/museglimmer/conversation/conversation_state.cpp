@@ -468,21 +468,19 @@ public:
         struct Pending { size_t layer; size_t page; size_t offset; size_t bytes; };
         std::vector<Pending> pending;
         size_t total = 0;
-        std::vector<std::vector<uint8_t>> touched(layers.size());
+        const auto page_touched = [&](const DenseRingLayer& layer, size_t page) {
+            if (count >= layer.capacity) return true;
+            const int64_t start = pos0 % layer.capacity;
+            const int64_t stop = start + count;
+            const int64_t page_start = (int64_t) page * kDenseRingPageCells;
+            const int64_t page_end = page_start + kDenseRingPageCells;
+            if (stop <= layer.capacity) return page_start < stop && page_end > start;
+            return page_end > start || page_start < stop - layer.capacity;
+        };
         for (size_t li = 0; li < layers.size(); ++li) {
             const auto& layer = layers[li];
-            auto& mask = touched[li];
-            mask.resize(layer.pages.size(), 0);
-            if (count >= layer.capacity) {
-                std::fill(mask.begin(), mask.end(), 1);
-            } else {
-                for (int64_t pos = pos0; pos < pos0 + count; ++pos) {
-                    const size_t page = (size_t) ((pos % layer.capacity) / kDenseRingPageCells);
-                    mask[page] = 1;
-                }
-            }
-            for (size_t pi = 0; pi < mask.size(); ++pi) {
-                if (!mask[pi] || layer.pages[pi].use_count() <= 1 || layer.pages[pi]->backing) continue;
+            for (size_t pi = 0; pi < layer.pages.size(); ++pi) {
+                if (!page_touched(layer, pi) || layer.pages[pi].use_count() <= 1 || layer.pages[pi]->backing) continue;
                 const size_t bytes = dense_ring_page_bytes(layer, pi);
                 if (bytes > SIZE_MAX - total) {
                     error = "dense sliding K/V ring: preservation allocation overflow";
@@ -517,9 +515,10 @@ public:
             }
         }
         for (size_t li = 0; li < layers.size(); ++li) {
-            for (size_t pi = 0; pi < touched[li].size(); ++pi) {
-                if (!touched[li][pi]) continue;
-                auto& page = layers[li].pages[pi];
+            auto& layer = layers[li];
+            for (size_t pi = 0; pi < layer.pages.size(); ++pi) {
+                if (!page_touched(layer, pi)) continue;
+                auto& page = layer.pages[pi];
                 // A unique restored page can be mutated in place, but its backing then becomes stale.
                 // Give every backed page a fresh version before the physical ring is written.
                 if (page.use_count() > 1 || page->backing)
