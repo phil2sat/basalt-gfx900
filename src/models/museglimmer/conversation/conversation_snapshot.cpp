@@ -29,19 +29,30 @@ bool valid_extent(const QsaState& st, int64_t upto, std::string& error) {
 }
 
 bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index, Layout& l, std::string& error) {
-    if (!valid_extent(st, upto, error)) return false;
+    if (upto < 0) {
+        error = "conversation snapshot: invalid K/V extent";
+        return false;
+    }
+    const bool kv_only_dense = g.dense() && g.ssm_state_size == 0 && g.ssm_k_heads == 0 &&
+                               g.ssm_v_heads == 0 && g.ssm_d_conv == 0 && g.ssm_conv_channels == 0 &&
+                               g.ssm_value_dim == 0 && g.idx_q_heads == 0 && g.idx_key_dim == 0 &&
+                               g.idx_top_k == 0 && g.idx_block == 0 && g.hc == 0 && g.hc_lr == 0 &&
+                               g.ple_layer == 0 && g.ple_dim == 0 && g.ple_eos == 0;
+    // Sliding dense Muse layers store a modulo-position ring, so snapshots hold only the backed cells.
+    const int64_t extent = kv_only_dense ? std::min<int64_t>(upto, st.max_cells) : upto;
+    if (!valid_extent(st, extent, error)) return false;
     if (st.kv_hybrid && (st.kv_mode != 0 || st.kv_q4 || st.kv_int8)) {
         error = "conversation snapshot: hybrid K8V4 requires an identity layout and distinct format flags";
         return false;
     }
     const auto s = basalt::models::museglimmer::kernels::qsa_real_shapes();
     const bool int8_keys = st.kv_int8 || st.kv_hybrid;
-    if (g.n_head_kv <= 0 || g.head_dim <= 0 || g.head_dim > INT32_MAX || g.idx_key_dim <= 0 ||
+    if (g.n_head_kv <= 0 || g.head_dim <= 0 || g.head_dim > INT32_MAX || (index && g.idx_key_dim <= 0) ||
         (st.kv_q4 && g.head_dim % 32) || (int8_keys && !st.kv_q4 && g.head_dim % 64)) {
         error = "conversation snapshot: invalid K/V geometry";
         return false;
     }
-    const int64_t cells = ((upto + s.page_size - 1) / s.page_size) * s.page_size;
+    const int64_t cells = ((extent + s.page_size - 1) / s.page_size) * s.page_size;
     const size_t per = st.kv_q4 ? (size_t) basalt::models::museglimmer::kernels::kv_q4_bytes_per_head((int) g.head_dim)
                               : (size_t) g.head_dim * (int8_keys ? 1 : 2);
     // Include the moving spare row, not only completed blocks. The checkpoint
@@ -86,10 +97,11 @@ std::array<void*, 5> pools(const QsaState& st, bool resident = false) {
 }
 
 bool valid(const QsaState& st, const Layout& l, int64_t upto, std::string& error) {
-    if (upto < 0 || upto > st.max_cells || st.n_pages < 0 || l.cells / l.page_size > st.n_pages ||
+    if (upto < 0 || l.cells > st.max_cells || st.n_pages < 0 || l.cells / l.page_size > st.n_pages ||
         st.kv_mode < 0 || st.kv_mode > 2 || st.n_slots <= 0 ||
         (st.kv_mode == 0 && st.n_slots < st.n_pages) ||
-        l.pooled_rows > st.idx_pooled_rows || (st.kv_mode != 0 && !st.host.present())) {
+        (l.pooled_rows > 0 && l.pooled_rows > st.idx_pooled_rows) ||
+        (st.kv_mode != 0 && !st.host.present())) {
         error = "conversation snapshot: invalid K/V extent or missing authoritative host pool";
         return false;
     }

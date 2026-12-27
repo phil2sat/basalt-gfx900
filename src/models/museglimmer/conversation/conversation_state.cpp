@@ -47,6 +47,23 @@ bool copy(void* dst, const void* src, size_t bytes, std::string& error) {
 size_t owned_qsa(const SessionState& ss) { return (size_t) std::max<int64_t>(ss.qsa_alloc, 0); }
 const QsaState& owned(const SessionState& ss, size_t j) { return ss.qsa_states[(size_t) ss.qsa_ord0 + j]; }
 
+bool kv_only_dense(const ModelGeometry& g) {
+    return g.dense() && g.ssm_state_size == 0 && g.ssm_k_heads == 0 && g.ssm_v_heads == 0 &&
+           g.ssm_d_conv == 0 && g.ssm_conv_channels == 0 && g.ssm_value_dim == 0 &&
+           g.idx_q_heads == 0 && g.idx_key_dim == 0 && g.idx_top_k == 0 && g.idx_block == 0 &&
+           g.hc == 0 && g.hc_lr == 0 && g.ple_layer == 0 && g.ple_dim == 0 && g.ple_eos == 0;
+}
+
+bool kv_storage_present(const QsaState& st) {
+    if (st.max_cells <= 0 || !st.page_table) return false;
+    if (st.kv_mode != 0) return st.n_slots > 0 && st.host.present();
+    if (st.kv_hybrid) return st.k_q != nullptr && st.k_scale != nullptr && st.v_q4 != nullptr;
+    if (st.kv_q4) return st.k_q4 != nullptr && st.v_q4 != nullptr;
+    if (st.kv_int8) return st.k_q != nullptr && st.v_q != nullptr &&
+                          st.k_scale != nullptr && st.v_scale != nullptr;
+    return st.k_pool != nullptr && st.v_pool != nullptr;
+}
+
 bool image_keys(const std::vector<ConversationImageKey>& images, size_t tokens) {
     int64_t previous = -1;
     for (const auto& image : images) {
@@ -61,12 +78,15 @@ bool checkpoint_targets(const SessionState& ss, const ModelGeometry& g, size_t t
     if (!conversation_session_sizes(g, ss, z, error)) return false;
     if (ss.max_cells < 0 || tokens > (uint64_t) ss.max_cells || (z.gdn && !ss.gdn_state) ||
         (owned_qsa(ss) && !ss.qsa_states)) return fail(error, "invalid session running-state targets");
+    const bool dense_kv = kv_only_dense(g);
     for (size_t j = 0; j < owned_qsa(ss); ++j) {
         const auto& st = owned(ss, j);
+        if (!kv_storage_present(st) || (!dense_kv && tokens > (uint64_t) st.max_cells))
+            return fail(error, "invalid attention K/V running-state target");
+        if (dense_kv) continue;
         const auto block = basalt::models::museglimmer::kernels::qsa_real_shapes().idx_block;
         size_t pooled_bytes = 0;
         if (!st.idx_tail || !st.idx_dead || !st.idx_block_pos || !st.idx_pooled ||
-            st.max_cells < 0 || tokens > (uint64_t) st.max_cells ||
             (tokens && tokens / (uint64_t) block >= (uint64_t) std::max<int64_t>(0, st.idx_pooled_rows)) ||
             !product(pooled_bytes, {tokens / (uint64_t) block + 1, (uint64_t) g.idx_key_dim, sizeof(float)}))
             return fail(error, "invalid indexer running-state target");
@@ -111,7 +131,15 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
     z = {};
     const auto key = geometry_key(g);
     for (size_t i = 0; i < key.size(); ++i)
-        if (key[i] < 0 || (i != 1 && key[i] == 0)) return fail(error, "invalid model geometry");
+        if (key[i] < 0) return fail(error, "invalid model geometry");
+    if (kv_only_dense(g)) {
+        if (g.n_embd <= 0 || g.n_layers <= 0 || g.qsa_interval <= 0 || g.n_head <= 0 ||
+            g.n_head_kv <= 0 || g.head_dim <= 0 || g.n_ff <= 0)
+            return fail(error, "invalid dense attention geometry");
+        return true;
+    }
+    for (size_t i = 0; i < key.size(); ++i)
+        if (i != 1 && key[i] == 0) return fail(error, "invalid model geometry");
     size_t recurrence = 0, convolution = 0;
     if (!product(recurrence, {(uint64_t) g.ssm_state_size, (uint64_t) g.ssm_v_heads, (uint64_t) g.ssm_state_size}) ||
         !product(convolution, {(uint64_t) g.ssm_conv_channels, (uint64_t) (g.ssm_d_conv - 1)}) ||
@@ -134,7 +162,8 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
 bool conversation_session_sizes(const ModelGeometry& g, const SessionState& ss, ConversationStateSizes& z,
                                 std::string& error) {
     if (!conversation_state_sizes(g, z, error)) return false;
-    const int64_t n_gdn = g.n_gdn_layers(), n_qsa = g.n_qsa_layers();
+    const int64_t n_gdn = kv_only_dense(g) ? 0 : g.n_gdn_layers();
+    const int64_t n_qsa = n_attn_states(g);
     if (ss.gdn_alloc < 0 || ss.gdn_alloc > n_gdn || ss.qsa_ord0 < 0 || ss.qsa_alloc < 0 ||
         ss.qsa_ord0 > n_qsa || ss.qsa_alloc > n_qsa - ss.qsa_ord0)
         return fail(error, "invalid session layer carve");
@@ -209,10 +238,11 @@ bool conversation_checkpoint_save_layers(ConversationCheckpoint& c, const Sessio
                                          int64_t layer_lo, int64_t layer_hi, std::string& error) {
     ConversationStateSizes z;
     if (!conversation_state_sizes(g, z, error)) return false;
-    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t g0 = layer_lo - layer_lo / I, g1 = layer_hi - layer_hi / I;   // the range's GDN ordinals
-    const int64_t q0 = layer_lo / I, q1 = layer_hi / I;                         // and its QSA ones
-    const size_t n_qsa = (size_t) g.n_qsa_layers();
+    const int64_t g0 = layer_lo - attn_states_below(g, layer_lo);
+    const int64_t g1 = layer_hi - attn_states_below(g, layer_hi);
+    const int64_t q0 = attn_states_below(g, layer_lo);
+    const int64_t q1 = attn_states_below(g, layer_hi);
+    const size_t n_qsa = (size_t) n_attn_states(g);
     if (layer_lo < 0 || layer_hi > g.n_layers || layer_lo >= layer_hi || c.state_a.size() != z.gdn ||
         c.state_c.size() != n_qsa * z.tail || c.state_d.size() != n_qsa * z.dead || c.state_e.size() != n_qsa * z.block_pos ||
         g0 < part.gdn_ord0 || g1 > part.gdn_ord0 + part.gdn_alloc || q0 < part.qsa_ord0 ||
@@ -278,7 +308,7 @@ bool conversation_snapshot_bytes(const ConversationView& view, const SessionStat
     const int64_t upto = (int64_t) view.ids.size(); // view_validate bounds this by signed max_cells
     for (uint64_t i = 0; i < qsa + (draft ? 1 : 0); ++i) {
         const auto& st = i == qsa ? *draft : owned(ss, (size_t) i);
-        const size_t n = conversation_kv_bytes(st, g, upto, i != qsa);
+        const size_t n = conversation_kv_bytes(st, g, upto, i != qsa && !kv_only_dense(g));
         if (!n || !add(bytes, n)) return fail(error, "invalid or overflowing K/V byte estimate");
     }
     return true;
@@ -294,8 +324,9 @@ bool conversation_snapshot_capture_bytes(const ConversationKvReuse& reuse, const
         reuse.unchanged_tokens > reuse.captured_tokens || reuse.unchanged_tokens > int64_t(view.ids.size()))
         return fail(error, "invalid retained K/V prefix");
     for (size_t i = 0; i < layers; ++i) {
-        const bool index = i < owned_qsa(ss);
-        const auto& st = index ? owned(ss, i) : *draft;
+        const bool owned_state = i < owned_qsa(ss);
+        const bool index = owned_state && !kv_only_dense(g);
+        const auto& st = owned_state ? owned(ss, i) : *draft;
         if (!conversation_kv_validate(reuse.kv[i], st, g, reuse.captured_tokens, index, error)) return false;
         const size_t fresh = conversation_kv_bytes(st, g, int64_t(view.ids.size()), index);
         size_t retained = 0;
@@ -327,13 +358,21 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
     captured.kv.resize(layers + (draft ? 1 : 0));
     if (!conversation_checkpoint_save(captured.live, ss, g, error)) return false;
     const int64_t upto = (int64_t) view.ids.size();
-    for (size_t j = 0; j < layers; ++j)
-        if (!conversation_kv_save(captured.kv[j], owned(ss, j), g, upto, true, error,
-                                  unchanged, reused_bytes)) return false;
-    // The draft's final cell may not have been computed when the output cap was
-    // reached. Refresh that page even when the main prefix continued unchanged.
-    if (draft && !conversation_kv_save(captured.kv.back(), *draft, g, upto, false, error,
-                                       std::max<int64_t>(0, unchanged - 1), reused_bytes)) return false;
+    for (size_t j = 0; j < layers; ++j) {
+        const auto& st = owned(ss, j);
+        // Sliding Muse layers store a modulo-position ring, not a reusable linear token prefix.
+        const int64_t keep = kv_only_dense(g) && upto > st.max_cells ? 0 : unchanged;
+        if (!conversation_kv_save(captured.kv[j], st, g, upto, !kv_only_dense(g), error,
+                                  keep, reused_bytes)) return false;
+    }
+    // The draft's final cell may not have been computed when the output cap
+    // was reached. Refresh that page even when the main prefix continued unchanged.
+    if (draft) {
+        const int64_t draft_keep = kv_only_dense(g) && upto > draft->max_cells
+                                       ? 0 : std::max<int64_t>(0, unchanged - 1);
+        if (!conversation_kv_save(captured.kv.back(), *draft, g, upto, false, error,
+                                  draft_keep, reused_bytes)) return false;
+    }
     image = std::move(captured);
     return true;
 }
@@ -352,7 +391,7 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
     if (image.kv.size() != layers + (draft ? 1 : 0)) return fail(error, "invalid K/V layer count");
     const int64_t upto = (int64_t) image.live.ids.size();
     for (size_t j = 0; j < layers; ++j)
-        if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, true, error)) return false;
+        if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, !kv_only_dense(g), error)) return false;
     return !draft || conversation_kv_validate(image.kv.back(), *draft, g, upto, false, error);
 }
 
@@ -362,7 +401,7 @@ ConversationRestore conversation_snapshot_restore(const SavedConversation& image
     if (!sync(error)) return ConversationRestore::transfer_failed;
     const int64_t upto = (int64_t) image.live.ids.size();
     for (size_t j = 0; j < owned_qsa(ss); ++j)
-        if (!conversation_kv_restore(image.kv[j], owned(ss, j), g, upto, true, error))
+        if (!conversation_kv_restore(image.kv[j], owned(ss, j), g, upto, !kv_only_dense(g), error))
             return ConversationRestore::transfer_failed;
     if ((draft && !conversation_kv_restore(image.kv.back(), *draft, g, upto, false, error)) ||
         !conversation_checkpoint_restore(image.live, ss, g, error)) return ConversationRestore::transfer_failed;
