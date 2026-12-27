@@ -105,7 +105,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (wait_abort_code() != 0) { err = "verify: a device wait timed out in an earlier window; restart the engine"; return false; }
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
-    if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
+    // the window's position is bounded by the session's configured context, not by one state's KV capacity: a
+    // dense model's sliding layers hold a 2048-cell ring (`qsa_primary()` may be one of them) while the global
+    // layers hold the whole context
+    if (pos0 + T > ss.max_cells) { err = "verify: the window runs past the context"; return false; }
     refresh_ar();
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
