@@ -515,10 +515,16 @@ public:
                 page->offset = p.offset;
             }
         }
-        for (size_t li = 0; li < layers.size(); ++li)
-            for (size_t pi = 0; pi < touched[li].size(); ++pi)
-                if (touched[li][pi] && layers[li].pages[pi].use_count() > 1)
-                    layers[li].pages[pi] = std::make_shared<DenseRingPage>();
+        for (size_t li = 0; li < layers.size(); ++li) {
+            for (size_t pi = 0; pi < touched[li].size(); ++pi) {
+                if (!touched[li][pi]) continue;
+                auto& page = layers[li].pages[pi];
+                // A unique restored page can be mutated in place, but its backing then becomes stale.
+                // Give every backed page a fresh version before the physical ring is written.
+                if (page.use_count() > 1 || page->backing)
+                    page = std::make_shared<DenseRingPage>();
+            }
+        }
         return true;
     }
 
