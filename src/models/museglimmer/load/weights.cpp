@@ -4,6 +4,8 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "basalt/models/museglimmer/decode/dflash.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
+#include "basalt/models/museglimmer/decode/session.hpp"
 #include "context.hpp"
 
 namespace basalt::models::museglimmer::generate {
@@ -61,8 +63,21 @@ int weights(Context& context) {
         }
     }
     uint64_t dense_bytes = 0, mtp_bytes = 0, head_bytes = 0;
+    uint64_t dflash_bytes = 0, dense_stream_slot = 0, dense_stream_scratch = 0;
+    uint64_t dense_resident_raw = 0;
+    int64_t dense_stream_first = g.n_layers;
     std::set<std::string> index_names;
     for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
+    const bool dflash_requested = o.spec > 1;
+    if (dflash_requested && (!context.dflash || !context.dflash->present())) {
+        return fatal_start_error("--spec requires the Muse Glimmer DFlash-2 assistant in the pack's dflash/gguf section");
+    }
+    if (dflash_requested && (!o.mtp.empty() || multi_gpu || o.batch > 0)) {
+        return fatal_start_error("Muse Glimmer DFlash-2 currently requires one GPU, one sequence slot, and no MTP drafter");
+    }
+
+    std::vector<uint64_t> native_per_layer;
+    uint64_t native_shared = 0;
     const bool planned =
         basalt::models::museglimmer::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
         basalt::models::museglimmer::core::NativeHead::plan_bytes(o.native_shards, head_bytes, err) &&
@@ -70,10 +85,98 @@ int weights(Context& context) {
          basalt::models::museglimmer::core::MtpDrafter::plan_bytes(basalt::models::museglimmer::core::MtpFiles::from(srcs),
                                                basalt::models::museglimmer::core::mtp_geometry(basalt::models::museglimmer::core::MtpFiles::from(srcs), g),
                                                mtp_bytes, err));
+    if (planned && dflash_requested) {
+        if (!basalt::models::museglimmer::core::NativeDense::plan_bytes_by_layer(
+                o.native_shards, true, g.n_layers, native_per_layer, native_shared, err) ||
+            !basalt::models::museglimmer::core::NativeDenseStream::plan_bytes(
+                o.native_shards, 2, g.n_layers, dense_stream_slot, dense_stream_scratch, err)) {
+            return fatal_start_error("DFlash target-layer residency plan: " + err);
+        }
+        if (native_per_layer.size() != (size_t) g.n_layers) {
+            return fatal_start_error("DFlash target-layer residency plan returned an incomplete layer table");
+        }
+
+        // DFlash remains resident. The target's tail layers can be streamed through one fixed native projection slot.
+        // Price persistent target/prompt state, the native head, the target arena, the assistant, and verify/runtime
+        // headroom before selecting the largest resident prefix. The layer-1 PLE key stays in the resident prefix.
+        size_t free_bytes = 0, total_bytes = 0;
+        if (const hipError_t e = basalt::core::gpu_mem_info(&free_bytes, &total_bytes); e != hipSuccess) {
+            (void) hipGetLastError();
+            return fatal_start_error(std::string("DFlash VRAM preflight failed: ") + hipGetErrorString(e));
+        }
+        const uint64_t session_reserve =
+            basalt::models::museglimmer::core::session_bytes(g, o.max_context, K) +
+            basalt::models::museglimmer::core::prompt_session_bytes(g, o.max_context, 0, -1);
+        constexpr uint64_t kVerifyAndDFlashReserve = 768ull << 20;
+        constexpr uint64_t kDFlashKvReserve = 64ull << 20;
+        auto checked_add = [](uint64_t& total, uint64_t value) {
+            if (value > (std::numeric_limits<uint64_t>::max)() - total) return false;
+            total += value;
+            return true;
+        };
+
+        bool found_fit = false;
+        uint64_t required_fit = 0;
+        for (int64_t first_stream = g.n_layers; first_stream >= 2; --first_stream) {
+            uint64_t resident_raw = native_shared;
+            bool arithmetic_ok = true;
+            for (int64_t layer = 0; layer < first_stream; ++layer)
+                arithmetic_ok = arithmetic_ok && checked_add(resident_raw, native_per_layer[(size_t) layer]);
+            if (!arithmetic_ok) return fatal_start_error("DFlash VRAM preflight overflowed the resident target byte count");
+
+            uint64_t required = 0;
+            arithmetic_ok = checked_add(required, pool_bytes) &&
+                            checked_add(required, head_bytes) &&
+                            checked_add(required, context.dflash->device_bytes()) &&
+                            checked_add(required, session_reserve) &&
+                            checked_add(required, basalt::models::museglimmer::core::NativeDense::slab_bytes(resident_raw)) &&
+                            checked_add(required, basalt::kernels::native_q8_1_bytes(g.n_ff)) &&
+                            checked_add(required, kVerifyAndDFlashReserve) &&
+                            checked_add(required, kDFlashKvReserve);
+            if (arithmetic_ok && first_stream < g.n_layers) {
+                arithmetic_ok = checked_add(required, dense_stream_slot) &&
+                                checked_add(required, dense_stream_scratch);
+            }
+            if (!arithmetic_ok) return fatal_start_error("DFlash VRAM preflight overflowed the total byte count");
+            required_fit = required;
+            if (required <= (uint64_t) free_bytes) {
+                dense_stream_first = first_stream;
+                dense_resident_raw = resident_raw;
+                found_fit = true;
+                break;
+            }
+        }
+        if (!found_fit) {
+            return fatal_start_error(
+                "DFlash cannot fit on the active GPU even after streaming target layers 2..51: needs at least " +
+                std::to_string(required_fit >> 20) + " MiB, has " + std::to_string(free_bytes >> 20) +
+                " MiB free. Reduce --max-context or close other GPU workloads.");
+        }
+
+        if (dense_stream_first < g.n_layers) {
+            dense_bytes = basalt::models::museglimmer::core::NativeDense::slab_bytes(dense_resident_raw) +
+                          basalt::kernels::native_q8_1_bytes(g.n_ff) +
+                          dense_stream_slot + dense_stream_scratch;
+            basalt::log::info("basalt dflash", "VRAM plan keeps target layers 0-%lld resident and streams layers %lld-%lld "
+                              "through a %.1f MiB native projection slot; %.2f GiB of target matrices stay on device",
+                              (long long) dense_stream_first - 1, (long long) dense_stream_first,
+                              (long long) g.n_layers - 1, (double) dense_stream_slot / 1048576.0,
+                              (double) dense_resident_raw / 1073741824.0);
+        } else {
+            dense_bytes = basalt::models::museglimmer::core::NativeDense::slab_bytes(dense_resident_raw) +
+                          basalt::kernels::native_q8_1_bytes(g.n_ff);
+            basalt::log::info("basalt dflash", "VRAM plan keeps all %lld target layers resident",
+                              (long long) g.n_layers);
+        }
+        dflash_bytes = context.dflash->device_bytes();
+        if (!context.dflash->load(*context.reads, err))
+            return fatal_start_error("loading the embedded DFlash-2 assistant: " + err);
+    }
     if (planned) {
-        // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
+        // DFlash shares the target head and does not allocate a second vocabulary projection.
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;
         rocm0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes +
+                            dflash_bytes +
                             basalt::models::museglimmer::core::Verifier::hc8_plan_bytes(
                                 [&](const std::string& n) { return index_names.count(n) > 0; }, g);
         model_bytes = rocm0_fixed_bytes + expert_total_bytes;
@@ -136,13 +239,20 @@ int weights(Context& context) {
     }
 
     basalt::models::museglimmer::core::NativeDense native_dense;
+    basalt::models::museglimmer::core::NativeDenseStream dense_stream;
     {
-        if (!native_dense.load(o.native_shards, wt, err, true, 0, -1, nullptr, 0, context.reads)) {
+        const int64_t resident_hi = dflash_requested ? dense_stream_first : -1;
+        basalt::models::museglimmer::core::NativeDense::set_layer_range(-1, -1);
+        if (!native_dense.load(o.native_shards, wt, err, true, 0, resident_hi, nullptr, 0, context.reads)) {
             basalt::log::error("basalt generate", "native dense projections: %s", err.c_str());
             return 1;
         }
-        basalt::log::info("basalt generate", "%zu native projection matrices, %.2f MiB of weights, in %.1f s",
+        basalt::log::info("basalt generate", "%zu resident native projection matrices, %.2f MiB of weights, in %.1f s",
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
+    }
+    if (dflash_requested && dense_stream_first < g.n_layers &&
+        !dense_stream.load(o.native_shards, wt, dense_stream_first, g.n_layers, err)) {
+        return fatal_start_error("preparing streamed target layers: " + err);
     }
 
     // The fused hyper-connection read needs the layout where R lags by one pending write; the per-stage measurement
