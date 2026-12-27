@@ -3,6 +3,7 @@
 #include <hip/hip_runtime.h>
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
+#include "basalt/models/museglimmer/decode/kv_arena.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
 #include "conversation_checked.hpp"
 
