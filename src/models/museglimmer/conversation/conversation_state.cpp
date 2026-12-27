@@ -475,27 +475,32 @@ public:
         struct Pending { size_t layer; size_t page; size_t offset; size_t bytes; };
         std::vector<Pending> pending;
         size_t total = 0;
-        const auto page_touched = [&](const DenseRingLayer& layer, size_t page) {
-            if (count >= layer.capacity) return true;
+        const auto for_touched_pages = [&](const DenseRingLayer& layer, auto&& visit) {
+            const size_t page_count = layer.pages.size();
+            if (count >= layer.capacity) {
+                for (size_t pi = 0; pi < page_count; ++pi) visit(pi);
+                return;
+            }
             const int64_t start = pos0 % layer.capacity;
-            const int64_t stop = start + count;
-            const int64_t page_start = (int64_t) page * kDenseRingPageCells;
-            const int64_t page_end = page_start + kDenseRingPageCells;
-            if (stop <= layer.capacity) return page_start < stop && page_end > start;
-            return page_end > start || page_start < stop - layer.capacity;
+            const size_t first_page = (size_t) (start / kDenseRingPageCells);
+            const size_t touched_count = std::min(
+                page_count, (size_t) ((start % kDenseRingPageCells + count + kDenseRingPageCells - 1) /
+                                      kDenseRingPageCells));
+            for (size_t p = 0; p < touched_count; ++p) visit((first_page + p) % page_count);
         };
         for (size_t li = 0; li < layers.size(); ++li) {
             const auto& layer = layers[li];
-            for (size_t pi = 0; pi < layer.pages.size(); ++pi) {
-                if (!page_touched(layer, pi) || layer.pages[pi].use_count() <= 1 || layer.pages[pi]->backing) continue;
+            for_touched_pages(layer, [&](size_t pi) {
+                if (layer.pages[pi].use_count() <= 1 || layer.pages[pi]->backing) return;
                 const size_t bytes = dense_ring_page_bytes(layer, pi);
                 if (bytes > SIZE_MAX - total) {
                     error = "dense sliding K/V ring: preservation allocation overflow";
-                    return false;
+                    return;
                 }
                 pending.push_back({li, pi, total, bytes});
                 total += bytes;
-            }
+            });
+            if (!error.empty()) return false;
         }
         std::shared_ptr<DenseRingBacking> backing;
         if (total > 0) {
@@ -521,16 +526,14 @@ public:
                 page->offset = p.offset;
             }
         }
-        for (size_t li = 0; li < layers.size(); ++li) {
-            auto& layer = layers[li];
-            for (size_t pi = 0; pi < layer.pages.size(); ++pi) {
-                if (!page_touched(layer, pi)) continue;
+        for (auto& layer : layers) {
+            for_touched_pages(layer, [&](size_t pi) {
                 auto& page = layer.pages[pi];
                 // A unique restored page can be mutated in place, but its backing then becomes stale.
                 // Give every backed page a fresh version before the physical ring is written.
                 if (page.use_count() > 1 || page->backing)
                     page = std::make_shared<DenseRingPage>();
-            }
+            });
         }
         return true;
     }
