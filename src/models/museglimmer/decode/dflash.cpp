@@ -1,12 +1,16 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/decode/dflash.hpp"
+#include "basalt/models/museglimmer/decode/native_head.hpp"
 #include "basalt/models/museglimmer/kernels/dflash.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
+#include "basalt/models/museglimmer/geometry.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/kernels/gqa_attn.hpp"
 #include "../meta.hpp"
 
 #include <hip/hip_runtime.h>
@@ -189,46 +193,90 @@ bool dflash_add_region(uint64_t& total, uint64_t bytes, uint64_t& offset) {
 }
 
 bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_t& bytes,
-                           uint64_t& feature_offset, uint64_t& encoder_offset, uint64_t& quant_offset,
-                           uint64_t& key_scratch_offset, uint64_t& value_scratch_offset,
-                           uint64_t key_offsets[5], uint64_t value_offsets[5], std::string& err) {
+                           uint64_t offsets[], int64_t& cache_cells, std::string& err) {
     bytes = 0;
-    feature_offset = 0;
-    if (prompt_rows < 1 || g.layers != 5 || g.hidden < 1 || g.kv_heads < 1 ||
-        g.head_dim != 128 || g.rope_dimension_count != 128 || g.sliding_window < 1) {
-        err = "DFlash session: invalid geometry or prompt-row capacity";
+    if (prompt_rows < 1 || g.layers != 5 || g.hidden != 6656 || g.feed_forward != 19968 ||
+        g.query_heads != 32 || g.kv_heads != 8 || g.head_dim != 128 ||
+        g.rope_dimension_count != 128 || g.sliding_window < 1 || g.block_size != 16 ||
+        g.conv_kernel != 2 || g.conv_group < 1 || g.hidden % g.conv_group != 0 ||
+        g.target_layers.size() != 5) {
+        err = "DFlash session: unsupported Muse Glimmer DFlash2 geometry";
         return false;
     }
     const uint64_t hidden = (uint64_t) g.hidden;
     const uint64_t taps = (uint64_t) g.target_layers.size();
     const uint64_t rows = (uint64_t) prompt_rows;
-    const uint64_t window = (uint64_t) g.sliding_window;
     const uint64_t kv_width = (uint64_t) g.kv_heads * (uint64_t) g.head_dim;
-    if (taps != 5 || hidden > (std::numeric_limits<uint64_t>::max)() / taps ||
+    const uint64_t block = (uint64_t) g.block_size;
+    const uint64_t query_width = (uint64_t) g.query_heads * (uint64_t) g.head_dim;
+    const uint64_t dynamic_width = 2ull * (uint64_t) g.conv_kernel * (hidden / (uint64_t) g.conv_group);
+    const uint64_t ff = (uint64_t) g.feed_forward;
+    const uint64_t vocab = 202048;
+    if ((uint64_t) g.sliding_window > (uint64_t) (std::numeric_limits<int64_t>::max)() - block) {
+        err = "DFlash session: KV cache capacity overflow";
+        return false;
+    }
+    cache_cells = g.sliding_window + g.block_size;
+    const uint64_t cap = (uint64_t) cache_cells;
+    if (hidden > (std::numeric_limits<uint64_t>::max)() / taps ||
         rows > (std::numeric_limits<uint64_t>::max)() / (hidden * taps) ||
-        window > (std::numeric_limits<uint64_t>::max)() / kv_width / sizeof(uint16_t)) {
-        err = "DFlash session: buffer size overflow or invalid tap count";
+        cap > (std::numeric_limits<uint64_t>::max)() / kv_width / sizeof(uint16_t) ||
+        rows > (std::numeric_limits<uint64_t>::max)() / hidden / sizeof(float)) {
+        err = "DFlash session: buffer size overflow";
         return false;
     }
-    if (!dflash_add_region(bytes, rows * taps * hidden * sizeof(float), feature_offset) ||
-        !dflash_add_region(bytes, rows * hidden * sizeof(float), encoder_offset)) {
-        err = "DFlash session: target feature or encoder buffer size overflow";
+    // Typed workspace slots in this exact order. All are 256-byte aligned and included in the startup VRAM plan.
+    enum Slot : size_t {
+        TargetFeatures, Encoder, Quant, KeyScratch, ValueScratch, Hidden, Norm, Conv, Dynamic,
+        Query, QueryRotated, AttentionOutput, Projection, Gate, Up, Logits, SelectorGate, Lattice,
+        GqaScratch, Positions, BlockTokens, DraftTokens, Key0, Value0, Key1, Value1, Key2, Value2,
+        Key3, Value3, Key4, Value4, Count
+    };
+    (void) sizeof(Slot);
+    auto add = [&](size_t slot, uint64_t bytes_for_slot) {
+        uint64_t offset = 0;
+        if (!dflash_add_region(bytes, bytes_for_slot, offset)) return false;
+        offsets[slot] = offset;
+        return true;
+    };
+    if (!add(TargetFeatures, rows * taps * hidden * sizeof(float)) ||
+        !add(Encoder, rows * hidden * sizeof(float))) {
+        err = "DFlash session: target feature buffer size overflow";
         return false;
     }
-    if (hidden * taps > (uint64_t) INT_MAX) {
-        err = "DFlash session: encoder input width exceeds native quantizer limits";
+    if (hidden * taps > (uint64_t) INT_MAX || ff > (uint64_t) INT_MAX) {
+        err = "DFlash session: projection width exceeds native kernel limits";
         return false;
     }
     const uint64_t quant_bytes = (uint64_t) basalt::kernels::native_q8_1_bytes((int) (hidden * taps), 8);
-    if (!dflash_add_region(bytes, quant_bytes, quant_offset) ||
-        !dflash_add_region(bytes, 8ull * kv_width * sizeof(float), key_scratch_offset) ||
-        !dflash_add_region(bytes, 8ull * kv_width * sizeof(float), value_scratch_offset)) {
-        err = "DFlash session: projection scratch allocation size overflow";
+    const uint64_t gqa_floats = basalt::kernels::gqa_decode_scratch_floats(cache_cells, (int) block,
+                                                                            (int) g.query_heads, (int) g.head_dim);
+    if (!add(Quant, quant_bytes) ||
+        !add(KeyScratch, block * kv_width * sizeof(float)) ||
+        !add(ValueScratch, block * kv_width * sizeof(float)) ||
+        !add(Hidden, block * hidden * sizeof(float)) ||
+        !add(Norm, block * hidden * sizeof(float)) ||
+        !add(Conv, block * hidden * sizeof(float)) ||
+        !add(Dynamic, block * dynamic_width * sizeof(float)) ||
+        !add(Query, block * query_width * sizeof(float)) ||
+        !add(QueryRotated, block * query_width * sizeof(float)) ||
+        !add(AttentionOutput, block * query_width * sizeof(float)) ||
+        !add(Projection, block * hidden * sizeof(float)) ||
+        !add(Gate, block * ff * sizeof(float)) ||
+        !add(Up, block * ff * sizeof(float)) ||
+        !add(Logits, block * vocab * sizeof(float)) ||
+        !add(SelectorGate, block * (uint64_t) g.selector_rank * sizeof(float)) ||
+        !add(Lattice, block * hidden * sizeof(float)) ||
+        !add(GqaScratch, gqa_floats * sizeof(float)) ||
+        !add(Positions, block * 3ull * sizeof(int32_t)) ||
+        !add(BlockTokens, block * sizeof(int32_t)) ||
+        !add(DraftTokens, (block - 1ull) * sizeof(int32_t))) {
+        err = "DFlash session: draft workspace allocation size overflow";
         return false;
     }
-    for (int layer = 0; layer < 5; ++layer) {
-        if (!dflash_add_region(bytes, window * kv_width * sizeof(uint16_t), key_offsets[layer]) ||
-            !dflash_add_region(bytes, window * kv_width * sizeof(uint16_t), value_offsets[layer])) {
+    for (size_t layer = 0; layer < 5; ++layer) {
+        if (!add(Key0 + layer * 2, cap * kv_width * sizeof(uint16_t)) ||
+            !add(Value0 + layer * 2, cap * kv_width * sizeof(uint16_t))) {
             err = "DFlash session: K/V cache size overflow";
             return false;
         }
@@ -254,11 +302,9 @@ DFlashSession::~DFlashSession() {
 
 bool DFlashSession::plan_bytes(const DFlashGeometry& geometry, int64_t max_prompt_rows,
                                uint64_t& bytes, std::string& err) {
-    uint64_t feature_offset = 0, encoder_offset = 0, quant_offset = 0;
-    uint64_t key_scratch_offset = 0, value_scratch_offset = 0;
-    uint64_t key_offsets[5] = {}, value_offsets[5] = {};
-    return dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, encoder_offset, quant_offset,
-                                 key_scratch_offset, value_scratch_offset, key_offsets, value_offsets, err);
+    uint64_t offsets[34] = {};
+    int64_t cache_cells = 0;
+    return dflash_session_layout(geometry, max_prompt_rows, bytes, offsets, cache_cells, err);
 }
 
 bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows, int device, std::string& err) {
@@ -266,12 +312,10 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         err = "DFlash session: already initialized";
         return false;
     }
-    uint64_t feature_offset = 0, encoder_offset = 0, quant_offset = 0;
-    uint64_t key_scratch_offset = 0, value_scratch_offset = 0;
-    uint64_t key_offsets[5] = {}, value_offsets[5] = {};
+    uint64_t offsets[34] = {};
+    int64_t cache_cells = 0;
     uint64_t bytes = 0;
-    if (!dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, encoder_offset, quant_offset,
-                               key_scratch_offset, value_scratch_offset, key_offsets, value_offsets, err))
+    if (!dflash_session_layout(geometry, max_prompt_rows, bytes, offsets, cache_cells, err))
         return false;
     if (bytes == 0 || bytes > (uint64_t) (std::numeric_limits<size_t>::max)()) {
         err = "DFlash session: invalid device allocation size";
@@ -300,14 +344,34 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
     bytes_ = bytes;
     max_prompt_rows_ = max_prompt_rows;
     device_ = device;
-    target_features_ = (float*) ((uint8_t*) arena_ + feature_offset);
-    encoder_hidden_ = (float*) ((uint8_t*) arena_ + encoder_offset);
-    quant_scratch_ = (void*) ((uint8_t*) arena_ + quant_offset);
-    key_scratch_ = (float*) ((uint8_t*) arena_ + key_scratch_offset);
-    value_scratch_ = (float*) ((uint8_t*) arena_ + value_scratch_offset);
+    auto* const base = (uint8_t*) arena_;
+    auto at = [&](size_t slot) { return base + offsets[slot]; };
+    target_features_ = (float*) at(0);
+    encoder_hidden_ = (float*) at(1);
+    quant_scratch_ = (void*) at(2);
+    key_scratch_ = (float*) at(3);
+    value_scratch_ = (float*) at(4);
+    hidden_ = (float*) at(5);
+    norm_ = (float*) at(6);
+    conv_ = (float*) at(7);
+    dynamic_ = (float*) at(8);
+    query_ = (float*) at(9);
+    query_rotated_ = (float*) at(10);
+    attention_output_ = (float*) at(11);
+    projection_ = (float*) at(12);
+    gate_ = (float*) at(13);
+    up_ = (float*) at(14);
+    logits_ = (float*) at(15);
+    selector_gate_ = (float*) at(16);
+    lattice_ = (float*) at(17);
+    gqa_scratch_ = (float*) at(18);
+    positions_ = (int32_t*) at(19);
+    block_tokens_ = (int32_t*) at(20);
+    draft_tokens_ = (int32_t*) at(21);
+    cache_cells_ = cache_cells;
     for (int layer = 0; layer < 5; ++layer) {
-        key_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + key_offsets[layer]);
-        value_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + value_offsets[layer]);
+        key_cache_[layer] = (uint16_t*) at(22 + layer * 2);
+        value_cache_[layer] = (uint16_t*) at(23 + layer * 2);
     }
     const hipError_t zeroed = hipMemset(arena_, 0, (size_t) bytes_);
     if (zeroed != hipSuccess) {
@@ -319,6 +383,10 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         quant_scratch_ = nullptr;
         key_scratch_ = nullptr;
         value_scratch_ = nullptr;
+        hidden_ = norm_ = conv_ = dynamic_ = query_ = query_rotated_ = attention_output_ = projection_ = nullptr;
+        gate_ = up_ = logits_ = selector_gate_ = lattice_ = gqa_scratch_ = nullptr;
+        positions_ = block_tokens_ = draft_tokens_ = nullptr;
+        cache_cells_ = 0;
         for (int layer = 0; layer < 5; ++layer) key_cache_[layer] = value_cache_[layer] = nullptr;
         bytes_ = 0;
         device_ = -1;
@@ -326,8 +394,8 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         return false;
     }
     if (have_previous && previous >= 0 && previous != device) (void) hipSetDevice(previous);
-    basalt::log::info("basalt dflash", "sequence state: %.2f MiB (five %lld-cell fp16 K/V rings and %lld prompt rows of five target taps)",
-                      (double) bytes_ / 1048576.0, (long long) geometry_.sliding_window,
+    basalt::log::info("basalt dflash", "sequence state: %.2f MiB (five %lld-cell fp16 K/V rings, %lld prompt rows and a 16-token draft workspace)",
+                      (double) bytes_ / 1048576.0, (long long) cache_cells_,
                       (long long) max_prompt_rows_);
     return true;
 }
@@ -502,7 +570,7 @@ bool DFlashModel::encode_prefill_chunk(DFlashSession& session, void* stream, std
                     key, value, (const float*) kn->data,
                     session.key_cache(layer), session.value_cache(layer),
                     ncols, (int) geometry_.kv_heads, (int) geometry_.head_dim,
-                    session.feature_pos() + row, geometry_.sliding_window,
+                    session.feature_pos() + row, session.cache_cells(),
                     (int) geometry_.rope_dimension_count, geometry_.rope_theta, geometry_.rope_scale,
                     geometry_.rms_epsilon, cs);
             }

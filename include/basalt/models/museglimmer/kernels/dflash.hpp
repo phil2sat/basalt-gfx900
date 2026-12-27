@@ -11,7 +11,7 @@ void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int
 /// Apply the assistant's per-head RMS K norm, NeoX RoPE, and write fp16 K/V rows to its sliding ring.
 void dflash_store_kv(const float* key_rows, const float* value_rows, const float* key_norm,
                      uint16_t* key_cache, uint16_t* value_cache, int rows, int kv_heads, int head_dim,
-                     int64_t pos0, int64_t window, int rope_dims, float theta, float rope_scale,
+                     int64_t pos0, int64_t cache_capacity, int rope_dims, float theta, float rope_scale,
                      float rms_epsilon, void* stream);
 
 /// DFlash-2's two-side, two-tap dynamic convolution.

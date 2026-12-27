@@ -16,6 +16,8 @@ struct ModelGeometry;   // the Muse geometry (decode/layout.hpp), not the shared
 
 namespace basalt::models::museglimmer::core {
 
+class NativeHead;
+
 struct DFlashTensor {
     const void* data = nullptr;       ///< Device pointer in the loaded assistant slab.
     uint64_t bytes = 0;
@@ -75,6 +77,24 @@ public:
     void* quant_scratch() { return quant_scratch_; }
     float* key_scratch() { return key_scratch_; }
     float* value_scratch() { return value_scratch_; }
+    int64_t cache_cells() const { return cache_cells_; }
+    float* hidden() { return hidden_; }
+    float* norm() { return norm_; }
+    float* conv() { return conv_; }
+    float* dynamic() { return dynamic_; }
+    float* query() { return query_; }
+    float* query_rotated() { return query_rotated_; }
+    float* attention_output() { return attention_output_; }
+    float* projection() { return projection_; }
+    float* gate() { return gate_; }
+    float* up() { return up_; }
+    float* logits() { return logits_; }
+    float* selector_gate() { return selector_gate_; }
+    float* lattice() { return lattice_; }
+    float* gqa_scratch() { return gqa_scratch_; }
+    int32_t* positions() { return positions_; }
+    int32_t* block_tokens() { return block_tokens_; }
+    int32_t* draft_tokens() { return draft_tokens_; }
 
     bool initialized() const { return arena_ != nullptr; }
     bool features_ready() const { return features_ready_; }
@@ -98,9 +118,27 @@ private:
     void* quant_scratch_ = nullptr;
     float* key_scratch_ = nullptr;
     float* value_scratch_ = nullptr;
+    float* hidden_ = nullptr;
+    float* norm_ = nullptr;
+    float* conv_ = nullptr;
+    float* dynamic_ = nullptr;
+    float* query_ = nullptr;
+    float* query_rotated_ = nullptr;
+    float* attention_output_ = nullptr;
+    float* projection_ = nullptr;
+    float* gate_ = nullptr;
+    float* up_ = nullptr;
+    float* logits_ = nullptr;
+    float* selector_gate_ = nullptr;
+    float* lattice_ = nullptr;
+    float* gqa_scratch_ = nullptr;
+    int32_t* positions_ = nullptr;
+    int32_t* block_tokens_ = nullptr;
+    int32_t* draft_tokens_ = nullptr;
     uint16_t* key_cache_[5] = {};
     uint16_t* value_cache_[5] = {};
     uint64_t bytes_ = 0;
+    int64_t cache_cells_ = 0;
     int64_t max_prompt_rows_ = 0;
     int64_t feature_rows_ = 0;
     int64_t feature_pos_ = 0;
@@ -131,6 +169,8 @@ public:
     const DFlashTensor* find(const std::string& name) const;
     bool create_session(int64_t max_prompt_rows, std::string& err);
     bool encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err);
+    bool draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor, int64_t pos0,
+                     std::vector<int32_t>& tokens, void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }
