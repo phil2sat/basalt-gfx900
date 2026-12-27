@@ -2,6 +2,7 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
@@ -240,6 +241,10 @@ bool session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
+    if (s.dflash_session != nullptr && !s.dflash_session->reset(stream, error)) {
+        if (error.empty()) error = "session_zero: failed to reset the DFlash sequence state";
+        return false;
+    }
     return true;
 }
 

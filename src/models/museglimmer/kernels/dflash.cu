@@ -21,6 +21,19 @@ void check_launch(const char* name) {
     }
 }
 
+
+__global__ void dflash_capture_tap_kernel(const float* __restrict__ hidden,
+                                          float* __restrict__ features,
+                                          int rows, int hidden_width, int tap, int tap_count) {
+    const int64_t index = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t total = (int64_t) rows * hidden_width;
+    if (index >= total) return;
+    const int row = (int) (index / hidden_width);
+    const int col = (int) (index - (int64_t) row * hidden_width);
+    features[((int64_t) row * tap_count + tap) * hidden_width + col] =
+        hidden[(int64_t) row * hidden_width + col];
+}
+
 __global__ void dflash_conv2_kernel(const float* __restrict__ x,
                                     const float* __restrict__ dynamic,
                                     const float* __restrict__ base,
@@ -182,6 +195,21 @@ __global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, i
 }
 
 }  // namespace
+
+
+void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int hidden,
+                        int tap, int tap_count, void* stream) {
+    if (rows <= 0 || hidden <= 0 || tap < 0 || tap >= tap_count ||
+        tap_count != 5 || !hidden_rows || !features || !stream) {
+        std::fprintf(stderr, "DFlash target tap: invalid arguments\\n");
+        std::abort();
+    }
+    const int64_t total = (int64_t) rows * hidden;
+    hipLaunchKernelGGL(dflash_capture_tap_kernel,
+                       dim3((unsigned) ((total + kThreads - 1) / kThreads)), dim3(kThreads), 0,
+                       (hipStream_t) stream, hidden_rows, features, rows, hidden, tap, tap_count);
+    check_launch("capture_target_tap");
+}
 
 void dflash_conv2(const float* x, const float* dynamic, const float* base, float* out,
                   int rows, int hidden, int group_size, int kernel_size, int side, void* stream) {

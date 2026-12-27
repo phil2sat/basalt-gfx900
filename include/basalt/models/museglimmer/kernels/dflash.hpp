@@ -4,6 +4,10 @@
 
 namespace basalt::models::museglimmer::kernels {
 
+/// Copy one target hidden-state tap into the row-major [row][tap][hidden] feature tensor.
+void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int hidden,
+                        int tap, int tap_count, void* stream);
+
 /// DFlash-2's two-side, two-tap dynamic convolution.
 /// Input/dynamic/output rows are contiguous; dynamic layout is [row][group][tap][side].
 void dflash_conv2(const float* x, const float* dynamic, const float* base, float* out,

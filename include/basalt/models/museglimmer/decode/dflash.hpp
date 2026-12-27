@@ -51,6 +51,57 @@ struct DFlashGeometry {
     std::vector<int64_t> target_layers;
 };
 
+
+/// Per-sequence DFlash state. The target feature buffer is row-major [prompt row][tap][hidden], and each
+/// assistant layer owns an independent fp16 sliding K/V ring [cell][kv head][head dim]. The model owns this
+/// session for the current single-sequence DFlash mode; SessionState only borrows its pointer.
+class DFlashSession {
+public:
+    DFlashSession() = default;
+    ~DFlashSession();
+    DFlashSession(const DFlashSession&) = delete;
+    DFlashSession& operator=(const DFlashSession&) = delete;
+
+    static bool plan_bytes(const DFlashGeometry& geometry, int64_t max_prompt_rows,
+                           uint64_t& bytes, std::string& err);
+    bool init(const DFlashGeometry& geometry, int64_t max_prompt_rows, int device, std::string& err);
+    bool reset(void* stream, std::string& err);
+
+    bool begin_prefill_chunk(int64_t rows, int64_t pos0, std::string& err);
+    bool capture_target_layer(int64_t layer, const float* hidden_rows, void* stream, std::string& err);
+    bool finish_prefill_chunk(std::string& err);
+    void mark_prefill_consumed() { features_ready_ = false; }
+
+    bool initialized() const { return arena_ != nullptr; }
+    bool features_ready() const { return features_ready_; }
+    int64_t feature_rows() const { return feature_rows_; }
+    int64_t feature_pos() const { return feature_pos_; }
+    int64_t max_prompt_rows() const { return max_prompt_rows_; }
+    uint64_t bytes() const { return bytes_; }
+    int device() const { return device_; }
+    const float* target_features() const { return target_features_; }
+    float* target_features() { return target_features_; }
+    const uint16_t* key_cache(int layer) const { return layer >= 0 && layer < 5 ? key_cache_[layer] : nullptr; }
+    const uint16_t* value_cache(int layer) const { return layer >= 0 && layer < 5 ? value_cache_[layer] : nullptr; }
+    uint16_t* key_cache(int layer) { return layer >= 0 && layer < 5 ? key_cache_[layer] : nullptr; }
+    uint16_t* value_cache(int layer) { return layer >= 0 && layer < 5 ? value_cache_[layer] : nullptr; }
+
+private:
+    DFlashGeometry geometry_;
+    void* arena_ = nullptr;
+    float* target_features_ = nullptr;
+    uint16_t* key_cache_[5] = {};
+    uint16_t* value_cache_[5] = {};
+    uint64_t bytes_ = 0;
+    int64_t max_prompt_rows_ = 0;
+    int64_t feature_rows_ = 0;
+    int64_t feature_pos_ = 0;
+    uint32_t tap_mask_ = 0;
+    int device_ = -1;
+    bool chunk_active_ = false;
+    bool features_ready_ = false;
+};
+
 /// Inspects and loads the DFlash GGUF embedded in a Muse Glimmer pack.
 ///
 /// Inspection is metadata-only. Loading is a separate step that queues the original tensor payloads into a
@@ -70,6 +121,8 @@ public:
     bool load(basalt::core::LoadPlan& plan, std::string& err);
     bool loaded() const { return device_weights_ != nullptr; }
     const DFlashTensor* find(const std::string& name) const;
+    bool create_session(int64_t max_prompt_rows, std::string& err);
+    DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }
     const DFlashGeometry& geometry() const { return geometry_; }
@@ -90,6 +143,7 @@ private:
     void* device_weights_ = nullptr;
     int device_ = -1;
     std::map<std::string, DFlashTensor> tensors_;
+    std::unique_ptr<DFlashSession> session_;
 };
 
 }  // namespace basalt::models::museglimmer::core

@@ -65,7 +65,8 @@ int weights(Context& context) {
         }
     }
     uint64_t dense_bytes = 0, mtp_bytes = 0, head_bytes = 0;
-    uint64_t dflash_bytes = 0, dense_stream_slot = 0, dense_stream_scratch = 0;
+    uint64_t dflash_bytes = 0, dflash_session_bytes = 0, dense_stream_slot = 0, dense_stream_scratch = 0;
+    int64_t dflash_prompt_rows = 1;
     uint64_t dense_resident_raw = 0;
     int64_t dense_stream_first = g.n_layers;
     std::set<std::string> index_names;
@@ -76,6 +77,15 @@ int weights(Context& context) {
     }
     if (dflash_requested && (!o.mtp.empty() || multi_gpu || o.batch > 0)) {
         return fatal_start_error("Muse Glimmer DFlash-2 currently requires one GPU, one sequence slot, and no MTP drafter");
+    }
+    if (dflash_requested) {
+        dflash_prompt_rows = o.prefill_auto
+            ? std::max<int64_t>(1, std::min(o.prefill_auto_max, o.max_context))
+            : std::max<int64_t>(1, o.prefill_chunk);
+        if (!basalt::models::museglimmer::core::DFlashSession::plan_bytes(
+                context.dflash->geometry(), dflash_prompt_rows, dflash_session_bytes, err)) {
+            return fatal_start_error("DFlash sequence-state plan: " + err);
+        }
     }
 
     std::vector<uint64_t> native_per_layer;
@@ -110,7 +120,6 @@ int weights(Context& context) {
             basalt::models::museglimmer::core::session_bytes(g, o.max_context, K) +
             basalt::models::museglimmer::core::prompt_session_bytes(g, o.max_context, 0, -1);
         constexpr uint64_t kVerifyAndDFlashReserve = 768ull << 20;
-        constexpr uint64_t kDFlashKvReserve = 64ull << 20;
         auto checked_add = [](uint64_t& total, uint64_t value) {
             if (value > (std::numeric_limits<uint64_t>::max)() - total) return false;
             total += value;
@@ -134,7 +143,7 @@ int weights(Context& context) {
                             checked_add(required, basalt::models::museglimmer::core::NativeDense::slab_bytes(resident_raw)) &&
                             checked_add(required, basalt::kernels::native_q8_1_bytes(g.n_ff)) &&
                             checked_add(required, kVerifyAndDFlashReserve) &&
-                            checked_add(required, kDFlashKvReserve);
+                            checked_add(required, dflash_session_bytes);
             if (arithmetic_ok && first_stream < g.n_layers) {
                 arithmetic_ok = checked_add(required, dense_stream_slot) &&
                                 checked_add(required, dense_stream_scratch);
@@ -170,9 +179,11 @@ int weights(Context& context) {
             basalt::log::info("basalt dflash", "VRAM plan keeps all %lld target layers resident",
                               (long long) g.n_layers);
         }
-        dflash_bytes = context.dflash->device_bytes();
+        dflash_bytes = context.dflash->device_bytes() + dflash_session_bytes;
         if (!context.dflash->load(*context.reads, err))
             return fatal_start_error("loading the embedded DFlash-2 assistant: " + err);
+        if (!context.dflash->create_session(dflash_prompt_rows, err))
+            return fatal_start_error("allocating the DFlash sequence state: " + err);
     }
     if (planned) {
         // DFlash shares the target head and does not allocate a second vocabulary projection.
@@ -294,6 +305,7 @@ int weights(Context& context) {
 
     basalt::models::museglimmer::core::SessionState ss;
     ss.dense_stream = &dense_stream;
+    ss.dflash_session = dflash_requested ? context.dflash->session() : nullptr;
     context.dense_stream = &dense_stream;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to GPU0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every

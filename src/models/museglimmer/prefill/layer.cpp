@@ -1,4 +1,5 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -129,6 +130,9 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
     basalt::core::progress_at("reading the prompt (batched): layer", l, p0);
     using namespace basalt::models::museglimmer::kernels;
+    if (ss.dflash_session != nullptr &&
+        !ss.dflash_session->capture_target_layer(l, m.mg_res, (void*) m.cs, err))
+        return false;
     if (ss.dense_stream != nullptr && !ss.dense_stream->stage_layer(l, m.cs, err)) {
         err = "prefill: layer " + std::to_string(l) + ": " + err;
         return false;

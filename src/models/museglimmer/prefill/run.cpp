@@ -1,4 +1,5 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -71,10 +72,12 @@ bool Prefill::Run::Chunk::execute() {
     if (!inputs()) return false;
     if (!start_stream()) return false;
     if (!conversation_ring_prepare_write(ss, g, p0, T, (void*) m.cs, err)) return false;
+    if (ss.dflash_session != nullptr && !ss.dflash_session->begin_prefill_chunk(T, p0, err)) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
     for (int64_t l = LB; l < LE; ++l) {
         if (!layer(l)) return false;
     }
+    if (ss.dflash_session != nullptr && !ss.dflash_session->finish_prefill_chunk(err)) return false;
     return true;
 }
 

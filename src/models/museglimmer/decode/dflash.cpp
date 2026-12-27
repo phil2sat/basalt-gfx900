@@ -1,5 +1,6 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/decode/dflash.hpp"
+#include "basalt/models/museglimmer/kernels/dflash.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/loader.hpp"
@@ -171,6 +172,227 @@ bool tensor_shape(const GgufFile& file, const std::string& name,
 
 }  // namespace
 
+
+
+namespace {
+
+bool dflash_add_region(uint64_t& total, uint64_t bytes, uint64_t& offset) {
+    if (total > (std::numeric_limits<uint64_t>::max)() - 255ull) return false;
+    total = (total + 255ull) & ~255ull;
+    offset = total;
+    if (bytes > (std::numeric_limits<uint64_t>::max)() - total) return false;
+    total += bytes;
+    return true;
+}
+
+bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_t& bytes,
+                           uint64_t& feature_offset, uint64_t key_offsets[5],
+                           uint64_t value_offsets[5], std::string& err) {
+    bytes = 0;
+    feature_offset = 0;
+    if (prompt_rows < 1 || g.layers != 5 || g.hidden < 1 || g.kv_heads < 1 ||
+        g.head_dim < 1 || g.sliding_window < 1) {
+        err = "DFlash session: invalid geometry or prompt-row capacity";
+        return false;
+    }
+    const uint64_t hidden = (uint64_t) g.hidden;
+    const uint64_t taps = (uint64_t) g.target_layers.size();
+    const uint64_t rows = (uint64_t) prompt_rows;
+    const uint64_t window = (uint64_t) g.sliding_window;
+    const uint64_t kv_width = (uint64_t) g.kv_heads * (uint64_t) g.head_dim;
+    if (taps != 5 || hidden > (std::numeric_limits<uint64_t>::max)() / taps ||
+        rows > (std::numeric_limits<uint64_t>::max)() / (hidden * taps) ||
+        window > (std::numeric_limits<uint64_t>::max)() / kv_width / sizeof(uint16_t)) {
+        err = "DFlash session: buffer size overflow or invalid tap count";
+        return false;
+    }
+    if (!dflash_add_region(bytes, rows * taps * hidden * sizeof(float), feature_offset)) {
+        err = "DFlash session: target feature buffer size overflow";
+        return false;
+    }
+    for (int layer = 0; layer < 5; ++layer) {
+        if (!dflash_add_region(bytes, window * kv_width * sizeof(uint16_t), key_offsets[layer]) ||
+            !dflash_add_region(bytes, window * kv_width * sizeof(uint16_t), value_offsets[layer])) {
+            err = "DFlash session: K/V cache size overflow";
+            return false;
+        }
+    }
+    if (bytes > (std::numeric_limits<uint64_t>::max)() - 255ull) {
+        err = "DFlash session: aligned allocation size overflow";
+        return false;
+    }
+    bytes = (bytes + 255ull) & ~255ull;
+    return true;
+}
+
+}  // namespace
+
+DFlashSession::~DFlashSession() {
+    if (arena_ == nullptr) return;
+    int previous = -1;
+    const bool have_previous = hipGetDevice(&previous) == hipSuccess;
+    if (device_ >= 0 && (!have_previous || previous != device_)) (void) hipSetDevice(device_);
+    hip_check_log(hipFree(arena_), "hipFree");
+    if (have_previous && previous >= 0 && previous != device_) (void) hipSetDevice(previous);
+}
+
+bool DFlashSession::plan_bytes(const DFlashGeometry& geometry, int64_t max_prompt_rows,
+                               uint64_t& bytes, std::string& err) {
+    uint64_t feature_offset = 0, key_offsets[5] = {}, value_offsets[5] = {};
+    return dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, key_offsets, value_offsets, err);
+}
+
+bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows, int device, std::string& err) {
+    if (arena_ != nullptr) {
+        err = "DFlash session: already initialized";
+        return false;
+    }
+    uint64_t feature_offset = 0, key_offsets[5] = {}, value_offsets[5] = {};
+    uint64_t bytes = 0;
+    if (!dflash_session_layout(geometry, max_prompt_rows, bytes, feature_offset, key_offsets, value_offsets, err))
+        return false;
+    if (bytes == 0 || bytes > (uint64_t) (std::numeric_limits<size_t>::max)()) {
+        err = "DFlash session: invalid device allocation size";
+        return false;
+    }
+
+    int previous = -1;
+    const bool have_previous = hipGetDevice(&previous) == hipSuccess;
+    if (device < 0 || hipSetDevice(device) != hipSuccess) {
+        err = "DFlash session: cannot select the assistant's HIP device";
+        if (have_previous && previous >= 0) (void) hipSetDevice(previous);
+        return false;
+    }
+    void* arena = nullptr;
+    const hipError_t allocated = hipMalloc(&arena, (size_t) bytes);
+    if (allocated != hipSuccess) {
+        err = "DFlash session: cannot allocate " + std::to_string(bytes >> 20) +
+              " MiB for feature and K/V state: " + hipGetErrorString(allocated);
+        (void) hipGetLastError();
+        if (have_previous && previous >= 0) (void) hipSetDevice(previous);
+        return false;
+    }
+
+    geometry_ = geometry;
+    arena_ = arena;
+    bytes_ = bytes;
+    max_prompt_rows_ = max_prompt_rows;
+    device_ = device;
+    target_features_ = (float*) ((uint8_t*) arena_ + feature_offset);
+    for (int layer = 0; layer < 5; ++layer) {
+        key_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + key_offsets[layer]);
+        value_cache_[layer] = (uint16_t*) ((uint8_t*) arena_ + value_offsets[layer]);
+    }
+    const hipError_t zeroed = hipMemset(arena_, 0, (size_t) bytes_);
+    if (zeroed != hipSuccess) {
+        err = "DFlash session: failed to initialize device state: " + std::string(hipGetErrorString(zeroed));
+        (void) hipFree(arena_);
+        arena_ = nullptr;
+        target_features_ = nullptr;
+        for (int layer = 0; layer < 5; ++layer) key_cache_[layer] = value_cache_[layer] = nullptr;
+        bytes_ = 0;
+        device_ = -1;
+        if (have_previous && previous >= 0) (void) hipSetDevice(previous);
+        return false;
+    }
+    if (have_previous && previous >= 0 && previous != device) (void) hipSetDevice(previous);
+    basalt::log::info("basalt dflash", "sequence state: %.2f MiB (five %lld-cell fp16 K/V rings and %lld prompt rows of five target taps)",
+                      (double) bytes_ / 1048576.0, (long long) geometry_.sliding_window,
+                      (long long) max_prompt_rows_);
+    return true;
+}
+
+bool DFlashSession::reset(void* stream, std::string& err) {
+    if (arena_ == nullptr || stream == nullptr) {
+        err = "DFlash session: reset requires initialized state and an explicit HIP stream";
+        return false;
+    }
+    int current = -1;
+    if (hipGetDevice(&current) != hipSuccess || current != device_) {
+        err = "DFlash session: reset called on the wrong HIP device";
+        return false;
+    }
+    const hipError_t status = hipMemsetAsync(arena_, 0, (size_t) bytes_, (hipStream_t) stream);
+    if (status != hipSuccess) {
+        err = std::string("DFlash session reset: ") + hipGetErrorString(status);
+        return false;
+    }
+    feature_rows_ = 0;
+    feature_pos_ = 0;
+    tap_mask_ = 0;
+    chunk_active_ = false;
+    features_ready_ = false;
+    return true;
+}
+
+bool DFlashSession::begin_prefill_chunk(int64_t rows, int64_t pos0, std::string& err) {
+    if (arena_ == nullptr || rows < 1 || rows > max_prompt_rows_ || pos0 < 0) {
+        err = "DFlash session: prompt chunk exceeds its planned feature capacity";
+        return false;
+    }
+    feature_rows_ = rows;
+    feature_pos_ = pos0;
+    tap_mask_ = 0;
+    chunk_active_ = true;
+    features_ready_ = false;
+    return true;
+}
+
+bool DFlashSession::capture_target_layer(int64_t layer, const float* hidden_rows, void* stream, std::string& err) {
+    if (!chunk_active_) {
+        err = "DFlash session: target tap arrived without an active prompt chunk";
+        return false;
+    }
+    if (hidden_rows == nullptr || stream == nullptr) {
+        err = "DFlash session: target tap has a null activation or stream";
+        return false;
+    }
+    for (size_t tap = 0; tap < geometry_.target_layers.size(); ++tap) {
+        if (geometry_.target_layers[tap] - 1 != layer) continue;
+        const uint32_t bit = 1u << (unsigned) tap;
+        if ((tap_mask_ & bit) != 0) {
+            err = "DFlash session: target tap for layer " + std::to_string(layer) + " was captured twice";
+            return false;
+        }
+        basalt::models::museglimmer::kernels::dflash_capture_tap(
+            hidden_rows, target_features_, (int) feature_rows_, (int) geometry_.hidden,
+            (int) tap, (int) geometry_.target_layers.size(), stream);
+        tap_mask_ |= bit;
+    }
+    return true;
+}
+
+bool DFlashSession::finish_prefill_chunk(std::string& err) {
+    if (!chunk_active_) {
+        err = "DFlash session: no active prompt chunk to finish";
+        return false;
+    }
+    const uint32_t expected = (1u << (unsigned) geometry_.target_layers.size()) - 1u;
+    if (tap_mask_ != expected) {
+        err = "DFlash session: prompt chunk missed one or more target hidden-state taps (mask " +
+              std::to_string(tap_mask_) + ", expected " + std::to_string(expected) + ")";
+        chunk_active_ = false;
+        return false;
+    }
+    chunk_active_ = false;
+    features_ready_ = true;
+    return true;
+}
+
+bool DFlashModel::create_session(int64_t max_prompt_rows, std::string& err) {
+    if (!loaded()) {
+        err = "DFlash: load the embedded assistant weights before allocating sequence state";
+        return false;
+    }
+    if (session_) {
+        err = "DFlash: sequence state is already allocated";
+        return false;
+    }
+    auto session = std::make_unique<DFlashSession>();
+    if (!session->init(geometry_, max_prompt_rows, device_, err)) return false;
+    session_ = std::move(session);
+    return true;
+}
 
 DFlashModel::~DFlashModel() {
     if (device_weights_ == nullptr) return;
