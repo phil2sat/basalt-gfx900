@@ -205,7 +205,11 @@ int sessions(Context& context) {
         ss.ple.hist = ss.ple_hist;
         // generate mode starts from an empty sequence, and nothing else zeroes this state before the prompt path or
         // the verifier reads it (--serve zeroes it per request when nothing is reused)
-        basalt::models::museglimmer::core::session_zero(ss, g, nullptr, main_cs);
+        std::string zero_error;
+        if (!basalt::models::museglimmer::core::session_zero(ss, g, nullptr, main_cs, zero_error)) {
+            basalt::log::error("basalt generate", "zeroing the session state failed: %s", zero_error.c_str());
+            return 1;
+        }
         if (hipDeviceSynchronize() != hipSuccess) {
             basalt::log::error("basalt generate", "zeroing the session state failed");
             return 1;
@@ -308,7 +312,11 @@ int sessions(Context& context) {
                     fit = b;
                     break;
                 }
-                basalt::models::museglimmer::core::session_zero(*u, g, nullptr, nullptr);
+                std::string zero_error;
+                if (!basalt::models::museglimmer::core::session_zero(*u, g, nullptr, nullptr, zero_error)) {
+                    basalt::log::error("basalt generate", "--batch slot %d: session reset failed: %s", b, zero_error.c_str());
+                    return 1;
+                }
                 bslot_ss[k].push_back(std::move(u));
                 total += bytes;
                 basalt::log::info("basalt generate", "--batch: slot %d on HIP%d holds %lld tokens (%.2f GiB)", b, dev,

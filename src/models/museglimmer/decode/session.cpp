@@ -207,11 +207,12 @@ bool session_kv_unmap(SessionState& s, int64_t cells, std::string& err) {
     return true;
 }
 
-void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream) {
+bool session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream, std::string& error) {
     hipStream_t cs = (hipStream_t) stream;
-    std::string ring_error;
-    if (!conversation_ring_prepare_write(s, g, 0, s.max_cells, stream, ring_error))
-        basalt::log::error("basalt", "session_zero: %s", ring_error.c_str());
+    if (!conversation_ring_prepare_write(s, g, 0, s.max_cells, stream, error)) {
+        if (error.empty()) error = "session_zero: failed to preserve the sliding K/V ring";
+        return false;
+    }
     // the residual: `hc` copies of the one vector a caller hands in.  A real sequence's first token is the
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
@@ -238,6 +239,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
+    return true;
 }
 
 namespace {

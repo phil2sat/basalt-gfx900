@@ -213,13 +213,23 @@ void QfnRequest::retain_image() {
 }
 
 bool QfnRequest::session_reset() {
-        basalt::models::museglimmer::core::session_zero(*runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs);
-        (void) hipStreamSynchronize(runtime_.main_stream);
-        for (auto& st : runtime_.stages) {
-            const basalt::core::OnDevice on(st->dev);
-            basalt::models::museglimmer::core::session_zero(st->ss, runtime_.g, nullptr, (void*) st->stream);
-            (void) hipStreamSynchronize(st->stream);
+    if (!basalt::models::museglimmer::core::session_zero(
+            *runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs, runtime_.err))
+        return false;
+    if (const hipError_t status = hipStreamSynchronize(runtime_.main_stream); status != hipSuccess) {
+        runtime_.err = std::string("session reset: ") + hipGetErrorString(status);
+        return false;
+    }
+    for (auto& st : runtime_.stages) {
+        const basalt::core::OnDevice on(st->dev);
+        if (!basalt::models::museglimmer::core::session_zero(
+                st->ss, runtime_.g, nullptr, (void*) st->stream, runtime_.err))
+            return false;
+        if (const hipError_t status = hipStreamSynchronize(st->stream); status != hipSuccess) {
+            runtime_.err = std::string("stage session reset: ") + hipGetErrorString(status);
+            return false;
         }
+    }
     return true;
 }
 
