@@ -4,6 +4,7 @@
 #include "basalt/core/loader.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "helpers.hpp"
+#include <memory>
 
 namespace basalt::models::museglimmer::core { class DFlashModel; }
 
@@ -77,6 +78,7 @@ struct Context {
     uint64_t* slot_kv_rocm0 = nullptr;
     bool* slot0_is_solo = nullptr;
     basalt::models::museglimmer::core::MtpDrafter* mtp = nullptr;
+    std::shared_ptr<basalt::models::museglimmer::core::DFlashModel> dflash_storage;
     basalt::models::museglimmer::core::DFlashModel* dflash = nullptr;
     const bool* mtp_on = nullptr;
     const basalt::models::museglimmer::core::QsaState *const* mtp_kv = nullptr;

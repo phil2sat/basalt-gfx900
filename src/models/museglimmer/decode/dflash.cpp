@@ -62,14 +62,16 @@ bool same_vocab(const GgufFile& target, const GgufFile& draft, uint64_t& vocab, 
         err = "DFlash GGUF: target and assistant tokenizer vocabularies have different or missing sizes";
         return false;
     }
-    const size_t sample = (size_t) std::min<uint64_t>(a->count, 64);
-    if (a->items.size() < sample || b->items.size() < sample) {
-        err = "DFlash GGUF: tokenizer vocabulary metadata is truncated";
+    if (a->elem != MetaType::STRING || b->elem != MetaType::STRING ||
+        a->items.size() != a->count || b->items.size() != b->count) {
+        err = "DFlash GGUF: full target and assistant tokenizer vocabularies are not available for comparison";
         return false;
     }
-    for (size_t i = 0; i < sample; ++i) {
-        if (a->items[i].type != MetaType::STRING || b->items[i].type != MetaType::STRING ||
-            a->items[i].s != b->items[i].s) {
+    for (uint64_t i = 0; i < a->count; ++i) {
+        const MetaValue& target_token = a->items[(size_t) i];
+        const MetaValue& draft_token = b->items[(size_t) i];
+        if (target_token.type != MetaType::STRING || draft_token.type != MetaType::STRING ||
+            target_token.s != draft_token.s) {
             err = "DFlash GGUF: assistant tokenizer differs from the target at token " + std::to_string(i);
             return false;
         }

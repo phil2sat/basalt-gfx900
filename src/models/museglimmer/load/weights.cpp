@@ -23,22 +23,22 @@ int weights(Context& context) {
 
     // The DFlash GGUF is a separate architecture inside the .basalt pack. Keep its file mapping alive through
     // sessions, graph capture, and serving; the execution path will consume the validated target taps below.
-    basalt::models::museglimmer::core::DFlashModel dflash;
+    context.dflash_storage = std::make_shared<basalt::models::museglimmer::core::DFlashModel>();
+    context.dflash = context.dflash_storage.get();
     const basalt::core::FileRange dflash_section = model_file.range("dflash/gguf");
     if (!dflash_section.empty()) {
-        if (o.native_shards.empty() || !dflash.inspect(dflash_section, o.native_shards.front(), g, err))
+        if (o.native_shards.empty() || !context.dflash->inspect(dflash_section, o.native_shards.front(), g, err))
             return fatal_start_error(err.empty() ? "DFlash section has no target GGUF metadata source" : err);
         basalt::log::info("basalt museglimmer", "DFlash-2 assistant: %lld layers, block %lld, %zu target taps, "
                           "%zu tensors, %.2f GiB of packed tensor payload (%.2f GiB including alignment); "
                           "embedded in %s",
-                          (long long) dflash.geometry().layers, (long long) dflash.geometry().block_size,
-                          dflash.geometry().target_layers.size(), dflash.tensor_count(),
-                          (double) dflash.weight_bytes() / 1073741824.0,
-                          (double) dflash.device_bytes() / 1073741824.0, o.model.c_str());
+                          (long long) context.dflash->geometry().layers, (long long) context.dflash->geometry().block_size,
+                          context.dflash->geometry().target_layers.size(), context.dflash->tensor_count(),
+                          (double) context.dflash->weight_bytes() / 1073741824.0,
+                          (double) context.dflash->device_bytes() / 1073741824.0, o.model.c_str());
     } else if (o.spec > 1) {
         return fatal_start_error("--spec requires the Muse Glimmer DFlash-2 assistant in the pack's dflash/gguf section");
     }
-    context.dflash = &dflash;
 
     // ---- the model's bytes from the model file's tables: the dense weights, the 8-bit copies, the draft layer, the head
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
