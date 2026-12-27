@@ -133,8 +133,8 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
     for (size_t i = 0; i < key.size(); ++i)
         if (key[i] < 0) return fail(error, "invalid model geometry");
     if (kv_only_dense(g)) {
-        if (g.n_embd <= 0 || g.n_layers <= 0 || g.qsa_interval <= 0 || g.n_head <= 0 ||
-            g.n_head_kv <= 0 || g.head_dim <= 0 || g.n_ff <= 0)
+        if (g.n_embd <= 0 || g.n_layers <= 0 || g.n_head <= 0 ||
+            g.n_head_kv <= 0 || g.head_dim <= 0)
             return fail(error, "invalid dense attention geometry");
         return true;
     }
