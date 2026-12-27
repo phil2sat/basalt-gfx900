@@ -41,7 +41,7 @@ public:
     DFlashModel& operator=(const DFlashModel&) = delete;
 
     bool inspect(const basalt::core::FileRange& section, const std::string& target_gguf_path,
-                 const ModelGeometry& target, std::string& err);
+                 const basalt::core::ModelGeometry& target, std::string& err);
 
     bool present() const { return (bool) gguf_; }
     const DFlashGeometry& geometry() const { return geometry_; }
