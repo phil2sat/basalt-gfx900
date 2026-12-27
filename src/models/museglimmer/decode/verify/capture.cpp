@@ -3,6 +3,8 @@
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
+#include "record.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include <algorithm>
 #include <cmath>
@@ -29,7 +31,103 @@ void Verifier::refresh_ar() {
                      : "are 100% VRAM resident again: the zero-doorbell graph");
 }
 
+
+bool Verifier::capture_dense_streamed(int T, std::string& err) {
+    if (g_ == nullptr || ss_ == nullptr || !g_->dense() || ss_->dense_stream == nullptr ||
+        !ss_->dense_stream->loaded()) {
+        err = "verify: dense streamed capture requires the loaded Muse dense layer slot";
+        return false;
+    }
+    if (lb_ != 0 || le_ != g_->n_layers || next_ != nullptr || batch_rec_) {
+        err = "verify: streamed Muse dense windows require one verifier for all target layers and one sequence";
+        return false;
+    }
+    if (dense_graphs_.find(T) != dense_graphs_.end()) return true;
+
+    DenseWindowGraphs graphs;
+    graphs.layers.resize((size_t) g_->n_layers, nullptr);
+    WindowRecorder recorder(*this, T, cs_, err);
+    recorder.fuse_head_gr = head_ != nullptr && head_->loaded() &&
+                            !basalt::models::museglimmer::kernels::cvec().covers(g_->n_layers - 1);
+
+    auto capture_piece = [&](const std::function<bool()>& record, hipGraphExec_t& output,
+                             const std::string& label) -> bool {
+        if (hipStreamBeginCapture(cs_, hipStreamCaptureModeThreadLocal) != hipSuccess) {
+            err = "verify: begin streamed " + label + " capture failed";
+            return false;
+        }
+        err.clear();
+        const bool ok = record();
+        hipGraph_t graph = nullptr;
+        const hipError_t ended = hipStreamEndCapture(cs_, &graph);
+        if (!ok) {
+            if (graph != nullptr) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
+            if (err.empty()) err = "verify: recording streamed " + label + " graph failed";
+            return false;
+        }
+        if (ended != hipSuccess || graph == nullptr) {
+            if (graph != nullptr) hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
+            err = "verify: end streamed " + label + " capture: " + hipGetErrorString(ended);
+            return false;
+        }
+        const hipError_t instantiated = hipGraphInstantiateWithFlags(
+            &output, graph, hipGraphInstantiateFlagUseNodePriority);
+        hip_check_log(hipGraphDestroy(graph), "hipGraphDestroy");
+        if (instantiated != hipSuccess) {
+            err = "verify: instantiate streamed " + label + " graph: " + hipGetErrorString(instantiated);
+            output = nullptr;
+            return false;
+        }
+        const hipError_t uploaded = hipGraphUpload(output, cs_);
+        if (uploaded != hipSuccess) {
+            err = "verify: upload streamed " + label + " graph: " + hipGetErrorString(uploaded);
+            (void) hipGraphExecDestroy(output);
+            output = nullptr;
+            return false;
+        }
+        return true;
+    };
+
+    pdl_rec_ = false;
+    if (!capture_piece([&]() { return recorder.inputs(); }, graphs.inputs, "input")) {
+        if (graphs.inputs) (void) hipGraphExecDestroy(graphs.inputs);
+        return false;
+    }
+    for (int64_t layer = 0; layer < g_->n_layers; ++layer) {
+        const std::string label = "layer-" + std::to_string(layer);
+        if (!capture_piece([&]() {
+                return recorder.muse_pre(layer) && recorder.muse_post(layer);
+            }, graphs.layers[(size_t) layer], label)) {
+            if (graphs.inputs) (void) hipGraphExecDestroy(graphs.inputs);
+            for (hipGraphExec_t exec : graphs.layers) if (exec) (void) hipGraphExecDestroy(exec);
+            return false;
+        }
+    }
+    if (!capture_piece([&]() { return recorder.head(); }, graphs.head, "head")) {
+        if (graphs.inputs) (void) hipGraphExecDestroy(graphs.inputs);
+        for (hipGraphExec_t exec : graphs.layers) if (exec) (void) hipGraphExecDestroy(exec);
+        if (graphs.head) (void) hipGraphExecDestroy(graphs.head);
+        return false;
+    }
+    const hipError_t synchronized = hipStreamSynchronize(cs_);
+    if (synchronized != hipSuccess) {
+        if (graphs.inputs) (void) hipGraphExecDestroy(graphs.inputs);
+        for (hipGraphExec_t exec : graphs.layers) if (exec) (void) hipGraphExecDestroy(exec);
+        if (graphs.head) (void) hipGraphExecDestroy(graphs.head);
+        err = std::string("verify: synchronize streamed graph uploads: ") + hipGetErrorString(synchronized);
+        return false;
+    }
+    dense_graphs_.emplace(T, std::move(graphs));
+    basalt::log::info("basalt verify", "captured streamed Muse window T=%d as input + %lld layer graphs + head",
+                      T, (long long) g_->n_layers);
+    return true;
+}
+
 bool Verifier::capture(int T, std::string& err) {
+    if (g_ != nullptr && g_->dense() && ss_ != nullptr && ss_->dense_stream != nullptr &&
+        ss_->dense_stream->loaded()) {
+        return capture_dense_streamed(T, err);
+    }
     hipGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     if (exec_t != nullptr) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;

@@ -387,6 +387,12 @@ public:
 
 private:
     struct WindowRecorder;
+    struct DenseWindowGraphs {
+        hipGraphExec_t inputs = nullptr;
+        std::vector<hipGraphExec_t> layers;
+        hipGraphExec_t head = nullptr;
+    };
+    bool capture_dense_streamed(int T, std::string& err);
     bool main_high_ = false;
     PeerExperts* peer_ = nullptr;
     std::vector<PeerExperts*> xpeers_;
@@ -463,6 +469,7 @@ private:
     /// slots the rows are is data (the staged segment tables), so a membership change re-records nothing.
     std::map<uint64_t, hipGraphExec_t> exec_bm_;
     std::map<int, hipGraphExec_t> commit_bm_;
+    std::map<int, DenseWindowGraphs> dense_graphs_;
     int last_rows_[8] = {};                ///< the slot of each row of the last batch window
     const int32_t* bh_d_ = nullptr;        ///< set_batch_history
     int bh_len_ = 0;

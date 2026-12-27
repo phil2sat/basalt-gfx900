@@ -70,6 +70,12 @@ Verifier::~Verifier() {
         if (kv.second) hip_check_log(hipGraphExecDestroy(kv.second), "hipGraphExecDestroy");
     for (auto& kv : commit_bm_)
         if (kv.second) hip_check_log(hipGraphExecDestroy(kv.second), "hipGraphExecDestroy");
+    for (auto& kv : dense_graphs_) {
+        if (kv.second.inputs) hip_check_log(hipGraphExecDestroy(kv.second.inputs), "hipGraphExecDestroy");
+        for (hipGraphExec_t exec : kv.second.layers)
+            if (exec) hip_check_log(hipGraphExecDestroy(exec), "hipGraphExecDestroy");
+        if (kv.second.head) hip_check_log(hipGraphExecDestroy(kv.second.head), "hipGraphExecDestroy");
+    }
     if (arena_b_) hip_check_log(hipFree(arena_b_), "hipFree");
     if (logit_bias_device_) hip_check_log(hipFree(logit_bias_device_), "hipFree");
     if (row_bias_device_) hip_check_log(hipFree(row_bias_device_), "hipFree");

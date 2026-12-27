@@ -7,6 +7,7 @@
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/platform/compiler.hpp"
@@ -159,7 +160,28 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     set_head_keep(head_keep());
     if (!hs_launch(T, err)) return false;
     if (!conversation_ring_prepare_write(ss, g, pos0, T, cs_, err)) return false;
-    const hipError_t le = hipGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+    hipError_t le = hipSuccess;
+    const auto dense_graph = dense_graphs_.find(T);
+    if (dense_graph != dense_graphs_.end()) {
+        const DenseWindowGraphs& graphs = dense_graph->second;
+        if (graphs.inputs == nullptr || graphs.head == nullptr ||
+            graphs.layers.size() != (size_t) g.n_layers || ss.dense_stream == nullptr ||
+            !ss.dense_stream->loaded()) {
+            err = "verify: streamed Muse graph set is incomplete";
+            return false;
+        }
+        le = hipGraphLaunch(graphs.inputs, cs_);
+        for (int64_t layer = 0; le == hipSuccess && layer < g.n_layers; ++layer) {
+            if (!ss.dense_stream->stage_layer(layer, (void*) cs_, err)) {
+                err = "verify: stage target layer " + std::to_string(layer) + ": " + err;
+                return false;
+            }
+            le = hipGraphLaunch(graphs.layers[(size_t) layer], cs_);
+        }
+        if (le == hipSuccess) le = hipGraphLaunch(graphs.head, cs_);
+    } else {
+        le = hipGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+    }
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
     if (le != hipSuccess) { err = std::string("verify: launch: ") + hipGetErrorString(le); return false; }
