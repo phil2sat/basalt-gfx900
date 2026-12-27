@@ -5,6 +5,8 @@
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "helpers.hpp"
 
+namespace basalt::models::museglimmer::core { class DFlashModel; }
+
 namespace basalt::models::museglimmer::generate {
 
 // Startup phases keep their resources on the stack until the following phases return.
@@ -75,6 +77,7 @@ struct Context {
     uint64_t* slot_kv_rocm0 = nullptr;
     bool* slot0_is_solo = nullptr;
     basalt::models::museglimmer::core::MtpDrafter* mtp = nullptr;
+    basalt::models::museglimmer::core::DFlashModel* dflash = nullptr;
     const bool* mtp_on = nullptr;
     const basalt::models::museglimmer::core::QsaState *const* mtp_kv = nullptr;
     const int64_t* n_vocab = nullptr;

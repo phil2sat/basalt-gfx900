@@ -3,6 +3,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "context.hpp"
 
 namespace basalt::models::museglimmer::generate {
@@ -18,6 +19,26 @@ int weights(Context& context) {
     auto& skip = *context.skip;
     auto& hc8_names = *context.hc8_names;
     auto& pool_bytes = *context.pool_bytes;
+    auto& model_file = *context.model_file;
+
+    // The DFlash GGUF is a separate architecture inside the .basalt pack. Keep its file mapping alive through
+    // sessions, graph capture, and serving; the execution path will consume the validated target taps below.
+    basalt::models::museglimmer::core::DFlashModel dflash;
+    const basalt::core::FileRange dflash_section = model_file.range("dflash/gguf");
+    if (!dflash_section.empty()) {
+        if (o.native_shards.empty() || !dflash.inspect(dflash_section, o.native_shards.front(), g, err))
+            return fatal_start_error(err.empty() ? "DFlash section has no target GGUF metadata source" : err);
+        basalt::log::info("basalt museglimmer", "DFlash-2 assistant: %d layers, block %d, %zu target taps, "
+                          "%zu tensors, %.2f GiB of packed tensor payload (%.2f GiB including alignment); "
+                          "embedded in %s",
+                          dflash.geometry().layers, dflash.geometry().block_size,
+                          dflash.geometry().target_layers.size(), dflash.tensor_count(),
+                          (double) dflash.weight_bytes() / 1073741824.0,
+                          (double) dflash.device_bytes() / 1073741824.0, o.model.c_str());
+    } else if (o.spec > 1) {
+        return fatal_start_error("--spec requires the Muse Glimmer DFlash-2 assistant in the pack's dflash/gguf section");
+    }
+    context.dflash = &dflash;
 
     // ---- the model's bytes from the model file's tables: the dense weights, the 8-bit copies, the draft layer, the head
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
