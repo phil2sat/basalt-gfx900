@@ -36,7 +36,7 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
         return false;
     }
     // Sliding dense Muse layers store a modulo-position ring, so snapshots hold only the backed cells.
-    const bool dense_ring = conversation_conversation_kv_only_dense(g);
+    const bool dense_ring = conversation_kv_only_dense(g);
     const int64_t extent = dense_ring ? std::min<int64_t>(upto, st.max_cells) : upto;
     if (!valid_extent(st, extent, error)) return false;
     if (st.kv_hybrid && (st.kv_mode != 0 || st.kv_q4 || st.kv_int8)) {
