@@ -18,6 +18,9 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <array>
+#include <map>
+#include <memory>
 
 namespace basalt::models::museglimmer::core {
 namespace {
@@ -159,6 +162,255 @@ bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const 
             return false;
         }
         skip.insert(name);
+    }
+    return true;
+}
+
+
+namespace {
+
+constexpr const char* kMuseDenseRoles[] = {
+    ".attn_q.weight",
+    ".attn_gate.weight",
+    ".attn_k.weight",
+    ".attn_v.weight",
+    ".attn_output.weight",
+    ".ffn_gate.weight",
+    ".ffn_up.weight",
+    ".ffn_down.weight",
+};
+constexpr size_t kMuseDenseRoleCount = sizeof(kMuseDenseRoles) / sizeof(kMuseDenseRoles[0]);
+
+int muse_dense_role(const std::string& name) {
+    for (size_t i = 0; i < kMuseDenseRoleCount; ++i)
+        if (name.ends_with(kMuseDenseRoles[i])) return (int) i;
+    return -1;
+}
+
+bool parse_dense_layer(const std::string& name, int64_t& layer) {
+    if (name.rfind("blk.", 0) != 0) return false;
+    const char* begin = name.c_str() + 4;
+    char* end = nullptr;
+    const long value = std::strtol(begin, &end, 10);
+    if (end == begin || end == nullptr || *end != '.') return false;
+    layer = (int64_t) value;
+    return layer >= 0;
+}
+
+struct DenseStreamRecord {
+    const TensorInfo* tensor = nullptr;
+    size_t shard = 0;
+    int64_t layer = -1;
+    int role = -1;
+    uint64_t bytes = 0;
+    WeightRef* ref = nullptr;
+};
+
+bool collect_dense_stream_records(const std::vector<std::string>& shards, int64_t layer_lo, int64_t n_layers,
+                                  WeightTable* table, std::vector<DenseStreamRecord>& records,
+                                  std::array<uint64_t, kMuseDenseRoleCount>& role_max, uint64_t& scratch_bytes,
+                                  std::string& err, std::unique_ptr<GgufModel>* keep_model) {
+    if (shards.empty()) {
+        err = "native dense stream: no source GGUF shards";
+        return false;
+    }
+    if (layer_lo < 0 || layer_lo >= n_layers) {
+        err = "native dense stream: layer range must begin inside the target model";
+        return false;
+    }
+    try {
+        auto model = std::make_unique<GgufModel>(shards);
+        const std::string architecture_error = basalt::model::check_architecture(model->meta());
+        if (!architecture_error.empty()) {
+            err = "native dense stream: " + architecture_error;
+            return false;
+        }
+        for (size_t shard = 0; shard < model->size(); ++shard) {
+            const GgufFile& file = model->shard(shard);
+            for (const TensorInfo& tensor : file.tensors()) {
+                const int role = muse_dense_role(tensor.name);
+                if (role < 0) continue;
+                int64_t layer = -1;
+                if (!parse_dense_layer(tensor.name, layer) || layer < layer_lo || layer >= n_layers) continue;
+                if (!basalt::kernels::native_mmvq_supported(tensor.type) || tensor.shape.size() != 2) continue;
+                if (!model->in_bounds(tensor, shard)) {
+                    err = "native dense stream: truncated source tensor " + tensor.name;
+                    return false;
+                }
+                const uint64_t bytes = basalt::kernels::native_mmvq_weight_bytes(
+                    tensor.type, (int) tensor.shape[0], (int) tensor.shape[1]);
+                if (bytes != tensor_payload_bytes(tensor)) {
+                    err = "native dense stream: source/destination byte mismatch for " + tensor.name;
+                    return false;
+                }
+                WeightRef* ref = table != nullptr ? table->row(tensor.name) : nullptr;
+                if (table != nullptr) {
+                    if (ref == nullptr || !ref->quantized() || ref->ne0 != (int64_t) tensor.shape[0] ||
+                        ref->ne1 != (int64_t) tensor.shape[1] || ref->native_data != nullptr) {
+                        err = "native dense stream: tensor is absent, incompatible, or already bound: " + tensor.name;
+                        return false;
+                    }
+                }
+                records.push_back({&tensor, shard, layer, role, bytes, ref});
+                role_max[(size_t) role] = std::max(role_max[(size_t) role], bytes);
+                if (table != nullptr) scratch_bytes = (std::max)(scratch_bytes,
+                    basalt::kernels::native_q8_1_bytes((int) tensor.shape[0]));
+            }
+        }
+        if (records.empty()) {
+            err = "native dense stream: no supported Muse Glimmer dense projection tensors in the selected layers";
+            return false;
+        }
+
+        // Every streamed layer has the same eight dense projection roles. Some source quantization types have
+        // different byte counts, so the shared slot reserves the largest encoding seen for each role.
+        for (int64_t layer = layer_lo; layer < n_layers; ++layer) {
+            size_t found = 0;
+            for (const DenseStreamRecord& record : records) found += record.layer == layer;
+            if (found == 0) {
+                err = "native dense stream: layer " + std::to_string(layer) +
+                      " has no supported native projection; refusing an incomplete streaming range";
+                return false;
+            }
+        }
+        if (keep_model != nullptr) *keep_model = std::move(model);
+        return true;
+    } catch (const std::exception& error) {
+        err = std::string("native dense stream: ") + error.what();
+        return false;
+    }
+}
+
+uint64_t dense_stream_slot_bytes(const std::array<uint64_t, kMuseDenseRoleCount>& role_max,
+                                 std::array<uint64_t, kMuseDenseRoleCount>* offsets) {
+    uint64_t cursor = 0;
+    for (size_t role = 0; role < kMuseDenseRoleCount; ++role) {
+        if (offsets != nullptr) (*offsets)[role] = cursor;
+        cursor = (cursor + 255ull) & ~255ull;
+        cursor += role_max[role];
+    }
+    return cursor;
+}
+
+}  // namespace
+
+NativeDenseStream::~NativeDenseStream() {
+    int previous = -1;
+    const bool have_previous = hipGetDevice(&previous) == hipSuccess;
+    if (device_ >= 0 && (!have_previous || previous != device_)) (void) hipSetDevice(device_);
+    if (scratch_ != nullptr) hip_check_log(hipFree(scratch_), "hipFree");
+    if (slot_ != nullptr) hip_check_log(hipFree(slot_), "hipFree");
+    if (have_previous && previous >= 0 && previous != device_) (void) hipSetDevice(previous);
+}
+
+bool NativeDenseStream::plan_bytes(const std::vector<std::string>& shards, int64_t layer_lo, int64_t n_layers,
+                                   uint64_t& slot_bytes, uint64_t& scratch_bytes, std::string& err) {
+    slot_bytes = 0;
+    scratch_bytes = 0;
+    std::vector<DenseStreamRecord> records;
+    std::array<uint64_t, kMuseDenseRoleCount> role_max{};
+    if (!collect_dense_stream_records(shards, layer_lo, n_layers, nullptr, records, role_max,
+                                       scratch_bytes, err, nullptr))
+        return false;
+    slot_bytes = dense_stream_slot_bytes(role_max, nullptr);
+    return slot_bytes != 0 && scratch_bytes != 0;
+}
+
+bool NativeDenseStream::load(const std::vector<std::string>& shards, WeightTable& table, int64_t layer_lo,
+                             int64_t n_layers, std::string& err) {
+    if (slot_ != nullptr || scratch_ != nullptr || model_ != nullptr) {
+        err = "native dense stream: already loaded";
+        return false;
+    }
+    std::vector<DenseStreamRecord> records;
+    std::array<uint64_t, kMuseDenseRoleCount> role_max{};
+    uint64_t scratch_bytes = 0;
+    std::unique_ptr<GgufModel> model;
+    if (!collect_dense_stream_records(shards, layer_lo, n_layers, &table, records, role_max,
+                                      scratch_bytes, err, &model))
+        return false;
+
+    std::array<uint64_t, kMuseDenseRoleCount> offsets{};
+    const uint64_t slot_bytes = dense_stream_slot_bytes(role_max, &offsets);
+    int device = 0;
+    if (hipGetDevice(&device) != hipSuccess) {
+        err = "native dense stream: cannot query the active HIP device";
+        return false;
+    }
+    void* slot = nullptr;
+    void* scratch = nullptr;
+    if (slot_bytes == 0 || slot_bytes > (std::numeric_limits<size_t>::max)() ||
+        hipMalloc(&slot, (size_t) slot_bytes) != hipSuccess) {
+        (void) hipGetLastError();
+        err = "native dense stream: cannot allocate the reusable layer slot (" +
+              std::to_string(slot_bytes >> 20) + " MiB)";
+        return false;
+    }
+    if (scratch_bytes == 0 || scratch_bytes > (std::numeric_limits<size_t>::max)() ||
+        hipMalloc(&scratch, (size_t) scratch_bytes) != hipSuccess) {
+        (void) hipGetLastError();
+        (void) hipFree(slot);
+        err = "native dense stream: cannot allocate the shared Q8_1 scratch";
+        return false;
+    }
+
+    std::map<int64_t, std::vector<Entry>> layers;
+    for (const DenseStreamRecord& record : records) {
+        Entry entry;
+        entry.tensor = record.tensor;
+        entry.shard = record.shard;
+        entry.role = record.role;
+        entry.bytes = record.bytes;
+        entry.slot_offset = offsets[(size_t) record.role];
+        entry.ref = record.ref;
+        if (entry.ref == nullptr) {
+            (void) hipFree(scratch);
+            (void) hipFree(slot);
+            err = "native dense stream: an internal tensor reference is missing";
+            return false;
+        }
+        entry.ref->native_data = (uint8_t*) slot + entry.slot_offset;
+        entry.ref->native_type = (int) entry.tensor->type;
+        entry.ref->native_q8_1 = scratch;
+        layers[record.layer].push_back(entry);
+    }
+
+    model_ = std::move(model);
+    layers_.swap(layers);
+    slot_ = slot;
+    scratch_ = scratch;
+    device_ = device;
+    layer_lo_ = layer_lo;
+    n_layers_ = n_layers;
+    slot_bytes_ = slot_bytes;
+    scratch_bytes_ = scratch_bytes;
+    basalt::log::info("basalt native dense", "streaming target layers %lld-%lld through a %.2f MiB slot "
+                      "(%.2f MiB Q8_1 scratch) on HIP%d",
+                      (long long) layer_lo_, (long long) n_layers_ - 1,
+                      (double) slot_bytes_ / 1048576.0, (double) scratch_bytes_ / 1048576.0, device_);
+    return true;
+}
+
+bool NativeDenseStream::stage_layer(int64_t layer, void* stream, std::string& err) const {
+    if (slot_ == nullptr) return true;
+    const auto it = layers_.find(layer);
+    if (it == layers_.end()) return true;
+    int current = -1;
+    if (hipGetDevice(&current) != hipSuccess || current != device_) {
+        err = "native dense stream: layer " + std::to_string(layer) + " was staged on the wrong HIP device";
+        return false;
+    }
+    const hipStream_t cs = (hipStream_t) stream;
+    for (const Entry& entry : it->second) {
+        const GgufFile& source = model_->shard(entry.shard);
+        const void* src = source.tensor_data(*entry.tensor);
+        const hipError_t status = hipMemcpyAsync((uint8_t*) slot_ + entry.slot_offset, src,
+                                                 (size_t) entry.bytes, hipMemcpyHostToDevice, cs);
+        if (status != hipSuccess) {
+            err = "native dense stream: layer " + std::to_string(layer) + ", tensor " +
+                  entry.tensor->name + ": " + hipGetErrorString(status);
+            return false;
+        }
     }
     return true;
 }

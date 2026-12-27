@@ -58,7 +58,55 @@ private:
     uint64_t bytes_ = 0;
 };
 
-/// The dense index's rows the weight arena does NOT load, because the model file serves them elsewhere: the
+
+/// Streams the quantized Muse Glimmer dense projections of a contiguous tail of target layers through one fixed
+/// device slot. The WeightRefs keep stable pointers into that slot, so per-layer HIP graphs remain valid; stage_layer
+/// replaces the slot contents immediately before the host launches that layer's graph.
+class NativeDenseStream {
+public:
+    NativeDenseStream() = default;
+    ~NativeDenseStream();
+    NativeDenseStream(const NativeDenseStream&) = delete;
+    NativeDenseStream& operator=(const NativeDenseStream&) = delete;
+
+    /// Header-only estimate of the one-layer device slot. Includes role alignment and the shared Q8_1 scratch.
+    static bool plan_bytes(const std::vector<std::string>& shards, int64_t layer_lo, int64_t n_layers,
+                           uint64_t& slot_bytes, uint64_t& scratch_bytes, std::string& err);
+
+    /// Map the source shards and bind their [layer_lo, n_layers) projections to one reusable slot.
+    bool load(const std::vector<std::string>& shards, WeightTable& table, int64_t layer_lo,
+              int64_t n_layers, std::string& err);
+    /// Queue the selected target layer's original GGUF matrices into their stable slot addresses.
+    bool stage_layer(int64_t layer, void* stream, std::string& err) const;
+
+    bool loaded() const { return slot_ != nullptr; }
+    int64_t layer_lo() const { return layer_lo_; }
+    int64_t n_layers() const { return n_layers_; }
+    uint64_t slot_bytes() const { return slot_bytes_; }
+    uint64_t scratch_bytes() const { return scratch_bytes_; }
+
+private:
+    struct Entry {
+        const TensorInfo* tensor = nullptr;
+        size_t shard = 0;
+        int role = -1;
+        uint64_t bytes = 0;
+        uint64_t slot_offset = 0;
+        WeightRef* ref = nullptr;
+    };
+
+    std::unique_ptr<GgufModel> model_;
+    std::map<int64_t, std::vector<Entry>> layers_;
+    void* slot_ = nullptr;
+    void* scratch_ = nullptr;
+    int device_ = -1;
+    int64_t layer_lo_ = 0;
+    int64_t n_layers_ = 0;
+    uint64_t slot_bytes_ = 0;
+    uint64_t scratch_bytes_ = 0;
+};
+
+/// The dense index's rows the weight arena does NOT load, because the
 /// projections NativeDense uploads from the GGUF view (`served_names`), the head and the token embedding, a PLE key
 /// the index keeps in the arena when it is unquantized, and every row the index lists with a shape alone
 /// (`dst_bytes == 0`) - the hyper-connection matrices the engine reads from their 8-bit copies are that case.  Those
