@@ -1,0 +1,229 @@
+#include "basalt/models/museglimmer/kernels/dflash.hpp"
+
+#include <hip/hip_bf16.h>
+#include <hip/hip_runtime.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+
+namespace basalt::models::museglimmer::kernels {
+namespace {
+
+constexpr int kThreads = 256;
+constexpr int kWave = 64;
+constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
+
+void check_launch(const char* name) {
+    const hipError_t error = hipPeekAtLastError();
+    if (error != hipSuccess) {
+        std::fprintf(stderr, "DFlash kernel %s: %s\n", name, hipGetErrorString(error));
+        std::abort();
+    }
+}
+
+__global__ void dflash_conv2_kernel(const float* __restrict__ x,
+                                    const float* __restrict__ dynamic,
+                                    const float* __restrict__ base,
+                                    float* __restrict__ out,
+                                    int rows, int hidden, int group_size,
+                                    int kernel_size, int side) {
+    const int64_t index = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t total = (int64_t) rows * hidden;
+    if (index >= total) return;
+
+    const int row = (int) (index / hidden);
+    const int channel = (int) (index - (int64_t) row * hidden);
+    const int group = channel / group_size;
+    const int dynamic_stride = (hidden / group_size) * kernel_size * 2;
+
+    float value = 0.0f;
+    for (int tap = 0; tap < kernel_size; ++tap) {
+        const int source_row = row - tap;
+        if (source_row < 0) continue;
+        const int base_index = channel + hidden * (tap + kernel_size * side);
+        const int dynamic_index = row * dynamic_stride + group * kernel_size * 2 + tap * 2 + side;
+        const float coefficient = base[base_index] + dynamic[dynamic_index];
+        value = fmaf(coefficient, x[(int64_t) source_row * hidden + channel], value);
+    }
+    out[index] = value;
+}
+
+__global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
+                                                const float* __restrict__ gate,
+                                                const uint16_t* __restrict__ predecessor,
+                                                const uint16_t* __restrict__ successor,
+                                                const int32_t* __restrict__ anchor,
+                                                float* __restrict__ lattice,
+                                                int rows, int vocab, int stride, int top_k,
+                                                int rank, float softcap) {
+    const int row = (int) blockIdx.x + 1;
+    if (row >= rows) return;
+
+    __shared__ float local_values[kThreads * 16];
+    __shared__ int32_t local_ids[kThreads * 16];
+    __shared__ float best_values[16];
+    __shared__ int32_t best_ids[16];
+
+    const int tid = (int) threadIdx.x;
+    float values[16];
+    int32_t ids[16];
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        values[k] = -INFINITY;
+        ids[k] = 0x7fffffff;
+    }
+
+    const float* row_logits = logits + (int64_t) row * vocab;
+    for (int token = tid; token < vocab; token += kThreads) {
+        const float score = row_logits[token];
+        int insert = -1;
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+            if (score > values[k] || (score == values[k] && token < ids[k])) {
+                insert = k;
+                break;
+            }
+        }
+        if (insert >= 0) {
+#pragma unroll
+            for (int k = 15; k > 0; --k) {
+                if (k > insert) {
+                    values[k] = values[k - 1];
+                    ids[k] = ids[k - 1];
+                }
+            }
+            values[insert] = score;
+            ids[insert] = token;
+        }
+    }
+
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        local_values[tid * 16 + k] = values[k];
+        local_ids[tid * 16 + k] = ids[k];
+    }
+    __syncthreads();
+
+    if (tid == 0) {
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+            best_values[k] = -INFINITY;
+            best_ids[k] = 0x7fffffff;
+        }
+        for (int i = 0; i < kThreads * 16; ++i) {
+            const float score = local_values[i];
+            const int32_t token = local_ids[i];
+            int insert = -1;
+#pragma unroll
+            for (int k = 0; k < 16; ++k) {
+                if (score > best_values[k] || (score == best_values[k] && token < best_ids[k])) {
+                    insert = k;
+                    break;
+                }
+            }
+            if (insert >= 0) {
+                for (int k = 15; k > insert; --k) {
+                    best_values[k] = best_values[k - 1];
+                    best_ids[k] = best_ids[k - 1];
+                }
+                best_values[insert] = score;
+                best_ids[insert] = token;
+            }
+        }
+    }
+    __syncthreads();
+
+    float* lattice_row = lattice + (int64_t) row * stride;
+    if (tid < top_k) lattice_row[tid] = (float) best_ids[tid];
+
+    // One thread per (previous candidate, current candidate) edge.
+    const int edge = tid;
+    const int previous = edge / top_k;
+    const int current = edge - previous * top_k;
+    if (previous < top_k) {
+        const int32_t previous_token = row == 1
+            ? *anchor
+            : (int32_t) lattice[(int64_t) (row - 1) * stride + previous];
+        const int32_t current_token = best_ids[current];
+        const uint16_t* pred = predecessor + (int64_t) previous_token * rank;
+        const uint16_t* succ = successor + (int64_t) current_token * rank;
+        const float* g = gate + (int64_t) row * rank;
+        float transition = 0.0f;
+        for (int r = 0; r < rank; ++r) {
+            const float pv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(pred)[r]);
+            const float sv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(succ)[r]);
+            transition = fmaf(pv * g[r], sv, transition);
+        }
+        float score = transition + row_logits[current_token];
+        if (softcap > 0.0f) score = softcap * tanhf(score / softcap);
+        lattice_row[top_k + previous * top_k + current] = score;
+    }
+}
+
+__global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, int rows,
+                                             int stride, int top_k, int32_t* __restrict__ tokens) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    int previous = 0;
+    for (int row = 1; row < rows; ++row) {
+        const float* current = lattice + (int64_t) row * stride;
+        const float* scores = current + top_k + previous * top_k;
+        int best = 0;
+        float best_score = scores[0];
+        for (int k = 1; k < top_k; ++k) {
+            if (scores[k] > best_score) {
+                best_score = scores[k];
+                best = k;
+            }
+        }
+        tokens[row - 1] = (int32_t) current[best];
+        previous = best;
+    }
+}
+
+}  // namespace
+
+void dflash_conv2(const float* x, const float* dynamic, const float* base, float* out,
+                  int rows, int hidden, int group_size, int kernel_size, int side, void* stream) {
+    if (rows <= 0 || hidden <= 0 || group_size <= 0 || hidden % group_size != 0 ||
+        kernel_size <= 0 || kernel_size > 2 || side < 0 || side > 1 || !x || !dynamic || !base || !out || !stream) {
+        std::fprintf(stderr, "DFlash conv: invalid arguments\n");
+        std::abort();
+    }
+    const int64_t total = (int64_t) rows * hidden;
+    hipLaunchKernelGGL(dflash_conv2_kernel, dim3((unsigned) ((total + kThreads - 1) / kThreads)),
+                       dim3(kThreads), 0, (hipStream_t) stream, x, dynamic, base, out,
+                       rows, hidden, group_size, kernel_size, side);
+    check_launch("conv2");
+}
+
+void dflash_selector_lattice(const float* logits, const float* selector_gate,
+                             const uint16_t* predecessor, const uint16_t* successor,
+                             const int32_t* anchor, float* lattice,
+                             int rows, int vocab, int stride, int top_k, int rank,
+                             float softcap, void* stream) {
+    if (rows < 2 || vocab <= 0 || stride < top_k + top_k * top_k ||
+        top_k != 16 || rank <= 0 || !logits || !selector_gate || !predecessor ||
+        !successor || !anchor || !lattice || !stream) {
+        std::fprintf(stderr, "DFlash selector: invalid arguments\n");
+        std::abort();
+    }
+    hipLaunchKernelGGL(dflash_selector_lattice_kernel, dim3((unsigned) (rows - 1)),
+                       dim3(kThreads), 0, (hipStream_t) stream,
+                       logits, selector_gate, predecessor, successor, anchor, lattice,
+                       rows, vocab, stride, top_k, rank, softcap);
+    check_launch("selector_lattice");
+}
+
+void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
+                          int32_t* tokens, void* stream) {
+    if (rows < 2 || stride < top_k + top_k * top_k || top_k != 16 || !lattice || !tokens || !stream) {
+        std::fprintf(stderr, "DFlash selector walk: invalid arguments\n");
+        std::abort();
+    }
+    hipLaunchKernelGGL(dflash_selector_walk_kernel, dim3(1), dim3(1), 0, (hipStream_t) stream,
+                       lattice, rows, stride, top_k, tokens);
+    check_launch("selector_walk");
+}
+
+}  // namespace basalt::models::museglimmer::kernels

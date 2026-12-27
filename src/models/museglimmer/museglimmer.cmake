@@ -12,6 +12,7 @@ endif()
 # `museglimmer_hip_fallbacks.cpp` answers their entry points.
 set(_museglimmer_kernel_sources
   src/models/museglimmer/kernels/attn.cu
+  src/models/museglimmer/kernels/dflash.cu
   src/models/museglimmer/kernels/glue.cu
   src/models/museglimmer/kernels/ngram.cpp
   src/models/museglimmer/kernels/dec_moe.cu
