@@ -730,13 +730,20 @@ uint64_t ConversationStore::load_bytes(const Match& m) const {
     const Entry& e = *ep;
     if (e.job) return e.job->image.bytes();   // an upper bound for a copy out of the queue
     uint64_t n = (uint64_t) m.tokens * 4 * 3, state = 0;
+    auto ring_layer = [&](uint32_t index) {
+        for (const Section& head : e.table)
+            if (head.kind == kKvHead && head.index == index) return head.meta[7] > 0;
+        return false;
+    };
     for (const Section& s : e.table) {
         if (((s.kind >= kGdn && s.kind <= kBlockPos) || s.kind == kRingDelta) && s.index == kLive)
             state += s.bytes;
         if (s.kind == kKvRate) {
             // A wrapped dense ring stores all physical cells, even when the requested checkpoint is shorter.
-            const int64_t cells = s.meta[5] > 0 && s.meta[5] < (int64_t) e.ids.size()
-                                      ? s.meta[5] : std::min<int64_t>(m.tokens + 4, s.meta[5]);
+            const int64_t cells = ring_layer(s.index)
+                                      ? s.meta[5]
+                                      : (s.meta[5] > 0 && s.meta[5] < (int64_t) e.ids.size()
+                                             ? s.meta[5] : std::min<int64_t>(m.tokens + 4, s.meta[5]));
             n += (s.meta[0] + s.meta[1] + s.meta[2] + s.meta[3]) * (uint64_t) cells +
                  (uint64_t) s.meta[4] * (uint64_t) (cells / std::max<int64_t>(1, row_cells_) + 1);
         }
