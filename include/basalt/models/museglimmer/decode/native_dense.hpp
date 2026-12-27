@@ -2,11 +2,14 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
-namespace basalt::core { class LoadPlan; class WeightTable; struct Json; struct PackFiles; }
+namespace basalt { struct TensorInfo; class GgufModel; }
+namespace basalt::core { class LoadPlan; class WeightTable; struct WeightRef; struct Json; struct PackFiles; }
 
 namespace basalt::models::museglimmer::core {
 

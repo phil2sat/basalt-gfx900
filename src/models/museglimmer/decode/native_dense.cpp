@@ -251,9 +251,14 @@ bool collect_dense_stream_records(const std::vector<std::string>& shards, int64_
                         return false;
                     }
                 }
+                if (tensor.shape[0] == 0 || tensor.shape[0] > INT_MAX || tensor.shape[1] == 0 ||
+                    tensor.shape[1] > INT_MAX) {
+                    err = "native dense stream: tensor dimensions exceed native kernel limits: " + tensor.name;
+                    return false;
+                }
                 records.push_back({&tensor, shard, layer, role, bytes, ref});
                 role_max[(size_t) role] = std::max(role_max[(size_t) role], bytes);
-                if (table != nullptr) scratch_bytes = (std::max)(scratch_bytes,
+                scratch_bytes = (std::max)(scratch_bytes,
                     basalt::kernels::native_q8_1_bytes((int) tensor.shape[0]));
             }
         }
