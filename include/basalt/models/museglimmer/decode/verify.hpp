@@ -150,6 +150,14 @@ public:
     /// `max_t` <= kVerifyMaxT.  `head` may be null (the canonical head is then run per token).
     bool init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
               const NativeHead* head, int max_t, std::string& err);
+    /// Capture DFlash target-layer INPUT states in the verify graph. IDs are the GGUF's 1-based
+    /// dflash.target_layers values; the input to ID N is the residual after target layer N-2.
+    /// Must be set before the first run; the single-device Muse path is required.
+    bool set_target_taps(const std::vector<int64_t>& layer_ids, std::string& err);
+    /// Device buffer laid out [tap][max_t][n_embd], valid after each run on this verifier.
+    const float* target_taps() const { return target_taps_; }
+    int target_tap_count() const { return (int) target_tap_layers_.size(); }
+    int target_tap_stride() const { return max_t_; }
     /// The window capacity in rows given to init.  A batch planner must never build a window with more rows than this;
     /// kVerifyMaxT only bounds the graphs, not this verifier.
     int max_t() const { return max_t_; }
@@ -405,6 +413,7 @@ private:
     void dm_free();
     std::string peer_released();           ///< after a release: whether the peer window ended (see dm_note)
     bool capture(int T, std::string& err);
+    bool capture_target_tap(int64_t layer, int T, const float* hidden, hipStream_t stream, std::string& err);
     // run(), in three parts: the launch, the host's serving of the rings, the finish
     bool run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, hipEvent_t after = nullptr);
     bool run_serve(PoolMultiFn pool, void* user, std::string& err);
@@ -544,6 +553,8 @@ private:
     VerifyHits hits_;
     const NativeHead* head_ = nullptr;
     int max_t_ = 0;
+    std::vector<int64_t> target_tap_layers_;  // zero-based target layer indices, in DFlash tap order
+    float* target_taps_ = nullptr;            // [target tap][max_t][n_embd] device buffer
     int last_t_ = 0;
     int64_t last_pos0_ = 0;
     int32_t last_tokens_[8] = {};

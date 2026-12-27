@@ -100,6 +100,7 @@ Verifier::~Verifier() {
     if (commit_done_) hip_check_log(hipEventDestroy(commit_done_), "hipEventDestroy");
     if (ev_fork_) hip_check_log(hipEventDestroy(ev_fork_), "hipEventDestroy");
     if (ev_join_) hip_check_log(hipEventDestroy(ev_join_), "hipEventDestroy");
+    if (target_taps_) hip_check_log(hipFree(target_taps_), "hipFree");
     if (arena_) hip_check_log(hipFree(arena_), "hipFree");
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_};
@@ -396,6 +397,82 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
                  (double) count.used / 1048576.0,
                  dense ? " (dense: no experts)" : all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
+    return true;
+}
+
+bool Verifier::set_target_taps(const std::vector<int64_t>& layer_ids, std::string& err) {
+    if (g_ == nullptr || wt_ == nullptr || !g_->dense()) {
+        err = "DFlash taps require an initialized dense Muse Glimmer verifier";
+        return false;
+    }
+    if (target_taps_ != nullptr || !target_tap_layers_.empty()) {
+        err = "DFlash target taps are already configured";
+        return false;
+    }
+    if (lb_ != 0 || le_ != g_->n_layers || next_ != nullptr) {
+        err = "DFlash target taps require all 52 Muse Glimmer layers on one device";
+        return false;
+    }
+    if (layer_ids.empty()) {
+        err = "DFlash target tap list is empty";
+        return false;
+    }
+    target_tap_layers_.reserve(layer_ids.size());
+    int64_t previous = -1;
+    for (const int64_t id : layer_ids) {
+        // GGUF IDs are one-based input-state indices: ID 1 is the embedding output,
+        // ID 2 is the input to zero-based target layer 1, and so on.
+        const int64_t layer = id - 1;
+        if (id < 1 || layer < 0 || layer >= g_->n_layers || layer <= previous) {
+            target_tap_layers_.clear();
+            err = "DFlash target tap IDs must be strictly increasing and in [1, 52]";
+            return false;
+        }
+        target_tap_layers_.push_back(layer);
+        previous = layer;
+    }
+    const uint64_t rows = (uint64_t) target_tap_layers_.size() * (uint64_t) max_t_;
+    const uint64_t width = (uint64_t) g_->n_embd;
+    if (rows > (std::numeric_limits<uint64_t>::max)() / width / sizeof(float)) {
+        target_tap_layers_.clear();
+        err = "DFlash target tap buffer size overflow";
+        return false;
+    }
+    const uint64_t bytes = rows * width * sizeof(float);
+    const hipError_t status = hipMalloc((void**) &target_taps_, (size_t) bytes);
+    if (status != hipSuccess) {
+        target_tap_layers_.clear();
+        target_taps_ = nullptr;
+        err = std::string("DFlash target tap buffer allocation failed: ") + hipGetErrorString(status);
+        return false;
+    }
+    if (hipMemset(target_taps_, 0, (size_t) bytes) != hipSuccess) {
+        (void) hipFree(target_taps_);
+        target_taps_ = nullptr;
+        target_tap_layers_.clear();
+        err = "DFlash target tap buffer initialization failed";
+        return false;
+    }
+    basalt::log::info("basalt dflash", "%zu target hidden-state taps, %.1f MiB device buffer",
+                      target_tap_layers_.size(), (double) bytes / 1048576.0);
+    return true;
+}
+
+bool Verifier::capture_target_tap(int64_t layer, int T, const float* hidden, hipStream_t stream, std::string& err) {
+    if (target_taps_ == nullptr) return true;
+    const auto it = std::lower_bound(target_tap_layers_.begin(), target_tap_layers_.end(), layer);
+    if (it == target_tap_layers_.end() || *it != layer) return true;
+    const size_t tap = (size_t) (it - target_tap_layers_.begin());
+    const uint64_t row_bytes = (uint64_t) g_->n_embd * sizeof(float);
+    const uint64_t offset = (uint64_t) tap * (uint64_t) max_t_ * row_bytes;
+    const hipError_t status = hipMemcpyAsync((uint8_t*) target_taps_ + offset, hidden,
+                                             (size_t) T * (size_t) row_bytes,
+                                             hipMemcpyDeviceToDevice, stream);
+    if (status != hipSuccess) {
+        err = std::string("DFlash target hidden-state capture failed at layer ") +
+              std::to_string(layer) + ": " + hipGetErrorString(status);
+        return false;
+    }
     return true;
 }
 

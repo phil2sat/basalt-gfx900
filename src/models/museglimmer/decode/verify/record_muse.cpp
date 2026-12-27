@@ -23,6 +23,7 @@ bool Verifier::WindowRecorder::muse_pre(int64_t l) {
     using namespace basalt::models::museglimmer::kernels;
     using namespace basalt::models::museglimmer;
     const int n = T;
+    if (!v_.capture_target_tap(l, T, v_.emb_, cs, err)) return false;
     stamp(l, 0);
     const LayerView v(wt, l);
     const WeightRef* wq = need(v, "attn_q.weight", err);
