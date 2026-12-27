@@ -62,7 +62,9 @@ bool Verifier::WindowRecorder::muse_pre(int64_t l) {
     attn_qk_prepare(v_.qcur_, v_.kcur_, v_.vcur_, (const float*) w_qn->data, (const float*) w_kn->data,
                     (float) g.rms_eps, rope, v_.pos_, n, (int) NH, (int) NKV, v_.qcur_, st.k_pool, st.v_pool,
                     /*cell0=*/0, cs, (int) HD, /*gated=*/false, st.max_cells, /*cell0_dev=*/v_.pos_);
-    attn_decode(v_.qcur_, st.k_pool, st.v_pool, v_.pos_, n, st.max_cells, st.max_cells, kDecodeSplits, st.page_table,
+    // attn_decode consumes [T] positions; v_.pos_ itself is the [T][3] RoPE position table.
+    attn_decode(v_.qcur_, st.k_pool, st.v_pool, v_.pos_ + (int64_t) T * 3, n, st.max_cells, st.max_cells,
+                kDecodeSplits, st.page_table,
                 st.page_table, (int) s.page_size, v_.muse_work_, v_.attn_, cs);
     attn_gate_mul(v_.attn_, v_.muse_gate_, (int64_t) n * QD, cs);
     if (!muse_proj(wo, v.name("attn_output.weight"), v_.attn_, bo, QD, E)) return false;

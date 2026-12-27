@@ -46,9 +46,15 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         for (int64_t h = 0; h < g.n_head_kv; ++h) pk[t * g.n_head_kv + h] = pos_t;
         for (int64_t h = 0; h < g.idx_q_heads; ++h) pi[t * g.idx_q_heads + h] = pos_t;
     }
-    if (g.dense())   // Muse's window reads attn_qk_prepare's [T][3] positions, not the [T][n_head] layout above
-        for (int t = 0; t < T; ++t)
-            for (int a = 0; a < 3; ++a) h_pos_[t * 3 + a] = (int32_t) (pos0 + t);
+    if (g.dense()) {
+        // attn_qk_prepare reads [T][3], while attn_decode reads one contiguous position per row.
+        // Keep both layouts in the unused head-position span of this dense-only allocation.
+        for (int t = 0; t < T; ++t) {
+            const int32_t pos_t = (int32_t) (pos0 + t);
+            for (int a = 0; a < 3; ++a) h_pos_[t * 3 + a] = pos_t;
+            h_pos_[T * 3 + t] = pos_t;
+        }
+    }
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
     *(volatile uint32_t*) (h_flag_ + 8) = 0;
