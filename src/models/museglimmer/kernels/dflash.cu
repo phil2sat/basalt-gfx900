@@ -71,6 +71,22 @@ __global__ void dflash_scale_kernel(float* __restrict__ values, int64_t count, f
     if (i < count) values[i] *= scale;
 }
 
+
+__global__ void dflash_ingest_verify_taps_kernel(const float* __restrict__ verify_taps,
+                                                  float* __restrict__ features,
+                                                  int verify_stride, int source_row,
+                                                  int rows, int hidden, int tap_count) {
+    const int64_t index = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t total = (int64_t) rows * tap_count * hidden;
+    if (index >= total) return;
+    const int col = (int) (index % hidden);
+    const int tap_row = (int) (index / hidden);
+    const int tap = tap_row % tap_count;
+    const int row = tap_row / tap_count;
+    const int64_t source = ((int64_t) tap * verify_stride + source_row + row) * hidden + col;
+    features[index] = verify_taps[source];
+}
+
 __global__ void dflash_capture_tap_kernel(const float* __restrict__ hidden,
                                           float* __restrict__ features,
                                           int rows, int hidden_width, int tap, int tap_count) {
@@ -251,6 +267,23 @@ __global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, i
 }  // namespace
 
 
+
+
+void dflash_ingest_verify_taps(const float* verify_taps, float* features, int verify_stride,
+                               int source_row, int rows, int hidden, int tap_count, void* stream) {
+    if (verify_taps == nullptr || features == nullptr || verify_stride <= 0 ||
+        source_row < 0 || rows <= 0 || source_row + rows > verify_stride ||
+        hidden <= 0 || tap_count != 5 || stream == nullptr) {
+        std::fprintf(stderr, "DFlash verify taps: invalid arguments\\n");
+        std::abort();
+    }
+    const int64_t total = (int64_t) rows * tap_count * hidden;
+    hipLaunchKernelGGL(dflash_ingest_verify_taps_kernel,
+                       dim3((unsigned) ((total + kThreads - 1) / kThreads)), dim3(kThreads), 0,
+                       (hipStream_t) stream, verify_taps, features, verify_stride, source_row,
+                       rows, hidden, tap_count);
+    check_launch("ingest_verify_taps");
+}
 
 void dflash_scale(float* values, int64_t count, float scale, void* stream) {
     if (values == nullptr || count <= 0 || stream == nullptr || !std::isfinite(scale)) {

@@ -72,6 +72,9 @@ public:
     bool begin_prefill_chunk(int64_t rows, int64_t pos0, std::string& err);
     bool capture_target_layer(int64_t layer, const float* hidden_rows, void* stream, std::string& err);
     bool finish_prefill_chunk(std::string& err);
+    /// Retain the accepted draft-token target taps from a verifier window. Source layout is [tap][verify row][hidden].
+    bool ingest_verify_taps(const float* verify_taps, int verify_stride, int source_row, int rows,
+                            int64_t pos0, void* stream, std::string& err);
     void mark_prefill_consumed() { features_ready_ = false; }
     float* encoder_hidden() { return encoder_hidden_; }
     void* quant_scratch() { return quant_scratch_; }

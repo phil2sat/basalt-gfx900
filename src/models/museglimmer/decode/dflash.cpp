@@ -460,6 +460,31 @@ bool DFlashSession::capture_target_layer(int64_t layer, const float* hidden_rows
     return true;
 }
 
+bool DFlashSession::ingest_verify_taps(const float* verify_taps, int verify_stride, int source_row,
+                                       int rows, int64_t pos0, void* stream, std::string& err) {
+    if (arena_ == nullptr || verify_taps == nullptr || stream == nullptr ||
+        verify_stride <= 0 || source_row < 0 || rows < 1 ||
+        source_row > verify_stride || rows > verify_stride - source_row ||
+        rows > max_prompt_rows_ || pos0 < 0) {
+        err = "DFlash session: accepted verifier tap range is invalid";
+        return false;
+    }
+    int current = -1;
+    if (hipGetDevice(&current) != hipSuccess || current != device_) {
+        err = "DFlash session: accepted verifier taps were supplied on the wrong HIP device";
+        return false;
+    }
+    basalt::models::museglimmer::kernels::dflash_ingest_verify_taps(
+        verify_taps, target_features_, verify_stride, source_row, rows,
+        (int) geometry_.hidden, (int) geometry_.target_layers.size(), stream);
+    feature_rows_ = rows;
+    feature_pos_ = pos0;
+    tap_mask_ = (1u << (unsigned) geometry_.target_layers.size()) - 1u;
+    chunk_active_ = false;
+    features_ready_ = true;
+    return true;
+}
+
 bool DFlashSession::finish_prefill_chunk(std::string& err) {
     if (!chunk_active_) {
         err = "DFlash session: no active prompt chunk to finish";

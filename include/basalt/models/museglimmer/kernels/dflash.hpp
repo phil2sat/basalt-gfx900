@@ -11,6 +11,10 @@ void dflash_scale(float* values, int64_t count, float scale, void* stream);
 void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int hidden,
                         int tap, int tap_count, void* stream);
 
+/// Transpose accepted verifier taps [tap][verify row][hidden] into [accepted row][tap][hidden].
+void dflash_ingest_verify_taps(const float* verify_taps, float* features, int verify_stride,
+                               int source_row, int rows, int hidden, int tap_count, void* stream);
+
 /// Apply the assistant's per-head RMS K norm, NeoX RoPE, and write fp16 K/V rows to its sliding ring.
 void dflash_store_kv(const float* key_rows, const float* value_rows, const float* key_norm,
                      uint16_t* key_cache, uint16_t* value_cache, int rows, int kv_heads, int head_dim,
