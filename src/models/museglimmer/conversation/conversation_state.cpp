@@ -162,7 +162,7 @@ struct DenseRingLayer {
 };
 
 bool dense_ring_layer_layout(const QsaState& st, const ModelGeometry& g, int64_t ordinal,
-                             DenseRingLayer& out, std::string& error) {
+                             DenseRingLayer& out, std::string& error, bool allocate_pages = true) {
     if (st.max_cells <= 0 || st.max_cells % kDenseRingPageCells != 0 ||
         st.kv_mode != 0 || (st.kv_arena != nullptr && st.kv_arena->cells() < st.max_cells) || st.kv_k8v5 ||
         g.n_head_kv <= 0 || g.head_dim <= 0) {
@@ -202,8 +202,10 @@ bool dense_ring_layer_layout(const QsaState& st, const ModelGeometry& g, int64_t
         out.stride[1] = out.stride[0];
         if (!st.k_pool || !st.v_pool) goto missing;
     }
-    out.pages.resize((size_t) (st.max_cells / kDenseRingPageCells));
-    for (auto& page : out.pages) page = std::make_shared<DenseRingPage>();
+    if (allocate_pages) {
+        out.pages.resize((size_t) (st.max_cells / kDenseRingPageCells));
+        for (auto& page : out.pages) page = std::make_shared<DenseRingPage>();
+    }
     return true;
 
 missing:
@@ -263,15 +265,15 @@ bool dense_ring_page_copy(const QsaState& st, const DenseRingLayer& layer, size_
     return true;
 }
 
+bool dense_ring_same_geometry(const DenseRingLayer& x, const DenseRingLayer& y) {
+    return x.ordinal == y.ordinal && x.capacity == y.capacity && x.format == y.format &&
+           x.n_buffers == y.n_buffers && x.stride == y.stride;
+}
+
 bool dense_ring_same_layout(const std::vector<DenseRingLayer>& a, const std::vector<DenseRingLayer>& b) {
     if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        const auto& x = a[i];
-        const auto& y = b[i];
-        if (x.ordinal != y.ordinal || x.capacity != y.capacity || x.format != y.format ||
-            x.n_buffers != y.n_buffers || x.stride != y.stride || x.pages.size() != y.pages.size())
-            return false;
-    }
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!dense_ring_same_geometry(a[i], b[i]) || a[i].pages.size() != b[i].pages.size()) return false;
     return true;
 }
 
@@ -436,15 +438,20 @@ public:
     }
 
     bool compatible(const SessionState& ss, const ModelGeometry& g, std::string& error) const {
-        std::vector<DenseRingLayer> expected;
+        size_t li = 0;
         for (size_t j = 0; j < owned_qsa(ss); ++j) {
             const QsaState& st = owned(ss, j);
             if (st.max_cells >= ss.max_cells) continue;
-            DenseRingLayer layer;
-            if (!dense_ring_layer_layout(st, g, ss.qsa_ord0 + (int64_t) j, layer, error)) return false;
-            expected.push_back(std::move(layer));
+            DenseRingLayer expected;
+            if (!dense_ring_layer_layout(st, g, ss.qsa_ord0 + (int64_t) j, expected, error, false)) return false;
+            if (li >= layers.size() || !dense_ring_same_geometry(layers[li], expected) ||
+                layers[li].pages.size() != (size_t) (expected.capacity / kDenseRingPageCells)) {
+                error = "dense sliding K/V ring: session layout changed";
+                return false;
+            }
+            ++li;
         }
-        if (!dense_ring_same_layout(layers, expected)) {
+        if (li != layers.size()) {
             error = "dense sliding K/V ring: session layout changed";
             return false;
         }
