@@ -37,6 +37,24 @@ bool Verifier::WindowRecorder::head() {
         }
         for (int t = 0; t < T; ++t)
             rms_norm_rows(Ht(t), (const float*) wout->data, v_.head_mixed_ + (size_t) t * N, 1, N, (float) g.rms_eps, cs);
+
+        // Dense Muse has no HC head path: project the normalized residual directly with output.weight.
+        // The HC branch below performs its own mixing and projection, so it must remain separate.
+        if (v_.head_ == nullptr || !v_.head_->loaded()) {
+            err = "verify: Muse dense native output.weight is not loaded";
+            return false;
+        }
+        try {
+            native_quantize_q8_1(v_.head_mixed_, v_.xq_, (int) N, T, cs);
+            if (v_.head_->planes())
+                q80p_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs);
+            else
+                native_mmvq(v_.head_->type(), v_.head_->weights(), v_.xq_, v_.head_logits_,
+                            (int) N, (int) v_.n_vocab_, T, cs);
+        } catch (const std::exception& e) {
+            err = std::string("verify dense head: ") + e.what();
+            return false;
+        }
     } else {
         const WeightRef *hn = wt.find("output_hc_norm.weight"), *hd = wt.find("output_hc_down.weight"),
                         *hu = wt.find("output_hc_up.weight");
