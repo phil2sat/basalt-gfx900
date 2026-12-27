@@ -6,7 +6,10 @@
 #include "helpers.hpp"
 #include <memory>
 
-namespace basalt::models::museglimmer::core { class DFlashModel; }
+namespace basalt::models::museglimmer::core {
+class DFlashModel;
+class NativeDenseStream;
+}
 
 namespace basalt::models::museglimmer::generate {
 
@@ -80,6 +83,7 @@ struct Context {
     basalt::models::museglimmer::core::MtpDrafter* mtp = nullptr;
     std::shared_ptr<basalt::models::museglimmer::core::DFlashModel> dflash_storage;
     basalt::models::museglimmer::core::DFlashModel* dflash = nullptr;
+    basalt::models::museglimmer::core::NativeDenseStream* dense_stream = nullptr;
     const bool* mtp_on = nullptr;
     const basalt::models::museglimmer::core::QsaState *const* mtp_kv = nullptr;
     const int64_t* n_vocab = nullptr;

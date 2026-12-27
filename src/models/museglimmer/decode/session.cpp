@@ -2,6 +2,7 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
@@ -340,6 +341,10 @@ void gdn_point_at(const ModelGeometry& g, int64_t layer, SessionState& s) {
 
 /// The per-token staging every QSA layer's captured H2D reads FROM.  Must run before each replay: the graphs
 /// captured the SOURCE POINTER, not the value, and that is exactly why the buffers are pinned and fixed.
+bool stage_dense_layer(SessionState& s, int64_t layer, hipStream_t stream, std::string& err) {
+    return s.dense_stream == nullptr || s.dense_stream->stage_layer(layer, (void*) stream, err);
+}
+
 void stage_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s) {
     basalt::models::museglimmer::kernels::QsaShapes sh = basalt::models::museglimmer::kernels::qsa_real_shapes();
     sh.n_head = g.n_head;
@@ -445,6 +450,10 @@ bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, Sessi
     if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
     for (int64_t l = 0; l < g.n_layers; ++l) {
+        if (!stage_dense_layer(s, l, cs, err)) {
+            err = "session_replay: layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         const hipError_t e = hipGraphLaunch(gr.execs[l], cs);
         if (e != hipSuccess) {
             err = "session_replay: layer " + std::to_string(l) + ": " + hipGetErrorString(e);
@@ -464,6 +473,10 @@ bool session_replay_full(const ModelGeometry& g, int64_t pos, int32_t pos_base, 
     if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
     for (int64_t l = 0; l < g.n_layers; ++l) {
+        if (!stage_dense_layer(s, l, cs, err)) {
+            err = "session_replay_full: layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         // `pre[l]` then `post[l]`, in the order `session_loop` uses.  The two are ordered on one stream, and
         // `post[l]` reads what `pre[l]` wrote, so they cannot be reordered or run concurrently.
         hipError_t e = hipGraphLaunch(gr.execs[l], cs);
@@ -505,6 +518,10 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     } frees{&ev};
 
     for (int64_t l = 0; l < n; ++l) {
+        if (!stage_dense_layer(s, l, cs, err)) {
+            err = "session_replay_stages: layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         hip_check_log(hipEventRecord(ev[(size_t) (l * 4 + 0)], cs), "hipEventRecord");
         if (hipGraphLaunch(gr.preA[l], cs) != hipSuccess) { err = "stages: preA"; return false; }
         hip_check_log(hipEventRecord(ev[(size_t) (l * 4 + 1)], cs), "hipEventRecord");
@@ -556,6 +573,12 @@ bool session_replay_stage_sweep(const ModelGeometry& g, int64_t pos, int32_t pos
     }
     hip_check_log(hipEventRecord(a, cs), "hipEventRecord");
     for (int64_t l = 0; l < g.n_layers; ++l) {
+        if (!stage_dense_layer(s, l, cs, err)) {
+            hip_check_log(hipEventDestroy(a), "hipEventDestroy");
+            hip_check_log(hipEventDestroy(b), "hipEventDestroy");
+            err = "session_replay_stage_sweep: layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         const hipError_t e = hipGraphLaunch(gr.preP[k - 1][l], cs);
         if (e != hipSuccess) {
             hip_check_log(hipEventDestroy(a), "hipEventDestroy");
@@ -615,6 +638,10 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     double t[5] = {0, 0, 0, 0, 0};
     mixer_per_layer.assign((size_t) n, 0.0);
     for (int64_t l = 0; l < n; ++l) {
+        if (!stage_dense_layer(s, l, cs, err)) {
+            err = "session_replay_stage_prefixes: layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         // The residual as this layer receives it, before any prefix has advanced it.
         hip_check_log(hipMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), hipMemcpyDeviceToDevice, cs), "hipMemcpyAsync");
         for (int k = 1; k <= 5; ++k) {
@@ -793,6 +820,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             return false;
         }
     }
+    if (!stage_dense_layer(s, 0, cs, err)) return false;
     {
         const auto t0 = std::chrono::steady_clock::now();
         const hipError_t le = hipGraphLaunch(gr.execs[0], cs);
@@ -899,6 +927,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // the two are ordered on one stream and `pre[l+1]`'s first use of `bb.mixed`/`bb.inject` is its own
         // `gr_read`, which comes after `post[l]` has consumed them.
         if (l + 1 < g.n_layers) {
+            if (!stage_dense_layer(s, l + 1, cs, err)) return false;
             const hipError_t ne = hipGraphLaunch(gr.execs[l + 1], cs);
             if (ne != hipSuccess) {
                 err = "session_loop: launch pre[" + std::to_string(l + 1) + "]: " + hipGetErrorString(ne);
@@ -941,6 +970,10 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
         err.clear();
         // the layer's attention state: its own ordinal (`attn_state_index`: qwen4exp's QSA layers, Muse's every layer)
         QsaState& qst = s.qsa_states[attn_state_index(g, l)];
+        if (!stage_dense_layer(s, l, cs, err)) {
+            err = "layer " + std::to_string(l) + ": " + err;
+            return false;
+        }
         const bool ok = block_layer(tables, g, l, pos, pos_base, s.gdn, qst, s.qsa_bufs, s.moe, s.k,
                                     s.block, parts, stream, err, nullptr, s.ple.ready() ? &s.ple : nullptr);
         if (!ok) {
@@ -1045,6 +1078,10 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     ++tg.calls;
     stage_token(g, pos, pos_base, s);
+    if (s.dense_stream != nullptr && s.dense_stream->loaded()) {
+        err = "session_capture_token: a whole-token graph cannot replay with a streamed dense layer slot";
+        return false;
+    }
     doorbell_reset(*s.db);
     const hipError_t le = hipGraphLaunch(tg.exec, cs);
     if (le != hipSuccess) { err = std::string("session_run_token: launch: ") + hipGetErrorString(le); return false; }

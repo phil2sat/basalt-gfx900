@@ -30,6 +30,7 @@
 namespace basalt::models::museglimmer::core {
 
 class DenseKvRingManager;
+class NativeDenseStream;
 
 /// Everything a sequence needs that is NOT a weight: the per-layer state, the block scratch, and the pinned
 /// handoff between the GPU and the CPU expert pool.
@@ -71,6 +72,7 @@ struct SessionState {
     /// The doorbell the host loop polls.  Null until a caller provides one - the engine runs without it, and
     /// neither `session_token` nor `session_replay` looks at it.
     const Doorbell* db = nullptr;
+    NativeDenseStream* dense_stream = nullptr;  ///< optional fixed-slot source for streamed native target projections
 
     // ================================ THE PLE, AND IT IS SEQUENCE STATE ================================
     //

@@ -3,6 +3,7 @@
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/models/museglimmer/kernels/cvec.hpp"
@@ -128,6 +129,10 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
     basalt::core::progress_at("reading the prompt (batched): layer", l, p0);
     using namespace basalt::models::museglimmer::kernels;
+    if (ss.dense_stream != nullptr && !ss.dense_stream->stage_layer(l, m.cs, err)) {
+        err = "prefill: layer " + std::to_string(l) + ": " + err;
+        return false;
+    }
     const core::LayerView v(*m.wt, l);
     const int64_t E = g.n_embd, QD = (int64_t) g.n_head * g.head_dim, KD = (int64_t) g.n_head_kv * g.head_dim;
     const int64_t FFd = g.n_ff;
