@@ -1047,11 +1047,14 @@ ConversationRestore conversation_snapshot_restore(SavedConversation& image, Sess
         if (!base) return ConversationRestore::transfer_failed;
 
         // Rebuild every checkpoint against the same full-ring baseline before selecting the live prefix.
-        for (auto& checkpoint : image.checkpoints)
+        for (auto& checkpoint : image.checkpoints) {
             if (!conversation_ring_apply_delta(base, checkpoint.state_f, checkpoint.extension, error))
                 return ConversationRestore::transfer_failed;
+            checkpoint.state_f.clear();   // the applied page versions now own these bytes
+        }
         if (!conversation_ring_apply_delta(base, image.live.state_f, image.live.extension, error))
             return ConversationRestore::transfer_failed;
+        image.live.state_f.clear();
 
         // The checkpoint maps now hold references to the baseline pages. The live restore preserves
         // those pages before replacing the physical ring with the selected prefix's versions.
