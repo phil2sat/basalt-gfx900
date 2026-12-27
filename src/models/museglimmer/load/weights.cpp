@@ -8,6 +8,8 @@
 #include "basalt/models/museglimmer/decode/session.hpp"
 #include "context.hpp"
 
+#include <limits>
+
 namespace basalt::models::museglimmer::generate {
 
 int weights(Context& context) {
