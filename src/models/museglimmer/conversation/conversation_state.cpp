@@ -1038,12 +1038,20 @@ ConversationRestore conversation_snapshot_restore(SavedConversation& image, Sess
         if (!base) return ConversationRestore::transfer_failed;
 
         // Rebuild every checkpoint against the same full-ring baseline before selecting the live prefix.
+        bool live_is_checkpoint = false;
         for (auto& checkpoint : image.checkpoints) {
             if (!conversation_ring_apply_delta(base, checkpoint.state_f, checkpoint.extension, error))
                 return ConversationRestore::transfer_failed;
             basalt::core::CheckpointBytes{}.swap(checkpoint.state_f);   // release the applied serialized delta
+            if (checkpoint.ids == image.live.ids && checkpoint.imgs == image.live.imgs) {
+                // A cache hit at a checkpoint has the exact same ring delta in both payloads.
+                // Share its reconstructed page map instead of allocating a second pinned copy.
+                image.live.extension = checkpoint.extension;
+                live_is_checkpoint = true;
+            }
         }
-        if (!conversation_ring_apply_delta(base, image.live.state_f, image.live.extension, error))
+        if (!live_is_checkpoint &&
+            !conversation_ring_apply_delta(base, image.live.state_f, image.live.extension, error))
             return ConversationRestore::transfer_failed;
         basalt::core::CheckpointBytes{}.swap(image.live.state_f);
 
