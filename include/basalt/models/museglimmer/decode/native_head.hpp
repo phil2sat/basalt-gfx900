@@ -30,6 +30,9 @@ public:
     /// The bytes `load` uploads for `output.weight`, from the GGUF headers only.
     static bool plan_bytes(const std::vector<std::string>& shards, uint64_t& out, std::string& err);
     bool run(const float* mixed, float* logits, void* stream, std::string& err) const;
+    /// Multi-row form for DFlash's 16-token block. The native MMVQ backend accepts up to eight columns;
+    /// callers split larger blocks into ordered runs of at most eight rows.
+    bool run_rows(const float* mixed, float* logits, int rows, void* stream, std::string& err) const;
     uint64_t weight_bytes() const { return bytes_; }
     bool loaded() const { return weights_ != nullptr; }
     /// Plan v0.3 P6: the GGUF blocks, for the verify window's multi-column head.

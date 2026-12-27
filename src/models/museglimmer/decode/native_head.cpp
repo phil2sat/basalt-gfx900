@@ -77,7 +77,7 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         void* scratch = nullptr;
         hipError_t status = hipMalloc(&weights, bytes);
         if (status == hipSuccess)
-            status = hipMalloc(&scratch, basalt::kernels::native_q8_1_bytes((int) n_in, 1));
+            status = hipMalloc(&scratch, basalt::kernels::native_q8_1_bytes((int) n_in, 8));
         if (status != hipSuccess) {
             if (scratch) hip_check_log(hipFree(scratch), "hipFree");
             if (weights) hip_check_log(hipFree(weights), "hipFree");
@@ -132,19 +132,24 @@ bool NativeHead::finish(std::string& err) {
 }
 
 bool NativeHead::run(const float* mixed, float* logits, void* stream, std::string& err) const {
-    if (!loaded() || !mixed || !logits || !stream) {
-        err = "native head requires loaded weights, device buffers and an explicit stream";
+    return run_rows(mixed, logits, 1, stream, err);
+}
+
+bool NativeHead::run_rows(const float* mixed, float* logits, int rows, void* stream, std::string& err) const {
+    if (!loaded() || !mixed || !logits || !stream || rows < 1 || rows > 8) {
+        err = "native head requires loaded weights, device buffers, an explicit stream and 1..8 rows";
         return false;
     }
     try {
         if (type_ == 13) {
-            basalt::kernels::native_q5_k_f32(weights_, mixed, scratch_, logits, n_in_, n_out_, 1, stream);
-        } else if (planes_) {
-            basalt::kernels::native_quantize_q8_1(mixed, scratch_, n_in_, 1, stream);
-            basalt::models::museglimmer::kernels::q80p_mmvq(weights_, scratch_, logits, n_in_, n_out_, 1, stream);
+            basalt::kernels::native_q5_k_f32(weights_, mixed, scratch_, logits, n_in_, n_out_, rows, stream);
         } else {
-            basalt::kernels::native_quantize_q8_1(mixed, scratch_, n_in_, 1, stream);
-            basalt::kernels::native_mmvq(type_, weights_, scratch_, logits, n_in_, n_out_, 1, stream);
+            basalt::kernels::native_quantize_q8_1(mixed, scratch_, n_in_, rows, stream);
+            if (planes_) {
+                basalt::models::museglimmer::kernels::q80p_mmvq(weights_, scratch_, logits, n_in_, n_out_, rows, stream);
+            } else {
+                basalt::kernels::native_mmvq(type_, weights_, scratch_, logits, n_in_, n_out_, rows, stream);
+            }
         }
     } catch (const std::exception& error) {
         err = std::string("native head launch: ") + error.what();
