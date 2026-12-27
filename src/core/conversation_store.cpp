@@ -926,7 +926,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     };
     if (cut.live < 0) {
         bool live = false;
-        for (const Section& s : opened[0].tab) live = live || (s.kind >= kGdn && s.kind <= kBlockPos && s.index == kLive);
+        for (const Section& s : opened[0].tab)
+            live = live || (((s.kind >= kGdn && s.kind <= kBlockPos) || s.kind == kRingDelta) && s.index == kLive);
         if (!live) return fail("no state at the match", SIZE_MAX);
         read_state(0, kLive, img.live);
     }

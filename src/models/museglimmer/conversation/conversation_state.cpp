@@ -533,12 +533,7 @@ public:
             for (size_t pi = 0; pi < layers[li].pages.size(); ++pi)
                 identical = identical && layers[li].pages[pi] == snapshot.layers[li].pages[pi];
         if (identical) return true;
-        if (!prepare(ss, g, 0, ss.max_cells, stream, error)) return false;
-        bool identical = true;
-        for (size_t li = 0; li < layers.size(); ++li)
-            for (size_t pi = 0; pi < layers[li].pages.size(); ++pi)
-                identical = identical && layers[li].pages[pi] == snapshot.layers[li].pages[pi];
-        if (identical) return true;
+        // Preserve the currently live versions before copying the selected checkpoint pages back.
         if (!prepare(ss, g, 0, ss.max_cells, stream, error)) return false;
         for (size_t li = 0; li < layers.size(); ++li) {
             DenseRingLayer& current = layers[li];
