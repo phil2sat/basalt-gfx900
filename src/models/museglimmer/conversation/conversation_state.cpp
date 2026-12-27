@@ -163,7 +163,7 @@ struct DenseRingLayer {
 bool dense_ring_layer_layout(const QsaState& st, const ModelGeometry& g, int64_t ordinal,
                              DenseRingLayer& out, std::string& error) {
     if (st.max_cells <= 0 || st.max_cells % kDenseRingPageCells != 0 ||
-        st.kv_mode != 0 || st.kv_arena != nullptr || st.kv_k8v5 ||
+        st.kv_mode != 0 || (st.kv_arena != nullptr && st.kv_arena->cells() < st.max_cells) || st.kv_k8v5 ||
         g.n_head_kv <= 0 || g.head_dim <= 0) {
         error = "dense sliding K/V ring: unsupported layer storage or geometry";
         return false;
