@@ -117,10 +117,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     release_gpu_fn().store(&release_live_verifiers);
     hip_check_log(hipGetDevice(&device_), "hipGetDevice");   // a layer split's stage on another GPU: its streams, graphs and buffers live there
-    basalt::models::museglimmer::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
-    basalt::models::museglimmer::kernels::hc_fused_init();
+    // a dense model (Muse Glimmer) has no hyper-connections, GDN, QSA indexer or experts
+    const bool dense = g.dense();
+    if (!dense) {
+        basalt::models::museglimmer::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
+        basalt::models::museglimmer::kernels::hc_fused_init();
+        basalt::models::museglimmer::kernels::mid_chain_init();
+    }
     basalt::kernels::wait_abort_init();
-    basalt::models::museglimmer::kernels::mid_chain_init();
     wt_ = &wt;
     g_ = &g;
     ss_ = &ss;
@@ -133,7 +137,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: the window must hold 2.." + std::to_string(basalt::models::museglimmer::kernels::kVerifyMaxT) + " tokens";
         return false;
     }
-    if (hits.d_res == nullptr || hits.cache_base == nullptr || hits.blob <= 0) {
+    if (!dense && (hits.d_res == nullptr || hits.cache_base == nullptr || hits.blob <= 0)) {
         err = "verify: needs the profile-filled VRAM expert tier (the model file's profile and --expert-cache); with "
               "--expert-cache auto, no VRAM was left for it - the 'no VRAM is left for the expert cache' line above "
               "says how much is short and what makes room (a smaller --max-context, --kv q4_0, a smaller draft vocabulary, "
@@ -141,12 +145,12 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         return false;
     }
     std::string why;
-    if (!layer_verify_compatible(why)) {
+    if (!dense && !layer_verify_compatible(why)) {
         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
         return false;
     }
-    if (!basalt::models::museglimmer::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != g.n_expert_used ||
-        g.ssm_state_size != 128 || g.ssm_d_conv != 4) {
+    if (!dense && (!basalt::models::museglimmer::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != g.n_expert_used ||
+                   g.ssm_state_size != 128 || g.ssm_d_conv != 4)) {
         err = "verify: geometry differs from the artifact's";
         return false;
     }
@@ -163,7 +167,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     const basalt::models::museglimmer::kernels::QsaShapes s = shapes_of(g);
     cap_ = basalt::models::museglimmer::kernels::qsa_selection_width(basalt::models::museglimmer::kernels::kTopkMaxCells, s);
     max_blocks_ = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
-    attn_scratch_floats_ = (int64_t) basalt::models::museglimmer::kernels::qsa_decode_attn_scratch_floats(cap_, s);
+    attn_scratch_floats_ = dense ? 0 : (int64_t) basalt::models::museglimmer::kernels::qsa_decode_attn_scratch_floats(cap_, s);
 
     const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
     const uint64_t C = (uint64_t) g.ssm_conv_channels, ZV = (uint64_t) g.ssm_value_dim, HV = (uint64_t) g.ssm_v_heads;
@@ -372,6 +376,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             all_resident_ = all_ok || ar_forced_;
         }
     }
+    if (dense) {   // no experts: no layer ever rings the host, and there is no residency table to watch
+        all_resident_ = true;
+        ar_forced_ = true;
+    }
     device_plan_ = false;
     if (all_resident_ || device_plan_) {
         bool ok2 = true;
@@ -384,10 +392,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
         if (!ok2) { (void) hipGetLastError(); all_resident_ = false; device_plan_ = false; }
     }
-    if (!dm_init(err)) return false;
+    if (!dense && !dm_init(err)) return false;
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
                  (double) count.used / 1048576.0,
-                 all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
+                 dense ? " (dense: no experts)" : all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
     return true;
 }
 

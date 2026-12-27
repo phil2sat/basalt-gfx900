@@ -54,7 +54,7 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_args() const {
 }
 
 bool Verifier::finisher_on() const {
-    return g_commit_async && next_ == nullptr && lb_ == 0 && le_ >= g_->n_layers && commit_ctl_ != nullptr &&
+    return g_commit_async && !g_->dense() && next_ == nullptr && lb_ == 0 && le_ >= g_->n_layers && commit_ctl_ != nullptr &&
            fin_blocks_ > 0;
 }
 
@@ -97,7 +97,7 @@ void Verifier::order_after_commit(bool solo) {
 // The commit on its own stream: the epoch's counters, the indexer and PLE commits, then the GDN items from `kCommitBlocks`
 // blocks that claim them one at a time (the next window's finisher claims what is left).
 bool Verifier::capture_commit(std::string& err) {
-    if (commit_exec_ != nullptr) return true;
+    if (commit_exec_ != nullptr || g_->dense()) return true;   // dense: no recurrent or indexer state to commit
     using namespace basalt::models::museglimmer::kernels;
     using namespace basalt::models::museglimmer::kernels;
     const ModelGeometry& g = *g_;
@@ -164,7 +164,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
     const OnDevice on_device(device_);
     if (n_keep < 1 || n_keep > last_t_) { err = "verify: commit count out of range"; return false; }
     const Clock::time_point t0 = Clock::now();
-    if (parts & 1) {
+    if ((parts & 1) && !g_->dense()) {   // dense: the window's KV write is all the state there is
         h_commit_[0] = n_keep;
         h_commit_[1] = n_keep - 1;
         for (int t = 0; t < max_t_; ++t) h_commit_[2 + t] = t < n_keep ? (int32_t) (last_pos0_ + t) : -1;

@@ -27,6 +27,7 @@ struct Bump {
 };
 
 inline bool mapped(size_t bytes, void** h, void** d) {
+    if (bytes == 0) bytes = 4;   // a dense model's per-expert rows: a null mapping has no device pointer
     if (hipHostMalloc(h, bytes, hipHostMallocMapped | (peer_portable() ? hipHostMallocPortable : 0)) != hipSuccess) return false;   // multi-GPU: portable only with a peer - the peer card writes its rows into them
     std::memset(*h, 0, bytes);
     return hipHostGetDevicePointer(d, *h, 0) == hipSuccess;
@@ -39,6 +40,12 @@ inline basalt::models::museglimmer::kernels::QsaShapes shapes_of(const ModelGeom
     s.head_dim = g.head_dim;
     s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
+    if (g.dense()) {   // no indexer, one cell a page: the flat [cell][kv_head][head_dim] attn_qk_prepare writes (see qsa_shapes)
+        s.n_rot = g.n_rot;
+        s.page_size = 1;
+        s.idx_block = 1;
+        s.idx_top_k = 0;
+    }
     return s;
 }
 
