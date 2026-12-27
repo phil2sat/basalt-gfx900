@@ -74,7 +74,7 @@ __device__ __forceinline__ float2 dflash_load_half2(const uint16_t* values) {
 // processed serially so the 128-dimensional online-softmax state stays in registers.
 __global__ void __launch_bounds__(64) dflash_block_attn_kernel(
     const float* __restrict__ q, const uint16_t* __restrict__ key_cache,
-    const uint16_t* __restrict__ value_cache, int rows, int query_heads, int kv_heads,
+    const uint16_t* __restrict__ value_cache, int query_heads, int kv_heads,
     int64_t pos0, int64_t hi, int64_t window, int64_t cache_capacity, float* __restrict__ out) {
     const int lane = (int) threadIdx.x;
     const int kv_head = (int) blockIdx.x;
@@ -395,7 +395,7 @@ void dflash_block_attn(const float* q, const uint16_t* key_cache, const uint16_t
     }
     hipLaunchKernelGGL(dflash_block_attn_kernel, dim3((unsigned) kv_heads, (unsigned) rows),
                        dim3(kWave), 0, (hipStream_t) stream, q, key_cache, value_cache,
-                       rows, query_heads, kv_heads, pos0, hi, window, cache_capacity, out);
+                       query_heads, kv_heads, pos0, hi, window, cache_capacity, out);
     check_launch("block_attention");
 }
 
