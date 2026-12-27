@@ -193,7 +193,10 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
         return true;
     };
 
+    // A q8_1 buffer is only reusable for the SAME activation: every new input resets its type, so the next
+    // projection quantizes it (the type alone says nothing about what the buffer holds).
     // ---- the attention sublayer
+    m.mg_xq_type = -1;
     basalt::kernels::rms_norm_rows(m.mg_res, (const float*) w_an->data, m.mg_xn, T, E, (float) g.rms_eps, m.cs);
     if (!proj(wq, "attn_q.weight", m.mg_xn, E, m.mg_xq, m.mg_xq_type, m.mg_q, QD) ||
         !proj(wg, "attn_gate.weight", m.mg_xn, E, m.mg_xq, m.mg_xq_type, m.mg_gate, QD) ||
@@ -212,16 +215,19 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
                                              st.page_table, st.page_table, (int) core::qsa_shapes(g).page_size, nullptr,
                                              m.mg_attn, m.cs);
     basalt::models::museglimmer::attn_gate_mul(m.mg_attn, m.mg_gate, T * QD, m.cs);
+    m.mg_xq_type = -1;   // input: the gated attention output
     if (!proj(wo, "attn_output.weight", m.mg_attn, QD, m.mg_xq, m.mg_xq_type, m.mg_bo, E)) return false;
     basalt::kernels::rms_norm_rows(m.mg_bo, (const float*) w_pan->data, m.mg_bo, T, E, (float) g.post_eps, m.cs);
     basalt::kernels::add_scaled(m.mg_res, m.mg_bo, nullptr, T * E, m.cs);
 
     // ---- the feed-forward sublayer (SwiGLU)
     basalt::kernels::rms_norm_rows(m.mg_res, (const float*) w_fn->data, m.mg_xn, T, E, (float) g.rms_eps, m.cs);
+    m.mg_xq_type = -1;   // input: the pre-FFN norm
     if (!proj(wfg, "ffn_gate.weight", m.mg_xn, E, m.mg_xq, m.mg_xq_type, m.mg_gu, FFd) ||
         !proj(wfu, "ffn_up.weight", m.mg_xn, E, m.mg_xq, m.mg_xq_type, m.mg_up, FFd))
         return false;
     basalt::kernels::swiglu_scaled(m.mg_gu, m.mg_up, nullptr, nullptr, m.mg_hf, T, FFd, FFd, m.cs);
+    m.mg_hq_type = -1;   // input: this layer's SwiGLU rows
     if (!proj(wfd, "ffn_down.weight", m.mg_hf, FFd, m.mg_hq, m.mg_hq_type, m.mg_bo, E)) return false;
     basalt::kernels::rms_norm_rows(m.mg_bo, (const float*) w_pfn->data, m.mg_bo, T, E, (float) g.post_eps, m.cs);
     basalt::kernels::add_scaled(m.mg_res, m.mg_bo, nullptr, T * E, m.cs);

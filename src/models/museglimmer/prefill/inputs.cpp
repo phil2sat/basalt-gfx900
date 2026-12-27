@@ -4,6 +4,7 @@
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
+#include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/models/museglimmer/decode/layer.hpp"
 #include "basalt/models/museglimmer/decode/native_head.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
@@ -78,6 +79,10 @@ bool Prefill::Run::Chunk::inputs() {
             err = "prefill: the residual upload failed";
             return false;
         }
+        // the weightless embedding norm, as `embed_row` applies it on the token path: the batched gather does not
+        // (the per-token fallback above went through `embed_row` and has it already)
+        if (first_stage && batched && g.embed_norm)
+            basalt::models::museglimmer::rms_norm_rows_noweight(m.mg_res, m.mg_res, T, N, (float) g.rms_eps, m.cs);
         m.mg_pos_host.resize((size_t) T * 3);
         for (int64_t t = 0; t < T; ++t)
             for (int a = 0; a < 3; ++a) m.mg_pos_host[(size_t) (t * 3 + a)] = (int32_t) (p0 + t);
