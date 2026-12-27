@@ -52,13 +52,6 @@ bool copy(void* dst, const void* src, size_t bytes, std::string& error) {
 size_t owned_qsa(const SessionState& ss) { return (size_t) std::max<int64_t>(ss.qsa_alloc, 0); }
 const QsaState& owned(const SessionState& ss, size_t j) { return ss.qsa_states[(size_t) ss.qsa_ord0 + j]; }
 
-bool kv_only_dense(const ModelGeometry& g) {
-    return g.dense() && g.ssm_state_size == 0 && g.ssm_k_heads == 0 && g.ssm_v_heads == 0 &&
-           g.ssm_d_conv == 0 && g.ssm_conv_channels == 0 && g.ssm_value_dim == 0 &&
-           g.idx_q_heads == 0 && g.idx_key_dim == 0 && g.idx_top_k == 0 && g.idx_block == 0 &&
-           g.hc == 0 && g.hc_lr == 0 && g.ple_layer == 0 && g.ple_dim == 0 && g.ple_eos == 0;
-}
-
 bool kv_storage_present(const QsaState& st) {
     if (st.max_cells <= 0 || !st.page_table) return false;
     if (st.kv_mode != 0) return st.n_slots > 0 && st.host.present();
@@ -83,7 +76,7 @@ bool checkpoint_targets(const SessionState& ss, const ModelGeometry& g, size_t t
     if (!conversation_session_sizes(g, ss, z, error)) return false;
     if (ss.max_cells < 0 || tokens > (uint64_t) ss.max_cells || (z.gdn && !ss.gdn_state) ||
         (owned_qsa(ss) && !ss.qsa_states)) return fail(error, "invalid session running-state targets");
-    const bool dense_kv = kv_only_dense(g);
+    const bool dense_kv = conversation_kv_only_dense(g);
     for (size_t j = 0; j < owned_qsa(ss); ++j) {
         const auto& st = owned(ss, j);
         if (!kv_storage_present(st) || (!dense_kv && tokens > (uint64_t) st.max_cells))
@@ -424,7 +417,7 @@ public:
 
     static std::shared_ptr<DenseKvRingManager> make(const SessionState& ss, const ModelGeometry& g,
                                                     std::string& error) {
-        if (!kv_only_dense(g)) return {};
+        if (!conversation_kv_only_dense(g)) return {};
         auto manager = std::make_shared<DenseKvRingManager>();
         for (size_t j = 0; j < owned_qsa(ss); ++j) {
             const QsaState& st = owned(ss, j);
@@ -631,7 +624,7 @@ public:
 
 bool conversation_ring_prepare_write(SessionState& session, const ModelGeometry& g, int64_t pos0,
                                      int64_t count, void* stream, std::string& error) {
-    if (!kv_only_dense(g)) return true;
+    if (!conversation_kv_only_dense(g)) return true;
     if (!session.kv_versions) {
         session.kv_versions = DenseKvRingManager::make(session, g, error);
         if (!error.empty()) return false;
@@ -642,7 +635,7 @@ bool conversation_ring_prepare_write(SessionState& session, const ModelGeometry&
 
 bool conversation_ring_copy_current(SessionState& source, SessionState& target,
                                     const ModelGeometry& g, std::string& error) {
-    if (!kv_only_dense(g)) return true;
+    if (!conversation_kv_only_dense(g)) return true;
     // The target may have a different context cap. A session shorter than the sliding
     // window has no ring map, while a longer target may need a fresh one after the copy.
     auto target_map = DenseKvRingManager::make(target, g, error);
@@ -675,7 +668,7 @@ bool conversation_ring_copy_current(SessionState& source, SessionState& target,
 }
 
 bool conversation_ring_rebase(SessionState& session, const ModelGeometry& g, std::string& error) {
-    if (!kv_only_dense(g)) return true;
+    if (!conversation_kv_only_dense(g)) return true;
     session.kv_versions = DenseKvRingManager::make(session, g, error);
     return error.empty();
 }
@@ -683,7 +676,7 @@ bool conversation_ring_rebase(SessionState& session, const ModelGeometry& g, std
 bool conversation_ring_adopt(SessionState& session, const ModelGeometry& g,
                              const std::shared_ptr<ConversationCheckpointExtension>& extension,
                              bool restore_pages, void* stream, std::string& error) {
-    if (!kv_only_dense(g) || !extension) return true;
+    if (!conversation_kv_only_dense(g) || !extension) return true;
     auto snapshot = std::dynamic_pointer_cast<DenseKvRingSnapshot>(extension);
     if (!snapshot) {
         error = "dense sliding K/V ring: checkpoint extension has an unknown type";
@@ -723,7 +716,7 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
     const auto key = geometry_key(g);
     for (size_t i = 0; i < key.size(); ++i)
         if (key[i] < 0) return fail(error, "invalid model geometry");
-    if (kv_only_dense(g)) {
+    if (conversation_kv_only_dense(g)) {
         if (g.n_embd <= 0 || g.n_layers <= 0 || g.n_head <= 0 ||
             g.n_head_kv <= 0 || g.head_dim <= 0)
             return fail(error, "invalid dense attention geometry");
@@ -753,7 +746,7 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
 bool conversation_session_sizes(const ModelGeometry& g, const SessionState& ss, ConversationStateSizes& z,
                                 std::string& error) {
     if (!conversation_state_sizes(g, z, error)) return false;
-    const int64_t n_gdn = kv_only_dense(g) ? 0 : g.n_gdn_layers();
+    const int64_t n_gdn = conversation_kv_only_dense(g) ? 0 : g.n_gdn_layers();
     const int64_t n_qsa = n_attn_states(g);
     if (ss.gdn_alloc < 0 || ss.gdn_alloc > n_gdn || ss.qsa_ord0 < 0 || ss.qsa_alloc < 0 ||
         ss.qsa_ord0 > n_qsa || ss.qsa_alloc > n_qsa - ss.qsa_ord0)
@@ -771,8 +764,8 @@ bool conversation_checkpoint_validate(const ConversationCheckpoint& c, const Ses
     if (c.state_a.size() != z.gdn || c.state_b.size() != (ss.ple_hist ? z.ple : 0) ||
         c.state_c.size() != layers * z.tail || c.state_d.size() != layers * z.dead ||
         c.state_e.size() != layers * z.block_pos || !image_keys(c.imgs, c.ids.size()) ||
-        (c.extension && !std::dynamic_pointer_cast<DenseKvRingSnapshot>(c.extension) && kv_only_dense(g)) ||
-        (!kv_only_dense(g) && (c.extension || !c.state_f.empty())))
+        (c.extension && !std::dynamic_pointer_cast<DenseKvRingSnapshot>(c.extension) && conversation_kv_only_dense(g)) ||
+        (!conversation_kv_only_dense(g) && (c.extension || !c.state_f.empty())))
         return fail(error, "invalid checkpoint running-state payload");
     return true;
 }
@@ -817,7 +810,7 @@ bool conversation_checkpoint_save(ConversationCheckpoint& c, const SessionState&
     if (!checkpoint_targets(ss, g, c.ids.size(), z, error)) return false;
     size_parts(c, ss, z);
     if (!checkpoint_copy_out(state_segments<uint8_t>(c, ss, z), nullptr, error)) return false;
-    if (kv_only_dense(g)) {
+    if (conversation_kv_only_dense(g)) {
         if (!ss.kv_versions) {
             ss.kv_versions = DenseKvRingManager::make(ss, g, error);
             if (!error.empty()) return false;
@@ -833,7 +826,7 @@ bool conversation_checkpoint_save_deferred(CheckpointDeferral& deferral, Convers
     if (!checkpoint_targets(ss, g, c.ids.size(), z, error)) return false;
     size_parts(c, ss, z);
     if (!deferral.save(state_segments<uint8_t>(c, ss, z), nullptr, c.state_a.data(), error)) return false;
-    if (kv_only_dense(g)) {
+    if (conversation_kv_only_dense(g)) {
         if (!ss.kv_versions) {
             ss.kv_versions = DenseKvRingManager::make(ss, g, error);
             if (!error.empty()) return false;
@@ -857,7 +850,7 @@ bool conversation_checkpoint_save_layers(ConversationCheckpoint& c, const Sessio
         g0 < part.gdn_ord0 || g1 > part.gdn_ord0 + part.gdn_alloc || q0 < part.qsa_ord0 ||
         q1 > part.qsa_ord0 + part.qsa_alloc || (q1 > q0 && !part.qsa_states))
         return fail(error, "a layer range's running state outside the checkpoint or the session");
-    const size_t row = !kv_only_dense(g) && g.n_gdn_layers() > 0
+    const size_t row = !conversation_kv_only_dense(g) && g.n_gdn_layers() > 0
                            ? z.gdn / (size_t) g.n_gdn_layers() : 0;
     if (g1 > g0 && !copy(c.state_a.data() + (size_t) g0 * row,
                          reinterpret_cast<const uint8_t*>(part.gdn_state) + (size_t) (g0 - part.gdn_ord0) * row,
@@ -870,7 +863,7 @@ bool conversation_checkpoint_save_layers(ConversationCheckpoint& c, const Sessio
             !copy(c.state_e.data() + (size_t) q * z.block_pos, st.idx_block_pos, z.block_pos, error))
             return false;
     }
-    if (kv_only_dense(g) && part.kv_versions) c.extension = part.kv_versions->snapshot();
+    if (conversation_kv_only_dense(g) && part.kv_versions) c.extension = part.kv_versions->snapshot();
     return true;
 }
 
@@ -895,7 +888,7 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
     const size_t tokens = c.ids.size();
     ss.ple_prev[0] = tokens >= 2 ? c.ids[tokens - 2] : -1;
     ss.ple_prev[1] = tokens >= 1 ? c.ids[tokens - 1] : -1;
-    if (restore_ring && kv_only_dense(g) && ss.kv_versions && !c.extension) {
+    if (restore_ring && conversation_kv_only_dense(g) && ss.kv_versions && !c.extension) {
         error = "conversation snapshot: dense K/V checkpoint has no ring version map";
         return false;
     }
@@ -925,7 +918,7 @@ bool conversation_snapshot_bytes(const ConversationView& view, const SessionStat
     const int64_t upto = (int64_t) view.ids.size(); // view_validate bounds this by signed max_cells
     for (uint64_t i = 0; i < qsa + (draft ? 1 : 0); ++i) {
         const auto& st = i == qsa ? *draft : owned(ss, (size_t) i);
-        const size_t n = conversation_kv_bytes(st, g, upto, i != qsa && !kv_only_dense(g));
+        const size_t n = conversation_kv_bytes(st, g, upto, i != qsa && !conversation_kv_only_dense(g));
         if (!n || !add(bytes, n)) return fail(error, "invalid or overflowing K/V byte estimate");
     }
     return true;
@@ -942,7 +935,7 @@ bool conversation_snapshot_capture_bytes(const ConversationKvReuse& reuse, const
         return fail(error, "invalid retained K/V prefix");
     for (size_t i = 0; i < layers; ++i) {
         const bool owned_state = i < owned_qsa(ss);
-        const bool index = owned_state && !kv_only_dense(g);
+        const bool index = owned_state && !conversation_kv_only_dense(g);
         const auto& st = owned_state ? owned(ss, i) : *draft;
         if (!conversation_kv_validate(reuse.kv[i], st, g, reuse.captured_tokens, index, error)) return false;
         const size_t fresh = conversation_kv_bytes(st, g, int64_t(view.ids.size()), index);
@@ -974,7 +967,7 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
     const size_t layers = owned_qsa(ss);
     captured.kv.resize(layers + (draft ? 1 : 0));
     if (!conversation_checkpoint_save(captured.live, ss, g, error)) return false;
-    if (kv_only_dense(g) && captured.live.extension) {
+    if (conversation_kv_only_dense(g) && captured.live.extension) {
         const auto base = captured.live.extension;
         for (auto& checkpoint : captured.checkpoints) {
             if (!checkpoint.extension ||
@@ -988,14 +981,14 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
     for (size_t j = 0; j < layers; ++j) {
         const auto& st = owned(ss, j);
         // Sliding Muse layers store a modulo-position ring, not a reusable linear token prefix.
-        const int64_t keep = kv_only_dense(g) && upto > st.max_cells ? 0 : unchanged;
-        if (!conversation_kv_save(captured.kv[j], st, g, upto, !kv_only_dense(g), error,
+        const int64_t keep = conversation_kv_only_dense(g) && upto > st.max_cells ? 0 : unchanged;
+        if (!conversation_kv_save(captured.kv[j], st, g, upto, !conversation_kv_only_dense(g), error,
                                   keep, reused_bytes)) return false;
     }
     // The draft's final cell may not have been computed when the output cap
     // was reached. Refresh that page even when the main prefix continued unchanged.
     if (draft) {
-        const int64_t draft_keep = kv_only_dense(g) && upto > draft->max_cells
+        const int64_t draft_keep = conversation_kv_only_dense(g) && upto > draft->max_cells
                                        ? 0 : std::max<int64_t>(0, unchanged - 1);
         if (!conversation_kv_save(captured.kv.back(), *draft, g, upto, false, error,
                                   draft_keep, reused_bytes)) return false;
@@ -1018,7 +1011,7 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
     if (image.kv.size() != layers + (draft ? 1 : 0)) return fail(error, "invalid K/V layer count");
     const int64_t upto = (int64_t) image.live.ids.size();
     for (size_t j = 0; j < layers; ++j)
-        if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, !kv_only_dense(g), error)) return false;
+        if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, !conversation_kv_only_dense(g), error)) return false;
     return !draft || conversation_kv_validate(image.kv.back(), *draft, g, upto, false, error);
 }
 
@@ -1027,18 +1020,18 @@ ConversationRestore conversation_snapshot_restore(SavedConversation& image, Sess
     if (!conversation_snapshot_validate(image, ss, g, draft, error)) return ConversationRestore::invalid;
     if (!sync(error)) return ConversationRestore::transfer_failed;
     const int64_t upto = (int64_t) image.live.ids.size();
-    if (kv_only_dense(g) &&
+    if (conversation_kv_only_dense(g) &&
         !conversation_ring_prepare_write(ss, g, 0, ss.max_cells, nullptr, error))
         return ConversationRestore::transfer_failed;
     for (size_t j = 0; j < owned_qsa(ss); ++j)
         if (!conversation_kv_restore(image.kv[j], owned(ss, j), g,
                                      image.kv[j].ring ? image.kv[j].extent_tokens : upto,
-                                     !kv_only_dense(g), error))
+                                     !conversation_kv_only_dense(g), error))
             return ConversationRestore::transfer_failed;
     if (draft && !conversation_kv_restore(image.kv.back(), *draft, g, upto, false, error))
         return ConversationRestore::transfer_failed;
 
-    if (kv_only_dense(g)) {
+    if (conversation_kv_only_dense(g)) {
         if (!conversation_ring_rebase(ss, g, error)) return ConversationRestore::transfer_failed;
         std::shared_ptr<ConversationCheckpointExtension> base;
         if (ss.kv_versions) base = ss.kv_versions->snapshot();
