@@ -57,6 +57,72 @@ bool integer(const GgufFile& file, const std::string& key, int64_t& out, std::st
 bool array_integer(const MetaValue& value) {
     return value.type == MetaType::ARRAY && integer_type(value.elem);
 }
+bool real_type(MetaType type) {
+    return type == MetaType::F32 || type == MetaType::F64;
+}
+
+bool optional_real(const GgufFile& file, const std::string& key, float fallback, float& out,
+                   std::string& err, bool positive = false) {
+    const MetaValue* value = file.get(key);
+    if (value == nullptr) {
+        out = fallback;
+        return true;
+    }
+    if (!real_type(value->type)) {
+        err = "DFlash GGUF: metadata " + key + " must be a floating-point value";
+        return false;
+    }
+    const double number = value->f;
+    if (!std::isfinite(number) || std::abs(number) > (double) std::numeric_limits<float>::max() ||
+        (positive && number <= 0.0)) {
+        err = "DFlash GGUF: metadata " + key + " is outside its valid range";
+        return false;
+    }
+    out = (float) number;
+    return true;
+}
+
+bool optional_integer(const GgufFile& file, const std::string& key, int64_t fallback,
+                      int64_t& out, std::string& err) {
+    const MetaValue* value = file.get(key);
+    if (value == nullptr) {
+        out = fallback;
+        return true;
+    }
+    if (!integer_type(value->type)) {
+        err = "DFlash GGUF: metadata " + key + " must be an integer";
+        return false;
+    }
+    const bool is_signed = value->type == MetaType::I8 || value->type == MetaType::I16 ||
+                           value->type == MetaType::I32 || value->type == MetaType::I64;
+    if (is_signed) {
+        out = (int64_t) value->u;
+    } else {
+        if (value->u > (uint64_t) (std::numeric_limits<int64_t>::max)()) {
+            err = "DFlash GGUF: metadata " + key + " is out of range";
+            return false;
+        }
+        out = (int64_t) value->u;
+    }
+    return true;
+}
+
+bool optional_bool(const GgufFile& file, const std::string& key, bool fallback,
+                   bool& out, std::string& err) {
+    const MetaValue* value = file.get(key);
+    if (value == nullptr) {
+        out = fallback;
+        return true;
+    }
+    if (value->type != MetaType::BOOL) {
+        err = "DFlash GGUF: metadata " + key + " must be a boolean";
+        return false;
+    }
+    out = value->u != 0;
+    return true;
+}
+
+
 
 bool same_vocab(const GgufFile& target, const GgufFile& draft, uint64_t& vocab, std::string& err) {
     const MetaValue* a = target.get("tokenizer.ggml.tokens");
@@ -268,6 +334,43 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
         if (layers <= 0 || target.n_layers != 52 || hidden % conv_group != 0 ||
             q_heads <= 0 || kv_heads <= 0 || q_heads % kv_heads != 0) {
             err = "DFlash: invalid target or assistant geometry";
+            return false;
+        }
+
+
+        // Preserve the assistant's own runtime parameters. These are not inferred from the target:
+        // in particular the DFlash attention/selector output transforms differ from Muse target attention.
+        geometry_.rope_theta = (float) target.rope_theta;
+        geometry_.rms_epsilon = (float) target.rms_eps;
+        if (!optional_real(*draft, prefix + "embedding_scale", 1.0f, geometry_.embedding_scale, err, true) ||
+            !optional_real(*draft, prefix + "attention.scale", 0.0f, geometry_.attention_scale, err) ||
+            !optional_real(*draft, prefix + "attention.value_scale", 0.0f, geometry_.attention_value_scale, err) ||
+            !optional_real(*draft, prefix + "attention.layer_norm_rms_epsilon", geometry_.rms_epsilon,
+                           geometry_.rms_epsilon, err, true) ||
+            !optional_real(*draft, prefix + "logit_scale", 0.0f, geometry_.logit_scale, err) ||
+            !optional_real(*draft, prefix + "final_logit_softcapping", 0.0f,
+                           geometry_.final_logit_softcapping, err) ||
+            !optional_real(*draft, prefix + "rope.freq_base", geometry_.rope_theta, geometry_.rope_theta, err, true) ||
+            !optional_real(*draft, prefix + "rope.scale_linear", 1.0f, geometry_.rope_scale, err, true) ||
+            !optional_integer(*draft, prefix + "attention.sliding_window", 2048,
+                              geometry_.sliding_window, err) ||
+            !optional_integer(*draft, prefix + "rope.dimension_count", head_dim,
+                              geometry_.rope_dimension_count, err) ||
+            !optional_bool(*draft, prefix + "attention.causal", true, geometry_.attention_causal, err) ||
+            !optional_bool(*draft, prefix + "selector_softcap_after_correction", false,
+                           geometry_.selector_softcap_after_correction, err))
+            return false;
+
+        if (geometry_.sliding_window <= 0 || geometry_.rope_dimension_count <= 0 ||
+            geometry_.rope_dimension_count > head_dim || geometry_.rope_dimension_count % 2 != 0 ||
+            geometry_.rope_scale <= 0.0f) {
+            err = "DFlash: invalid sliding-window or RoPE metadata";
+            return false;
+        }
+        const MetaValue* hidden_act = draft->get("dflash.hidden_act");
+        if (hidden_act != nullptr &&
+            (hidden_act->type != MetaType::STRING || (hidden_act->s != "silu" && hidden_act->s != "swiglu"))) {
+            err = "DFlash: unsupported hidden activation (Muse Glimmer DFlash requires SiLU/SwiGLU)";
             return false;
         }
 

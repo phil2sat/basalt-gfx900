@@ -55,7 +55,7 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
                                                 const int32_t* __restrict__ anchor,
                                                 float* __restrict__ lattice,
                                                 int rows, int vocab, int stride, int top_k,
-                                                int rank, float softcap) {
+                                                int rank, float softcap, bool softcap_after_correction) {
     const int row = (int) blockIdx.x + 1;
     if (row >= rows) return;
 
@@ -155,7 +155,8 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
             transition = fmaf(pv * g[r], sv, transition);
         }
         float score = transition + row_logits[current_token];
-        if (softcap > 0.0f) score = softcap * tanhf(score / softcap);
+        if (softcap_after_correction && softcap > 0.0f)
+            score = softcap * tanhf(score / softcap);
         lattice_row[top_k + previous * top_k + current] = score;
     }
 }
@@ -200,7 +201,7 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
                              const uint16_t* predecessor, const uint16_t* successor,
                              const int32_t* anchor, float* lattice,
                              int rows, int vocab, int stride, int top_k, int rank,
-                             float softcap, void* stream) {
+                             float softcap, bool softcap_after_correction, void* stream) {
     if (rows < 2 || vocab <= 0 || stride < top_k + top_k * top_k ||
         top_k != 16 || rank <= 0 || !logits || !selector_gate || !predecessor ||
         !successor || !anchor || !lattice || !stream) {
@@ -210,7 +211,7 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
     hipLaunchKernelGGL(dflash_selector_lattice_kernel, dim3((unsigned) (rows - 1)),
                        dim3(kThreads), 0, (hipStream_t) stream,
                        logits, selector_gate, predecessor, successor, anchor, lattice,
-                       rows, vocab, stride, top_k, rank, softcap);
+                       rows, vocab, stride, top_k, rank, softcap, softcap_after_correction);
     check_launch("selector_lattice");
 }
 

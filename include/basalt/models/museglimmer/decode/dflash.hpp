@@ -36,6 +36,18 @@ struct DFlashGeometry {
     int64_t selector_rank = 0;
     int64_t selector_top_k = 0;
     int64_t mask_token_id = -1;
+    int64_t sliding_window = 2048;
+    int64_t rope_dimension_count = 128;
+    float embedding_scale = 1.0f;
+    float attention_scale = 0.0f;       ///< 0: use 1/sqrt(head_dim).
+    float attention_value_scale = 0.0f;
+    float rms_epsilon = 1.0e-5f;
+    float logit_scale = 0.0f;
+    float final_logit_softcapping = 0.0f;
+    float rope_theta = 10000.0f;
+    float rope_scale = 1.0f;
+    bool attention_causal = true;
+    bool selector_softcap_after_correction = false;
     std::vector<int64_t> target_layers;
 };
 
