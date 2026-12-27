@@ -29,6 +29,8 @@ bool valid_extent(const QsaState& st, int64_t upto, std::string& error) {
 }
 
 bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index, Layout& l, std::string& error) {
+    // Dense Muse attention has no indexer; generic slot-copy callers may still pass index=true.
+    index = index && g.idx_key_dim > 0;
     if (upto < 0) {
         error = "conversation snapshot: invalid K/V extent";
         return false;
