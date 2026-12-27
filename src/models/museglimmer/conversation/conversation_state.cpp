@@ -544,13 +544,60 @@ public:
             if (error.empty()) error = "dense sliding K/V ring: incompatible restored checkpoint";
             return false;
         }
-        bool identical = true;
-        for (size_t li = 0; li < layers.size(); ++li)
-            for (size_t pi = 0; pi < layers[li].pages.size(); ++pi)
-                identical = identical && layers[li].pages[pi] == snapshot.layers[li].pages[pi];
-        if (identical) return true;
-        // Preserve the currently live versions before copying the selected checkpoint pages back.
-        if (!prepare(ss, g, 0, ss.max_cells, stream, error)) return false;
+        struct Pending { size_t layer; size_t page; size_t offset; size_t bytes; };
+        std::vector<Pending> pending;
+        size_t total = 0;
+        bool changed = false;
+        for (size_t li = 0; li < layers.size(); ++li) {
+            const DenseRingLayer& current = layers[li];
+            const DenseRingLayer& saved = snapshot.layers[li];
+            for (size_t pi = 0; pi < current.pages.size(); ++pi) {
+                if (current.pages[pi] == saved.pages[pi]) continue;
+                changed = true;
+                const auto& page = current.pages[pi];
+                if (!page) {
+                    error = "dense sliding K/V ring: current page version is missing";
+                    return false;
+                }
+                // Preserve only current pages that the restore will overwrite and that
+                // another checkpoint still references. Unchanged checkpoint pages must
+                // not be detached: their bytes may still live only in the physical ring.
+                if (page.use_count() <= 1 || page->backing) continue;
+                const size_t bytes = dense_ring_page_bytes(current, pi);
+                if (bytes > SIZE_MAX - total) {
+                    error = "dense sliding K/V ring: restore preservation size overflow";
+                    return false;
+                }
+                pending.push_back({li, pi, total, bytes});
+                total += bytes;
+            }
+        }
+        if (!changed) return true;
+        std::shared_ptr<DenseRingBacking> backing;
+        if (total > 0) {
+            backing = std::make_shared<DenseRingBacking>();
+            const hipError_t alloc = hipHostMalloc(reinterpret_cast<void**>(&backing->data), total, hipHostMallocPortable);
+            if (alloc != hipSuccess) {
+                error = std::string("dense sliding K/V ring: restore preservation allocation failed: ") +
+                        hipGetErrorString(alloc);
+                return false;
+            }
+            backing->bytes = total;
+            for (const Pending& p : pending) {
+                const DenseRingLayer& layer = layers[p.layer];
+                const QsaState& st = ss.qsa_states[layer.ordinal];
+                if (!dense_ring_page_copy(st, layer, p.page, backing, p.offset, stream,
+                                          hipMemcpyDeviceToHost, error)) {
+                    (void) hipStreamSynchronize(stream);
+                    return false;
+                }
+            }
+            for (const Pending& p : pending) {
+                auto& page = layers[p.layer].pages[p.page];
+                page->backing = backing;
+                page->offset = p.offset;
+            }
+        }
         for (size_t li = 0; li < layers.size(); ++li) {
             DenseRingLayer& current = layers[li];
             const DenseRingLayer& saved = snapshot.layers[li];
@@ -558,14 +605,22 @@ public:
             for (size_t pi = 0; pi < current.pages.size(); ++pi) {
                 if (current.pages[pi] == saved.pages[pi]) continue;
                 const auto& page = saved.pages[pi];
-                const size_t bytes = dense_ring_page_bytes(saved, pi);
-                if (!page || !page->backing || page->offset > page->backing->bytes ||
-                    bytes > page->backing->bytes - page->offset) {
-                    error = "dense sliding K/V ring: checkpoint page was overwritten without preservation";
+                if (!page) {
+                    error = "dense sliding K/V ring: checkpoint page version is missing";
                     return false;
                 }
-                if (!dense_ring_page_copy(st, current, pi, page->backing, page->offset, stream,
-                                          hipMemcpyHostToDevice, error)) return false;
+                const size_t bytes = dense_ring_page_bytes(saved, pi);
+                if (page->backing) {
+                    if (page->offset > page->backing->bytes || bytes > page->backing->bytes - page->offset) {
+                        error = "dense sliding K/V ring: checkpoint page backing is out of range";
+                        return false;
+                    }
+                    if (!dense_ring_page_copy(st, current, pi, page->backing, page->offset, stream,
+                                              hipMemcpyHostToDevice, error)) return false;
+                }
+                // An unbacked checkpoint page has never been overwritten through the
+                // managed ring path; its matching bytes are already in the physical ring.
+                // Keep its version without inventing a host copy of potentially newer data.
                 current.pages[pi] = page;
             }
         }
