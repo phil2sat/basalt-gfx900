@@ -5,14 +5,13 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 
 namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int kThreads = 256;
-constexpr int kWave = 64;
-constexpr unsigned long long kFullMask = 0xffffffffffffffffull;
 
 void check_launch(const char* name) {
     const hipError_t error = hipPeekAtLastError();

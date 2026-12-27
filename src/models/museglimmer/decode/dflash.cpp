@@ -320,6 +320,8 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
                 !tensor_shape(*draft, base + "attn_k.weight", {(uint64_t) hidden, kv_width}, false, err) ||
                 !tensor_shape(*draft, base + "attn_v.weight", {(uint64_t) hidden, kv_width}, false, err) ||
                 !tensor_shape(*draft, base + "attn_output.weight", {q_width, (uint64_t) hidden}, false, err) ||
+                !tensor_shape(*draft, base + "attn_q_norm.weight", {(uint64_t) head_dim}, false, err) ||
+                !tensor_shape(*draft, base + "attn_k_norm.weight", {(uint64_t) head_dim}, false, err) ||
                 !tensor_shape(*draft, base + "ffn_norm.weight", {(uint64_t) hidden}, false, err) ||
                 !tensor_shape(*draft, base + "ffn_gate.weight", {(uint64_t) hidden, (uint64_t) ff}, false, err) ||
                 !tensor_shape(*draft, base + "ffn_up.weight", {(uint64_t) hidden, (uint64_t) ff}, false, err) ||
@@ -366,6 +368,10 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
         geometry_.selector_rank = rank;
         geometry_.selector_top_k = top_k;
         geometry_.mask_token_id = mask_id;
+        if (draft->tensors().size() != 81) {
+            err = "DFlash: Muse Glimmer 1.5 assistant must contain exactly 81 tensors (6 shared + 5 x 15 layer tensors)";
+            return false;
+        }
         section_ = section;
         weight_bytes_ = raw_bytes;
         device_bytes_ = aligned_bytes;
