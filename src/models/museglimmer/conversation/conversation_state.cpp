@@ -656,9 +656,9 @@ bool conversation_ring_copy_current(SessionState& source, SessionState& target,
         target.kv_versions = std::move(target_map);
         return true;
     }
-    if (!source.kv_versions->compatible(source, g, error) ||
-        !source.kv_versions->prepare(source, g, 0, source.max_cells, nullptr, error))
-        return false;
+    if (!source.kv_versions->compatible(source, g, error)) return false;
+    // The target has its own physical K/V buffers. Clone the version map without mutating
+    // the source; unbacked pages are detached below, while immutable host-backed versions stay shared.
     const hipError_t sync_status = hipDeviceSynchronize();
     if (sync_status != hipSuccess) {
         error = std::string("dense sliding K/V ring: source version sync failed: ") +
