@@ -32,6 +32,7 @@
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 
 namespace basalt::models::museglimmer::core {
