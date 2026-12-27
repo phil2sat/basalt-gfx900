@@ -357,15 +357,17 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
                               geometry_.sliding_window, err) ||
             !optional_integer(*draft, prefix + "rope.dimension_count", head_dim,
                               geometry_.rope_dimension_count, err) ||
-            !optional_bool(*draft, prefix + "attention.causal", true, geometry_.attention_causal, err) ||
+            !optional_bool(*draft, prefix + "attention.causal", false, geometry_.attention_causal, err) ||
             !optional_bool(*draft, prefix + "selector_softcap_after_correction", false,
                            geometry_.selector_softcap_after_correction, err))
             return false;
 
         if (geometry_.sliding_window <= 0 || geometry_.rope_dimension_count <= 0 ||
             geometry_.rope_dimension_count > head_dim || geometry_.rope_dimension_count % 2 != 0 ||
-            geometry_.rope_scale <= 0.0f) {
-            err = "DFlash: invalid sliding-window or RoPE metadata";
+            geometry_.rope_scale <= 0.0f || geometry_.attention_causal) {
+            err = geometry_.attention_causal
+                ? "DFlash2 requires non-causal attention within each block"
+                : "DFlash: invalid sliding-window or RoPE metadata";
             return false;
         }
         const MetaValue* hidden_act = draft->get("dflash.hidden_activation");

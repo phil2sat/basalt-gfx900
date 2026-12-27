@@ -46,7 +46,7 @@ struct DFlashGeometry {
     float final_logit_softcapping = 0.0f;
     float rope_theta = 10000.0f;
     float rope_scale = 1.0f;
-    bool attention_causal = true;
+    bool attention_causal = false;  ///< DFlash2 applies non-causal attention across each diffusion block.
     bool selector_softcap_after_correction = false;
     std::vector<int64_t> target_layers;
 };
