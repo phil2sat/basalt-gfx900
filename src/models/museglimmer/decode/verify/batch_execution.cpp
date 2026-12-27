@@ -4,6 +4,7 @@
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
+#include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -149,6 +150,12 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     const bool dm = dm_ != nullptr && batch_dm_;
     if (dm && !dm_begin(err, nullptr)) return false;
     if (dm && !dm_stage_places(err)) return false;
+    for (int sg = 0; sg < S; ++sg) {
+        const int rows_in_segment = lens != nullptr ? lens[sg] : 1;
+        SessionState& segment_state = *slots_[(size_t) rows[sg]];
+        if (!conversation_ring_prepare_write(segment_state, g, pos[sg], rows_in_segment, cs_, err))
+            return false;
+    }
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;

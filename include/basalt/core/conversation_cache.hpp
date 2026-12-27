@@ -12,7 +12,9 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <string>
 #include <mutex>
+#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -221,6 +223,17 @@ private:
 };
 using CheckpointBytes = std::vector<uint8_t, PooledAlloc<uint8_t>>;
 
+// Model-owned checkpoint payloads may retain shared, versioned state outside the generic byte fields.
+// The generic cache only accounts for them and asks the model to encode differences for persistent storage.
+struct ConversationCheckpointExtension {
+    virtual ~ConversationCheckpointExtension() = default;
+    virtual size_t bytes() const = 0;
+    virtual bool save_delta(const ConversationCheckpointExtension* base, CheckpointBytes& out,
+                            std::string& error) const = 0;
+    virtual std::shared_ptr<ConversationCheckpointExtension> apply_delta(const CheckpointBytes& delta,
+                                                                         std::string& error) const = 0;
+};
+
 struct ConversationImageKey {
     int64_t start = 0;
     uint64_t hash = 0;
@@ -234,7 +247,8 @@ struct ConversationCheckpoint {
     std::vector<int32_t> ids;
     std::vector<ConversationImageKey> imgs;
     /// The model's running state, its parts as the model names them.
-    CheckpointBytes state_a, state_b, state_c, state_d, state_e;
+    CheckpointBytes state_a, state_b, state_c, state_d, state_e, state_f;
+    std::shared_ptr<ConversationCheckpointExtension> extension;
     uint64_t used = 0; // upstream root-pinned/LRU checkpoint retention
     // Ordinary layer-split checkpoints retain each device's running state.
     // Whole-session parking is currently single-GPU and rejects these parts.
@@ -243,6 +257,7 @@ struct ConversationCheckpoint {
     size_t bytes() const {
         size_t n = ids.capacity() * sizeof(int32_t) + imgs.capacity() * sizeof(ConversationImageKey) +
                state_a.capacity() + state_b.capacity() + state_c.capacity() + state_d.capacity() + state_e.capacity() +
+               state_f.capacity() + (extension ? extension->bytes() : 0) +
                stage_parts.capacity() * sizeof(ConversationCheckpoint);
         for (const auto& part : stage_parts) n += part.bytes();
         return n;
@@ -254,6 +269,8 @@ struct ConversationCheckpoint {
 struct ConversationKv {
     int format = 0;
     int64_t cells = 0, heads = 0, head_dim = 0, page_size = 0, pooled_rows = 0, idx_dim = 0;
+    bool ring = false;
+    int64_t extent_tokens = 0;
     ConversationBuffer k, v, k_scale, v_scale, pooled;
     size_t bytes() const {
         return k.bytes() + v.bytes() + k_scale.bytes() + v_scale.bytes() + pooled.bytes();

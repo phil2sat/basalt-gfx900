@@ -7,6 +7,7 @@
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
+#include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -157,6 +158,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     std::atomic_thread_fence(std::memory_order_seq_cst);
     set_head_keep(head_keep());
     if (!hs_launch(T, err)) return false;
+    if (!conversation_ring_prepare_write(ss, g, pos0, T, cs_, err)) return false;
     const hipError_t le = hipGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);

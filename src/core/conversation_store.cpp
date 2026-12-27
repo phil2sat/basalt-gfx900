@@ -61,7 +61,7 @@ enum FileKind : uint32_t { kConversationFile = 0, kBlockFile = 1, kStateFile = 2
 enum Kind : uint32_t {
     kIds = 1, kImgs = 2, kCheck = 3, kRefs = 4,
     kGdn = 10, kPle = 11, kTails = 12, kDead = 13, kBlockPos = 14,
-    kKvHead = 20, kK = 21, kV = 22, kKs = 23, kVs = 24, kPooled = 25, kKvRate = 26,
+    kKvHead = 20, kK = 21, kV = 22, kKs = 23, kVs = 24, kPooled = 25, kKvRate = 26, kRingDelta = 27,
 };
 
 struct Header {
@@ -200,6 +200,10 @@ void add_state(Srcs& v, const ConversationCheckpoint& c, uint32_t index) {
         add(v, kGdn + k, index, b->size(), [b](uint64_t o, uint8_t* d, uint64_t n) { std::memcpy(d, b->data() + o, n); },
             [b](uint64_t o, uint64_t) -> const uint8_t* { return b->data() + o; });
     }
+    const CheckpointBytes* ring = &c.state_f;
+    add(v, kRingDelta, index, ring->size(),
+        [ring](uint64_t o, uint8_t* d, uint64_t n) { std::memcpy(d, ring->data() + o, n); },
+        [ring](uint64_t o, uint64_t) -> const uint8_t* { return ring->data() + o; });
 }
 
 // the table of `srcs` with each section's first block hash; the number of block hashes
@@ -727,9 +731,12 @@ uint64_t ConversationStore::load_bytes(const Match& m) const {
     if (e.job) return e.job->image.bytes();   // an upper bound for a copy out of the queue
     uint64_t n = (uint64_t) m.tokens * 4 * 3, state = 0;
     for (const Section& s : e.table) {
-        if (s.kind >= kGdn && s.kind <= kBlockPos && s.index == kLive) state += s.bytes;
-        if (s.kind == kKvRate) {   // the cells up to the match, at most the stored ones
-            const int64_t cells = std::min<int64_t>(m.tokens + 4, s.meta[5]);
+        if (((s.kind >= kGdn && s.kind <= kBlockPos) || s.kind == kRingDelta) && s.index == kLive)
+            state += s.bytes;
+        if (s.kind == kKvRate) {
+            // A wrapped dense ring stores all physical cells, even when the requested checkpoint is shorter.
+            const int64_t cells = s.meta[5] > 0 && s.meta[5] < (int64_t) e.ids.size()
+                                      ? s.meta[5] : std::min<int64_t>(m.tokens + 4, s.meta[5]);
             n += (s.meta[0] + s.meta[1] + s.meta[2] + s.meta[3]) * (uint64_t) cells +
                  (uint64_t) s.meta[4] * (uint64_t) (cells / std::max<int64_t>(1, row_cells_) + 1);
         }
@@ -786,7 +793,9 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         if (P != n_ids && cut.live < 0) { error = "conversation store: no state at the match"; return false; }
         const ConversationCheckpoint& state = cut.live < 0 ? src.live : src.checkpoints[(size_t) cut.live];
         auto copy_state = [&](const ConversationCheckpoint& from, ConversationCheckpoint& to) {
-            to.state_a = from.state_a; to.state_b = from.state_b; to.state_c = from.state_c; to.state_d = from.state_d; to.state_e = from.state_e;
+            to.state_a = from.state_a; to.state_b = from.state_b; to.state_c = from.state_c;
+            to.state_d = from.state_d; to.state_e = from.state_e; to.state_f = from.state_f;
+            to.extension = from.extension;
         };
         copy_state(state, img.live);
         img.geometry = src.geometry;
@@ -809,8 +818,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         for (const ConversationKv& kv : src.kv) {
             ConversationKv k;
             k.format = kv.format; k.heads = kv.heads; k.head_dim = kv.head_dim; k.page_size = kv.page_size;
-            k.idx_dim = kv.idx_dim;
-            k.cells = kv.page_size > 0 ? (P + kv.page_size - 1) / kv.page_size * kv.page_size : 0;
+            k.idx_dim = kv.idx_dim; k.ring = kv.ring; k.extent_tokens = kv.extent_tokens;
+            k.cells = kv.ring ? kv.cells : (kv.page_size > 0 ? (P + kv.page_size - 1) / kv.page_size * kv.page_size : 0);
             k.pooled_rows = kv.pooled_rows > 0 ? P / row_cells_ + 1 : 0;
             const ConversationBuffer* from[5] = {&kv.k, &kv.v, &kv.k_scale, &kv.v_scale, &kv.pooled};
             ConversationBuffer* to[5] = {&k.k, &k.v, &k.k_scale, &k.v_scale, &k.pooled};
@@ -897,6 +906,7 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     }
     std::vector<Part> parts;
     auto state_field = [](ConversationCheckpoint& c, uint32_t kind) -> CheckpointBytes& {
+        if (kind == kRingDelta) return c.state_f;
         switch (kind) {
             case kGdn: return c.state_a;
             case kPle: return c.state_b;
@@ -907,7 +917,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     };
     auto read_state = [&](size_t file, uint32_t index, ConversationCheckpoint& c) {
         for (const Section& s : opened[file].tab) {
-            if (s.kind < kGdn || s.kind > kBlockPos || s.index != index) continue;
+            const bool running = s.kind >= kGdn && s.kind <= kBlockPos;
+            if ((!running && s.kind != kRingDelta) || s.index != index) continue;
             CheckpointBytes& d = state_field(c, s.kind);
             d.resize(s.bytes);
             parts.push_back({file, &s, s.bytes, [&d](uint64_t o, const uint8_t* p, uint64_t n) { std::memcpy(d.data() + o, p, n); }});
@@ -944,7 +955,9 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
             kv_cells[s.index] = s.meta[1];
             kv_rows[s.index] = s.meta[5];
             if (k.page_size <= 0 || s.meta[1] < tail_from || s.meta[5] < 0 || k.idx_dim < 0) return fail("bad K/V extents", SIZE_MAX);
-            k.cells = (P + k.page_size - 1) / k.page_size * k.page_size;
+            k.ring = s.meta[7] > 0;
+            k.extent_tokens = k.ring ? s.meta[7] : 0;
+            k.cells = k.ring ? s.meta[1] : (P + k.page_size - 1) / k.page_size * k.page_size;
             k.pooled_rows = s.meta[5] > 0 ? P / row_cells_ + 1 : 0;
             if (k.cells > s.meta[1] || k.pooled_rows > s.meta[5]) return fail("K/V shorter than the match", SIZE_MAX);
         } else if (s.kind == kKvRate) {
@@ -1040,6 +1053,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         at.imgs = img.live.imgs;
         at.state_a = img.live.state_a; at.state_b = img.live.state_b; at.state_c = img.live.state_c; at.state_d = img.live.state_d;
         at.state_e = img.live.state_e;
+        at.state_f = img.live.state_f;
+        at.extension = img.live.extension;
         img.checkpoints.push_back(std::move(at));
     }
     out = std::move(img);
@@ -1400,8 +1415,9 @@ bool ConversationStore::write_job(Job& job, uint64_t& wrote, uint64_t& whole, st
     for (size_t i = 0; i < img.kv.size(); ++i) {
         const ConversationKv& kv = img.kv[i];
         Section& s = add(srcs, kKvHead, (uint32_t) i, 0, nullptr);
-        const int64_t meta[7] = {kv.format, kv.cells, kv.heads, kv.head_dim, kv.page_size, kv.pooled_rows, kv.idx_dim};
-        std::copy(meta, meta + 7, s.meta);
+        const int64_t meta[8] = {kv.format, kv.cells, kv.heads, kv.head_dim, kv.page_size, kv.pooled_rows,
+                                 kv.idx_dim, kv.ring ? kv.extent_tokens : 0};
+        std::copy(meta, meta + 8, s.meta);
         Section& r = add(srcs, kKvRate, (uint32_t) i, 0, nullptr);
         for (int k = 0; k < 4; ++k) r.meta[k] = (int64_t) rates[i].cell[k];
         r.meta[4] = (int64_t) rates[i].row;

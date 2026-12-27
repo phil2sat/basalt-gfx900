@@ -230,6 +230,7 @@ bool QfnRuntime::checkpoint_at(int64_t L, std::vector<ConvCheckpoint>* parts, bo
         c.state_c = std::move((*parts)[0].state_c);
         c.state_d = std::move((*parts)[0].state_d);
         c.state_e = std::move((*parts)[0].state_e);
+        c.extension = std::move((*parts)[0].extension);
         for (size_t i = 1; i < parts->size(); ++i) c.stage_parts.push_back(std::move((*parts)[i]));
     } else {
         if (!gpu_sync_ok()) return false;

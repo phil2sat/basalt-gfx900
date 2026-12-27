@@ -63,7 +63,21 @@ size_t conversation_checkpoint_bytes(const SessionState& session, const ModelGeo
 bool conversation_checkpoint_save_deferred(CheckpointDeferral& deferral, ConversationCheckpoint& checkpoint,
                                            const SessionState& session, const ModelGeometry& g, std::string& error);
 bool conversation_checkpoint_restore(const ConversationCheckpoint& checkpoint, SessionState& session,
-                                     const ModelGeometry& g, std::string& error);
+                                     const ModelGeometry& g, std::string& error, bool restore_ring = true);
+
+// The dense Muse sliding layers use four-cell copy-on-write pages. These helpers are no-ops for other geometries.
+bool conversation_ring_prepare_write(SessionState& session, const ModelGeometry& g, int64_t pos0,
+                                     int64_t count, void* stream, std::string& error);
+bool conversation_ring_copy_current(SessionState& source, SessionState& target,
+                                    const ModelGeometry& g, std::string& error);
+bool conversation_ring_rebase(SessionState& session, const ModelGeometry& g, std::string& error);
+bool conversation_ring_adopt(SessionState& session, const ModelGeometry& g,
+                             const std::shared_ptr<ConversationCheckpointExtension>& extension,
+                             bool restore_pages, void* stream, std::string& error);
+bool conversation_ring_apply_delta(const std::shared_ptr<ConversationCheckpointExtension>& base,
+                                   const CheckpointBytes& delta,
+                                   std::shared_ptr<ConversationCheckpointExtension>& out,
+                                   std::string& error);
 
 struct ConversationView {
     const std::vector<int32_t>& ids;
@@ -90,7 +104,7 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
 enum class ConversationRestore { restored, invalid, transfer_failed };
 // Invalid images are rejected before any HIP call/write. Transfer failure may
 // leave partial state: caller MUST NOT continue inference from that session.
-ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionState& session,
+ConversationRestore conversation_snapshot_restore(SavedConversation& image, SessionState& session,
                                                    const ModelGeometry& g, const QsaState& draft,
                                                    std::string& error);
 
@@ -108,7 +122,7 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
                                 ConversationKvReuse reuse = {}, size_t* reused_bytes = nullptr);
 bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& session,
                                     const ModelGeometry& g, const QsaState* draft, std::string& error);
-ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionState& session,
+ConversationRestore conversation_snapshot_restore(SavedConversation& image, SessionState& session,
                                                    const ModelGeometry& g, const QsaState* draft, std::string& error);
 
 } // namespace basalt::models::museglimmer::core

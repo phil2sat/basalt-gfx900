@@ -2,6 +2,7 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
+#include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/museglimmer/decode/kv_arena.hpp"
@@ -137,6 +138,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 }
 
 void session_release(SessionState& s) {
+    s.kv_versions.reset();
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) qsa_state_release(s.qsa_states[s.qsa_ord0 + j]);
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
         if (s.qsa_states[j].owns_rope) {
@@ -207,6 +209,9 @@ bool session_kv_unmap(SessionState& s, int64_t cells, std::string& err) {
 
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream) {
     hipStream_t cs = (hipStream_t) stream;
+    std::string ring_error;
+    if (!conversation_ring_prepare_write(s, g, 0, s.max_cells, stream, ring_error))
+        basalt::log::error("basalt", "session_zero: %s", ring_error.c_str());
     // the residual: `hc` copies of the one vector a caller hands in.  A real sequence's first token is the
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
@@ -711,6 +716,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     if (s.db == nullptr) { err = "session_loop: no doorbell; the loop has nothing to poll"; return false; }
 
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos, 1, stream, err)) return false;
     const int64_t k = s.k;
     const size_t parts_bytes = (size_t) k * g.n_embd * 4;
     ++gr.calls_total;
@@ -912,6 +918,7 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
                    SessionState& s, const float* parts, void* stream, bool sync_every_layer,
                    std::string& err) {
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos, 1, stream, err)) return false;
     int64_t gdn_index = 0;
 
     for (int64_t l = 0; l < g.n_layers; ++l) {

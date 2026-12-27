@@ -25,6 +25,7 @@ void QfnRuntime::make_view(basalt::models::museglimmer::core::SessionState& v, i
     v = ss;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
+    v.kv_versions = t.kv_versions;
     v.ple_hist = t.ple_hist;
     v.ple.hist = t.ple_hist;
     v.ple_prev[0] = t.ple_prev[0];
@@ -46,10 +47,12 @@ bool QfnRuntime::copy_to_slot(int b, const std::vector<int32_t>& ids, std::strin
         if (k == 0 && (!kv_fit(to, upto + kKvGrowCells, e) || !kv_release(to, upto + kKvGrowCells, e)))
             return false;
         if (!sync_device("batch admission: device sync failed", e)) return false;
+        if (!basalt::models::museglimmer::core::conversation_ring_prepare_write(to, g, 0, to.max_cells, nullptr, e))
+            return false;
         basalt::core::ConversationCheckpoint ck;
         ck.ids = ids;
         if (!basalt::models::museglimmer::core::conversation_checkpoint_save(ck, from, g, e) ||
-            !basalt::models::museglimmer::core::conversation_checkpoint_restore(ck, to, g, e))
+            !basalt::models::museglimmer::core::conversation_checkpoint_restore(ck, to, g, e, false))
             return false;
         for (int64_t j = 0; j < from.qsa_alloc; ++j) {
             basalt::core::ConversationKv img;
@@ -59,6 +62,7 @@ bool QfnRuntime::copy_to_slot(int b, const std::vector<int32_t>& ids, std::strin
             if (!basalt::models::museglimmer::core::conversation_kv_restore(img, to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
                 return false;
         }
+        if (!basalt::models::museglimmer::core::conversation_ring_copy_current(from, to, g, e)) return false;
         if (!sync_device("batch admission: device sync failed", e)) return false;
     }
     if (batch_spec && !mtp.copy_store(mtp.main_store(), b, upto, e)) return false;   // the draft layer's K/V
@@ -67,7 +71,7 @@ bool QfnRuntime::copy_to_slot(int b, const std::vector<int32_t>& ids, std::strin
 
 bool QfnRuntime::hold_slot(int b, const ConvCheckpoint* at, std::string& e) {
     slot_held = SlotHeld{};
-    const int64_t upto = at != nullptr ? (int64_t) at->ids.size() : (int64_t) bs[(size_t) b].ids.size();
+    const int64_t upto = (int64_t) bs[(size_t) b].ids.size();
     slot_held.ck.resize(bslot_ss.size());
     slot_held.kv.resize(bslot_ss.size());
     for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -76,10 +80,8 @@ bool QfnRuntime::hold_slot(int b, const ConvCheckpoint* at, std::string& e) {
         if (from.gdn_state == to.gdn_state) continue;
         const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
         if (!sync_device("batch slot hold: device sync failed", e)) return false;
-        if (at == nullptr) {
-            slot_held.ck[k].ids = bs[(size_t) b].ids;
-            if (!basalt::models::museglimmer::core::conversation_checkpoint_save(slot_held.ck[k], from, g, e)) return false;
-        }
+        slot_held.ck[k].ids = bs[(size_t) b].ids;
+        if (!basalt::models::museglimmer::core::conversation_checkpoint_save(slot_held.ck[k], from, g, e)) return false;
         for (int64_t j = 0; j < from.qsa_alloc; ++j) {
             slot_held.kv[k].emplace_back();
             if (!basalt::models::museglimmer::core::conversation_kv_save(slot_held.kv[k].back(), from.qsa_states[from.qsa_ord0 + j], g,
@@ -97,6 +99,7 @@ bool QfnRuntime::hold_slot(int b, const ConvCheckpoint* at, std::string& e) {
 // `at`: one of the slot's checkpoints - only the K/V up to it is copied and its state restored instead
 bool QfnRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) {
     const int64_t upto = at != nullptr ? (int64_t) at->ids.size() : (int64_t) bs[(size_t) b].ids.size();
+    const int64_t live_upto = (int64_t) bs[(size_t) b].ids.size();
     if (at != nullptr && at->stage_parts.size() != stages.size()) { e = "a checkpoint without its stage parts"; return false; }
     const bool held = slot_held.b == b;
     for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -105,26 +108,39 @@ bool QfnRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e)
         if (from.gdn_state == to.gdn_state) continue;   // the same state (slot 0, or the request's own slot)
         const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
         if (!sync_device("batch slot restore: device sync failed", e)) return false;
+        const basalt::core::ConversationCheckpoint* restore_ck = nullptr;
+        basalt::core::ConversationCheckpoint current_ck;
         if (at != nullptr) {
-            if (!basalt::models::museglimmer::core::conversation_checkpoint_restore(k == 0 ? *at : at->stage_parts[k - 1], to, g, e))
-                return false;
+            restore_ck = k == 0 ? at : &at->stage_parts[k - 1];
         } else if (held) {
-            if (!basalt::models::museglimmer::core::conversation_checkpoint_restore(slot_held.ck[k], to, g, e)) return false;
+            restore_ck = &slot_held.ck[k];
         } else {
-            basalt::core::ConversationCheckpoint ck;
-            ck.ids = bs[(size_t) b].ids;
-            if (!basalt::models::museglimmer::core::conversation_checkpoint_save(ck, from, g, e) ||
-                !basalt::models::museglimmer::core::conversation_checkpoint_restore(ck, to, g, e))
+            current_ck.ids = bs[(size_t) b].ids;
+            if (!basalt::models::museglimmer::core::conversation_checkpoint_save(current_ck, from, g, e))
                 return false;
+            restore_ck = &current_ck;
         }
+        if (!basalt::models::museglimmer::core::conversation_checkpoint_restore(*restore_ck, to, g, e, false))
+            return false;
+        if (!basalt::models::museglimmer::core::conversation_ring_prepare_write(to, g, 0, to.max_cells, nullptr, e))
+            return false;
         for (int64_t j = 0; j < from.qsa_alloc; ++j) {
-            // the slot's cells straight into the request's session (a held slot's from its RAM copy)
+            // Copy the slot's complete live K/V. The checkpoint's ring map below rewinds only the overwritten pages.
             if (held ? !basalt::models::museglimmer::core::conversation_kv_restore(slot_held.kv[k][(size_t) j],
-                                                              to.qsa_states[to.qsa_ord0 + j], g, upto, true, e)
+                                                              to.qsa_states[to.qsa_ord0 + j], g, live_upto, true, e)
                      : !basalt::models::museglimmer::core::conversation_kv_copy(from.qsa_states[from.qsa_ord0 + j],
-                                                           to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
+                                                           to.qsa_states[to.qsa_ord0 + j], g, live_upto, true, e))
                 return false;
         }
+        if (held) {
+            if (!basalt::models::museglimmer::core::conversation_ring_rebase(to, g, e) ||
+                !basalt::models::museglimmer::core::conversation_ring_adopt(
+                    to, g, slot_held.ck[k].extension, false, nullptr, e)) return false;
+        } else if (!basalt::models::museglimmer::core::conversation_ring_copy_current(from, to, g, e)) {
+            return false;
+        }
+        if (!basalt::models::museglimmer::core::conversation_ring_adopt(
+                to, g, restore_ck->extension, true, nullptr, e)) return false;
         if (!sync_device("batch slot restore: device sync failed", e)) return false;
     }
     if (held) slot_held = SlotHeld{};

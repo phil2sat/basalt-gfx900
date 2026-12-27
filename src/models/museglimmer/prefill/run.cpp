@@ -4,6 +4,7 @@
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
+#include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/diag.hpp"
 #include <algorithm>
@@ -69,6 +70,7 @@ bool Prefill::Run::Chunk::execute() {
     ++owner.stats_.chunks;
     if (!inputs()) return false;
     if (!start_stream()) return false;
+    if (!conversation_ring_prepare_write(ss, g, p0, T, (void*) m.cs, err)) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
     for (int64_t l = LB; l < LE; ++l) {
         if (!layer(l)) return false;
