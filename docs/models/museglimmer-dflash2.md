@@ -18,7 +18,7 @@ The published MuseGlimmerAssistant contract is:
 - 32 query heads, 8 KV heads, head dimension 128; sliding window 2048.
 - Block size 16; mask token ID 201818.
 - No independent token embedding or LM head. The drafter consumes the target model's input embeddings and shares its output projection.
-- Context is the concatenation of five target hidden-state taps. The documented zero-based defaults are target layers `[1, 13, 25, 37, 49]`.
+- Context is the concatenation of five target hidden-state taps. The assistant HF config defaults to target output layers `[1, 13, 25, 37, 49]`. The llama.cpp GGUF conversion stores DFlash input-layer IDs one higher (`dflash.target_layers` `[2, 14, 26, 38, 50]`). The converter must preserve the GGUF metadata verbatim; the runtime must interpret these as layer-input tap IDs, not blindly reuse the HF output-layer numbering.
 - The target verifies the drafted block in one verify window; DFlash is not autoregressive MTP.
 
 References:
@@ -41,6 +41,9 @@ The actual tensor inventory and GGUF metadata still must be checked against the 
 ## Integration plan
 
 1. **Checkpoint and converter**
+   - The target is a `museglimmer` GGUF; the assistant is a separate `dflash` GGUF. Convert them together with `--dflash ASSISTANT.gguf`.
+   - Store the assistant GGUF byte-for-byte in the dedicated `dflash/gguf` `.basalt` section, with the validated geometry recorded in `meta.dflash`. Do not place it in `mtp/*` or rewrite it as a target `museglimmer` GGUF.
+   - The C++ reader already supports opening a GGUF from a `(path, offset, bytes)` range inside a `.basalt` section; the Muse loader can therefore consume `dflash/gguf` without an external source file.
    - Inspect the supplied GGUF metadata and tensor inventory.
    - Add a Muse-specific DFlash GGUF converter/import path with explicit validation of architecture, dimensions, block size, target-layer IDs, mask ID, and every tensor's source type and shape.
    - Store the drafter as a dedicated DFlash section in the Basalt pack; do not mislabel it as `mtp/dense` or `mtp/experts`.

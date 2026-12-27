@@ -401,6 +401,12 @@ def convert(a) -> None:
         if not arch.dspark_ok:
             die(f"{arch.name} packs take no --dspark drafter")
         check_dspark(dspark)
+    dflash = Path(a.dflash) if getattr(a, "dflash", None) else None
+    if dflash is not None:
+        if arch.name != "museglimmer":
+            die("--dflash is only supported when the target GGUF architecture is museglimmer")
+        if not dflash.is_file():
+            die(f"missing input: {dflash}")
     # a pack carries the vision projector when the model has one: an arch with the hc8/next-n side sections always
     # packs it (`--no-vision` leaves it out), and so does any arch whose `projector_type` names one when `--mmproj` is
     # given (Muse Glimmer: no hc8 section, but its mmproj goes into `vision/` like qwen4exp's)
@@ -414,9 +420,9 @@ def convert(a) -> None:
             die(f"{a.mmproj} is not a {arch.projector_type} projector GGUF")
     if a.sections_from:
         base = ModelFile(a.sections_from) if Path(a.sections_from).is_file() else die(f"missing input: {a.sections_from}")
-        if a.mtp_source or a.mtp_dense or a.draft_vocab or a.mmproj or a.no_vision or getattr(a, "dspark", None):
+        if a.mtp_source or a.mtp_dense or a.draft_vocab or a.mmproj or a.no_vision or getattr(a, "dspark", None) or dflash:
             die("--sections-from supplies the drafter and vision sections; do not combine it with "
-                "--mtp-source, --mtp-dense, --draft-vocab, --mmproj, --dspark or --no-vision")
+                "--mtp-source, --mtp-dense, --draft-vocab, --mmproj, --dspark, --dflash or --no-vision")
         base_meta = json.loads(base.read("meta"))
     mmproj = Path(a.mmproj) if a.mmproj else None
     side = [Path(x) for x in (a.draft_vocab, a.mtp_dense) if x]
@@ -471,6 +477,10 @@ def convert(a) -> None:
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
         if not arch.side_sections:
             arch.check(kv, own)   # on the SOURCE's metadata (the arch's own `<gguf>.*` names)
+        dflash_info = None
+        if dflash is not None:
+            from muse_dflash import inspect_dflash
+            dflash_info = inspect_dflash(dflash, kv)
         for k, v in arch.sampling_kv.items():
             kv.setdefault(k, v)
         hf_meta = arch.hf_meta(hf_dir) if hf_dir else {}
@@ -573,7 +583,7 @@ def convert(a) -> None:
                 own_entries[name] = {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                      "bytes": size, "offset": 0, "section": section}
             if base is not None:
-                prefixes = ("vision/", "dspark/") if (mtp_gguf is not None or mtp_native is not None) else ("mtp/", "vision/", "dspark/")
+                prefixes = ("vision/", "dspark/", "dflash/") if (mtp_gguf is not None or mtp_native is not None) else ("mtp/", "vision/", "dspark/", "dflash/")
                 for name in base.names():
                     if name != "vision/text_vocab" and (name == "dfly" or name.startswith(prefixes)):
                         off, size = base.section(name)
@@ -631,8 +641,10 @@ def convert(a) -> None:
                         job.file(name, src, off, size)
             if dspark is not None:
                 job.file("dspark/gguf", dspark)
+            if dflash is not None:
+                job.file("dflash/gguf", dflash)
 
-            sources = [source_record(p) for p in model.shard_paths + ([mmproj] if vision and base is None else []) + ([dspark] if dspark else [])]
+            sources = [source_record(p) for p in model.shard_paths + ([mmproj] if vision and base is None else []) + ([dspark] if dspark else []) + ([dflash] if dflash else [])]
             meta = {
                 "format": "basalt", "version": 2, "name": a.name,
                 "converter": {"tool": "tools/convert/convert.py"},
@@ -652,6 +664,8 @@ def convert(a) -> None:
                                                     "extra": [v[0] for v in vision_extra]},
                 **({"dspark": dspark_record(dspark)} if dspark else {}),
                 **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
+                **({"dflash": dflash_info} if dflash_info is not None else {}),
+                **({"dflash": base_meta["dflash"]} if base is not None and "dflash" in base_meta else {}),
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
             }
             if mtp_native is not None:
@@ -959,6 +973,7 @@ def main():
     ap.add_argument("--hf-dir", metavar="DIR", help="hy_v4_flash: the tencent/Hy4-flash directory (LICENSE, config.json)")
     ap.add_argument("--verify", metavar="PACK.basalt", help="read PACK back against its source --gguf and report; writes nothing")
     ap.add_argument("--dspark", metavar="FILE", help="deepseek41: the DSpark drafter GGUF, stored whole as dspark/gguf")
+    ap.add_argument("--dflash", metavar="FILE", help="museglimmer: the Muse Glimmer DFlash-2 assistant GGUF, stored whole as dflash/gguf")
     ap.add_argument("--dfly", metavar="FILE", help="hy4flash: the DFly2 drafter's safetensors (model.dfly_layers.*), stored whole as dfly")
     ap.add_argument("--nvfp4", action="store_true",
                     help="hy4flash: from the BF16 GGUF, the routed experts as NVFP4, projections Q8_0, the Engram table E4M3 (needs --hf-dir)")
@@ -996,7 +1011,7 @@ def main():
                     help="with --gguf: print every section's offset and size and write nothing")
     a = ap.parse_args()
     if a.into or a.roll_back or a.undo_dir:
-        if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:
+        if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash or a.dflash2:
             ap.error("--into takes --undo-dir and one of --dspark, --dfly or --roll-back, and nothing else")
         if a.dfly:
             from dfly_attach import add_dfly
@@ -1009,7 +1024,7 @@ def main():
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
     if a.verify:
-        if not a.gguf or a.ple or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
+        if not a.gguf or a.ple or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash or a.dflash2:
             ap.error("--verify takes --gguf and nothing else")
         import verify_pack
         try:
@@ -1021,13 +1036,17 @@ def main():
         ap.error("--out is required")
     if a.dspark and (a.checkpoint or a.requant_dense_q6k or a.sections_from):
         ap.error("--dspark goes with --gguf")
+    if a.dflash and (a.checkpoint or a.requant_dense_q6k or a.sections_from or a.dspark or a.dflash2):
+        ap.error("--dflash goes with a direct Muse Glimmer --gguf conversion")
+    if a.dflash and not Path(a.dflash).is_file():
+        ap.error(f"missing input: {a.dflash}")
     if a.requant_dense_q6k:
-        if a.sections_from or a.gguf or a.dense_q8_0 or a.dry_run or a.dflash2:
+        if a.sections_from or a.gguf or a.dense_q8_0 or a.dry_run or a.dflash or a.dflash2:
             ap.error("--requant-dense-q6k takes only --checkpoint, --out, --workers and --force")
         requant_dense(a)
         return
     if a.sections_from and a.checkpoint:
-        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.dry_run or a.dflash2:
+        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.dry_run or a.dflash or a.dflash2:
             ap.error("--checkpoint with --sections-from takes only --out, --name, --mtp-dense, --dense-q8-0, "
                      "--stream-shards, --workers and --force")
         if not Path(a.checkpoint).is_dir():
@@ -1038,7 +1057,7 @@ def main():
         return
     if a.checkpoint:
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or a.dense_q8_0 or a.stream_shards \
-                or a.dry_run:
+                or a.dry_run or a.dflash:
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, --workers and --force")
         if a.drafter and not Path(a.drafter).is_dir():
             ap.error(f"missing input: {a.drafter}")
