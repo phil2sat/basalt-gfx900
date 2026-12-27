@@ -66,6 +66,11 @@ __global__ void dflash_store_kv_kernel(const float* __restrict__ key_rows,
     value_cache[base + (uint64_t) lane + 64] = __half_as_ushort(__float2half_rn(v[lane + 64]));
 }
 
+__global__ void dflash_scale_kernel(float* __restrict__ values, int64_t count, float scale) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) values[i] *= scale;
+}
+
 __global__ void dflash_capture_tap_kernel(const float* __restrict__ hidden,
                                           float* __restrict__ features,
                                           int rows, int hidden_width, int tap, int tap_count) {
@@ -112,7 +117,7 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
                                                 const int32_t* __restrict__ anchor,
                                                 float* __restrict__ lattice,
                                                 int rows, int vocab, int stride, int top_k,
-                                                int rank, float softcap, bool softcap_after_correction) {
+                                                int rank, float logit_scale, float softcap, bool softcap_after_correction) {
     const int row = (int) blockIdx.x + 1;
     if (row >= rows) return;
 
@@ -132,7 +137,9 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
 
     const float* row_logits = logits + (int64_t) row * vocab;
     for (int token = tid; token < vocab; token += kThreads) {
-        const float score = row_logits[token];
+        const float scaled = row_logits[token] * logit_scale;
+        const float score = !softcap_after_correction && softcap > 0.0f
+            ? softcap * tanhf(scaled / softcap) : scaled;
         int insert = -1;
 #pragma unroll
         for (int k = 0; k < 16; ++k) {
@@ -211,7 +218,10 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
             const float sv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(succ)[r]);
             transition = fmaf(pv * g[r], sv, transition);
         }
-        float score = transition + row_logits[current_token];
+        float candidate_logit = row_logits[current_token] * logit_scale;
+        if (!softcap_after_correction && softcap > 0.0f)
+            candidate_logit = softcap * tanhf(candidate_logit / softcap);
+        float score = transition + candidate_logit;
         if (softcap_after_correction && softcap > 0.0f)
             score = softcap * tanhf(score / softcap);
         lattice_row[top_k + previous * top_k + current] = score;
@@ -240,6 +250,18 @@ __global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, i
 
 }  // namespace
 
+
+
+void dflash_scale(float* values, int64_t count, float scale, void* stream) {
+    if (values == nullptr || count <= 0 || stream == nullptr || !std::isfinite(scale)) {
+        std::fprintf(stderr, "DFlash scale: invalid arguments\\n");
+        std::abort();
+    }
+    hipLaunchKernelGGL(dflash_scale_kernel,
+                       dim3((unsigned) ((count + kThreads - 1) / kThreads)), dim3(kThreads), 0,
+                       (hipStream_t) stream, values, count, scale);
+    check_launch("scale");
+}
 
 void dflash_capture_tap(const float* hidden_rows, float* features, int rows, int hidden,
                         int tap, int tap_count, void* stream) {
@@ -290,7 +312,7 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
                              const uint16_t* predecessor, const uint16_t* successor,
                              const int32_t* anchor, float* lattice,
                              int rows, int vocab, int stride, int top_k, int rank,
-                             float softcap, bool softcap_after_correction, void* stream) {
+                             float logit_scale, float softcap, bool softcap_after_correction, void* stream) {
     if (rows < 2 || vocab <= 0 || stride < top_k + top_k * top_k ||
         top_k != 16 || rank <= 0 || !logits || !selector_gate || !predecessor ||
         !successor || !anchor || !lattice || !stream) {
@@ -300,7 +322,7 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
     hipLaunchKernelGGL(dflash_selector_lattice_kernel, dim3((unsigned) (rows - 1)),
                        dim3(kThreads), 0, (hipStream_t) stream,
                        logits, selector_gate, predecessor, successor, anchor, lattice,
-                       rows, vocab, stride, top_k, rank, softcap, softcap_after_correction);
+                       rows, vocab, stride, top_k, rank, logit_scale, softcap, softcap_after_correction);
     check_launch("selector_lattice");
 }
 
