@@ -95,7 +95,6 @@ public:
     float* logits() { return logits_; }
     float* selector_gate() { return selector_gate_; }
     float* lattice() { return lattice_; }
-    float* gqa_scratch() { return gqa_scratch_; }
     int32_t* positions() { return positions_; }
     int32_t* block_tokens() { return block_tokens_; }
     int32_t* draft_tokens() { return draft_tokens_; }
@@ -135,7 +134,6 @@ private:
     float* logits_ = nullptr;
     float* selector_gate_ = nullptr;
     float* lattice_ = nullptr;
-    float* gqa_scratch_ = nullptr;
     int32_t* positions_ = nullptr;
     int32_t* block_tokens_ = nullptr;
     int32_t* draft_tokens_ = nullptr;
