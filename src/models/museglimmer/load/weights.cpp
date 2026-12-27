@@ -28,10 +28,10 @@ int weights(Context& context) {
     if (!dflash_section.empty()) {
         if (o.native_shards.empty() || !dflash.inspect(dflash_section, o.native_shards.front(), g, err))
             return fatal_start_error(err.empty() ? "DFlash section has no target GGUF metadata source" : err);
-        basalt::log::info("basalt museglimmer", "DFlash-2 assistant: %d layers, block %d, %zu target taps, "
+        basalt::log::info("basalt museglimmer", "DFlash-2 assistant: %lld layers, block %lld, %zu target taps, "
                           "%zu tensors, %.2f GiB of packed tensor payload (%.2f GiB including alignment); "
                           "embedded in %s",
-                          dflash.geometry().layers, dflash.geometry().block_size,
+                          (long long) dflash.geometry().layers, (long long) dflash.geometry().block_size,
                           dflash.geometry().target_layers.size(), dflash.tensor_count(),
                           (double) dflash.weight_bytes() / 1073741824.0,
                           (double) dflash.device_bytes() / 1073741824.0, o.model.c_str());

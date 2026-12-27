@@ -8,7 +8,10 @@
 #include <vector>
 
 namespace basalt { class GgufFile; }
-namespace basalt::core { struct ModelGeometry; }
+
+namespace basalt::models::museglimmer::core {
+struct ModelGeometry;   // the Muse geometry (decode/layout.hpp), not the shared basalt::core one
+}
 
 namespace basalt::models::museglimmer::core {
 
@@ -41,7 +44,7 @@ public:
     DFlashModel& operator=(const DFlashModel&) = delete;
 
     bool inspect(const basalt::core::FileRange& section, const std::string& target_gguf_path,
-                 const basalt::core::ModelGeometry& target, std::string& err);
+                 const ModelGeometry& target, std::string& err);
 
     bool present() const { return (bool) gguf_; }
     const DFlashGeometry& geometry() const { return geometry_; }
