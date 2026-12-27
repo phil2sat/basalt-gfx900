@@ -3,6 +3,7 @@
 #include "basalt/core/model_file.hpp"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +15,13 @@ struct ModelGeometry;   // the Muse geometry (decode/layout.hpp), not the shared
 }
 
 namespace basalt::models::museglimmer::core {
+
+struct DFlashTensor {
+    const void* data = nullptr;       ///< Device pointer in the loaded assistant slab.
+    uint64_t bytes = 0;
+    uint32_t type = 0;                ///< Original GGML tensor type from the assistant GGUF.
+    std::vector<uint64_t> shape;      ///< GGUF dimensions, dim 0 varies fastest.
+};
 
 struct DFlashGeometry {
     int64_t layers = 0;
@@ -31,20 +39,25 @@ struct DFlashGeometry {
     std::vector<int64_t> target_layers;
 };
 
-/// Inspects the DFlash GGUF embedded in a Muse Glimmer pack.
+/// Inspects and loads the DFlash GGUF embedded in a Muse Glimmer pack.
 ///
-/// This class deliberately does not allocate GPU weights. It owns the mapped GGUF range and validates the exact
-/// assistant/target contract before the startup memory planner commits any VRAM. GPU placement and execution are
-/// handled by the DFlash runtime, not by the legacy MTP loader.
+/// Inspection is metadata-only. Loading is a separate step that queues the original tensor payloads into a
+/// contiguous device slab through the engine's startup LoadPlan. The GGUF remains mapped for the lifetime of this
+/// object, while execution consumes the device tensor views returned by find().
 class DFlashModel {
 public:
     DFlashModel() = default;
-    ~DFlashModel() = default;
+    ~DFlashModel();
     DFlashModel(const DFlashModel&) = delete;
     DFlashModel& operator=(const DFlashModel&) = delete;
 
     bool inspect(const basalt::core::FileRange& section, const std::string& target_gguf_path,
                  const ModelGeometry& target, std::string& err);
+    /// Allocate the assistant slab and append all tensor reads to the startup plan. The caller runs the plan once
+    /// after every model arena has been prepared; the slab stays owned until this object is destroyed.
+    bool load(basalt::core::LoadPlan& plan, std::string& err);
+    bool loaded() const { return device_weights_ != nullptr; }
+    const DFlashTensor* find(const std::string& name) const;
 
     bool present() const { return (bool) gguf_; }
     const DFlashGeometry& geometry() const { return geometry_; }
@@ -52,6 +65,7 @@ public:
     uint64_t device_bytes() const { return device_bytes_; }
     size_t tensor_count() const { return tensor_count_; }
     const GgufFile* gguf() const { return gguf_.get(); }
+    int device() const { return device_; }
     const basalt::core::FileRange& section() const { return section_; }
 
 private:
@@ -61,6 +75,9 @@ private:
     uint64_t weight_bytes_ = 0;
     uint64_t device_bytes_ = 0;
     size_t tensor_count_ = 0;
+    void* device_weights_ = nullptr;
+    int device_ = -1;
+    std::map<std::string, DFlashTensor> tensors_;
 };
 
 }  // namespace basalt::models::museglimmer::core

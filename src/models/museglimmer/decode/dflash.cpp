@@ -2,7 +2,11 @@
 #include "basalt/models/museglimmer/decode/dflash.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/loader.hpp"
+#include "basalt/kernels/hip_check.hpp"
 #include "../meta.hpp"
+
+#include <hip/hip_runtime.h>
 
 #include <algorithm>
 #include <initializer_list>
@@ -99,6 +103,106 @@ bool tensor_shape(const GgufFile& file, const std::string& name,
 }
 
 }  // namespace
+
+
+DFlashModel::~DFlashModel() {
+    if (device_weights_ == nullptr) return;
+    int previous = -1;
+    const bool have_previous = hipGetDevice(&previous) == hipSuccess;
+    if (device_ >= 0 && (!have_previous || previous != device_)) (void) hipSetDevice(device_);
+    hip_check_log(hipFree(device_weights_), "hipFree");
+    if (have_previous && previous >= 0 && previous != device_) (void) hipSetDevice(previous);
+}
+
+const DFlashTensor* DFlashModel::find(const std::string& name) const {
+    const auto it = tensors_.find(name);
+    return it == tensors_.end() ? nullptr : &it->second;
+}
+
+bool DFlashModel::load(basalt::core::LoadPlan& plan, std::string& err) {
+    if (!present()) {
+        err = "DFlash: inspect() must succeed before loading assistant weights";
+        return false;
+    }
+    if (device_weights_ != nullptr) {
+        err = "DFlash: assistant weights are already loaded";
+        return false;
+    }
+    if (device_bytes_ == 0 || device_bytes_ > (uint64_t) (std::numeric_limits<size_t>::max)()) {
+        err = "DFlash: invalid device slab size";
+        return false;
+    }
+
+    int device = 0;
+    if (hipGetDevice(&device) != hipSuccess) {
+        err = "DFlash: cannot query the active HIP device";
+        return false;
+    }
+    void* allocation = nullptr;
+    const hipError_t allocated = hipMalloc(&allocation, (size_t) device_bytes_);
+    if (allocated != hipSuccess) {
+        err = "DFlash: cannot allocate " + std::to_string(device_bytes_ >> 20) +
+              " MiB for assistant tensors on HIP" + std::to_string(device) + ": " + hipGetErrorString(allocated);
+        (void) hipGetLastError();
+        return false;
+    }
+
+    std::map<std::string, DFlashTensor> pending;
+    const int file = plan.file(section_.path);
+    uint64_t cursor = 0;
+    for (const TensorInfo& tensor : gguf_->tensors()) {
+        const uint64_t bytes = tensor_payload_bytes(tensor);
+        if (bytes == 0 || cursor > device_bytes_ || bytes > device_bytes_ - cursor) {
+            (void) hipFree(allocation);
+            err = "DFlash: invalid tensor byte count while loading " + tensor.name;
+            return false;
+        }
+        const uint64_t aligned = (bytes + 255ull) & ~255ull;
+        if (aligned > device_bytes_ - cursor) {
+            (void) hipFree(allocation);
+            err = "DFlash: assistant tensor slab overflow at " + tensor.name;
+            return false;
+        }
+        if (section_.offset > (std::numeric_limits<uint64_t>::max)() - gguf_->data_start() ||
+            section_.offset + gguf_->data_start() > (std::numeric_limits<uint64_t>::max)() - tensor.offset) {
+            (void) hipFree(allocation);
+            err = "DFlash: file offset overflow at " + tensor.name;
+            return false;
+        }
+
+        basalt::core::LoadItem item;
+        item.file = file;
+        item.off = section_.offset + gguf_->data_start() + tensor.offset;
+        item.bytes = bytes;
+        item.dev = (uint8_t*) allocation + cursor;
+        item.device = device;
+        plan.add(item);
+
+        DFlashTensor view;
+        view.data = (uint8_t*) allocation + cursor;
+        view.bytes = bytes;
+        view.type = tensor.type;
+        view.shape = tensor.shape;
+        if (!pending.emplace(tensor.name, std::move(view)).second) {
+            (void) hipFree(allocation);
+            err = "DFlash: duplicate assistant tensor while loading " + tensor.name;
+            return false;
+        }
+        cursor += aligned;
+    }
+    if (cursor != device_bytes_ || pending.size() != tensor_count_) {
+        (void) hipFree(allocation);
+        err = "DFlash: assistant tensor slab accounting changed between inspect and load";
+        return false;
+    }
+
+    device_ = device;
+    device_weights_ = allocation;
+    tensors_.swap(pending);
+    basalt::log::info("basalt dflash", "queued %zu assistant tensors (%llu MiB) on HIP%d",
+                      tensors_.size(), (unsigned long long) (device_bytes_ >> 20), device_);
+    return true;
+}
 
 bool DFlashModel::inspect(const FileRange& section, const std::string& target_gguf_path,
                           const ModelGeometry& target, std::string& err) {
