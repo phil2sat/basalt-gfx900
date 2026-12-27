@@ -70,6 +70,7 @@ bool QfnRuntime::copy_to_slot(int b, const std::vector<int32_t>& ids, std::strin
 }
 
 bool QfnRuntime::hold_slot(int b, const ConvCheckpoint* at, std::string& e) {
+    (void) at;   // the held copy is always the slot's live state, whichever checkpoint the caller names
     slot_held = SlotHeld{};
     const int64_t upto = (int64_t) bs[(size_t) b].ids.size();
     slot_held.ck.resize(bslot_ss.size());

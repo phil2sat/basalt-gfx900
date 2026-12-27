@@ -22,13 +22,11 @@ int dense_decode(Context& context) {
     auto& produced = *context.produced;
     auto& total_ms = *context.total_ms;
     auto& prefill_ms = *context.prefill_ms;
-    auto& t_start = *context.t_start;
     auto& ttft_ms = *context.ttft_ms;
     auto& n_prompt = *context.n_prompt;
     auto& ms_embed = *context.ms_embed;
     auto& ms_layers = *context.ms_layers;
     auto& ms_head = *context.ms_head;
-    auto& ms_readback = *context.ms_readback;
     auto& ms_sample = *context.ms_sample;
     auto& phase_tokens = *context.phase_tokens;
 
