@@ -67,6 +67,7 @@ add_library(model_museglimmer_engine STATIC src/models/museglimmer/decode/layer.
   src/models/museglimmer/decode/layout.cpp
   src/models/museglimmer/decode/native_head.cpp
   src/models/museglimmer/decode/native_dense.cpp
+  src/models/museglimmer/decode/dflash_forward.cpp
   src/models/museglimmer/decode/dflash.cpp
   src/models/museglimmer/decode/verify/batch_capture.cpp
   src/models/museglimmer/decode/verify/batch_execution.cpp
