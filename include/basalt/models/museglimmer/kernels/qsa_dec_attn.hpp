@@ -5,13 +5,14 @@
 // the query heads into registers. The merge walks only the chunks the query's width reaches and can apply
 // the sigmoid gate with native_qsa_gate_apply's arithmetic.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_decode_attn.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Supports FP16, INT8 and Q4_0 pools. Use qsa_decode_attn_batch for hybrid pools.
 bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s);
@@ -26,4 +27,4 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
                   const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr,
                   void* merge_after = nullptr);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

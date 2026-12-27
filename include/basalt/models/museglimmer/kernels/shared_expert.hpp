@@ -13,12 +13,13 @@
 // The opt-in native BF16 gate instead consumes the original F32 activation and uses the pinned HIP MMVF
 // contract. Optional native projection weights select the pinned HIP Q8_1 MMVQ contract independently.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
 #include "basalt/models/museglimmer/kernels/s_gemv.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Optional native GGUF projections. Each supported type with nonnull data
 /// replaces only that canonical projection; absent or unsupported entries fall
@@ -94,4 +95,4 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
 void moe_combine(const float* parts, const float* weights, const float* shared, float* y, int64_t n_embd,
                  int64_t k, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

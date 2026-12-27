@@ -16,12 +16,13 @@
 //
 // Queries carry their own step record (pos, n_kv, n_bid, width) as everywhere else in QSA.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// scores [nq, max_blocks]; q_idx [nq, idx_n_head, idx_dim] (normed and rotated); steps [nq, kStepCount].
 void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
@@ -78,4 +79,4 @@ bool qsa_two_pass_check(const float* scores, const int32_t* ids, const float* re
 /// The counters (two_pass::kStatCount of them, this device), read on `stream` (synchronized); reset: zeroed after.
 bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

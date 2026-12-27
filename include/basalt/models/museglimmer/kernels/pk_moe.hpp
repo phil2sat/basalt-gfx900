@@ -6,13 +6,14 @@
 // device code as the launch sequence it replaces (dec_moe_glue, dec_moe_combine), so the output has the same bits.
 // All routed experts are VRAM-resident here (no peer or CPU rows).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/iq_kernels.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Device words the persistent launch uses (zero before the first launch; each launch leaves them zero).
 constexpr int kPkSyncWords = 256;
@@ -49,4 +50,4 @@ void pk_moe_experts(const NativeExpertLayout& L, const PkMoeArgs& a, void* scrat
 /// One-thread kernel: marks the shared rows final (the end of the shared expert's chain on its stream).
 void pk_moe_shared_done(unsigned int* sync, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

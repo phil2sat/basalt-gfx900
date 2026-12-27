@@ -1,4 +1,5 @@
 // src/models/museglimmer/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
@@ -24,7 +25,7 @@
 #include <cstring>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 namespace {
 
 constexpr uint64_t SESSION_STATE_ALIGN = 256;
@@ -44,7 +45,7 @@ uint64_t gdn_state_floats(const ModelGeometry& g) {
 /// `NG_HIST` rows of `hc_dim` floats: the PLE conv's history, which is the ONLY PLE state that lives in the
 /// session arena.  The table and the weights are model-level and the caller owns them.
 static uint64_t ple_hist_bytes() {
-    return (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::ple_hc_dim() * sizeof(float);
+    return (uint64_t) basalt::models::museglimmer::kernels::NG_HIST * basalt::models::museglimmer::kernels::ple_hc_dim() * sizeof(float);
 }
 
 uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi) {
@@ -139,7 +140,7 @@ void session_release(SessionState& s) {
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) qsa_state_release(s.qsa_states[s.qsa_ord0 + j]);
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
         if (s.qsa_states[j].owns_rope) {
-            basalt::kernels::rope_table_release(s.qsa_states[j].cos_tab);
+            basalt::models::museglimmer::kernels::rope_table_release(s.qsa_states[j].cos_tab);
             s.qsa_states[j].owns_rope = false;
         }
 }
@@ -264,7 +265,7 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
     }
     s.ple_hist = (float*) take(ple_hist_bytes());
     s.ple.hist = s.ple_hist;
-    s.ple.emb_dev = (float*) take((uint64_t) basalt::kernels::ple_n_embd() * 4);
+    s.ple.emb_dev = (float*) take((uint64_t) basalt::models::museglimmer::kernels::ple_n_embd() * 4);
     s.ple.scratch = (float*) take(ple_run_scratch_bytes());
     s.ple.token = &s.ple_token;
     s.ple.prev = s.ple_prev;
@@ -333,7 +334,7 @@ void gdn_point_at(const ModelGeometry& g, int64_t layer, SessionState& s) {
 /// The per-token staging every QSA layer's captured H2D reads FROM.  Must run before each replay: the graphs
 /// captured the SOURCE POINTER, not the value, and that is exactly why the buffers are pinned and fixed.
 void stage_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s) {
-    basalt::kernels::QsaShapes sh = basalt::kernels::qsa_real_shapes();
+    basalt::models::museglimmer::kernels::QsaShapes sh = basalt::models::museglimmer::kernels::qsa_real_shapes();
     sh.n_head = g.n_head;
     sh.n_head_kv = g.n_head_kv;
     sh.head_dim = g.head_dim;
@@ -947,9 +948,9 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, SessionState& s, float* parts_dev,
                            const float* y_miss_host, size_t parts_bytes, TokenGraph& tg, std::string& err,
@@ -986,10 +987,10 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
         if (!ok) { err = "session_capture_token: pre layer " + std::to_string(l) + ": " + err; break; }
         if (hits != nullptr) {
             // After the ring (and the shared expert): the GPU's experts run while the CPU computes the misses.
-            basalt::kernels::moe_hit_select(s.moe.ids, hits->d_res + l * hits->n_expert, (int) s.k,
+            basalt::models::museglimmer::kernels::moe_hit_select(s.moe.ids, hits->d_res + l * hits->n_expert, (int) s.k,
                                             (int) hits->n_expert, hits->d_slot, hits->d_dst, hits->d_count, (void*) cs);
             basalt::kernels::quantize_q8_0_scaled(s.block.mixed, hits->x_q8, hits->x_scale, g.n_embd, (void*) cs);
-            basalt::kernels::moe_hit_grouped_s2_dev(hits->cache_base, hits->d_slot, hits->d_dst, hits->d_count, s.k,
+            basalt::models::museglimmer::kernels::moe_hit_grouped_s2_dev(hits->cache_base, hits->d_slot, hits->d_dst, hits->d_count, s.k,
                                                     hits->blob, hits->x_q8, hits->scratch, hits->hit_out, (void*) cs,
                                                     hits->x_scale);
         }
@@ -997,7 +998,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
         // A kernel, not a memcpy node: a copy-engine node splits the driver's submission into extra flushes.
         basalt::kernels::copy_from_mapped(parts_dev, y_dev, (int64_t) (parts_bytes / sizeof(float)), (void*) cs);
         if (hits != nullptr)
-            basalt::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (void*) cs);
+            basalt::models::museglimmer::kernels::moe_hit_add(parts_dev, hits->hit_out, hits->d_dst, hits->d_count, s.k, g.n_embd, (void*) cs);
         ok = block_layer_post(tables, g, l, s.k, s.moe, s.block, parts_dev, (void*) cs, err);
         if (!ok) { err = "session_capture_token: post layer " + std::to_string(l) + ": " + err; break; }
     }
@@ -1087,4 +1088,4 @@ void token_graph_free(TokenGraph& tg) {
     tg = TokenGraph{};
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

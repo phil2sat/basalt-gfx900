@@ -15,10 +15,11 @@
 // `rope_scaling_set()` is called once from the engine's startup, after CLI and GGUF defaults meet,
 // before any graph exists.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/rope_scaling.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// The process's one rope configuration.  Set it ONCE at startup, after the CLI and the model file
 /// have agreed on the values and BEFORE `session_init` (which builds the rope table and captures the
@@ -27,4 +28,4 @@ namespace basalt::kernels {
 void rope_scaling_set(const RopeScaling& scaling);
 const RopeScaling& rope_scaling();
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

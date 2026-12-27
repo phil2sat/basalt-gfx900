@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "cpu_warm.hpp"
@@ -16,7 +17,7 @@
 #include <cstring>
 #include <vector>
 
-namespace basalt::core::verify_detail {
+namespace basalt::models::museglimmer::core::verify_detail {
 
 #if defined(BASALT_ARCH_X86)
 // layer `c.layer`'s router rows [e0, e1) on the job's tokens
@@ -27,7 +28,7 @@ BASALT_TARGET_AVX2_FMA_F16C void warm_logits(CpuWarm& c, int e0, int e1, const s
     const __m128i lo4 = _mm_set1_epi8(0x0f), off = _mm_set1_epi8(8);
     for (int e = e0; e < e1; ++e) {
         if (stop.load(std::memory_order_relaxed)) return;
-        __m256 acc[basalt::kernels::kVerifyMaxT];
+        __m256 acc[basalt::models::museglimmer::kernels::kVerifyMaxT];
         for (int t = 0; t < pt; ++t) acc[t] = _mm256_setzero_ps();
         const uint8_t* row = R + (size_t) e * (c.n_embd / 2);
         for (int b = 0; b < NB; ++b) {
@@ -58,11 +59,11 @@ BASALT_TARGET_AVX2_FMA_F16C void warm_logits(CpuWarm& c, int e0, int e1, const s
 #else
 // layer `c.layer`'s router rows [e0, e1) on the job's tokens
 void warm_logits(CpuWarm& c, int e0, int e1, const std::atomic<bool>& stop) {
-    static_assert(basalt::kernels::kVerifyMaxT <= basalt::kernels::cpu::MAXT, "a window fits the NEON router dot");
+    static_assert(basalt::models::museglimmer::kernels::kVerifyMaxT <= basalt::kernels::cpu::MAXT, "a window fits the NEON router dot");
     const int NB = c.n_embd / 32, pt = c.n_tok;
     const uint8_t* R = c.rq.data() + (size_t) c.layer * c.n_expert * (c.n_embd / 2);
     const float* S = c.rs.data() + (size_t) c.layer * c.n_expert * NB;
-    float out[basalt::kernels::kVerifyMaxT];
+    float out[basalt::models::museglimmer::kernels::kVerifyMaxT];
     for (int e = e0; e < e1; ++e) {
         if (stop.load(std::memory_order_relaxed)) return;
         basalt::kernels::cpu::router_q4_dot_neon(R + (size_t) e * (c.n_embd / 2), S + (size_t) e * NB, NB, c.xq, pt, out);
@@ -138,7 +139,7 @@ void warm_job(void* ctx, int w, int W, const std::atomic<bool>& stop) {
 bool router_codes(const WeightTable& wt, const ModelGeometry& g, std::vector<int8_t>* q8, std::vector<float>* s8,
                   std::vector<uint8_t>* q4, std::vector<float>* s4) {
     const int64_t N = g.n_embd, NE = g.n_expert, L = g.n_layers, NB = N / 32;
-    if (NE > basalt::kernels::kDmPredExperts || N % 32 != 0) return false;
+    if (NE > basalt::models::museglimmer::kernels::kDmPredExperts || N % 32 != 0) return false;
     std::vector<uint16_t> src((size_t) (NE * N));
     if (q8 != nullptr) {
         q8->assign((size_t) (L * NE * N), 0);
@@ -199,4 +200,4 @@ bool warm_router(const std::vector<int8_t>& q, const std::vector<float>& sc, int
     return true;
 }
 
-}  // namespace basalt::core::verify_detail
+}  // namespace basalt::models::museglimmer::core::verify_detail

@@ -40,6 +40,7 @@
 //    Every comparison still passed at any sane tolerance, the spare key landing 0.4 f32 ulp away; only a
 //    BIT-EXACT assertion plus a full-precision probe of the intermediate found it.  That is the strongest
 //    argument in this file for keeping both.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 
@@ -59,7 +60,7 @@
 #include <cstring>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int THREADS = 128;
@@ -824,4 +825,4 @@ void qsa_gate_apply(const float* attn, const float* q_full, const QsaShapes& s, 
     if (stream == nullptr) check_sync("qsa_gate_apply");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

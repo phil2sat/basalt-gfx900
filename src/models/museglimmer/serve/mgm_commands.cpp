@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_commands.cpp - the protocol commands that reach kFlash's tiers.
@@ -32,13 +33,13 @@ std::vector<QfnRuntime::CardFacts> QfnRuntime::card_facts() {
         return 0.0;
     };
     // a tier card holds experts only; the main card's KV: the solo session's and every slot session's cells as backed now
-    std::vector<const basalt::core::SessionState*> on_main{&ss};
+    std::vector<const basalt::models::museglimmer::core::SessionState*> on_main{&ss};
     if (!bslot_ss.empty())
         for (const auto& sl : bslot_ss[0])
             if (sl && std::find(on_main.begin(), on_main.end(), sl.get()) == on_main.end()) on_main.push_back(sl.get());
     int64_t kv = 0;
-    for (const basalt::core::SessionState* s : on_main)
-        kv += (int64_t) basalt::core::session_kv_bytes_for(*s, basalt::core::session_kv_cells(*s));
+    for (const basalt::models::museglimmer::core::SessionState* s : on_main)
+        kv += (int64_t) basalt::models::museglimmer::core::session_kv_bytes_for(*s, basalt::models::museglimmer::core::session_kv_cells(*s));
     std::vector<CardFacts> out{{dev, (int64_t) xcache.slots(), main_link_gbps, (uint64_t) xcache.mapped_bytes(), kv}};
     for (const auto& st : stages)
         out.push_back({st->dev, (int64_t) st->cache.slots(), link(st->dev), (uint64_t) st->cache.mapped_bytes(), -1});
@@ -51,7 +52,7 @@ std::vector<QfnRuntime::CardFacts> QfnRuntime::card_facts() {
 }
 
 basalt::program::serve::LookupCounts QfnRuntime::lookup_counts() {
-    const basalt::core::ExpertDispatch& d = drive.d;   // DONE's counts (done_counts)
+    const basalt::models::museglimmer::core::ExpertDispatch& d = drive.d;   // DONE's counts (done_counts)
     return {d.cache_hits, d.cache_hits + d.cache_admitted + d.cache_refused, d.offload_entries, src.file_reads()};
 }
 

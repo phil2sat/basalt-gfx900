@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 
@@ -29,11 +30,12 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::dm_init(std::string& err) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const ModelGeometry& g = *g_;
     const auto& lay = basalt::kernels::cpu::expert_layout();
     const char* why = nullptr;
@@ -137,7 +139,7 @@ bool Verifier::dm_init(std::string& err) {
         }
         d->pblocks = dec_moe_peer_blocks(d->pq2);
         ok = d->pblocks > 0 && hipStreamCreateWithFlags(&d->ps, hipStreamNonBlocking) == hipSuccess &&
-             basalt::kernels::dec_moe_table_load(d->ps) &&
+             basalt::models::museglimmer::kernels::dec_moe_table_load(d->ps) &&
              hipMalloc((void**) &d->ptab, (size_t) LE * 8) == hipSuccess &&
              hipMemset(d->ptab, 0, (size_t) LE * 8) == hipSuccess &&
              hipMalloc((void**) &d->lay, ls.size() * sizeof(NativeExpertLayout)) == hipSuccess &&
@@ -146,7 +148,7 @@ bool Verifier::dm_init(std::string& err) {
              hipMemset(d->pscr, 0, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == hipSuccess &&
              hipMalloc((void**) &d->parr, 64) == hipSuccess;
         d->tag = true;
-        for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
+        for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = basalt::models::museglimmer::kernels::dec_moe_tag_word();
         if (!ok) { err = "verify: device-planned MoE peer buffers"; return false; }
         d->shadow1.assign((size_t) LE, INT32_MIN);
         if (!router_ok || !warm_router(rq_h, rs_h, &d->rq, &d->rs))
@@ -179,7 +181,7 @@ bool Verifier::dm_init(std::string& err) {
                 const OnDevice onx(x.dev);
                 x.pblocks = std::max(1, dec_moe_peer_blocks(d->pq2) / sharing(x.dev));
                 ok = ok && hipStreamCreateWithFlags(&x.ps, hipStreamNonBlocking) == hipSuccess &&
-                     basalt::kernels::dec_moe_table_load(x.ps) &&
+                     basalt::models::museglimmer::kernels::dec_moe_table_load(x.ps) &&
                      hipMalloc((void**) &x.ptab, (size_t) LE * 8) == hipSuccess &&
                      hipMemset(x.ptab, 0, (size_t) LE * 8) == hipSuccess &&
                      hipMalloc((void**) &x.lay, ls.size() * sizeof(NativeExpertLayout)) == hipSuccess &&
@@ -315,4 +317,4 @@ std::vector<std::string> Verifier::route_report() const {
     return ::basalt::core::route_report(c, route_tail_skip_, route_prior_);
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

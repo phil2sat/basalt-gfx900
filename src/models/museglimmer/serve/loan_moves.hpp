@@ -5,6 +5,7 @@
 // places with less-routed ones below.  A slot a loan still holds has the prompt path's buffers in it, not its expert,
 // so a trade never reads it: that expert comes from its RAM copy.  Plain tables in, decisions out; no engine state.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <cstdint>

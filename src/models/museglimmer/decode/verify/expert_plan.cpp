@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -15,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // A host-to-device upload in pieces of at most kSmallCopy bytes: a copy that small passes the expert copies queued on
@@ -105,7 +106,7 @@ bool Verifier::dm_sync(std::string& err) {
             return d->shadow1[i] >= 0 ? (unsigned long long) peer_->slot_address(d->shadow1[i]) : 0ull;
         };
         const OnDevice on(d->pdev);
-        if (ch.size() > (size_t) basalt::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
+        if (ch.size() > (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
             std::vector<unsigned long long> pv;
             unsigned long long* p = pin_ptab1 + a;
             if (!pin) { pv.resize(b - a); p = pv.data(); }
@@ -117,15 +118,15 @@ bool Verifier::dm_sync(std::string& err) {
         } else {
             // the changed entries ride in kernel arguments: the peer window behind them on the stream never waits
             // for the refill copies queued ahead of it on the card's copy engine
-            basalt::kernels::DmTablePut tp;
+            basalt::models::museglimmer::kernels::DmTablePut tp;
             tp.tab = d->ptab;
-            for (size_t k = 0; k < ch.size(); k += (size_t) basalt::kernels::kDmTablePutMax) {
-                tp.n = (int) std::min(ch.size() - k, (size_t) basalt::kernels::kDmTablePutMax);
+            for (size_t k = 0; k < ch.size(); k += (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax) {
+                tp.n = (int) std::min(ch.size() - k, (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax);
                 for (int j = 0; j < tp.n; ++j) {
                     tp.idx[j] = ch[k + (size_t) j];
                     tp.val[j] = addr(ch[k + (size_t) j]);
                 }
-                if (!basalt::kernels::dec_moe_table_put(tp, d->ps)) {
+                if (!basalt::models::museglimmer::kernels::dec_moe_table_put(tp, d->ps)) {
                     err = "verify: device-planned MoE peer table update";
                     return false;
                 }
@@ -151,7 +152,7 @@ bool Verifier::dm_sync(std::string& err) {
             return x.shadow[i] >= 0 ? (unsigned long long) x.peer->slot_address(x.shadow[i]) : 0ull;
         };
         const OnDevice on(x.dev);
-        if (ch.size() > (size_t) basalt::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
+        if (ch.size() > (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
             std::vector<unsigned long long> pv(b - a);
             for (size_t i = a; i < b; ++i) pv[i - a] = addr(i);
             if (hipMemcpyAsync(x.ptab + a, pv.data(), (b - a) * 8, hipMemcpyHostToDevice, x.ps) != hipSuccess) {
@@ -160,15 +161,15 @@ bool Verifier::dm_sync(std::string& err) {
             }
             continue;
         }
-        basalt::kernels::DmTablePut tp;
+        basalt::models::museglimmer::kernels::DmTablePut tp;
         tp.tab = x.ptab;
-        for (size_t k = 0; k < ch.size(); k += (size_t) basalt::kernels::kDmTablePutMax) {
-            tp.n = (int) std::min(ch.size() - k, (size_t) basalt::kernels::kDmTablePutMax);
+        for (size_t k = 0; k < ch.size(); k += (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax) {
+            tp.n = (int) std::min(ch.size() - k, (size_t) basalt::models::museglimmer::kernels::kDmTablePutMax);
             for (int j = 0; j < tp.n; ++j) {
                 tp.idx[j] = ch[k + (size_t) j];
                 tp.val[j] = addr(ch[k + (size_t) j]);
             }
-            if (!basalt::kernels::dec_moe_table_put(tp, x.ps)) {
+            if (!basalt::models::museglimmer::kernels::dec_moe_table_put(tp, x.ps)) {
                 err = "verify: device-planned MoE table update of a further peer";
                 return false;
             }
@@ -210,4 +211,4 @@ bool Verifier::dm_fence(hipStream_t s) {
     return hipEventRecord(fence_ev_, cs_) == hipSuccess && hipStreamWaitEvent(s, fence_ev_, 0) == hipSuccess;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

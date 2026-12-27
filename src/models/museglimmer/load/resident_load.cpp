@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
 
@@ -141,7 +142,7 @@ int resident_load(Context& context) {
                 if (o.prefill_auto)
                     basalt::log::info("basalt generate", "prompt path lends at most %lld%% of the cache (%.0f%% of the expert "
                                          "bytes pinned)", (long long) auto_lend_pct,
-                                 100.0 * basalt::prefill::Prefill::pinned_share());
+                                 100.0 * basalt::models::museglimmer::prefill::Prefill::pinned_share());
                 return true;
             });
         } else if (o.resident_soft) {

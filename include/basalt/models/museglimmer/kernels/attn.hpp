@@ -1,7 +1,7 @@
 // include/basalt/models/museglimmer/kernels/attn.hpp - Muse Glimmer's own kernels (the .bak versions, verified against llama.cpp): the causal window/global attention (decode and prompt forms) and three glue ops.
 //
 // The projections, the norms, the rotary positions and the KV writes are the shared ones (`native_mmvq` and
-// `prefill::mmq` for the products, `rms_norm_rows`, `add_scaled`, `swiglu_scaled`, `attn_qk_prepare`,
+// `basalt::prefill::mmq` for the products, `rms_norm_rows`, `add_scaled`, `swiglu_scaled`, `attn_qk_prepare`,
 // `dequant_f32`).  Here: the attention itself (32 query heads over 2 KV heads of 128, causal, a 2048 ring or the whole
 // context) and the three element-wise steps of the layer (`glue.cu`: the weightless norm of the embedding rows, the
 // sigmoid gate on the attention output, the head's scale and softcap).
@@ -9,6 +9,7 @@
 // All activations are fp32 rows ([rows][width], row-major) and every pointer is device memory; `stream` is a HIP
 // stream (null: the default stream).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 

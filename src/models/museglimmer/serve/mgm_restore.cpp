@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_restore.cpp - what restoring a conversation does to kFlash's sessions.
@@ -6,8 +7,8 @@
 
 namespace basalt::models::museglimmer::serve {
 
-bool QfnRequest::cvec_wanted() const { return basalt::kernels::cvec().loaded() ? req_cvec != 0 : true; }
-void QfnRequest::set_cvec() { if (basalt::kernels::cvec().loaded()) basalt::kernels::cvec_set_enabled(want_cvec); }
+bool QfnRequest::cvec_wanted() const { return basalt::models::museglimmer::kernels::cvec().loaded() ? req_cvec != 0 : true; }
+void QfnRequest::set_cvec() { if (basalt::models::museglimmer::kernels::cvec().loaded()) basalt::models::museglimmer::kernels::cvec_set_enabled(want_cvec); }
 void QfnRequest::select_view() { rview = &(runtime_.rviews[(size_t) std::max(slot_b, 0)]); }
 bool QfnRequest::slot_draft_in(int slot) {
     if (runtime_.batch_spec && !runtime_.mtp.copy_store(slot, runtime_.mtp.main_store(), (int64_t) runtime_.live.size(), runtime_.err)) {
@@ -70,7 +71,7 @@ void QfnRequest::validate_incoming() {
     }
     if (incoming) for (size_t i = 0; i < runtime_.stages.size(); ++i) {
         const basalt::core::OnDevice on(runtime_.stages[i]->dev);
-        if (!basalt::core::conversation_snapshot_validate(incoming->stage_images[i], runtime_.stages[i]->ss, runtime_.g,
+        if (!basalt::models::museglimmer::core::conversation_snapshot_validate(incoming->stage_images[i], runtime_.stages[i]->ss, runtime_.g,
                 nullptr, runtime_.err)) {
             basalt::log::warn("basalt serve", "conversation cache: discard invalid stage snapshot (%s)",
                          runtime_.err.c_str());
@@ -79,7 +80,7 @@ void QfnRequest::validate_incoming() {
             break;
         }
     }
-    if (incoming && !basalt::core::conversation_snapshot_validate(*incoming, *runtime_.rsp, runtime_.g,
+    if (incoming && !basalt::models::museglimmer::core::conversation_snapshot_validate(*incoming, *runtime_.rsp, runtime_.g,
             runtime_.mtp_kv, runtime_.err)) {
         basalt::log::warn("basalt serve", "conversation cache: discard invalid snapshot (%s)", runtime_.err.c_str());
         incoming.reset();
@@ -117,15 +118,15 @@ Flow QfnRequest::make_room() {
     if (!kv_ok && runtime_.kv_short && slot_source >= 0 && !runtime_.bs[(size_t) slot_source].active &&
         (runtime_.bslot_ss[0][(size_t) slot_source].get() != &runtime_.ss || in_slot) &&
         runtime_.bslot_ss[0][(size_t) slot_source]->gdn_state != runtime_.rsp->gdn_state) {
-        basalt::core::SessionState& from = *runtime_.bslot_ss[0][(size_t) slot_source];
-        const int64_t had = basalt::core::session_kv_cells(from);
+        basalt::models::museglimmer::core::SessionState& from = *runtime_.bslot_ss[0][(size_t) slot_source];
+        const int64_t had = basalt::models::museglimmer::core::session_kv_cells(from);
         std::string he;
         if (runtime_.hold_slot(slot_source, slot_ck, he) && runtime_.kv_release(from, 0, he)) {
             runtime_.bs[(size_t) slot_source].cached = false;   // its cells are this request's now
             solo_moved = &from == &runtime_.ss;
             if (solo_moved) runtime_.solo_out = nullptr;
             basalt::log::info("basalt batch", "slot %d's conversation waits in RAM while its %lld KV cells back "
-                              "this request", slot_source, (long long) (had - basalt::core::session_kv_cells(from)));
+                              "this request", slot_source, (long long) (had - basalt::models::museglimmer::core::session_kv_cells(from)));
             runtime_.err.clear();
             kv_ok = runtime_.kv_fit(*runtime_.rsp, kv_need + runtime_.kKvGrowCells, runtime_.err, true, kv_need + runtime_.kKvWindowCells);
         } else {
@@ -155,15 +156,15 @@ Flow QfnRequest::restore_image() {
             return Flow::error;
         }
         // a snapshot that cannot be restored is dropped and the prompt read from the start
-        bool restored = basalt::core::conversation_snapshot_restore(*incoming, *runtime_.rsp,
-                runtime_.g, runtime_.mtp_kv, runtime_.err) == basalt::core::ConversationRestore::restored;
+        bool restored = basalt::models::museglimmer::core::conversation_snapshot_restore(*incoming, *runtime_.rsp,
+                runtime_.g, runtime_.mtp_kv, runtime_.err) == basalt::models::museglimmer::core::ConversationRestore::restored;
         if (restored && runtime_.mtp_on) runtime_.mtp.wrote(0, (int64_t) incoming->live.ids.size());
         int failed_stage = -1;
         for (size_t i = 0; restored && i < runtime_.stages.size(); ++i) {   // the later stages' parts
             const basalt::core::OnDevice on(runtime_.stages[i]->dev);
-            if (basalt::core::conversation_snapshot_restore(incoming->stage_images[i], runtime_.stages[i]->ss, runtime_.g,
+            if (basalt::models::museglimmer::core::conversation_snapshot_restore(incoming->stage_images[i], runtime_.stages[i]->ss, runtime_.g,
                     nullptr, runtime_.err) !=
-                basalt::core::ConversationRestore::restored) {
+                basalt::models::museglimmer::core::ConversationRestore::restored) {
                 restored = false;
                 failed_stage = runtime_.stages[i]->dev;
                 break;
@@ -212,11 +213,11 @@ void QfnRequest::retain_image() {
 }
 
 bool QfnRequest::session_reset() {
-        basalt::core::session_zero(*runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs);
+        basalt::models::museglimmer::core::session_zero(*runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs);
         (void) hipStreamSynchronize(runtime_.main_stream);
         for (auto& st : runtime_.stages) {
             const basalt::core::OnDevice on(st->dev);
-            basalt::core::session_zero(st->ss, runtime_.g, nullptr, (void*) st->stream);
+            basalt::models::museglimmer::core::session_zero(st->ss, runtime_.g, nullptr, (void*) st->stream);
             (void) hipStreamSynchronize(st->stream);
         }
     return true;

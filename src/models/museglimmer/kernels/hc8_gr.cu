@@ -7,6 +7,7 @@
 //   up   : mixed[d] = mean_c xn[c,d] * sigmoid(q_up[c*n_embd + d] . lo)
 //
 // Every token's values come from the same operations in the same order whatever the token count.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/fused_gr.hpp"
 #include "basalt/models/museglimmer/kernels/hc_fused.hpp"
 
@@ -19,7 +20,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int MT = kFusedGrMaxT;
@@ -294,4 +295,4 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     return true;
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

@@ -1,4 +1,5 @@
 // src/models/museglimmer/serve/prompt_windows.cpp - request prompt_windows operations.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "mgm_request.hpp"
 
@@ -23,8 +24,8 @@ bool QfnRequest::read_windows(int64_t a, int64_t b, std::string& e) {
     basalt::core::progress_at("reading the prompt (verify windows), from token", a);   // not "batched"
     // every token is committed and the picks are discarded: no head sampling (see set_head_sampling)
     struct NoHeadSampling {
-        basalt::core::Verifier& v;
-        explicit NoHeadSampling(basalt::core::Verifier& x) : v(x) { v.set_head_sampling(false); }
+        basalt::models::museglimmer::core::Verifier& v;
+        explicit NoHeadSampling(basalt::models::museglimmer::core::Verifier& x) : v(x) { v.set_head_sampling(false); }
         ~NoHeadSampling() { v.set_head_sampling(true); }
     } no_head_sampling(runtime_.ver);
     std::vector<int32_t> win((size_t) runtime_.S), outw((size_t) runtime_.S), nxt((size_t) runtime_.S);

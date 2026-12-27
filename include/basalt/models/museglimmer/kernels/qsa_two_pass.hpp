@@ -34,6 +34,7 @@
 // S1 - eps > T1 + E is above T for certain, one with S1 + eps < T1 - E below it; every other block (including every
 // block whose S3 equals T, so the ties) is scored again with the 3xTF32 arithmetic.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -44,7 +45,7 @@
 #define BASALT_TP_HD
 #endif
 
-namespace basalt::kernels::two_pass {
+namespace basalt::models::museglimmer::kernels::two_pass {
 
 constexpr int kSteps = 16;                    ///< K = 128 in m16n8k8 steps, one chain per head
 constexpr double kUlps = 16.0;                ///< accumulation allowance per MMA, FP32 ulps of its absolute sum
@@ -140,4 +141,4 @@ enum Stat : int {
     kStatCount
 };
 
-}  // namespace basalt::kernels::two_pass
+}  // namespace basalt::models::museglimmer::kernels::two_pass

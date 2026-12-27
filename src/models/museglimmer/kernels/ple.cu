@@ -11,6 +11,7 @@
 //   * the gate's `sqrt` and `sigmoid` are f32.
 //
 // ple_value is the single-token BF16/F32 MMVF, and the post-projection arithmetic is `native_ple_postops`.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/ple.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -32,7 +33,7 @@
 #include <string>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int THREADS = 256;
@@ -222,4 +223,4 @@ void ple_key_rows(const float* emb, int T, const PleWeights& w, float* key, void
     native_mmvq(w.key_native_type, w.key_native_data, q8_1, key, ple_n_embd(), ple_hc_dim(), T, stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

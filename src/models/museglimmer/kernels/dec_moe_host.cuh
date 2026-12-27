@@ -3,8 +3,9 @@
 #include "basalt/kernels/hip_ops.hpp"
 // src/models/museglimmer/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 int dec_moe_route_blocks(int n_tok, int n_embd) { return 1 + (n_tok * n_embd + kDmThreads - 1) / kDmThreads; }
 
@@ -480,4 +481,4 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     check("dec_moe_peer_math_test");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

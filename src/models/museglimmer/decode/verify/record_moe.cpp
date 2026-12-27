@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -20,14 +21,15 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // post(l, group): experts, combine
 bool Verifier::WindowRecorder::post(int64_t l) {
     // Muse Glimmer: the dense SwiGLU feed-forward (no router, no experts, no combine)
     if (g.hc == 0) return muse_post(l);
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const int n = T;
     const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
     const int64_t cap = (int64_t) n * K, capx = (int64_t) v_.max_t_ * K;
@@ -87,8 +89,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 // the shared expert's gate row
                 for (const char* nm : {"hc_ffn_down.weight", "hc_ffn_inject.weight", "hc_ffn_up.weight"}) {
                     const WeightRef* w = nv.get(nm);
-                    basalt::kernels::Hc8View hv;
-                    if (w != nullptr && basalt::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
+                    basalt::models::museglimmer::kernels::Hc8View hv;
+                    if (w != nullptr && basalt::models::museglimmer::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
                 }
                 for (const char* nm : {"ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"}) {
                     const WeightRef* w = nv.get(nm);
@@ -221,4 +223,4 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/model/adapter.hpp"
@@ -18,7 +19,7 @@
 #include <memory>
 #include <set>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 namespace {
 int g_layer_lb = -1, g_layer_le = -1;   // set_layer_range; -1: every layer
 bool in_range(const std::string& name) {
@@ -277,11 +278,11 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 if (!seen.insert(tensor.name).second) {
                     err = "native dense: duplicate tensor " + tensor.name; return false;
                 }
-                auto found = table.table_.find(tensor.name);
-                if (found == table.table_.end()) {
+                auto* row = table.row(tensor.name);
+                if (row == nullptr) {
                     err = "native dense: tensor absent from canonical table: " + tensor.name; return false;
                 }
-                auto& ref = found->second;
+                auto& ref = *row;
                 if (ref.native_data) { err = "native dense: override already attached"; return false; }
                 if (!basalt::kernels::native_mmvq_supported(tensor.type)) continue;
                 // the file keeps an unquantized key here, which the PLE reads from the arena
@@ -350,4 +351,4 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         return false;
     }
 }
-} // namespace basalt::core
+} // namespace basalt::models::museglimmer::core

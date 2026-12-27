@@ -2,6 +2,7 @@
 //
 // See include/basalt/models/museglimmer/kernels/gdn.hpp for the state layout (S, h_v, S) and for why the recurrence needs no
 // barrier at all: every line of it touches only one (j, h) column, so one thread owns a column end to end.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/gdn.hpp"
 
 #include <hip/hip_runtime.h>
@@ -13,7 +14,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int JTHREADS = 32;   ///< threads along j, the state's fast axis
@@ -216,4 +217,4 @@ void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* 
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

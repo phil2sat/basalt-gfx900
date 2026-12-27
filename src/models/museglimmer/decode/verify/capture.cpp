@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -7,7 +8,7 @@
 #include <cmath>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // Whether the zero-doorbell graph is right for the next window: only while every expert of [lb_, le_) is in VRAM
@@ -82,4 +83,4 @@ bool Verifier::capture(int T, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

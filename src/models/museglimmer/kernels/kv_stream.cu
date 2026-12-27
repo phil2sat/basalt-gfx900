@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/kv_stream.cu - see include/basalt/models/museglimmer/kernels/kv_stream.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/kernels/kv_stream.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
@@ -15,7 +16,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 void check(const char* what) {
@@ -338,4 +339,4 @@ KvStreamCounters kv_stream_counters(const KvStreamMap& m) {
     return r;
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

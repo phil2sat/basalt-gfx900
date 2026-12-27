@@ -1,6 +1,7 @@
 // src/models/museglimmer/kernels/q5k_head.cu - see include/basalt/models/museglimmer/kernels/q5k_head.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q5_K x q8_1 dot this repeats.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/q5k_head.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -19,7 +20,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int QK = 256, Q8K = 32, WARP = 32;
@@ -557,4 +558,4 @@ bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1,
     return true;
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

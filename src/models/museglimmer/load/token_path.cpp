@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -48,7 +49,7 @@ int token_path(Context& context) {
     float* d_hit_q8_scale = nullptr;   ///< the fp32 activation scales the CPU path also uses
     float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
-        const uint64_t sb = basalt::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, g.n_ff);
+        const uint64_t sb = basalt::models::museglimmer::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, g.n_ff);
         if (hipMalloc(&hit_scratch, (size_t) sb) != hipSuccess ||
             hipMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != hipSuccess ||
             hipMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != hipSuccess ||
@@ -109,7 +110,7 @@ int token_path(Context& context) {
     // The hit hook rides the same switch as the pool: with no pool there is no `parts` staging to
     // write into, and a hit path with nowhere to write is a wrong token rather than an error.
     basalt::core::HitFn hit_fn =
-        (o.no_pool || o.expert_cache <= 0) ? nullptr : &basalt::core::expert_hit_run;
+        (o.no_pool || o.expert_cache <= 0) ? nullptr : &basalt::models::museglimmer::core::expert_hit_run;
 
     // THE LOOP RUNS A CAPTURED PAIR PER LAYER: `pre[l]` ends with the router and the doorbell, then the CPU pool runs,
     // then `post[l]` combines those experts with THAT layer's weights - so layer `l`'s experts meet layer `l`'s
@@ -118,7 +119,7 @@ int token_path(Context& context) {
     // and the CPU term is answered by the VRAM expert cache, not by this pipeline.
 
     // ---- the graphs
-    basalt::core::SessionGraphs gr;
+    basalt::models::museglimmer::core::SessionGraphs gr;
     // **`--no-capture` AND THE EXPERTS ARE MUTUALLY EXCLUSIVE, AND SILENTLY SO.**
     //
     // The CPU expert pool is wired into `session_loop` - the host loop around the captured graphs - and
@@ -140,8 +141,8 @@ int token_path(Context& context) {
     basalt::log::info("basalt generate", "session is up (engine %s)", BASALT_VERSION);
     auto run_head = [&](void* stream) -> bool {
         if (!native_head.loaded())
-            return basalt::core::lm_head(wt, g, ss.block, d_logits, stream, err);
-        return basalt::core::lm_head_mix(wt, g, ss.block, stream, err) &&
+            return basalt::models::museglimmer::core::lm_head(wt, g, ss.block, d_logits, stream, err);
+        return basalt::models::museglimmer::core::lm_head_mix(wt, g, ss.block, stream, err) &&
                native_head.run(ss.block.mixed, d_logits, stream, err);
     };
     float* d_emb = nullptr;
@@ -203,9 +204,9 @@ int token_path(Context& context) {
     // `session_loop` must not allocate its pinned staging buffer, its probe event and its host pin on every token:
     // `hipHostFree` implicitly synchronises the device, so every token would finish with a device-wide sync.  The
     // scratch is created once here and reused; it also owns the host pin for the whole session.
-    basalt::core::SessionLoopScratch loop_scratch;
+    basalt::models::museglimmer::core::SessionLoopScratch loop_scratch;
     struct ScratchFree {
-        basalt::core::SessionLoopScratch* p;
+        basalt::models::museglimmer::core::SessionLoopScratch* p;
         ~ScratchFree() { if (p != nullptr) p->free(); }
     } scratch_free{&loop_scratch};
     // Initialised unconditionally, including under --no-pool: the loop validates the scratch it is handed, so
@@ -216,10 +217,10 @@ int token_path(Context& context) {
     }
     // The whole token as ONE graph whenever nothing needs a host step between the ring and post[l] (the VRAM expert
     // tier and the per-layer dumps do).
-    basalt::core::TokenGraph tgraph;
+    basalt::models::museglimmer::core::TokenGraph tgraph;
     struct TokenGraphFree {
-        basalt::core::TokenGraph* p;
-        ~TokenGraphFree() { basalt::core::token_graph_free(*p); }
+        basalt::models::museglimmer::core::TokenGraph* p;
+        ~TokenGraphFree() { basalt::models::museglimmer::core::token_graph_free(*p); }
     } tgraph_free{&tgraph};
     // With a PROFILE-filled cache the residency is static, so the hit decision moves onto the device and the token
     // graph keeps it.  (A cache filled on demand still needs the per-layer host path.)
@@ -233,7 +234,7 @@ int token_path(Context& context) {
     };
     int32_t* d_res = nullptr;
     int32_t* d_hit_count = nullptr;
-    basalt::core::TokenHits thits;
+    basalt::models::museglimmer::core::TokenHits thits;
     const bool graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
     if (graph_hits && !o.no_capture) {
         host_res.assign((size_t) (g.n_layers * g.n_expert), basalt::core::kNotResident);

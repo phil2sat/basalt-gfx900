@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // Pinned single-token HIP F32 arithmetic from llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d. No allocation or synchronization;
@@ -22,4 +23,4 @@ void native_qsa_rms_norm_weighted(const float* input, const float* gamma, float*
 void native_qsa_gate_apply(const float* attn, const float* q_full, float* output,
                            int n_head, int head_dim, void* stream);
 
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

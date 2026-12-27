@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/wave32.hpp"
 // generated: the code once per shape (Q4_NS, Q4_SHAPE from the including file)
 namespace Q4_NS {

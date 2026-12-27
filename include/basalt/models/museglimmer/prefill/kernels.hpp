@@ -8,6 +8,7 @@
 // the widths below are the shape's and not a compile-time constant of the caller: the hyper-connection's n_embd and
 // hc_lr, the experts' width, the attention head count.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
@@ -16,7 +17,7 @@
 
 #include <cstdint>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 
 // ---- hyper-connection (n_embd and hc_lr of the active shape, hc 4)
 /// xn[t, c*n_embd + d] = R[t,c,d] * rsqrt(mean_d R[t,c,:]^2 + eps) * w_norm[c*n_embd + d]; also its BF16 image.
@@ -58,12 +59,12 @@ void r_narrow(uint16_t* R, int64_t n, void* stream);
 void warm_prompt_kernels();
 
 // ---- GDN: the shared prompt kernels (basalt/kernels/gdn_prompt.hpp)
-using kernels::gdn_conv;
-using kernels::gdn_gates;
-using kernels::gdn_prompt_supported;
-using kernels::gdn_recurrence;
-using kernels::gdn_recurrence_bf16;
-using kernels::gdn_work_bytes;
+using basalt::kernels::gdn_conv;
+using basalt::kernels::gdn_gates;
+using basalt::kernels::gdn_prompt_supported;
+using basalt::kernels::gdn_recurrence;
+using basalt::kernels::gdn_recurrence_bf16;
+using basalt::kernels::gdn_work_bytes;
 
 // ---- MoE
 /// softmax over the n_expert, top-k (ties to the lower id), weights renormalised over the k (the native router);
@@ -113,8 +114,8 @@ void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t 
 /// K, V: [T, n_head_kv, head_dim].
 void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host = nullptr,
-               const basalt::kernels::KvHostPools* stage = nullptr);
+               void* stream, const basalt::models::museglimmer::kernels::KvHostPools* host = nullptr,
+               const basalt::models::museglimmer::kernels::KvHostPools* stage = nullptr);
 
 /// fp32 -> fp16 bits and fp32 -> bf16, n elements (the two activation images of the prompt GEMMs).
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream);
@@ -122,4 +123,4 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
 /// y[i] = float(x[i]) for n FP16 values (uint16_t bits).
 void h_to_f(const uint16_t* x, float* y, int64_t n, void* stream);
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

@@ -1,5 +1,6 @@
 // native_ple_postops_body.inc - the code of native_ple_postops.cu, included once per hidden size: PLE_NS names the namespace of the
 // copy and PLE_N the hidden size its constants come from.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 namespace PLE_NS {
 namespace {
 constexpr int N = PLE_N, H = 4, D = N * H, HISTORY = 9;

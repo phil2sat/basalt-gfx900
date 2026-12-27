@@ -1,12 +1,14 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace basalt::core {
-class LoadPlan;
+namespace basalt::core { class LoadPlan; }
+
+namespace basalt::models::museglimmer::core {
 
 /// Opt-in native output projection. Uploads unchanged GGUF blocks once at startup and owns its
 /// activation scratch. The normal canonical head remains available for numerical A/B comparisons.
@@ -89,4 +91,4 @@ private:
 void set_native_embed(const NativeEmbed* e);
 const NativeEmbed* native_embed();
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

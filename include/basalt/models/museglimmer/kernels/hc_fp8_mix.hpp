@@ -12,6 +12,7 @@
 //
 // GFX900/HIP only: no E4M3 matmul exists on this target (no matrix cores), so the chain could not run here anyway.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +20,7 @@
 #include "basalt/log.hpp"
 #include "basalt/models/museglimmer/kernels/hc_fused.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Whether this matrix is one of the FP8 rows: never, in this build (see the file comment).  A BF16 matrix (the only
 /// form a pack of this fork holds) always answers false, and every reader then takes the ordinary path.
@@ -34,4 +35,4 @@ inline bool hc_fp8_mix_read(const HcFusedArgs&, void*) {
      return false;
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

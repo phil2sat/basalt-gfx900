@@ -5,13 +5,14 @@
 // points into a pool stay valid; mapping more pages or giving the tail back changes only the backing.  The pools'
 // layout is page-major ([page][kv_head][page_size][...]), so the first `n` pages of every array are a prefix of it.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 class KvArena {
 public:
@@ -76,4 +77,4 @@ private:
     uint64_t gran_ = 0;
 };
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

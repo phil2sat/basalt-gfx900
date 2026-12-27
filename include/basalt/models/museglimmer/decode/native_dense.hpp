@@ -1,15 +1,14 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 #include <set>
 #include <string>
 #include <vector>
 
-namespace basalt::core {
-class LoadPlan;
-class WeightTable;
-struct Json;
-struct PackFiles;
+namespace basalt::core { class LoadPlan; class WeightTable; struct Json; struct PackFiles; }
+
+namespace basalt::models::museglimmer::core {
 
 // Experimental GDN/QSA/shared-expert projection overrides. Upload unchanged native GGUF
 // blocks once, then attach them to the matching canonical WeightRef. Unsupported
@@ -67,4 +66,4 @@ private:
 /// find them; `meta` is the model file's meta, whose `tensors` must hold each shape-only row (the GGUF view does).
 bool arena_skip(const std::vector<std::string>& shards, const Json& meta, const PackFiles& pack,
                 std::set<std::string>& skip, std::string& err);
-} // namespace basalt::core
+} // namespace basalt::models::museglimmer::core

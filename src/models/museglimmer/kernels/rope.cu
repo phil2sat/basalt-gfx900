@@ -24,6 +24,7 @@
 // `freq_scale`; YaRN blends extrapolation and interpolation along the pairs (ggml's `rope_yarn`) and folds
 // the mscale magnitude correction into the same cos/sin values.  All of it float64, in the reference's
 // order, so `rope_parity` can hold every variant to a bit-exact float64 transcription of the same spec.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/rope.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
 
@@ -36,7 +37,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 namespace {
 // The process's rope config (rope_scaling.hpp).  One writer - the engine's startup thread, before
@@ -141,4 +142,4 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

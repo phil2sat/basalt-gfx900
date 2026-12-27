@@ -1,7 +1,128 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
 
 namespace basalt::models::museglimmer::generate {
+
+namespace {
+
+// Muse Glimmer (dense, `g.hc == 0`): one token at a time through the dense layer.  There is no expert cache, no
+// drafted window and no token graph, so the prompt's conditioning positions and the generated tokens take the same
+// path: the embedding row (the weightless norm), the 52 dense layers and the head.
+int dense_decode(Context& context) {
+    auto& o = *context.o;
+    auto& err = *context.err;
+    auto& g = *context.g;
+    auto& wt = *context.wt;
+    auto& ss = *context.ss;
+    auto& main_cs = *context.main_cs;
+    auto& n_vocab = *context.n_vocab;
+    auto& d_logits = *context.d_logits;
+    auto& sp = *context.sp;
+    auto& produced = *context.produced;
+    auto& total_ms = *context.total_ms;
+    auto& prefill_ms = *context.prefill_ms;
+    auto& t_start = *context.t_start;
+    auto& ttft_ms = *context.ttft_ms;
+    auto& n_prompt = *context.n_prompt;
+    auto& ms_embed = *context.ms_embed;
+    auto& ms_layers = *context.ms_layers;
+    auto& ms_head = *context.ms_head;
+    auto& ms_readback = *context.ms_readback;
+    auto& ms_sample = *context.ms_sample;
+    auto& phase_tokens = *context.phase_tokens;
+
+    using Clock = std::chrono::steady_clock;
+    const int64_t nv = n_vocab;
+    int* d_next = nullptr;
+    if (hipMalloc((void**) &d_next, sizeof(int)) != hipSuccess) {
+        basalt::log::error("basalt generate", "the sampler output buffer failed");
+        return 1;
+    }
+    // the batched prompt path leaves the session at `spec_pos` with `tok` the token there; otherwise the whole prompt
+    // runs through this loop
+    int64_t p = *context.spec_pos >= 0 ? *context.spec_pos : 0;
+    int64_t x = *context.tok;
+    bool have_ttft = false;
+    const Clock::time_point t_begin = Clock::now();
+    auto& native_head = *context.native_head;
+    auto sync = [&]() -> bool {
+        if (hipStreamSynchronize((hipStream_t) main_cs) != hipSuccess) { err = "the token stream failed"; return false; }
+        return true;
+    };
+    auto step = [&](int64_t tok, int64_t pos) -> bool {
+        const auto t0 = Clock::now();
+        basalt::models::museglimmer::core::stage_token(g, pos, 0, ss);
+        if (!basalt::models::museglimmer::core::embed_row(wt, g, tok, ss.block.res, main_cs, err)) return false;
+        const auto t1 = Clock::now();
+        for (int64_t l = 0; l < g.n_layers; ++l) {
+            basalt::models::museglimmer::core::QsaState& qst =
+                ss.qsa_states[basalt::models::museglimmer::core::attn_state_index(g, l)];
+            if (!basalt::models::museglimmer::core::block_layer_pre(wt, g, l, pos, 0, ss.gdn, qst, ss.qsa_bufs, ss.moe,
+                                                                   ss.k, ss.block, main_cs, err, nullptr, nullptr, 0, 0))
+                return false;
+        }
+        if (o.stats && !sync()) return false;   // the phases are measured against the GPU, not the launch
+        const auto t2 = Clock::now();
+        if (native_head.loaded()) {
+            if (!basalt::models::museglimmer::core::lm_head_mix(wt, g, ss.block, main_cs, err) ||
+                !native_head.run(ss.block.mixed, d_logits, main_cs, err))
+                return false;
+        } else if (!basalt::models::museglimmer::core::lm_head(wt, g, ss.block, d_logits, main_cs, err)) {
+            return false;
+        }
+        if (o.stats && !sync()) return false;
+        const auto t3 = Clock::now();
+        basalt::kernels::sample_tokens(d_logits, 1, (int) nv, nullptr, 0, sp, d_next, main_cs);
+        int32_t picked = -1;
+        if (hipMemcpyAsync(&picked, d_next, sizeof(int32_t), hipMemcpyDeviceToHost, (hipStream_t) main_cs) != hipSuccess ||
+            hipStreamSynchronize((hipStream_t) main_cs) != hipSuccess) {
+            err = "the sampled token readback failed";
+            return false;
+        }
+        const auto t4 = Clock::now();
+        ms_embed += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        ms_layers += std::chrono::duration<double, std::milli>(t2 - t1).count();
+        ms_head += std::chrono::duration<double, std::milli>(t3 - t2).count();
+        ms_sample += std::chrono::duration<double, std::milli>(t4 - t3).count();
+        ++phase_tokens;
+        x = picked;
+        return true;
+    };
+    // the prompt's conditioning positions: the state only, no head and no sample
+    while (p < n_prompt - 1) {
+        if (!step(x, p)) return fatal_start_error(err);
+        x = o.tokens[(size_t) (p + 1)];
+        ++p;
+    }
+    // the batched path's own time is already in prefill_ms; this adds what the token loop read of the prompt
+    prefill_ms += std::chrono::duration<double, std::milli>(Clock::now() - t_begin).count();
+    while ((int64_t) produced.size() < o.max_new) {
+        if (!step(x, p)) return fatal_start_error(err);
+        if (!have_ttft) {
+            have_ttft = true;
+            ttft_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_begin).count();
+        }
+        produced.push_back(x);
+        if (o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), x) != o.eos_ids.end()) break;
+        ++p;
+    }
+    total_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_begin).count();
+    (void) hipFree(d_next);
+    const double decode_ms = cli::print_generation(o, produced, n_prompt, total_ms, prefill_ms, ttft_ms);
+    if (o.stats && phase_tokens > 0) {
+        const double pt = (double) phase_tokens;
+        std::printf("%-24s %.3f ms/token over %lld layers (%.0f positions)\n", "  dense token", ms_layers / pt,
+                    (long long) g.n_layers, pt);
+        std::printf("%-24s embed %.3f  LAYERS %.3f  head %.3f  sample %.3f  (sum %.3f of %.3f ms)\n",
+                    "  token host phases", ms_embed / pt, ms_layers / pt, ms_head / pt, ms_sample / pt,
+                    (ms_embed + ms_layers + ms_head + ms_sample) / pt, decode_ms);
+    }
+    if (const int rc = basalt::models::museglimmer::measure::write_host_dumps({&o, &g, &ss}, err); rc != 0) return rc;
+    return 0;
+}
+
+}  // namespace
 
 int decode(Context& context) {
     auto& o = *context.o;
@@ -49,6 +170,8 @@ int decode(Context& context) {
     auto& pool = *context.pool;
     auto& spec_pos = *context.spec_pos;
 
+    if (g.hc == 0) return dense_decode(context);   // Muse Glimmer: dense, no drafted window
+
     // ================================ SPECULATIVE DECODING ================================
     //
     // Each round verifies [the last emitted token, drafts...] in one window; the window's argmax after token t is
@@ -64,8 +187,8 @@ int decode(Context& context) {
                                  "--expert-cache and the token graph)");
             return 2;
         }
-        basalt::core::Verifier ver;
-        basalt::core::VerifyHits vh;
+        basalt::models::museglimmer::core::Verifier ver;
+        basalt::models::museglimmer::core::VerifyHits vh;
         vh.d_res = thits.d_res;
         vh.h_res = host_res.empty() ? nullptr : host_res.data();
         vh.cache_base = thits.cache_base;
@@ -331,7 +454,7 @@ int decode(Context& context) {
         drive.routing = nullptr;
         cli::print_routing_dump(o.dump_routing, drive.calls);
     }
-    if (o.stage_timing) basalt::core::stage_timing_report(g.n_layers);
+    if (o.stage_timing) basalt::models::museglimmer::core::stage_timing_report(g.n_layers);
 
     const double decode_ms = cli::print_generation(o, produced, n_prompt, total_ms, prefill_ms, ttft_ms);
     if (const int rc = basalt::models::museglimmer::measure::write_host_dumps({&o, &g, &ss}, err); rc != 0) return rc;
@@ -345,8 +468,8 @@ int decode(Context& context) {
         .ms_head = ms_head, .ms_readback = ms_readback, .ms_sample = ms_sample
     });
 
-    basalt::core::session_graphs_free(gr);
-    basalt::core::doorbell_free(db);
+    basalt::models::museglimmer::core::session_graphs_free(gr);
+    basalt::models::museglimmer::core::doorbell_free(db);
     (void) hipFree(d_next);
     (void) hipFree(d_logits);
     (void) hipFree(d_emb);

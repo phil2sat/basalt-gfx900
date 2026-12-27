@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "basalt/core/loader.hpp"
@@ -17,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool hc8_table_has(const std::string& name, int rows, int cols) { return basalt::core::hc8_find(name, rows, cols) != nullptr; }
@@ -27,7 +28,7 @@ const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows
     if (c == nullptr) return nullptr;
     int8_t* q = nullptr;
     uint16_t* s = nullptr;
-    const void* key = basalt::kernels::hc8_register(w, rows, cols, &q, &s);
+    const void* key = basalt::models::museglimmer::kernels::hc8_register(w, rows, cols, &q, &s);
     if (key == nullptr || q == nullptr) return key;
     int dev = 0;
     hip_check_log(hipGetDevice(&dev), "hipGetDevice");
@@ -68,7 +69,7 @@ uint64_t hc8_copy_bytes(const Hc8Tensor& t) { return (uint64_t) t.rows * (uint64
 }  // namespace
 
 uint64_t Verifier::hc8_plan_bytes(const std::function<bool(const std::string&)>& has, const ModelGeometry& g) {
-    if (!basalt::kernels::hc8_enabled()) return 0;
+    if (!basalt::models::museglimmer::kernels::hc8_enabled()) return 0;
     uint64_t total = 0;
     for (const Hc8Tensor& t : hc8_tensors(g))
         if (has(t.name)) total += hc8_copy_bytes(t);
@@ -76,7 +77,7 @@ uint64_t Verifier::hc8_plan_bytes(const std::function<bool(const std::string&)>&
 }
 
 bool Verifier::prepare_hc8(const WeightTable& wt, const ModelGeometry& g, LoadPlan& reads, std::string& err) {
-    if (!basalt::kernels::hc8_enabled()) return true;
+    if (!basalt::models::museglimmer::kernels::hc8_enabled()) return true;
     const std::vector<Hc8Tensor> tensors = hc8_tensors(g);
     for (const Hc8Tensor& t : tensors) {
         const WeightRef* r = wt.find(t.name);
@@ -87,8 +88,8 @@ bool Verifier::prepare_hc8(const WeightTable& wt, const ModelGeometry& g, LoadPl
         }
     }
     basalt::log::info("basalt hc8", "8-bit hyper-connection copies, %.0f MiB of VRAM",
-                 (double) basalt::kernels::hc8_bytes() / 1048576.0);
+                 (double) basalt::models::museglimmer::kernels::hc8_bytes() / 1048576.0);
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -6,7 +7,7 @@
 #include <string>
 #include <future>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 int Prefill::Run::Chunk::finish() {
@@ -18,7 +19,7 @@ int Prefill::Run::Chunk::finish() {
         owner.stats_.experts_dma += iss_dma;
     }
     owner.stats_.tokens += T;
-    core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
+    basalt::core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
     if (owner.next_ != nullptr && owner.keep_last_ && c0 + T >= n) return 0;   // kept: its later layers run on this card next
     if (owner.next_ != nullptr && owner.keep_last_ && owner.keep_here && owner.keep_here(p0 + T)) return 1;   // kept, and the run ends with it
     if (owner.next_ != nullptr) {
@@ -28,7 +29,8 @@ int Prefill::Run::Chunk::finish() {
         }
         // The current hand-off slot was used two chunks ago.
         float* h = m.hand[owner.hand_buf_];
-        if (hipMemcpyAsync(h, m.R, (size_t) T * D * 4, hipMemcpyDeviceToHost, m.cs) != hipSuccess ||
+        const size_t row = (size_t) (g.hc == 0 ? N : D);
+        if (hipMemcpyAsync(h, g.hc == 0 ? m.mg_res : m.R, (size_t) T * row * 4, hipMemcpyDeviceToHost, m.cs) != hipSuccess ||
             hipStreamSynchronize(m.cs) != hipSuccess) {
             err = std::string("prefill: the layer split's hand-off: ") + hipGetErrorString(hipGetLastError());
             return -1;
@@ -52,9 +54,9 @@ int Prefill::Run::Chunk::finish() {
             return -1;
         }
         if (owner.on_stage_chunk && !owner.on_stage_chunk(p0 + T, err)) return -1;
-        if (owner.on_chunk && !owner.on_chunk(m.R, T, p0, err)) return -1;
+        if (owner.on_chunk && !owner.on_chunk(g.hc == 0 ? m.mg_res : m.R, T, p0, err)) return -1;
     }
     return 0;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

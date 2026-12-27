@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "context.hpp"
@@ -56,12 +57,12 @@ int resident_plan(Context& context) {
                 total += b;
                 if (srcp->pinned(l, e)) pinned += b;
             }
-        basalt::prefill::Prefill::set_pinned_share(total ? (double) pinned / (double) total : 1.0);
+        basalt::models::museglimmer::prefill::Prefill::set_pinned_share(total ? (double) pinned / (double) total : 1.0);
     };
     measure_pinned_share();
     // The share of a cache a lent prompt chunk may take: 90% when the copies are DMA from pinned RAM, 85% when host
     // copies are the limit (lending more only streams more through them).
-    auto lend_pct_for_share = [] { return basalt::prefill::Prefill::pinned_share() >= 0.9 ? (int64_t) 90 : (int64_t) 85; };
+    auto lend_pct_for_share = [] { return basalt::models::museglimmer::prefill::Prefill::pinned_share() >= 0.9 ? (int64_t) 90 : (int64_t) 85; };
     int64_t auto_lend_pct = lend_pct_for_share();
     // The largest chunk --prefill auto may pick: the operator's ceiling (--prefill auto:N) and never past the context,
     // but never below 8192.  A bare `auto` is cut back once the RAM complement is built (below) to what the lend can
@@ -78,7 +79,8 @@ int resident_plan(Context& context) {
         int d0 = 0;
         (void) hipGetDevice(&d0);
         // the RAM copy, when it is registered after the start's pass, maps itself on each card then
-        const uint64_t pin_map = basalt::core::pin_mapping_bytes(context.src->pin_pending());
+        // a dense model (Muse Glimmer: n_expert 0) opens no expert source, so there is nothing pinned to map
+        const uint64_t pin_map = g.n_expert > 0 ? basalt::core::pin_mapping_bytes(context.src->pin_pending()) : 0;
         const uint64_t first_keep = (uint64_t) peer_split_bytes(d0) + peer_prompt_bytes();
         TierPeers::Open in;
         in.profile = &profile;
@@ -106,9 +108,11 @@ int resident_plan(Context& context) {
     // what experts left in the file read through the OS file cache: every expert of the largest layer, and one prompt
     // chunk's reads for the lent slots the copy leaves out (sized below, with the lent slots)
     basalt::core::FileCache file_cache;
-    for (int64_t l = 0; l < g.n_layers; ++l)
-        file_cache.layer_bytes = std::max<uint64_t>(file_cache.layer_bytes,
-                                                    (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l));
+    // a dense model (Muse Glimmer: n_expert 0) has no expert layout: nothing is read from the file cache
+    if (g.n_expert > 0)
+        for (int64_t l = 0; l < g.n_layers; ++l)
+            file_cache.layer_bytes = std::max<uint64_t>(file_cache.layer_bytes,
+                                                        (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l));
     // --serve: free places in the RAM copy take the evicted experts (no exchange buffers)
     const bool adapt_fast_on = o.serve && o.adapt_every > 0 && o.adapt_swaps > 0;
     // ---- the host buffers serving takes at its peak, before the RAM copy reads the free memory: RAM held for the prompt
@@ -124,8 +128,8 @@ int resident_plan(Context& context) {
                     ok = basalt::core::host_plan((size_t) chunk_max * (size_t) (g.hc * g.n_embd) * sizeof(float));
         }
         if (ok && o.serve && o.prompt_cache > 0) {
-            size_t bytes = basalt::core::conversation_checkpoint_bytes(ss, g);   // a checkpoint: every stage's part
-            for (size_t i = 0; i < stages.size(); ++i) bytes += basalt::core::conversation_checkpoint_bytes(stages[i]->ss, g);
+            size_t bytes = basalt::models::museglimmer::core::conversation_checkpoint_bytes(ss, g);   // a checkpoint: every stage's part
+            for (size_t i = 0; i < stages.size(); ++i) bytes += basalt::models::museglimmer::core::conversation_checkpoint_bytes(stages[i]->ss, g);
             const size_t pool = basalt::program::conv_cache::pool_checkpoints((uint64_t) o.checkpoint_pool_mib << 20, bytes,
                                                                               o.prompt_cache, o.batch);
             if (pool == 0)
@@ -134,10 +138,10 @@ int resident_plan(Context& context) {
                                          std::to_string((bytes + (1u << 20) - 1) >> 20) +
                                          " MiB each): raise it, or turn checkpoints off with --prompt-cache 0");
             const size_t keep = pool + 1;   // and the one a save fills before the least recently used leaves
-            auto reserve = [&](const basalt::core::SessionState& u) {
-                basalt::core::ConversationStateSizes z;
+            auto reserve = [&](const basalt::models::museglimmer::core::SessionState& u) {
+                basalt::models::museglimmer::core::ConversationStateSizes z;
                 std::string ze;
-                return !basalt::core::conversation_session_sizes(g, u, z, ze) ||
+                return !basalt::models::museglimmer::core::conversation_session_sizes(g, u, z, ze) ||
                        basalt::core::CheckpointBytes::allocator_type::reserve(z.gdn, keep, &basalt::core::kCheckpointPin);
             };
             ok = reserve(ss);
@@ -160,7 +164,7 @@ int resident_plan(Context& context) {
     uint64_t stage_lent_bytes = 0;
     for (const auto& stp : stages) {
         const int64_t first = lend_from >= 0
-            ? stp->cache.slots() - serve_loans::cache_slots_for(stp->cache, basalt::prefill::Prefill::bytes_needed(g, stp->ss, lend_chunk))
+            ? stp->cache.slots() - serve_loans::cache_slots_for(stp->cache, basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, stp->ss, lend_chunk))
             : stp->cache.slots();
         for (const auto& pr : stp->profile) {
             const int32_t slot = stp->cache.slot_of(pr.first, pr.second);

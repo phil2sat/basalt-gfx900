@@ -1,4 +1,5 @@
 // basalt/program/serve/loan_moves.cpp - see loan_moves.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "loan_moves.hpp"
 

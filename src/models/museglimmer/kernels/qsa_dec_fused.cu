@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_qsa.cu, native_rope.cu and native_qsa_indexer.cu, whose expressions this
 // repeats; the INT8 append (kv_q8.cu, built without it) uses explicit IEEE instructions.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_dec_fused.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_seg.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -23,7 +24,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -77,4 +78,4 @@ void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeS
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

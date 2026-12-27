@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -17,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) {
@@ -43,7 +44,8 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
 }
 
 int Verifier::head_keep() const {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     if (!head_sampling_) return 1;   // the recorded greedy pick only
     if (sampling_.logit_bias != nullptr) return 0;
     if (hist_d_ != nullptr && sampling_.penalty_last_n > 0 &&
@@ -67,13 +69,14 @@ void Verifier::set_head_keep(int keep) {
 bool Verifier::head_exact_again() const {
     if (!head_screened_) return true;
     const OnDevice on_device(device_);
-    basalt::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, (int) g_->n_embd, (int) n_vocab_, last_t_, cs_);
+    basalt::models::museglimmer::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, (int) g_->n_embd, (int) n_vocab_, last_t_, cs_);
     head_screened_ = false;
     return hipPeekAtLastError() == hipSuccess;
 }
 
 bool Verifier::exact_head_rows(int T, std::string& err) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     if (head_screened_) {
         if (head_exact_again()) return true;
         err = "verify head: the exact pass failed";
@@ -170,4 +173,4 @@ bool Verifier::copy_logits(int t, float* host) const {
                       hipMemcpyDeviceToHost) == hipSuccess;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

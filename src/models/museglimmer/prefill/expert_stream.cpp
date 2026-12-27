@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -11,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 // set_ring_remote: an expert with no pinned host copy that the other card's cache holds (its blob there), or null
@@ -159,4 +160,4 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

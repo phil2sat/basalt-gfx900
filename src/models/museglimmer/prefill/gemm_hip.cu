@@ -1,4 +1,5 @@
 // src/models/museglimmer/prefill/gemm_hip.cu - HIP/rocBLAS prompt GEMM fallback.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/prefill/gemm.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/models/museglimmer/kernels/hc_fused.hpp"
@@ -16,7 +17,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 namespace {
 
 hipblasHandle_t g_prepared[16] = {};
@@ -230,8 +231,8 @@ void Gemm::bf16_w16x(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, 
 }
 
 void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
-    basalt::kernels::Hc8View v;
-    if (basalt::kernels::hc8_view(W, v) && v.owned) {
+    basalt::models::museglimmer::kernels::Hc8View v;
+    if (basalt::models::museglimmer::kernels::hc8_view(W, v) && v.owned) {
         if (v.rows != N || v.cols != K) {
             basalt::log::error("basalt", "prefill gemm: an 8-bit copy is %d x %d, the product wants %lld x %lld",
                                v.rows, v.cols, (long long) N, (long long) K);
@@ -245,7 +246,7 @@ void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int
         }
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = std::min<int64_t>(rows, N - r0);
-            basalt::kernels::hc8_dequant_bf16(v, r0, n, scratch_, stream_);
+            basalt::models::museglimmer::kernels::hc8_dequant_bf16(v, r0, n, scratch_, stream_);
             bf16(X, scratch_, Y + r0, T, n, K, ldy);
         }
         return;
@@ -254,10 +255,10 @@ void Gemm::bf16_w(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int
 }
 
 const uint16_t* Gemm::bf16_rows(const uint16_t* W, int64_t N, int64_t K) {
-    basalt::kernels::Hc8View v;
-    if (!basalt::kernels::hc8_view(W, v) || !v.owned) return W;
+    basalt::models::museglimmer::kernels::Hc8View v;
+    if (!basalt::models::museglimmer::kernels::hc8_view(W, v) || !v.owned) return W;
     if (v.rows != N || v.cols != K || scratch_ == nullptr || N * K > scratch_elems_) return nullptr;
-    basalt::kernels::hc8_dequant_bf16(v, 0, N, scratch_, stream_);
+    basalt::models::museglimmer::kernels::hc8_dequant_bf16(v, 0, N, scratch_, stream_);
     return scratch_;
 }
 
@@ -281,4 +282,4 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     f16(X, scratch_, Y, T, N, K, ldy, beta);
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

@@ -1,7 +1,8 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/gdn.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 
 // Pinned HIP gated_delta_net recurrence for one token, S=128 and h_v % h_k=0.
@@ -15,4 +16,4 @@ void native_gdn_step(float* state, const float* q, const float* k, const float* 
                      const float* gate, const float* beta, float* output,
                      const GdnShapes& shapes, void* stream);
 
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

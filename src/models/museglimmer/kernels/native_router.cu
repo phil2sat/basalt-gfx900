@@ -20,6 +20,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/native_router.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "resident_plan.cuh"
@@ -32,7 +33,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll

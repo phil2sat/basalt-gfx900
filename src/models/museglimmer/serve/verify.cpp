@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/verify.cpp - verify operations for the persistent engine.
@@ -9,14 +10,14 @@
 
 namespace basalt::models::museglimmer::serve {
 
-basalt::core::Verifier & QfnRuntime::stage_ver(int st) {
+basalt::models::museglimmer::core::Verifier & QfnRuntime::stage_ver(int st) {
     return st == 0 ? ver : split_same ? ver_same : stages[(size_t) st - 1]->ver;
 }
 
 int QfnRuntime::pcie_num_of(double f) { return std::max(0, std::min(256, (int) (f * 256.0 + 0.5))); }
 
 // --diag-fixed-experts: a window's residency on `dev` says no expert is in VRAM (the CPU pool computes every row)
-bool QfnRuntime::fixed_experts(basalt::core::VerifyHits& h, int dev) {
+bool QfnRuntime::fixed_experts(basalt::models::museglimmer::core::VerifyHits& h, int dev) {
     if (!o.diag_fixed_experts) return true;
     const size_t le = (size_t) (g.n_layers * g.n_expert);
     if (fixed_res.empty()) fixed_res.assign(le, -1);
@@ -34,7 +35,7 @@ bool QfnRuntime::fixed_experts(basalt::core::VerifyHits& h, int dev) {
     return true;
 }
 
-basalt::core::Verifier & QfnRuntime::stage_verb(int st) { return st == 0 ? ver_b : stages[(size_t) st - 1]->ver_b; }
+basalt::models::museglimmer::core::Verifier & QfnRuntime::stage_verb(int st) { return st == 0 ? ver_b : stages[(size_t) st - 1]->ver_b; }
 
 int QfnRuntime::init_verify() {
 
@@ -61,8 +62,8 @@ int QfnRuntime::init_verify() {
     pipe_on = pipe_want && n_stages == 2;
 
     if (n_stages > 1) {
-        const size_t hb = (size_t) basalt::kernels::kVerifyMaxT *
-                          (size_t) basalt::core::Verifier::handoff_floats(g) * sizeof(float);
+        const size_t hb = (size_t) basalt::models::museglimmer::kernels::kVerifyMaxT *
+                          (size_t) basalt::models::museglimmer::core::Verifier::handoff_floats(g) * sizeof(float);
         std::vector<float*> hand((size_t) n_stages - 1, nullptr);
         for (float*& h : hand) {
             float* hh = nullptr;
@@ -92,7 +93,7 @@ int QfnRuntime::init_verify() {
             } else {
                 GpuStage& gs = *stages[(size_t) st - 1];
                 const basalt::core::OnDevice on(gs.dev);
-                basalt::core::VerifyHits vs;
+                basalt::models::museglimmer::core::VerifyHits vs;
                 vs.d_res = gs.d_res;
                 vs.h_res = host_res.empty() ? nullptr : host_res.data();
                 vs.cache_base = gs.cache.device_slot(0);
@@ -117,7 +118,7 @@ int QfnRuntime::init_verify() {
             float* hand_b = nullptr;
             if (hipHostMalloc((void**) &hb_host, hb, hipHostMallocMapped | hipHostMallocPortable) != hipSuccess ||
                 hipHostGetDevicePointer((void**) &hand_b, hb_host, 0) != hipSuccess ||
-                hipMalloc(&pair_snap, basalt::core::Verifier::pair_snapshot_bytes(g, ss, 0, split_at[0])) != hipSuccess) {
+                hipMalloc(&pair_snap, basalt::models::museglimmer::core::Verifier::pair_snapshot_bytes(g, ss, 0, split_at[0])) != hipSuccess) {
                 basalt::log::error("basalt serve", "the pipelined windows' buffers failed");
                 return 1;
             }
@@ -131,7 +132,7 @@ int QfnRuntime::init_verify() {
             ver.set_pipelined(pair_snap);
             ver_b.set_pipelined(pair_snap);
             const basalt::core::OnDevice on(gs.dev);
-            basalt::core::VerifyHits vs;
+            basalt::models::museglimmer::core::VerifyHits vs;
             vs.d_res = gs.d_res;
             vs.h_res = host_res.empty() ? nullptr : host_res.data();
             vs.cache_base = gs.cache.device_slot(0);
@@ -172,9 +173,9 @@ int QfnRuntime::init_verify() {
     // each stage's verifier gets its stage's slot sessions
     if (o.batch > 0) {
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
-            std::vector<basalt::core::SessionState*> ptrs;
+            std::vector<basalt::models::museglimmer::core::SessionState*> ptrs;
             for (auto& u : bslot_ss[k]) ptrs.push_back(u.get());
-            basalt::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
+            basalt::models::museglimmer::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
             const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
             if (!vk.init_slots(ptrs, err)) {
                 basalt::log::error("basalt serve", "--batch, stage %zu: %s", k + 1, err.c_str());
@@ -219,7 +220,7 @@ int QfnRuntime::capture_windows() {
     }
     S = o.spec;
     S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, S) : S;   // the MTP's windows; suffixes go up to S
-    if (mtp_on && (pipe_want || S_mtp < S)) mtp.set_max_drafts((pipe_on ? basalt::core::kMtpChainMax : S_mtp) - 1);
+    if (mtp_on && (pipe_want || S_mtp < S)) mtp.set_max_drafts((pipe_on ? basalt::models::museglimmer::core::kMtpChainMax : S_mtp) - 1);
     if (mtp_on && !mtp.prewarm(err)) {
         basalt::log::error("basalt serve", "capturing the draft graphs failed: %s", err.c_str());
         return 1;
@@ -261,7 +262,7 @@ int QfnRuntime::capture_windows() {
     // adaptive tier carries on from there.
     chunk_full = o.prefill_chunk;              // the loan's chunk with the whole cache
 
-    // ---- the elastic KV (core::kElasticKvBase): a session's K/V pools back their cells on demand, out of the expert
+    // ---- the elastic KV (basalt::core::kElasticKvBase): a session's K/V pools back their cells on demand, out of the expert
     // cache's tail.  `kv_fit` backs `cells` of a session before anything writes them: the work in flight lands,
     // the cache gives back its last segments (their experts become CPU misses, read from their RAM copies), and the
     // pools map that VRAM, zeroed.  `kv_release` gives a session's cells past `cells` back and the cache maps its

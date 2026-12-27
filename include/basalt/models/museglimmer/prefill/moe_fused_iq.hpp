@@ -11,13 +11,14 @@
 // Covered: gate/up IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; down Q2_0, IQ4_NL - every layer of the IQ2_XS,
 // IQ3_XXS and IQ3_S packs but the IQ1_M ones (which MMQ does not cover either).  Other layers keep MMQ.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/prefill/moe_fused.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::prefill::fused {
+namespace basalt::models::museglimmer::prefill::fused {
 
 /// One layer's native expert geometry (cpu::NativeFmt's fields the kernels read; n_embd 2560, n_ff 640).
 struct NativeGeom {
@@ -49,4 +50,4 @@ void native_v2_override(int mode);
 /// v2 is wanted (the variable or the override) and its kernels run on the current device.
 bool native_v2_ready();
 
-}  // namespace basalt::prefill::fused
+}  // namespace basalt::models::museglimmer::prefill::fused

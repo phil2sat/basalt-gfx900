@@ -1,10 +1,11 @@
 // src/models/museglimmer/decode/layout.cpp - the shape checks.  See the header for why this exists.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstring>
 #include "basalt/models/museglimmer/decode/layout.hpp"
 
 #include <cstdio>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 namespace {
 
 /// A required 2-D shape.  `ne0` is the CONTIGUOUS axis, matching the manifest and `s_gemv`'s convention
@@ -137,4 +138,4 @@ bool check_all(const WeightTable& table, const ModelGeometry& g, std::string& er
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

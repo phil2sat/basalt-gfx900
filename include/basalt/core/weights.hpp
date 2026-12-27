@@ -151,6 +151,8 @@ public:
     /// Point a row at another device form that stands for the tensor (an 8-bit copy keyed by its own address,
     /// hc_fused.hpp's hc8_adopt); its readers resolve that form.  False when there is no such row.
     bool rebind(const std::string& name, const void* data);
+    /// The mutable row of a canonical tensor (a native-dense loader attaches its device copy to it).
+    WeightRef* row(const std::string& name) { auto it = table_.find(name); return it == table_.end() ? nullptr : &it->second; }
     const std::map<std::string, WeightRef>& all() const { return table_; }
     const LoadReport& report() const { return report_; }
 

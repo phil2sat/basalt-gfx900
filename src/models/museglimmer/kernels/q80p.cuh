@@ -7,11 +7,12 @@
 // bits 6..7 and 8 bytes of bits 0..1 (word h, quarters 2h and 2h + 1: byte j holds the 2-bit fields of values
 // 16h + j, 16h + 4 + j, 16h + 8 + j, 16h + 12 + j from its low bits up).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <hip/hip_fp16.h>
 #include <cstdint>
 
-namespace basalt::kernels::q80p {
+namespace basalt::models::museglimmer::kernels::q80p {
 
 constexpr int kBlocks = 80;                 // blocks of 32 per row
 constexpr int kRowBytes = 2720;             // as the Q8_0 row
@@ -70,4 +71,4 @@ __device__ __forceinline__ void block_codes(const uint8_t* __restrict__ row, int
     }
 }
 
-}  // namespace basalt::kernels::q80p
+}  // namespace basalt::models::museglimmer::kernels::q80p

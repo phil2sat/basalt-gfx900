@@ -13,6 +13,7 @@
 // HOST decides when each layer runs.  That decision is the whole point - it is what lets the CPU expert pool start
 // while the GPU is still working on the next layer.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/hit_hook.hpp"
 #include "basalt/models/museglimmer/decode/layer.hpp"
@@ -25,7 +26,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 /// Everything a sequence needs that is NOT a weight: the per-layer state, the block scratch, and the pinned
 /// handoff between the GPU and the CPU expert pool.
@@ -253,6 +254,10 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
 
 /// One token by REPLAYING the captured graphs.  Identical arithmetic to `session_token`; the only difference is
 /// that ~2,000 kernel launches become 48 graph launches.
+/// Stages token position `pos` (absolute `pos_base + pos`) into every QSA state's pinned host inputs, which the
+/// direct path and the captured graphs both read from (`museglimmer_dense_layer` uploads them per step).
+void stage_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s);
+
 bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, SessionGraphs& gr,
                     void* stream, std::string& err);
 
@@ -435,4 +440,4 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
                        PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err);
 void token_graph_free(TokenGraph& tg);
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

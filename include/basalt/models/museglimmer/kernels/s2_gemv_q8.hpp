@@ -7,10 +7,11 @@
 // CORRECTNESS VERSION: the activation is dequantized inside the loop.  The speed win here is `__dp4a` (four
 // int8 MACs per instruction) and belongs to Phase 3, once the numerics are settled.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // `act`   (n_in/32) ggml Q8_0 blocks, 34 bytes each, as `quantize_q8_0` produces
 // `codes` n_out * (n_in/4) bytes, one 2-bit code byte per quad
@@ -19,4 +20,4 @@ namespace basalt::kernels {
 void s2_gemv_q8(const uint8_t* act, const uint8_t* codes, const float* scales, float* y, int64_t n_in,
                 int64_t n_out, int threads_per_row, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

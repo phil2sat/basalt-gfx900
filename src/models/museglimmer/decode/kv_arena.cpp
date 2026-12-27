@@ -1,4 +1,5 @@
 // src/models/museglimmer/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/decode/kv_arena.hpp"
@@ -9,7 +10,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 KvArena::~KvArena() { close(); }
 
@@ -153,4 +154,4 @@ bool KvArena::unmap(int64_t cells, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

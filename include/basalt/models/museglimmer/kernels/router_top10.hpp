@@ -7,10 +7,11 @@
 // The BF16 GEMV that PRODUCES the logits is a separate kernel and is not here; this handles the routing only,
 // which is why `logits` is taken as an f32 buffer the caller has already filled.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // `stream` may be null, in which case the call synchronises before returning.  `ids` is (n_tokens, k) int32 and
 // `weights` is (n_tokens, k) f32, both device pointers.  k must be <= 64.
@@ -18,4 +19,4 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
                   void* stream);
 
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

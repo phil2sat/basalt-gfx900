@@ -1,10 +1,11 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -32,8 +33,8 @@ uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int head_type, int64_t 
                     int64_t n_base = size / 4;
                     for (int64_t i = 1; i < size / 4; ++i)
                         if (ids[i] < ids[i - 1]) { n_base = i; break; }
-                    bytes += basalt::kernels::q5k_proxy_bytes(n_base + (int64_t) xr) +
-                             basalt::kernels::q5k_proxy_scratch_bytes(n_base + (int64_t) xr);
+                    bytes += basalt::models::museglimmer::kernels::q5k_proxy_bytes(n_base + (int64_t) xr) +
+                             basalt::models::museglimmer::kernels::q5k_proxy_scratch_bytes(n_base + (int64_t) xr);
                 }
             }
         }
@@ -124,8 +125,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 uint64_t need = map.size() * 4 + (uint64_t) n_xcap_ * 4;
                 if (!mapped) need += (uint64_t) (n_dvocab_ * row_bytes);
                 if (draft_proxy(head->type()))
-                    need += basalt::kernels::q5k_proxy_bytes(n_base + n_xcap_) +
-                            basalt::kernels::q5k_proxy_scratch_bytes(n_base + n_xcap_);
+                    need += basalt::models::museglimmer::kernels::q5k_proxy_bytes(n_base + n_xcap_) +
+                            basalt::models::museglimmer::kernels::q5k_proxy_scratch_bytes(n_base + n_xcap_);
                 draft_head_hint(n_dvocab_, need);
                 return false;
             }
@@ -140,7 +141,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 std::vector<int32_t> gmap = map;
                 for (int32_t& v : gmap) if (v < 0) v = ids[0];
                 (void) basalt::core::device_copy(dvocab_, gmap.data(), gmap.size() * 4, hipMemcpyHostToDevice);
-                basalt::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dvocab_, n_dvocab_, dhead_,
+                basalt::models::museglimmer::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dvocab_, n_dvocab_, dhead_,
                                              nullptr);
                 (void) hipDeviceSynchronize();
                 (void) basalt::core::device_copy(dvocab_, map.data(), map.size() * 4, hipMemcpyHostToDevice);
@@ -151,16 +152,16 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             if (exp_flag("spec_log", 0) != 0) diag_map_ = map;
             n_tier1_ = n_base + n_xcap_;
             if (draft_proxy(head->type())) {   // the 2-bit copy of the leading rows: a fraction of the bytes
-                const size_t pb = basalt::kernels::q5k_proxy_bytes(n_tier1_);
-                const size_t sb = basalt::kernels::q5k_proxy_scratch_bytes(n_tier1_);
+                const size_t pb = basalt::models::museglimmer::kernels::q5k_proxy_bytes(n_tier1_);
+                const size_t sb = basalt::models::museglimmer::kernels::q5k_proxy_scratch_bytes(n_tier1_);
                 if (hipMalloc((void**) &proxy_, pb) == hipSuccess && hipMalloc(&proxy_scratch_, sb) == hipSuccess) {
                     (void) hipMemset(proxy_, 0, pb);
-                    if (head->type() == 13) basalt::kernels::q5k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
+                    if (head->type() == 13) basalt::models::museglimmer::kernels::q5k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
                     else if (head->type() == GGML_Q8_0)   // the context rows (id -1 for now) are packed as they fill
-                        basalt::kernels::q80_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
+                        basalt::models::museglimmer::kernels::q80_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
                     else if (mapped)
-                        basalt::kernels::q6k_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
-                    else basalt::kernels::q6k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
+                        basalt::models::museglimmer::kernels::q6k_proxy_pack(head->weights(), 0, n_tier1_, proxy_, n_tier1_, nullptr, dvocab_);
+                    else basalt::models::museglimmer::kernels::q6k_proxy_pack(dhead_, 0, n_tier1_, proxy_, n_tier1_, nullptr);
                     (void) hipDeviceSynchronize();
                     vram_ += pb + sb;
                 } else {
@@ -192,7 +193,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             diag_ = nullptr;
     }
     if (top_scratch_ == nullptr) {
-        const size_t b = basalt::kernels::q5k_head_top1_scratch_bytes();
+        const size_t b = basalt::models::museglimmer::kernels::q5k_head_top1_scratch_bytes();
         if (hipMalloc(&top_scratch_, b) != hipSuccess) { err = "mtp: the draft head's argmax scratch does not fit"; return false; }
         (void) hipMemset(top_scratch_, 0, b);
         (void) hipDeviceSynchronize();

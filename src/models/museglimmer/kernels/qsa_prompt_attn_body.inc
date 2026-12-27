@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 // generated from the single-shape kernel: instantiated once per shape (Q4_NS, Q4_SHAPE)

@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 // Internal Qwen4Exp S2 module. Include through s2_expert_grouped.cu to preserve dependencies and order.
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 // Plan v0.3 P6: groups built on the device when every expert is resident at `base + id * blob` (the MTP layer):
 // one block of 128 threads, groups in first-appearance order, entries of a group in routing order.
@@ -103,4 +104,4 @@ void moe_hit_add(float* parts, const float* hit_out, const int32_t* dst, const i
     check("moe_hit_add", stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

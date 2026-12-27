@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "cpu_warm.hpp"
@@ -9,7 +10,7 @@
 #include "basalt/models/museglimmer/kernels/dec_moe.hpp"
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 // the MoE tail (dec_moe.hpp): planned on GPU0 from device residency tables, the peer card served from mapped rings
 // by one persistent kernel per window, the CPU pool by the host loop (only its own entries).
@@ -19,7 +20,7 @@ struct DecMoe {
     int32_t* res1 = nullptr;                 ///< GPU0: the same for the peer's slots
     std::vector<int32_t> shadow0, shadow1;   ///< what res0 / res1 hold
     CpuWarm* warm = nullptr;                 ///< the CPU tier's warm-up (null: off)
-    basalt::kernels::DmPlan* plan = nullptr;
+    basalt::models::museglimmer::kernels::DmPlan* plan = nullptr;
     unsigned int* ctr = nullptr;
     unsigned long long* slot_off = nullptr;  ///< GPU0's per-slot offsets (null: slot * blob)
     int vram = -1;   // the VRAM share's kernels (dec_moe_vram's kind; -1 grouped)
@@ -39,7 +40,7 @@ struct DecMoe {
     int64_t wstat_windows = 0, wstat_t = 0;
     // mapped: per ring header, FFN input and q8_1 rows; [0] the peer's ring, [16] its done ring, [32] its abort
     // record (kDmDiagWords); the peer's rows
-    basalt::kernels::DmRing* h_ring = nullptr; basalt::kernels::DmRing* m_ring = nullptr;
+    basalt::models::museglimmer::kernels::DmRing* h_ring = nullptr; basalt::models::museglimmer::kernels::DmRing* m_ring = nullptr;
     float* h_x = nullptr; float* m_x = nullptr;
     uint8_t* h_xq = nullptr; uint8_t* m_xq = nullptr;
     uint32_t* h_w = nullptr; uint32_t* m_w = nullptr;
@@ -77,7 +78,7 @@ struct DecMoe {
         int pblocks = 0;
         int8_t* rq = nullptr;
         float* rs = nullptr;
-        basalt::kernels::DmRing* h_ring = nullptr; basalt::kernels::DmRing* m_ring = nullptr;
+        basalt::models::museglimmer::kernels::DmRing* h_ring = nullptr; basalt::models::museglimmer::kernels::DmRing* m_ring = nullptr;
         uint32_t* h_w = nullptr; uint32_t* m_w = nullptr;
         bool live = false;
     };
@@ -102,4 +103,4 @@ struct DecMoe {
     std::vector<uint32_t> put_i;             ///< dm_sync: the peer entries that changed
 };
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

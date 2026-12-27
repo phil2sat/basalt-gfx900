@@ -1,4 +1,5 @@
 // The flags Flash-Next takes on top of the common ones.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "models/museglimmer/adapter.hpp"
 
 #include "basalt/core/diag.hpp"

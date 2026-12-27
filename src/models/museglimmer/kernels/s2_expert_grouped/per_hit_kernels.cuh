@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 // Internal Qwen4Exp S2 module. Include through s2_expert_grouped.cu to preserve dependencies and order.
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 // THE BLOB'S OWN GEOMETRY, from `include/basalt/kernels/cpu/expert.hpp`.  Restated as literals because that
@@ -415,4 +416,4 @@ void launch_hit_down(bool fast, const uint8_t* blob_base, const int32_t* slot_in
 }
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

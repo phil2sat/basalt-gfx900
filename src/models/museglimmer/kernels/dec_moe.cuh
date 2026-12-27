@@ -4,12 +4,13 @@
 // kernel templates, with no kernel of its own in it, so a TU that includes it compiles only the kernels it names.  The kernels
 // are in dec_moe_kernels.cuh and dec_moe_peer.cuh, the launchers in dec_moe_host.cuh.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/dec_moe.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int kDmThreads = 256;
@@ -1617,4 +1618,4 @@ __global__ void __launch_bounds__(64) dm_hit_down_kernel(const DmPlan* __restric
 }
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

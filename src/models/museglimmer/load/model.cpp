@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shape.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/model/rope_flags.hpp"
@@ -15,7 +16,7 @@ int model(Context& context) {
     auto& err = *context.err;
 
     basalt::core::LoadProgress::planning();
-    basalt::core::ModelGeometry g;   // the pack's own geometry, read from its metadata below
+    basalt::models::museglimmer::core::ModelGeometry g;   // the pack's own geometry, read from its metadata below
     int64_t K = 10;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
     // and `session_init` below builds the rope table from it and captures the kernels reading its constants
@@ -49,7 +50,7 @@ int model(Context& context) {
             basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), err.c_str());
             return 2;
         }
-        basalt::kernels::rope_scaling_set(rope_cfg);
+        basalt::models::museglimmer::kernels::rope_scaling_set(rope_cfg);
     }
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;
@@ -66,12 +67,12 @@ int model(Context& context) {
     context.reads = &reads;
     context.after = &after;
     context.loader = &loader;
-    basalt::core::NativeEmbed native_embed;
+    basalt::models::museglimmer::core::NativeEmbed native_embed;
     {
         // a pack whose experts are native GGUF blocks runs them in verify windows only (--spec T >= 2); a DENSE pack
         // (Muse Glimmer: no routed experts, every layer is the dense path) needs no draft window, only a prompt chunk
         const bool native_experts = g.n_expert > 0;
-        if ((native_experts && o.spec < 2 && !no_spec) || (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
+        if ((native_experts && o.spec < 2 && !no_spec) || (native_experts && o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
             basalt::log::error("basalt generate", "%s runs its experts in verify windows: it needs --spec T (T >= 2; "
                                  "--serve also takes 0) and --prefill CHUNK", o.model.c_str());
             return 2;
@@ -80,7 +81,7 @@ int model(Context& context) {
         if (!native_embed.load(o.native_shards, g.n_embd, basalt::models::museglimmer::kVocab, reads, err)) {
             return fatal_start_error(err);
         }
-        basalt::core::set_native_embed(&native_embed);
+        basalt::models::museglimmer::core::set_native_embed(&native_embed);
         basalt::log::info("basalt generate", "%s experts (largest blob %.2f MB), token embedding "
                              "%s in mapped host memory (%.0f MiB, %.1f s), its first %lld rows in VRAM (%.1f MiB)",
                      o.model.c_str(), (double) basalt::kernels::cpu::expert_layout().max_blob / 1e6,
@@ -91,12 +92,12 @@ int model(Context& context) {
     // Tensors served from the source tensors are not also loaded into the weight arena.
     std::set<std::string> skip;
     {
-        if (!basalt::core::NativeDense::served_names(o.native_shards, true, skip, err)) {
+        if (!basalt::models::museglimmer::core::NativeDense::served_names(o.native_shards, true, skip, err)) {
             return fatal_start_error(err);
         }
         skip.insert("output.weight");
         // a PLE key the dense index holds in BF16 stays in the arena
-        if (!basalt::core::NativeDense::keep_unquantized_ple_key(pack_files, skip, err)) {
+        if (!basalt::models::museglimmer::core::NativeDense::keep_unquantized_ple_key(pack_files, skip, err)) {
             return fatal_start_error(err);
         }
         skip.insert("token_embd.weight");

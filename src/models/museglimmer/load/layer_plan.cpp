@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
@@ -29,7 +30,7 @@ int layer_plan(Context& context) {
     // books here (without it the cards would fill and the draft head no longer fit).
     const int64_t split_ring_mib =
         (multi_gpu && !pf_borrow && o.prefill_chunk >= 1024)
-            ? (int64_t) (((uint64_t) basalt::prefill::Prefill::ring_slots_for(o.prefill_chunk) *
+            ? (int64_t) (((uint64_t) basalt::models::museglimmer::prefill::Prefill::ring_slots_for(o.prefill_chunk) *
                               (uint64_t) basalt::kernels::cpu::expert_layout().max_blob + (1ull << 20) - 1) >> 20)
             : 0;
     const int64_t split_pf_mib =
@@ -90,7 +91,7 @@ int layer_plan(Context& context) {
     };
     if (stage_trim) {
         add_foreign(0, split_at[0], skip);
-        basalt::core::NativeDense::set_layer_range(0, (int) split_at[0]);
+        basalt::models::museglimmer::core::NativeDense::set_layer_range(0, (int) split_at[0]);
         basalt::log::info("basalt generate", "layer split: ROCM0 loads the dense weights of layers 0-%lld only",
                      (long long) split_at[0] - 1);
     }
@@ -98,7 +99,7 @@ int layer_plan(Context& context) {
     // out and they are staged, copied and dropped right after the load.  A split keeps their bf16 form on every card, and
     // so does its reference with both stages on ROCM0 (--diag-gpu-same), so that the two read a prompt alike.
     std::set<std::string> hc8_names;
-    if (basalt::kernels::hc8_only() && !multi_gpu && !*context.split_same) {
+    if (basalt::models::museglimmer::kernels::hc8_only() && !multi_gpu && !*context.split_same) {
         for_each_index_name(pack_files.index, [&](const std::string& n) {
             const bool blk = n.rfind("blk.", 0) == 0 &&
                              (n.ends_with(".hc_attn_down.weight") || n.ends_with(".hc_attn_up.weight") ||

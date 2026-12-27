@@ -12,11 +12,12 @@
 // is among them, so the K largest entries of the column, their order and their values are the exact head's; every
 // other entry holds its upper bound, below all K of them.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 bool q80p_supported(int n_in, int ncols);
 /// Rows [0, n) of a Q8_0 head (2720 bytes each) rewritten as planes, in place.
@@ -70,4 +71,4 @@ bool q80p_vhead_link_failed(const void* link);
 /// module load behind a kernel that waits for another card.
 void q80p_vhead_prepare();
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

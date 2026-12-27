@@ -1,8 +1,9 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -23,7 +24,7 @@ bool MtpDrafter::prewarm(std::string& err) {
     bool ok = true;
     for (int tier = 0; ok && tier < (tier2_.empty() ? 1 : 2); ++tier) {
         tier_ = tier2_.empty() ? saved : tier;
-        for (int T = 1; ok && T <= std::min(max_t_, basalt::kernels::kVerifyMaxT) && !cond_off_; ++T)
+        for (int T = 1; ok && T <= std::min(max_t_, basalt::models::museglimmer::kernels::kVerifyMaxT) && !cond_off_; ++T)
             ok = capture_cond(T, max_steps);
     }
     tier_ = saved;
@@ -46,7 +47,8 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         hip_check_log(hipGraphExecDestroy(exec), "hipGraphExecDestroy");
         exec = nullptr;
     }
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     std::string err;
     hipGraph_t top = nullptr;
     hipGraphConditionalHandle h[kMtpChainMax] = {};

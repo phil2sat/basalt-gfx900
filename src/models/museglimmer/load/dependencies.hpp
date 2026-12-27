@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "engine_local.hpp"
 #include "peers.hpp"

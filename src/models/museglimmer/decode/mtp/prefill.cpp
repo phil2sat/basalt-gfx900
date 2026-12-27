@@ -1,8 +1,9 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -10,10 +11,10 @@ void MtpDrafter::kv_restore(int64_t upto) {
     const OnDevice on_device(device_);
     if (st_.kv_mode != 2 || upto <= 0) return;
     // the ring's blocks below `upto`, from the host copy: a checkpoint resume may have left later cells in them
-    const basalt::kernels::QsaShapes s = shapes_of(*g_);
+    const basalt::models::museglimmer::kernels::QsaShapes s = shapes_of(*g_);
     const int64_t b1 = (upto + s.page_size - 1) / s.page_size, b0 = std::max<int64_t>(0, b1 - st_.n_slots);
     auto restore = [&](int64_t r0, int64_t r1) {
-        if (r1 > r0) basalt::kernels::kv_ring_restore(qsa_attn_pools(st_), st_.host, qsa_kv_format(st_), r0, r1, st_.n_slots, s, cs_);
+        if (r1 > r0) basalt::models::museglimmer::kernels::kv_ring_restore(qsa_attn_pools(st_), st_.host, qsa_kv_format(st_), r0, r1, st_.n_slots, s, cs_);
     };
     if (n_stores_ > 0) {
         // batch stores: every sequence appends to the one host copy, so it holds the main sequence's cells only where
@@ -78,7 +79,7 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
         const int32_t* d_stp = d_tk + n;
         const int32_t* d_ps = d_stp + 4 * n;
         int64_t blk0 = -1;   // the first row of the block in `relay_` (rows on another GPU come over in blocks)
-        const int64_t batch = std::min<int64_t>(max_t_, basalt::kernels::kVerifyMaxT);
+        const int64_t batch = std::min<int64_t>(max_t_, basalt::models::museglimmer::kernels::kVerifyMaxT);
         for (int64_t c = 0; c < n; c += batch) {
             const int T = (int) std::min<int64_t>(batch, n - c);
             if (cell0 + c + T <= first_needed) continue;

@@ -1,4 +1,5 @@
 // src/models/museglimmer/load/peers.cpp - see peers.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "peers.hpp"
 
 #include "basalt/log.hpp"

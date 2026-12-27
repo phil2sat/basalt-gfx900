@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
 
@@ -17,26 +18,29 @@ int vision(Context& context) {
     // Layer 1 carries six `blk.1.ple_*` tensors and the model is wrong without the module.  Everything below is construction - the table
     // is a mapping of the ORIGINAL second GGUF shard, the six weights are already loaded in the arena, and the
     // three buffers are the only allocation.
-    basalt::kernels::PleTable ple_table;
-    std::vector<float> ple_emb_host((size_t) basalt::kernels::ple_n_embd());
+    // A DENSE model (Muse Glimmer) has no per-layer embeddings: no `blk.N.ple_*` tensors and no PLE table, so the
+    // whole construction below is skipped and `ss.ple` stays empty (its ready() answers false).
+    const bool has_ple = g.ple_layer > 0;
+    basalt::models::museglimmer::kernels::PleTable ple_table;
+    std::vector<float> ple_emb_host((size_t) basalt::models::museglimmer::kernels::ple_n_embd());
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
-    {
+    if (has_ple) {
         // The n-gram hash constants are the PACK's (museglimmer.ple.layer_multipliers, head_vocab_sizes,
         // head_offsets, eos_token_id): another config hashes into another table.  The artifact's are the
         // fallback for a pack that states none (ple_consts_from_meta reports the missing key).
-        basalt::kernels::PleConsts ple_consts;
+        basalt::models::museglimmer::kernels::PleConsts ple_consts;
         {
             basalt::GgufFile model_gguf(o.native_shards.front());
-            if (const std::string why = basalt::kernels::ple_consts_from_meta(model_gguf, ple_consts); !why.empty()) {
+            if (const std::string why = basalt::models::museglimmer::kernels::ple_consts_from_meta(model_gguf, ple_consts); !why.empty()) {
                 basalt::log::error("basalt generate", "%s: the PLE table's n-gram constants: %s", o.model.c_str(),
                                    why.c_str());
                 return 1;
             }
         }
-        basalt::kernels::PleIoOptions pio;
+        basalt::models::museglimmer::kernels::PleIoOptions pio;
         pio.consts = ple_consts;
-        pio.mode = o.ple_io == "ram" ? basalt::kernels::PleIo::Mmap : basalt::kernels::PleIo::Direct;
+        pio.mode = o.ple_io == "ram" ? basalt::models::museglimmer::kernels::PleIo::Mmap : basalt::models::museglimmer::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
         const auto tpl = Clock::now();
         pio.max_inflight = (uint32_t) o.ple_inflight;
@@ -48,12 +52,12 @@ int vision(Context& context) {
         {
             pio.keepalive_ms = 40.0;
             pio.keepalive_window_s = 60.0;
-            if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
+            if (pio.mode != basalt::models::museglimmer::kernels::PleIo::Direct) pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.model, err, pio)) {
             return fatal_start_error(err);
         }
-        if (pio.mode == basalt::kernels::PleIo::Direct) {
+        if (pio.mode == basalt::models::museglimmer::kernels::PleIo::Direct) {
             // --ple-io direct's random reads (up to --ple-inflight at once) are for SSDs; a rotational disk can take
             // longer than the stall watchdog's limit for one prompt chunk's rows.  Recommended, not forced.
             std::string dev;
@@ -70,7 +74,7 @@ int vision(Context& context) {
         if (pio.keepalive_ms > 0)
             basalt::log::info("basalt generate", "the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request ", pio.keepalive_ms, pio.keepalive_window_s);
-        else if (pio.mode == basalt::kernels::PleIo::Direct)
+        else if (pio.mode == basalt::models::museglimmer::kernels::PleIo::Direct)
             basalt::log::info("basalt generate", "SSD keep-alive off: the SSD may fall asleep between reads");
         const basalt::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
         const basalt::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");
@@ -127,8 +131,8 @@ int vision(Context& context) {
         // `ss.ple.hist` and the ready() check wait for `session_init`, which carves the history - the session is
         // allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
-        if (hipMalloc((void**) &ple_emb_dev, (size_t) basalt::kernels::ple_n_embd() * 4) != hipSuccess ||
-            hipMalloc((void**) &ple_scratch, basalt::core::ple_run_scratch_bytes()) != hipSuccess) {
+        if (hipMalloc((void**) &ple_emb_dev, (size_t) basalt::models::museglimmer::kernels::ple_n_embd() * 4) != hipSuccess ||
+            hipMalloc((void**) &ple_scratch, basalt::models::museglimmer::core::ple_run_scratch_bytes()) != hipSuccess) {
             basalt::log::error("basalt generate", "the PLE buffers failed");
             return 1;
         }
@@ -183,7 +187,7 @@ int vision(Context& context) {
         return 1;
     }
 
-    basalt::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
+    basalt::models::museglimmer::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
 
     context.ple_table = &ple_table;
     context.vis_enc = &vis_enc;

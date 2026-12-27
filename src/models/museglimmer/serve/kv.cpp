@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/kv.cpp - kv operations.
@@ -31,16 +32,16 @@ int64_t QfnRuntime::kv_ceiling() {
                             xcache.mapped_bytes(), gran, cache_floor_slots(),
                             [&](int64_t keep) { return xcache.slots_after_shrink(keep); });
     }
-    std::vector<basalt::core::SessionState*> sess = {&ss};
+    std::vector<basalt::models::museglimmer::core::SessionState*> sess = {&ss};
     for (size_t b = 0; !bslot_ss.empty() && b < bslot_ss[0].size(); ++b)
         if (bslot_ss[0][b].get() != &ss) sess.push_back(bslot_ss[0][b].get());
     std::vector<int64_t> backed, max_cells;
-    for (const basalt::core::SessionState* s : sess) {
-        backed.push_back(basalt::core::session_kv_cells(*s));
+    for (const basalt::models::museglimmer::core::SessionState* s : sess) {
+        backed.push_back(basalt::models::museglimmer::core::session_kv_cells(*s));
         max_cells.push_back(s->max_cells);
     }
     return basalt::program::kv_ceiling_cells(backed, max_cells, spare, [&](size_t i, int64_t cells) {
-        return (int64_t) basalt::core::session_kv_grow_bytes(*sess[i], cells);
+        return (int64_t) basalt::models::museglimmer::core::session_kv_grow_bytes(*sess[i], cells);
     });
 }
 
@@ -268,14 +269,14 @@ bool QfnRuntime::peer_due_apply(std::string& e) {
 // `shrink` false: only VRAM that is free now (a prompt read is running beside the windows, its loan in the
 // cache's last slots) - false with `e` empty when that is not enough
 // `min_cells`: when `cells` would take the cache below its floor, as many as leave it, down to these
-bool QfnRuntime::kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink, int64_t min_cells) {
+bool QfnRuntime::kv_fit(basalt::models::museglimmer::core::SessionState& s, int64_t cells, std::string& e, bool shrink, int64_t min_cells) {
     kv_short = false;
     if (kv_floor <= 0) return true;
     cells = std::min<int64_t>(std::max<int64_t>(cells, kv_floor), s.max_cells);
-    int64_t add = (int64_t) basalt::core::session_kv_grow_bytes(s, cells);
+    int64_t add = (int64_t) basalt::models::museglimmer::core::session_kv_grow_bytes(s, cells);
     if (add <= 0) return true;
     const auto t0 = Clock::now();
-    const int64_t had = basalt::core::session_kv_cells(s);
+    const int64_t had = basalt::models::museglimmer::core::session_kv_cells(s);
     if (shrink && !kv_drain(e)) return false;
     const int64_t before = xcache.slots();
     size_t free_b = 0, total_b = 0;
@@ -302,7 +303,7 @@ bool QfnRuntime::kv_fit(basalt::core::SessionState& s, int64_t cells, std::strin
         };
         const int64_t floor = cache_floor_slots();
         auto leaves_floor = [&](int64_t c) {
-            const int64_t a = (int64_t) basalt::core::session_kv_grow_bytes(s, c);
+            const int64_t a = (int64_t) basalt::models::museglimmer::core::session_kv_grow_bytes(s, c);
             return a <= room || xcache.slots_after_shrink(keep_for(a)) >= floor;
         };
         if (!leaves_floor(cells) && !park(true)) return false;
@@ -321,14 +322,14 @@ bool QfnRuntime::kv_fit(basalt::core::SessionState& s, int64_t cells, std::strin
                 kv_short = true;
                 const int64_t want = min_cells > 0 && min_cells < cells ? min_cells : cells;
                 e = "elastic KV: " + std::to_string(want) + " cells of KV (+" +
-                    std::to_string((int64_t) basalt::core::session_kv_grow_bytes(s, want) >> 20) +
+                    std::to_string((int64_t) basalt::models::museglimmer::core::session_kv_grow_bytes(s, want) >> 20) +
                     " MiB) would take the expert cache below the " + std::to_string(floor) +
                     " slots the next prompt chunk needs (" + std::to_string(xcache.slots()) + " now, " +
                     std::to_string(room >> 20) + " MiB free above the reserve)";
                 return false;
             }
             cells = best;
-            add = (int64_t) basalt::core::session_kv_grow_bytes(s, cells);
+            add = (int64_t) basalt::models::museglimmer::core::session_kv_grow_bytes(s, cells);
         }
     }
     if (add > room && xcache.segmented()) {
@@ -351,30 +352,30 @@ bool QfnRuntime::kv_fit(basalt::core::SessionState& s, int64_t cells, std::strin
         // are left to the adaptive rounds
         if (cells - had >= kPeerTakeCells && !peer_take(off, e)) return false;
     }
-    if (!basalt::core::session_kv_map(s, cells, e)) { e = "elastic KV: " + e; return false; }
+    if (!basalt::models::museglimmer::core::session_kv_map(s, cells, e)) { e = "elastic KV: " + e; return false; }
     if (parked > 0 && !cache_regrow(e)) return false;   // the rest of what they held is the cache's again
     ++kv_moves;
     basalt::log::info("basalt serve", "elastic KV: %lld cells backed (+%.0f MiB), the expert cache %lld -> %lld "
-                         "slots, in %.1f ms", (long long) basalt::core::session_kv_cells(s),
+                         "slots, in %.1f ms", (long long) basalt::models::museglimmer::core::session_kv_cells(s),
                  (double) add / 1048576.0, (long long) before, (long long) xcache.slots(),
                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     kv_ceiling_note();
     return true;
 }
 
-bool QfnRuntime::kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e) {
+bool QfnRuntime::kv_release(basalt::models::museglimmer::core::SessionState& s, int64_t cells, std::string& e) {
     if (kv_floor <= 0) return true;
     cells = std::min<int64_t>(std::max<int64_t>(cells, kv_floor), s.max_cells);
-    if (basalt::core::session_kv_bytes_for(s, basalt::core::session_kv_cells(s)) <=
-        basalt::core::session_kv_bytes_for(s, cells)) return true;
+    if (basalt::models::museglimmer::core::session_kv_bytes_for(s, basalt::models::museglimmer::core::session_kv_cells(s)) <=
+        basalt::models::museglimmer::core::session_kv_bytes_for(s, cells)) return true;
     const auto t0 = Clock::now();
     if (!kv_drain(e)) return false;
-    const int64_t before = xcache.slots(), had = basalt::core::session_kv_cells(s);
-    if (!basalt::core::session_kv_unmap(s, cells, e)) { e = "elastic KV: " + e; return false; }
+    const int64_t before = xcache.slots(), had = basalt::models::museglimmer::core::session_kv_cells(s);
+    if (!basalt::models::museglimmer::core::session_kv_unmap(s, cells, e)) { e = "elastic KV: " + e; return false; }
     if (!cache_regrow(e)) return false;
     ++kv_moves;
     basalt::log::info("basalt serve", "elastic KV: %lld -> %lld cells backed, the expert cache %lld -> %lld "
-                         "slots, in %.1f ms", (long long) had, (long long) basalt::core::session_kv_cells(s),
+                         "slots, in %.1f ms", (long long) had, (long long) basalt::models::museglimmer::core::session_kv_cells(s),
                  (long long) before, (long long) xcache.slots(),
                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     kv_ceiling_note();
@@ -384,10 +385,10 @@ bool QfnRuntime::kv_release(basalt::core::SessionState& s, int64_t cells, std::s
 // the elastic KV's spare cells back to the expert cache: every session keeps what it holds (the solo session
 // `ss_keep` cells, a decoding slot its next window too), idle ones first; `skip` and slot `skip_slot` are left
 // alone, and it stops once `enough` (if set) is true
-bool QfnRuntime::kv_give_back(int64_t ss_keep, const basalt::core::SessionState* skip, int skip_slot, const std::function<bool()>& enough, int64_t& given, std::string& e) {
-    std::vector<basalt::core::SessionState*> sess;
+bool QfnRuntime::kv_give_back(int64_t ss_keep, const basalt::models::museglimmer::core::SessionState* skip, int skip_slot, const std::function<bool()>& enough, int64_t& given, std::string& e) {
+    std::vector<basalt::models::museglimmer::core::SessionState*> sess;
     std::vector<basalt::program::KvHold> holds;
-    auto add = [&](basalt::core::SessionState& s, int64_t keep, bool active) {
+    auto add = [&](basalt::models::museglimmer::core::SessionState& s, int64_t keep, bool active) {
         if (&s == skip) return;
         for (size_t i = 0; i < sess.size(); ++i)
             if (sess[i] == &s) {
@@ -396,7 +397,7 @@ bool QfnRuntime::kv_give_back(int64_t ss_keep, const basalt::core::SessionState*
                 return;
             }
         sess.push_back(&s);
-        holds.push_back({basalt::core::session_kv_cells(s), keep, active});
+        holds.push_back({basalt::models::museglimmer::core::session_kv_cells(s), keep, active});
     };
     add(ss, ss_keep, false);
     for (size_t b = 0; !bslot_ss.empty() && b < bslot_ss[0].size() && b < bs.size(); ++b) {
@@ -408,7 +409,7 @@ bool QfnRuntime::kv_give_back(int64_t ss_keep, const basalt::core::SessionState*
     for (const auto& [i, keep] : basalt::program::kv_giveback_order(holds, kv_floor)) {
         if (holds[(size_t) i].backed < 0) continue;
         if (!kv_release(*sess[(size_t) i], keep, e)) return false;
-        given += holds[(size_t) i].backed - basalt::core::session_kv_cells(*sess[(size_t) i]);
+        given += holds[(size_t) i].backed - basalt::models::museglimmer::core::session_kv_cells(*sess[(size_t) i]);
         if (enough && enough()) break;
     }
     return true;

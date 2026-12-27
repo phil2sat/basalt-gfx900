@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "state.hpp"
@@ -12,14 +13,14 @@
 #include <algorithm>
 #include <vector>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 void Prefill::route_hist_reset() {
     Impl& m = *impl_;
     if (m.g == nullptr) return;
     {
-        const core::OnDevice od(m.device);
+        const basalt::core::OnDevice od(m.device);
         if (m.hist == nullptr) {
             m.hist_n = m.g->n_layers * m.g->n_expert;
             if (hipMalloc((void**) &m.hist, (size_t) m.hist_n * 4) != hipSuccess) { m.hist = nullptr; m.hist_on = false; }
@@ -40,7 +41,7 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
     if (!m.hist_on) return false;
     m.hist_on = false;
     {
-        const core::OnDevice od(m.device);
+        const basalt::core::OnDevice od(m.device);
         hip_check_log(hipStreamSynchronize(m.cs), "hipStreamSynchronize");
         std::vector<uint32_t> h((size_t) m.hist_n);
         if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, hipMemcpyDeviceToHost) != hipSuccess) return false;
@@ -57,7 +58,7 @@ void Prefill::set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from
     if (m.warm.fut.valid()) m.warm.fut.wait();
     m.warm.pending = false;
     if (m.ss == nullptr || !m.ss->ple.ready() || m.ss->ple.table == nullptr || from < 2) return;
-    const int64_t cap = (int64_t) (m.ss->ple.table->cache_rows() / (2 * basalt::kernels::PLE_N_HEADS));
+    const int64_t cap = (int64_t) (m.ss->ple.table->cache_rows() / (2 * basalt::models::museglimmer::kernels::PLE_N_HEADS));
     to = std::min(to, from + cap);
     if (to <= from) return;
     m.warm.tok.assign(tokens + from - 2, tokens + to);
@@ -66,4 +67,4 @@ void Prefill::set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from
     m.warm.pending = true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

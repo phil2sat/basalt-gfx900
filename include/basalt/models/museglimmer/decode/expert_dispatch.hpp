@@ -1,21 +1,23 @@
 // basalt/models/museglimmer/decode/expert_dispatch.hpp - the pool's side of a layer: its state and its entry points.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/museglimmer/geometry.hpp"
 
-namespace basalt::core {
+namespace basalt::core { class PeerExperts; }
 
-class PeerExperts;
+namespace basalt::models::museglimmer::core {
+
 
 /// The adapter's own state.  One per session, reused every layer so the token path allocates nothing.
 struct ExpertDispatch {
     basalt::kernels::cpu::ExpertPool* pool = nullptr;
     ExpertSource* src = nullptr;
-    int64_t n_expert = basalt::kernels::cpu::NE;
-    /// The pack's hidden width (0: the built shape's, kernels::cpu::H): a window's CPU rows are n_embd wide.
+    int64_t n_expert = basalt::models::museglimmer::kernels::cpu::NE;
+    /// The pack's hidden width (0: the built shape's, basalt::models::museglimmer::kernels::cpu::H): a window's CPU rows are n_embd wide.
     int64_t n_embd = 0;
 
     /// Counters, for the driver to report rather than for control flow.
@@ -140,7 +142,7 @@ struct ExpertDispatch {
     int64_t fail_expert = -1;
 };
 
-/// `basalt::core::PoolFn`, exactly.  Silent on failure BY SIGNATURE - see `ExpertDispatch::fail`.
+/// `basalt::models::museglimmer::core::PoolFn`, exactly.  Silent on failure BY SIGNATURE - see `ExpertDispatch::fail`.
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out);
 
@@ -150,4 +152,4 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out);
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

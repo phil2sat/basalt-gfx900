@@ -3,6 +3,7 @@
 // It loads with several threads in large chunks and checksums each layer.  The size is a FLAG rather than hard-coded because the honest way to measure a 34 GB
 // load is to measure a smaller one first and project - and because pinning 34 GB evicts every page of page
 // cache on the machine, which is not something a test should do while other work is running.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/pinned.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/platform/file.hpp"

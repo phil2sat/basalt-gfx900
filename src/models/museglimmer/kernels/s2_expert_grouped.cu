@@ -13,6 +13,7 @@
 // partials are reduced through shuffle; the CPU walks every chunk in order with its own accumulator shape.
 // The two agree to float rounding and not to the bit, which is the same contract `s_gemv_parity` carries for
 // the same reason.  `moe_hit_parity` is the check.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/s2_expert_grouped.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -32,7 +33,7 @@
 #include <cstring>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 // THE BLOB'S OWN GEOMETRY, from `include/basalt/kernels/cpu/expert.hpp`.  Restated as literals because that
@@ -966,4 +967,4 @@ void moe_hit_add(float* parts, const float* hit_out, const int32_t* dst, const i
     check("moe_hit_add", stream);
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

@@ -6,6 +6,7 @@
 // width, FFN width, window - are checked against the built shape together; the layer count, the context and the norms'
 // numbers are the pack's own.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/model/adapter.hpp"

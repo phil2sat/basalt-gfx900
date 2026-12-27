@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
@@ -7,7 +8,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include <string>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 float* Prefill::hand_buffer(int b) const { return b == 0 || b == 1 ? impl_->hand[b] : nullptr; }
@@ -23,7 +24,7 @@ bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
     }
     m.hand_rows = 0;
     for (int b = 0; b < 2; ++b)
-        if (core::host_alloc((void**) &m.hand[b], (size_t) rows * D * 4, hipHostMallocPortable) != hipSuccess) {
+        if (basalt::core::host_alloc((void**) &m.hand[b], (size_t) rows * D * 4, hipHostMallocPortable) != hipSuccess) {
             (void) (void) hipGetLastError();
             err = "prefill: the layer split's hand-off buffers";
             return false;
@@ -70,4 +71,4 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

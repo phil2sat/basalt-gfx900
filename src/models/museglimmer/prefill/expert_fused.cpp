@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -8,7 +9,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::fused() {
@@ -68,4 +69,4 @@ bool Prefill::Run::Chunk::Experts::fused() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

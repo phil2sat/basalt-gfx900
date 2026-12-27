@@ -1,8 +1,9 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/rope_scaling.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // Pinned HIP text-only IMRoPE: F32 rows, 64 rotated channels, equal text positions in all four
 // IMRoPE sections. Each device position must be nonnegative. The position buffer remains live

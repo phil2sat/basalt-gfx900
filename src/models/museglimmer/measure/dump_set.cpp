@@ -1,6 +1,7 @@
 // basalt/program/measure/dump_set.cpp - see dump_set.hpp.
 //
 // Lifted out of `main()` unchanged: same reads, same headers, same report lines, same log text.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "dump_set.hpp"
@@ -18,8 +19,8 @@ namespace basalt::models::museglimmer::measure {
 
 int write_host_dumps(const HostDumpContext& c, std::string& err) {
     const Options& o = *c.o;
-    const basalt::core::ModelGeometry& g = *c.g;
-    const basalt::core::SessionState& ss = *c.ss;
+    const basalt::models::museglimmer::core::ModelGeometry& g = *c.g;
+    const basalt::models::museglimmer::core::SessionState& ss = *c.ss;
     (void) err;
 
     if (!o.dump_mixed.empty()) {

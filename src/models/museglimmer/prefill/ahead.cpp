@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -10,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 // A chunk below stream_all_min(): each layer's MoE half also runs the next layer's router on its FFN rows, and the
@@ -63,4 +64,4 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     }
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

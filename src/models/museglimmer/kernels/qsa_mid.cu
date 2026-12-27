@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 // src/models/museglimmer/kernels/qsa_mid.cu - see include/basalt/models/museglimmer/kernels/qsa_mid.hpp.
@@ -12,7 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 #if defined(__HIP_ARCH__) && __HIP_ARCH__ >= 900
@@ -226,4 +227,4 @@ void qsa_qproj_half(int type, const void* w, const void* x, float* y, int n_in, 
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

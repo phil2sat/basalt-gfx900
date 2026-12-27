@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -9,14 +10,15 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split) {
 #if defined(BASALT_HIP)
     gs_split = false;
 #endif
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const int n = T;
     float* xm = v_.mixed_;
     // ======================= GDN =======================
@@ -190,4 +192,4 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

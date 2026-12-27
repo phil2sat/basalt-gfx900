@@ -1,4 +1,5 @@
 // src/models/museglimmer/serve/prompt.cpp - prompt operations for the persistent engine.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -13,7 +14,7 @@ constexpr int kFullRing = 1 << 20;
 }  // namespace
 
 int64_t QfnRuntime::part_slots(const PfPart& p, int64_t c) {
-    return serve_loans::cache_slots_for(*p.cache, basalt::prefill::Prefill::bytes_needed(g, *p.ses, c));
+    return serve_loans::cache_slots_for(*p.cache, basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, *p.ses, c));
 }
 
 uint64_t QfnRuntime::part_bytes(const PfPart& p, int32_t first) {
@@ -60,9 +61,9 @@ bool QfnRuntime::split_region(PromptStage& st, int64_t cells, int64_t chunk, int
     uint8_t* base = const_cast<uint8_t*>(pc.device_slot(0));
     auto down = [](uint8_t* p) { return (uint8_t*) ((uintptr_t) p & ~(uintptr_t) 255); };
     w_at = down(base + pc.bytes() - st.image_bytes);
-    s_at = down(w_at - basalt::core::prompt_session_bytes(g, cells, l0, l1));
-    basalt::core::prompt_session_carve(g, cells, K, s_at, st.ss, l0, l1);
-    b_at = down(s_at - basalt::prefill::Prefill::bytes_needed(g, st.ss, chunk));
+    s_at = down(w_at - basalt::models::museglimmer::core::prompt_session_bytes(g, cells, l0, l1));
+    basalt::models::museglimmer::core::prompt_session_carve(g, cells, K, s_at, st.ss, l0, l1);
+    b_at = down(s_at - basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, st.ss, chunk));
     // the loan leaves the tier a tenth of its slots, as the main card's
     return b_at >= base + pc.bytes() / 10;
 }
@@ -229,8 +230,8 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     if (runtime_.pf_parts.empty()) return true;                     // its own buffers: nothing to lend
     // the ring depth this read's layout uses; every size computed below (and the layout) follows it, and
     // the full depth is restored on the way out for the sizing done elsewhere
-    basalt::prefill::Prefill::set_ring_depth(beside_ ? runtime_.kRingDecoding : kFullRing);
-    struct RingReset { ~RingReset() { basalt::prefill::Prefill::set_ring_depth(kFullRing); } } ring_reset;
+    basalt::models::museglimmer::prefill::Prefill::set_ring_depth(beside_ ? runtime_.kRingDecoding : kFullRing);
+    struct RingReset { ~RingReset() { basalt::models::museglimmer::prefill::Prefill::set_ring_depth(kFullRing); } } ring_reset;
     // what this segment needs, capped by the configured chunk: a request lends only what its own
     // prompt needs, so a large chunk costs a short prompt nothing
     // A bare `auto` reads a prompt in equal chunks of at most this many tokens: past a few thousand tokens
@@ -264,7 +265,7 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             }));
             cap = std::min(cap, lc);
         } else {
-            basalt::prefill::Prefill::set_ring_depth(kFullRing);
+            basalt::models::museglimmer::prefill::Prefill::set_ring_depth(kFullRing);
         }
     }
     auto [want_full, head_tok] = serve_loans::one_card_chunks(tokens, cap, !beside_ && runtime_.stages.empty(),
@@ -282,7 +283,7 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         return false;
     }
     bool any = false;
-    const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
+    const int ring_now = (int) basalt::models::museglimmer::prefill::Prefill::ring_slots_for(want);
     for (PfPart& p : runtime_.pf_parts) {
         if (p.first < 0) continue;
         const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - runtime_.part_slots(p, want)));
@@ -355,7 +356,7 @@ bool QfnRequest::park_read(int64_t q, int ys, std::string& ye, int64_t chunk) {
         return false;
     }
     if (in_slot) {   // the read ran in this slot's own state: its PLE token window goes with it
-        basalt::core::SessionState& t = *runtime_.bslot_ss[0][(size_t) ys];
+        basalt::models::museglimmer::core::SessionState& t = *runtime_.bslot_ss[0][(size_t) ys];
         t.ple_prev[0] = (*rview).ple_prev[0];
         t.ple_prev[1] = (*rview).ple_prev[1];
         t.ple_token = (*rview).ple_token;
@@ -453,7 +454,7 @@ int QfnRuntime::init_prompt() {
                 // ahead of its routing.  This is what `init` lays out, and what the INFO line reports to the Monitor tab.
                 basalt::log::info("basalt serve", "prompt chunk auto: %lld tokens, a %lld-slot ring",
                              (long long) chunk,
-                             (long long) basalt::prefill::Prefill::ring_slots_for(chunk));
+                             (long long) basalt::models::museglimmer::prefill::Prefill::ring_slots_for(chunk));
             else if (chunk != o.prefill_chunk)
                 basalt::log::info("basalt serve", "prompt chunk %lld -> %lld tokens so its buffers fit in "
                                      "every expert cache", (long long) o.prefill_chunk, (long long) chunk);
@@ -472,7 +473,7 @@ int QfnRuntime::init_prompt() {
                     const basalt::core::OnDevice on(p.dev);
                     size_t fb = 0, tb = 0;
                     if (basalt::core::gpu_mem_info(&fb, &tb) != hipSuccess) { (void) (void) hipGetLastError(); continue; }
-                    const uint64_t need = basalt::prefill::Prefill::bytes_needed(g, *p.ses, chunk);
+                    const uint64_t need = basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, *p.ses, chunk);
                     if ((uint64_t) fb >= need + (3ull << 29)) {
                         basalt::log::info("basalt serve", "  HIP%d keeps its own prompt buffers (%.2f GiB of "
                                              "%.2f GiB free): no loan", p.dev < 0 ? 0 : p.dev,
@@ -531,7 +532,7 @@ int QfnRuntime::init_prompt() {
                 const basalt::core::OnDevice on(dev);
                 size_t fb = 0, tb = 0;
                 hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
-                const int64_t need = (int64_t) basalt::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
+                const int64_t need = (int64_t) basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
                 if (need + kHeadroom > (int64_t) fb) {
                     dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;
                     return false;

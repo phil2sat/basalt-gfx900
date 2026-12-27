@@ -8,6 +8,7 @@
 //
 // INT8 K/V without rotation, or resident FP16 K/V in a batch window (qsa_dec_kv_post_supported).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/kv_stream.hpp"
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
@@ -15,7 +16,7 @@
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 struct QsaDecKvPost {
     float* kcur = nullptr;              ///< [n][n_head_kv][head_dim], normed and rotated in place
@@ -59,4 +60,4 @@ bool qsa_dec_fused_supported(const QsaShapes& s);
 void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream);
 void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

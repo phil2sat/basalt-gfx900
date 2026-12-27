@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -8,7 +9,7 @@
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* blob_dev, int slot) {
@@ -34,4 +35,4 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

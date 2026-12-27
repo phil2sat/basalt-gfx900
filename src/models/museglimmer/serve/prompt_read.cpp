@@ -1,4 +1,5 @@
 // src/models/museglimmer/serve/prompt_read.cpp - request prompt_read operations.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "mgm_request.hpp"
 

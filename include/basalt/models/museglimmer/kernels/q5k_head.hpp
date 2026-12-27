@@ -2,11 +2,12 @@
 // for 1..8 columns, bitwise equal to native_mmvq (type 13, the exact layout): one warp per row holds what four warps
 // did, and a block reads the columns' activations once into shared memory for all its rows instead of once per row.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 bool q5k_head_supported(int n_in, int ncols);
 /// y[j * n_out + r] = row r of `weights` (Q5_K, n_in / 256 blocks per row) . column j of `x_q8_1`
@@ -39,4 +40,4 @@ size_t q5k_proxy_scratch_bytes(int64_t n_cap);
 bool q5k_proxy_top1(const void* proxy, const void* q5k_rows, const void* x_q8_1, int n_rows, int64_t n_cap,
                     const int32_t* map, int* out_id, float* out_prob, void* scratch, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

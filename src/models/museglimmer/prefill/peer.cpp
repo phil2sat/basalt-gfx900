@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "state.hpp"
@@ -17,14 +18,14 @@
 #include <utility>
 #include <memory>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
-void Prefill::set_ring_peer(core::PeerExperts* peer) {
+void Prefill::set_ring_peer(basalt::core::PeerExperts* peer) {
     impl_->ring_peer = peer != nullptr && peer->valid() ? peer : nullptr;
 }
 
-void Prefill::set_ring_remote(const int32_t* res, const core::ExpertCache* cache, int device) {
+void Prefill::set_ring_remote(const int32_t* res, const basalt::core::ExpertCache* cache, int device) {
     const bool on = res != nullptr && cache != nullptr && device >= 0;
     impl_->remote_res = on ? res : nullptr;
     impl_->remote_cache = on ? cache : nullptr;
@@ -73,7 +74,7 @@ uint64_t Prefill::peer_bytes(int64_t chunk) {
     return PeerShare::peer_bytes(share_dims(Tp, Tp, mmq_plan()));
 }
 
-bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
+bool Prefill::set_peer(basalt::core::PeerExperts* peer, std::string& err) {
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens: the
@@ -92,7 +93,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     const bool ok = pp->share->open(prim, pp->dev, share_dims(pp->T_max, pp->G, mmq_plan()), e2);
     size_t fb = 0, tb = 0;
     {
-        const core::OnDevice od(pp->dev);
+        const basalt::core::OnDevice od(pp->dev);
         hip_check_log(basalt::core::gpu_mem_info(&fb, &tb), "gpu_mem_info");
     }
     if (!ok) {
@@ -106,4 +107,4 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

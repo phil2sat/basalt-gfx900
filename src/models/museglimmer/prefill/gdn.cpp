@@ -1,15 +1,16 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     // ======================= GDN =======================
-    const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
+    const basalt::core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
                           *wo = need(v, "ssm_out.weight", err), *wa = need(v, "ssm_alpha.weight", err),
                           *wb = need(v, "ssm_beta.weight", err), *wc = need(v, "ssm_conv1d.weight", err),
                           *wnm = need(v, "ssm_norm.weight", err), *wdt = need(v, "ssm_dt.bias", err),
@@ -30,4 +31,4 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

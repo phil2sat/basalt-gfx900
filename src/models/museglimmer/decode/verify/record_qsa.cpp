@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -19,11 +20,12 @@
 #include "basalt/models/museglimmer/kernels/qsa_mid.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_select.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const int n = T;
     float* xm = v_.mixed_;
     // ======================= QSA =======================
@@ -316,4 +318,4 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

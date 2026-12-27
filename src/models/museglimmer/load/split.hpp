@@ -3,6 +3,7 @@
 // shared driver cuts the layers by the shares over the bytes stated here (or at --diag-gpu-cut) and writes each card's
 // part of the start line; this states the bytes and takes the cut and the stages' devices.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/weights.hpp"
 #include "basalt/model/split_hooks.hpp"
@@ -23,7 +24,7 @@ public:
         const basalt::core::PackFiles* pack = nullptr;
         const std::vector<std::string>* native_shards = nullptr;
         const std::set<std::string>* skip = nullptr;    ///< tensors no card loads
-        const basalt::core::ModelGeometry* g = nullptr;
+        const basalt::models::museglimmer::core::ModelGeometry* g = nullptr;
         int64_t k = 0, max_context = 0;
         std::function<uint64_t(size_t card)> room;      ///< per card: its free memory past its reserves
         std::vector<int64_t>* split_at = nullptr;       ///< out: each later stage's first layer

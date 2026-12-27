@@ -1,8 +1,9 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::prefill::detail {
+namespace basalt::models::museglimmer::prefill::detail {
 
 struct StreamEntry {
     int32_t l, e;
@@ -32,4 +33,4 @@ private:
     const uint32_t* counts_ = nullptr;
 };
 
-}  // namespace basalt::prefill::detail
+}  // namespace basalt::models::museglimmer::prefill::detail

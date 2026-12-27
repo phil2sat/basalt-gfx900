@@ -1,6 +1,7 @@
 // src/models/museglimmer/kernels/q80_vhead.cu - see include/basalt/models/museglimmer/kernels/q80_vhead.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q8_0 x q8_1 dot the exact rows repeat.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/q80_vhead.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -19,7 +20,7 @@
 #include <mutex>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 using q80p::kBlocks;
@@ -868,4 +869,4 @@ void q80p_vhead_merge(float* y, int n_out, int first, int ncols, int list_rows, 
     check("q80p_vhead_merge");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

@@ -20,6 +20,7 @@
 // Requires the default native decode configuration (native projections, fused GR, fused GDN, fast attention and
 // selection, native indexer) and a profile-filled VRAM expert tier with its residency table on the device.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <functional>
 #include <cstdio>
@@ -42,13 +43,12 @@
 #include <vector>
 
 namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::kernels { struct DmMixLayer; }
+namespace basalt::models::museglimmer::kernels { struct DmMixLayer; }
 
-namespace basalt::core {
-class LoadPlan;
+namespace basalt::core { class LoadPlan; class PeerExperts; }
+namespace basalt::models::museglimmer::core {
 
 class NativeHead;
-class PeerExperts;
 struct DecMoe;
 
 /// The CPU pool for a window: x_f (n_tok, n_embd), ids (n_tok, k) -> out (n_tok * k, n_embd), hit rows zeroed.
@@ -127,7 +127,7 @@ public:
     /// Before init; only with the device-planned MoE tail.
     void set_cpu_warm(basalt::kernels::cpu::ExpertPool* pool, ExpertSource* src) { warm_pool_ = pool; warm_src_ = src; }
     /// Opt-in routing changes, each of which changes the output; before init, and only with the device-planned MoE
-    /// tail (otherwise init switches them off).  Route tail skip: see `kernels::route_tail_skip` (0 = off).
+    /// tail (otherwise init switches them off).  Route tail skip: see `basalt::kernels::route_tail_skip` (0 = off).
     void set_route_tail_skip(int rank) { route_tail_skip_ = rank; }
     /// Residency-biased routing: see `kernels::route_prior_top10` (0 = off).
     void set_route_prior(float lambda) { route_prior_ = lambda; }
@@ -162,7 +162,7 @@ public:
     /// Row `t` of the last window's head logits (n_vocab floats) to the host, every one exact. Valid after run().
     bool copy_logits(int t, float* host) const;
     /// Rows t0..t0+n of the last window's head: picks[t]'s log probability and the row's `top` likeliest tokens,
-    /// kernels::kLogprobStride floats a row to `host` (basalt/kernels/logprobs.hpp). Valid after run().
+    /// basalt::kernels::kLogprobStride floats a row to `host` (basalt/kernels/logprobs.hpp). Valid after run().
     bool row_logprobs(int t0, int n, const int32_t* picks, int top, float* host);
     int64_t vocab() const { return next_ ? next_->vocab() : n_vocab_; }
     /// The sampling the verify window's head applies (temperature / top_p / top_k / seed).  Set per
@@ -474,10 +474,10 @@ private:
     basalt::kernels::SegRow* segb_ = nullptr;
     /// The QSA chain's segment tables (qsa_seg.hpp): one entry per row and per segment, staged with the segment table;
     /// the per-layer, per-slot pointers are uploaded once.
-    basalt::kernels::QsaSeg* h_qseg_ = nullptr; basalt::kernels::QsaSeg* m_qseg_ = nullptr;
-    basalt::kernels::QsaSeg* d_qrows_ = nullptr;   ///< kQsaSegMaxRows row entries, then the segment entries
-    basalt::kernels::QsaSeg* d_qsegs_ = nullptr;
-    std::vector<basalt::kernels::QsaSegSlot*> d_qslots_;   ///< per QSA layer ordinal: [slot] (null outside the stage)
+    basalt::models::museglimmer::kernels::QsaSeg* h_qseg_ = nullptr; basalt::models::museglimmer::kernels::QsaSeg* m_qseg_ = nullptr;
+    basalt::models::museglimmer::kernels::QsaSeg* d_qrows_ = nullptr;   ///< kQsaSegMaxRows row entries, then the segment entries
+    basalt::models::museglimmer::kernels::QsaSeg* d_qsegs_ = nullptr;
+    std::vector<basalt::models::museglimmer::kernels::QsaSegSlot*> d_qslots_;   ///< per QSA layer ordinal: [slot] (null outside the stage)
     float** d_ple_slots_ = nullptr;        ///< each slot's PLE history
     float* ple_work_ = nullptr;            ///< each row's PLE history while the window runs
     bool batch_dm_ = false;                ///< a batch window runs the device-planned tail
@@ -596,7 +596,7 @@ private:
     // commit has not claimed and returns once it is complete; h_pend_ is the epoch whose begin kernel has run.
     hipStream_t cm_ = nullptr;
     hipEvent_t ev_commit_go_ = nullptr;
-    basalt::kernels::CommitCtl* commit_ctl_ = nullptr;
+    basalt::models::museglimmer::kernels::CommitCtl* commit_ctl_ = nullptr;
     uint32_t* h_pend_ = nullptr; uint32_t* m_pend_ = nullptr;   // the epoch the commit's begin kernel last started
     uint32_t commit_epoch_ = 0;
     int fin_blocks_ = 0;
@@ -700,7 +700,7 @@ private:
     // mapped: the fp32 rows per ring and the peer's out-projection partial; peer: the layer table and its scratch;
     // GPU0: its heads' packed qkv / z
     float *gs_h_x_ = nullptr, *gs_m_x_ = nullptr, *gs_h_part_ = nullptr, *gs_m_part_ = nullptr;
-    basalt::kernels::DmMixLayer* gs_mixl_ = nullptr;
+    basalt::models::museglimmer::kernels::DmMixLayer* gs_mixl_ = nullptr;
     float* gs_pscr_ = nullptr;
     float *gs_qkv0_ = nullptr, *gs_z0_ = nullptr;
     // the peer's commit of its heads (the window's rows in gs_pscr_); live: gs_state_ holds the truth of its heads for
@@ -729,4 +729,4 @@ bool hc8_table_has(const std::string& name, int rows, int cols);
 /// copy, or no VRAM.
 const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows, int cols, LoadPlan& reads);
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

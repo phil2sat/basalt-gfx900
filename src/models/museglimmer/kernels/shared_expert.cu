@@ -18,6 +18,7 @@
 // The canonical projections use their explicit Q8_0/Q8_K activation images. The scalar gate reads the original F32
 // input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select HIP Q8_1
 // MMVQ and FP32 SwiGLU.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/shared_expert.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -42,7 +43,7 @@
 #include <stdexcept>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int THREADS = 128;
@@ -291,4 +292,4 @@ void moe_combine(const float* parts, const float* weights, const float* shared, 
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

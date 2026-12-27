@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/kv_q8.cu - see include/basalt/models/museglimmer/kernels/kv_q8.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q8.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
@@ -10,7 +11,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 void check(const char* what) {
@@ -127,4 +128,4 @@ void kv_gather_q8_step(const int8_t* k_q, const int8_t* v_q, const uint16_t* k_s
     check("kv_gather_q8 launch");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

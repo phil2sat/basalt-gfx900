@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -13,13 +14,14 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // layer 1's PLE projections on their side branch: the host-gated rows' wait, their copy and the two GEMVs; layer 1
 // joins it before its PLE window
 bool Verifier::WindowRecorder::ple_fork() {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     try {
         hip_check_log(hipEventRecord(v_.ev_ple_fork_, cs), "hipEventRecord");
         hip_check_log(hipStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0), "hipStreamWaitEvent");
@@ -37,7 +39,8 @@ bool Verifier::WindowRecorder::ple_fork() {
 }
 
 bool Verifier::WindowRecorder::inputs() {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     if (v_.prof_on_ && !v_.batch_rec_) gpu_stamp(v_.prof_, (int) (g.n_layers * kProfPer + 2), cs);
     // layer 1's PLE projections read only the host-gated rows: they run on a side branch, forked once no mid chain is
     // left before layer 1's join (ple_fork), so its spin kernel never holds an SM the mid chain needs
@@ -121,4 +124,4 @@ bool Verifier::WindowRecorder::inputs() {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

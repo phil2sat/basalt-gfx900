@@ -19,13 +19,14 @@
 // A RING (the MTP drafter, which only ever reads its last `window` cells) uses the same host copy with a static
 // table `block -> block % n_slots` and no resolve: the ring is refilled from the host copy on a resume.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_decode_attn.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// The host copy of one layer's K/V: device-mapped pointers (UVA) into pinned memory, identity layout
 /// `[block][kv_head][page_size][head_dim]`. All null when the layer is fully resident.
@@ -102,4 +103,4 @@ KvStreamCounters kv_stream_counters(const KvStreamMap& m);
 /// Bytes of one block (page) of K and V together.
 uint64_t kv_block_bytes(const QsaShapes& s, int fmt);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

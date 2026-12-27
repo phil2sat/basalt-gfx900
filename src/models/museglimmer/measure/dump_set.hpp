@@ -4,14 +4,15 @@
 // device and write it with a small header, and both exist so a Python side can bisect the head against the layers.
 // They run at the end of a request, touch nothing else, and are the last of the dump modes to leave `generate.cpp`.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 struct ModelGeometry;
 struct SessionState;
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core
 
 namespace basalt::models::museglimmer {
 
@@ -21,8 +22,8 @@ namespace measure {
 
 struct HostDumpContext {
     const Options* o = nullptr;
-    const basalt::core::ModelGeometry* g = nullptr;
-    const basalt::core::SessionState* ss = nullptr;
+    const basalt::models::museglimmer::core::ModelGeometry* g = nullptr;
+    const basalt::models::museglimmer::core::SessionState* ss = nullptr;
 };
 
 /// `--dump-mixed`, `--dump-residual`: read the activation back and write it.  Returns 0, or the exit code on failure

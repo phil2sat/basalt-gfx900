@@ -38,6 +38,7 @@
 //     which IS "stable descending argsort, ties by ascending index" - the same order a repeated-maximum loop
 //     produces - computed in ONE parallel pass over the experts instead of k serial ones.  It is O(n^2)
 //     comparisons and that is the right trade here: n = 512 and every comparison is independent.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/router_top10.hpp"
 
 #include <hip/hip_runtime.h>
@@ -49,7 +50,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int RT_MAX_THREADS = 512;
@@ -215,4 +216,4 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

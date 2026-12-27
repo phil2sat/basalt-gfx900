@@ -1,6 +1,7 @@
 // Portable HIP implementation of the Qwen4Exp GDN prompt path.
 // The decoder uses the generic multi-token GDN kernels in verify_kernels.cu.
 
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -16,7 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int kState = 128;
@@ -568,4 +569,4 @@ void dec_gdn_rec_norm(const DecRecArgs& args, int tokens, void* stream) {
     unsupported_kernel("dec_gdn_rec_norm");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

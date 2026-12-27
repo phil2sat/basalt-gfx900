@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "layout.hpp"
@@ -24,15 +25,15 @@
 #include <vector>
 #include <memory>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
-// multi-GPU: the peer GPU's share of a routed-only prompt chunk's experts, on the shared transport (prefill::PeerShare).
+// multi-GPU: the peer GPU's share of a routed-only prompt chunk's experts, on the shared transport (basalt::prefill::PeerShare).
 // Per MoE layer the peer computes the rows routed to the experts it holds, with the products the primary would run on
 // them (MMQ from its own slots gathered into group buffers), and the rows land in the primary's Dm - the rows are laid
 // out local-first, so the peer's are one contiguous block at the end.
 struct PeerPrefill {
-    core::PeerExperts* peer = nullptr;
+    basalt::core::PeerExperts* peer = nullptr;
     int dev = -1;
     int64_t cap_rows = 0, T_max = 0;
     // a group = up to MMQ_GROUP experts and at most G rows, one launch
@@ -72,7 +73,7 @@ struct PeerStage {
         // h2d is recorded on the primary's copy stream, so it belongs to the current (primary) device; the rest to the peer
         for (int i = 0; i < kBufs; ++i)
             if (hipEventCreateWithFlags(&h2d[i], hipEventDisableTiming) != hipSuccess) { release(); return false; }
-        const core::OnDevice od(dev);
+        const basalt::core::OnDevice od(dev);
         if (hipStreamCreateWithFlags(&stream, hipStreamNonBlocking) != hipSuccess) { release(); return false; }
         for (int i = 0; i < kBufs; ++i)
             if (hipEventCreateWithFlags(&d2h[i], hipEventDisableTiming) != hipSuccess) { release(); return false; }
@@ -83,7 +84,7 @@ struct PeerStage {
     void copy(void* dst, const void* src, size_t nbytes, hipStream_t copy_stream) {
         const int b = n++ % kBufs;
         {
-            const core::OnDevice od(dev);
+            const basalt::core::OnDevice od(dev);
             must(hipStreamWaitEvent(stream, h2d[b], 0), "wait for the buffer's previous host-to-device copy");
             must(hipMemcpyAsync(buf[b], src, nbytes, hipMemcpyDeviceToHost, stream), "device-to-host copy");
             must(hipEventRecord(d2h[b], stream), "record the device-to-host copy");
@@ -101,10 +102,10 @@ struct PeerStage {
             if (h2d[i]) (void) hipEventDestroy(h2d[i]);
             d2h[i] = h2d[i] = nullptr;
         }
-        if (stream) { const core::OnDevice od(dev); (void) hipStreamDestroy(stream); }
+        if (stream) { const basalt::core::OnDevice od(dev); (void) hipStreamDestroy(stream); }
         stream = nullptr;
     }
     ~PeerStage() { release(); }
 };
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

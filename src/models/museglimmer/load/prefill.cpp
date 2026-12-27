@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
 
@@ -28,7 +29,7 @@ int prefill(Context& context) {
     // ---- the prompt's conditioning positions [0, n_prompt - 1) in batched chunks.  The token loop then starts at the
     // last prompt position, whose prediction is the first generated token.
     int64_t pos_start = 0;
-    basalt::prefill::Prefill prefill;
+    basalt::models::museglimmer::prefill::Prefill prefill;
     double prefill_batched_ms = 0;
     std::FILE* final_r = o.dump_final_r.empty() ? nullptr : std::fopen(o.dump_final_r.c_str(), "wb");
     std::vector<float> final_r_host(final_r ? (size_t) (g.hc * g.n_embd) : 0);
@@ -121,7 +122,7 @@ int prefill(Context& context) {
         // the PLE window of the token path: the two tokens before `pos_start`
         ss.ple_prev[0] = pos_start >= 2 ? (int32_t) o.tokens[(size_t) (pos_start - 2)] : -1;
         ss.ple_prev[1] = pos_start >= 1 ? (int32_t) o.tokens[(size_t) (pos_start - 1)] : -1;
-        const basalt::prefill::PrefillStats& ps = prefill.stats();
+        const basalt::models::museglimmer::prefill::PrefillStats& ps = prefill.stats();
         basalt::log::info("basalt generate", "prefill %lld tokens in %lld chunks, %.1f ms (%.1f tok/s); experts "
                              "streamed %lld (%lld by DMA, host %.1f ms), resident %lld, on the CPU %lld (share %.2f); PLE %.1f ms",
                      (long long) ps.tokens, (long long) ps.chunks, ps.ms_total,

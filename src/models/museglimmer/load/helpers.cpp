@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "helpers.hpp"

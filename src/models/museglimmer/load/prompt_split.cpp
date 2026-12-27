@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -35,7 +36,7 @@ int split_plan(Context& context) {
             st->tier_at = j;
             const basalt::core::OnDevice on(st->dev);
             st->link_gbps = basalt::core::probe_h2d_gbps();
-            if (!basalt::kernels::cvec_replicate(err)) {   // this stage applies the vector on its card
+            if (!basalt::models::museglimmer::kernels::cvec_replicate(err)) {   // this stage applies the vector on its card
                 basalt::log::warn("basalt generate", "prompt split: off (HIP%d's control vector: %s)", st->dev, err.c_str());
                 err.clear();
                 off = "the control vector's tables on a tier card";
@@ -55,7 +56,7 @@ int split_plan(Context& context) {
         std::vector<uint64_t> pool_l, nat_l;
         uint64_t pool_sh = 0, nat_sh = 0;
         bool ok = basalt::core::WeightTable::pool_bytes_by_layer(pack_files, g.n_layers, pool_l, pool_sh, err, &skip_base) &&
-                  basalt::core::NativeDense::plan_bytes_by_layer(o.native_shards, true, g.n_layers, nat_l, nat_sh, err);
+                  basalt::models::museglimmer::core::NativeDense::plan_bytes_by_layer(o.native_shards, true, g.n_layers, nat_l, nat_sh, err);
         uint64_t widest = pool_sh + nat_sh;
         for (int64_t l = 2; ok && l < g.n_layers; ++l) widest += pool_l[(size_t) l] + nat_l[(size_t) l];
         const int64_t rows = o.prefill_auto_fit ? std::min<int64_t>(o.prefill_chunk, kMaxAutoChunk) : o.prefill_chunk;
@@ -226,12 +227,12 @@ int prompt_split(Context& context) {
                 uint64_t native = 0;
                 st.skip = skip_base;
                 add_foreign(st.lo, st.hi, st.skip);
-                basalt::core::NativeDense::set_layer_range((int) st.lo, (int) st.hi);
+                basalt::models::museglimmer::core::NativeDense::set_layer_range((int) st.lo, (int) st.hi);
                 ok = basalt::core::WeightTable::pool_bytes(pack_files, st.pool, err, &st.skip) &&
-                     basalt::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, native, err);
-                basalt::core::NativeDense::set_layer_range(-1, -1);
+                     basalt::models::museglimmer::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, native, err);
+                basalt::models::museglimmer::core::NativeDense::set_layer_range(-1, -1);
                 st.arena_bytes = (st.pool + 255) / 256 * 256;
-                st.image_bytes = st.arena_bytes + basalt::core::NativeDense::slab_bytes(native);
+                st.image_bytes = st.arena_bytes + basalt::models::museglimmer::core::NativeDense::slab_bytes(native);
                 images += st.image_bytes;
             }
             if (!ok) {
@@ -273,10 +274,10 @@ int prompt_split(Context& context) {
                   basalt::core::host_alloc((void**) &st.image, st.image_bytes, hipHostMallocPortable) == hipSuccess &&
                   st.wt.load(pack_files, w_at, st.pool, err, &st.skip, true, &images[j]);
         if (ok) {
-            basalt::core::NativeDense::set_layer_range((int) st.lo, (int) st.hi);
+            basalt::models::museglimmer::core::NativeDense::set_layer_range((int) st.lo, (int) st.hi);
             ok = st.dense.load(o.native_shards, st.wt, err, true, 0, -1, w_at + st.arena_bytes, st.image_bytes - st.arena_bytes,
                                &images[j]);
-            basalt::core::NativeDense::set_layer_range(-1, -1);
+            basalt::models::museglimmer::core::NativeDense::set_layer_range(-1, -1);
         }
         if (ok) {
             images[j].to_host(w_at, st.image_bytes, st.image);

@@ -1,9 +1,10 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/decode/mtp/lifecycle.cpp - see include/basalt/models/museglimmer/decode/mtp.hpp.
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 

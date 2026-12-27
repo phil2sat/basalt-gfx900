@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "state.hpp"
@@ -17,7 +18,7 @@
 #include <vector>
 #include <memory>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 // src/models/museglimmer/prefill/lifecycle.cpp - see include/basalt/models/museglimmer/prefill/prefill.hpp.
@@ -57,15 +58,15 @@ void Prefill::release() {
 
 void Prefill::set_session(core::SessionState& ss) { impl_->ss = &ss; }
 
-bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
-                   core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
+bool Prefill::init(const basalt::core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
+                   basalt::core::ExpertSource* src, const basalt::core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
                    void* stream, std::string& err, void* borrow, uint64_t borrow_bytes) {
     Impl& m = *impl_;
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
     m.T = chunk; m.cs = (hipStream_t) stream; m.stats = &stats_;
     // the prompt path's widths are the active shape's and the pack's: read them in before any of them is compared
     sync_dims(g);
-    if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
+    if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || (g.hc > 0 && g.n_expert < 1) || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
     hip_check_log(hipGetDevice(&m.device), "hipGetDevice");
@@ -75,7 +76,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         return false;
     }
     for (int b = 0; next_ != nullptr && b < 2; ++b)
-        if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, hipHostMallocPortable) != hipSuccess) {
+        if (!m.hand[b] && basalt::core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, hipHostMallocPortable) != hipSuccess) {
             err = "prefill: the layer split's hand-off buffers";
             return false;
         }
@@ -104,7 +105,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         const int threads = std::max(2, std::min(4, hw / 4));
         if (!m.stager->init((size_t) MAXBLOB(), threads)) ok = false;
     }
-    m.steps_host.resize(T * basalt::kernels::kStepCount);
+    m.steps_host.resize(T * basalt::models::museglimmer::kernels::kStepCount);
     m.ids_host.resize(T * K); m.slot_host.resize(T * K); m.src_host.resize(T * K); m.cnt.resize(m.g->n_expert); m.off.resize(m.g->n_expert + 1);
     {
         const size_t need = 3 * T * K + (size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2));
@@ -113,7 +114,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
             m.grp_host = m.grp_dev = nullptr;
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
-            if (hipHostMalloc(&h, need * 4, hipHostMallocMapped | (core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
+            if (hipHostMalloc(&h, need * 4, hipHostMallocMapped | (basalt::core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
                 hipHostGetDevicePointer(&d, h, 0) == hipSuccess) {
                 m.grp_host = (int32_t*) h;
                 m.grp_dev = (int32_t*) d;
@@ -126,16 +127,16 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         }
     }
     // the PLE rows' host buffers, for a stage that runs layer 1
-    for (int b = 0; stage_lb_ <= 1 && 1 < stage_le_ && b < 2; ++b) {
+    for (int b = 0; g.ple_layer > 0 && stage_lb_ <= 1 && 1 < stage_le_ && b < 2; ++b) {
         if (!m.ple_emb_host[b] &&
-            core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, hipHostMallocDefault) != hipSuccess) {
+            basalt::core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, hipHostMallocDefault) != hipSuccess) {
             (void) hipGetLastError();
             m.ple_pageable[b].resize(T * N);          // pageable: the upload is staged before it returns
             m.ple_emb_host[b] = m.ple_pageable[b].data();
         }
         if (!m.ple_copied[b] && hipEventCreateWithFlags(&m.ple_copied[b], hipEventDisableTiming) != hipSuccess)
             ok = false;
-        m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
+        m.ple_rows[b].resize(T * basalt::models::museglimmer::kernels::PLE_N_HEADS);
     }
     if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
         const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;
@@ -145,7 +146,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         got = got && hipMalloc((void**) &m.guess_w, (size_t) rows * 4) == hipSuccess;
         if (got) m.owned.push_back(m.guess_w);
         got = got && hipHostMalloc((void**) &m.guess_host, (size_t) rows * 4,
-                                   hipHostMallocMapped | (core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
+                                   hipHostMallocMapped | (basalt::core::peer_portable() ? hipHostMallocPortable : 0)) == hipSuccess &&
               hipHostGetDevicePointer(&hd, m.guess_host, 0) == hipSuccess;
         if (got) {
             m.guess_host_dev = (int32_t*) hd;
@@ -186,4 +187,4 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
 // Every device buffer of a chunk of T tokens, from the Alloc `alloc` (after the GEMM scratch and workspace): `init`
 // once, and `relayout` for a request's own chunk.  The order is `bytes_needed`'s.
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

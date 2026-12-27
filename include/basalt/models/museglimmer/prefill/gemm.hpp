@@ -8,12 +8,13 @@
 // the main card, through cublasLt: a thin product's split of K follows the card's SMs, and the stage must read a
 // prompt with the main card's bits.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 
 class Gemm {
 public:
@@ -84,4 +85,4 @@ private:
 
 
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

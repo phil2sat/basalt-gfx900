@@ -1,5 +1,6 @@
 // src/models/museglimmer/serve/mgm_state.hpp - kFlash's serving state, ordered by resource lifetime.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "../../../program/serve/state.hpp"
@@ -125,7 +126,7 @@ using engine_local::peer_hot_share_order;
 //     back rejected drafts.
 // A checkpoint is only valid while the positional cells below it still hold its tokens, so the serve loop keeps
 // just the checkpoints that are prefixes of the tokens the session holds now.
-using ConvStateSizes = basalt::core::ConversationStateSizes;
+using ConvStateSizes = basalt::models::museglimmer::core::ConversationStateSizes;
 
 // A round that found at least kSatRatio times --adapt-swaps misses to swap (the pipeline is saturated) lets the next
 // round swap kSatBoost times --adapt-swaps into the main card; the free RAM places are sized for it.  Fewer misses than
@@ -137,10 +138,10 @@ inline constexpr float kPairTheta = 0.50f;
 inline constexpr float kPairChainScale = 0.25f;
 inline constexpr double kPairFull = 0.70;   ///< the share of windows accepted whole from which the chain runs on
 
-ConvStateSizes conv_state_sizes(const basalt::core::ModelGeometry& g, const basalt::core::SessionState& ss);
-bool checkpoint_save(ConvCheckpoint& c, const basalt::core::SessionState& ss, const basalt::core::ModelGeometry& g);
-bool checkpoint_restore(const ConvCheckpoint& c, basalt::core::SessionState& ss, const basalt::core::ModelGeometry& g);
-uint64_t conversation_identity(const Options& o, const basalt::core::ModelGeometry& g);
+ConvStateSizes conv_state_sizes(const basalt::models::museglimmer::core::ModelGeometry& g, const basalt::models::museglimmer::core::SessionState& ss);
+bool checkpoint_save(ConvCheckpoint& c, const basalt::models::museglimmer::core::SessionState& ss, const basalt::models::museglimmer::core::ModelGeometry& g);
+bool checkpoint_restore(const ConvCheckpoint& c, basalt::models::museglimmer::core::SessionState& ss, const basalt::models::museglimmer::core::ModelGeometry& g);
+uint64_t conversation_identity(const Options& o, const basalt::models::museglimmer::core::ModelGeometry& g);
 void seed_usage_from_prompt(std::vector<float>& usage, const std::vector<uint32_t>& hist, int64_t tokens,
                             const std::vector<int32_t>& host_res, int64_t n_expert, const basalt::core::PeerExperts& peer);
 
@@ -259,7 +260,7 @@ private:
     using Context::n_vocab;
     using Context::grammar_vocab;
     friend class Request;
-    basalt::prefill::Prefill sp{};
+    basalt::models::museglimmer::prefill::Prefill sp{};
     void* borrow{};
     uint64_t borrow_bytes{};
     int32_t lend_first{};
@@ -272,8 +273,8 @@ private:
     // GPU0 a slot belonging to another stage's cache.
     struct PfPart {
         basalt::core::ExpertCache* cache = nullptr;
-        const basalt::core::SessionState* ses = nullptr;
-        basalt::prefill::Prefill* sp = nullptr;
+        const basalt::models::museglimmer::core::SessionState* ses = nullptr;
+        basalt::models::museglimmer::prefill::Prefill* sp = nullptr;
         int dev = -1;                  // -1: leave the device alone (GPU0)
         int64_t lb = 0, le = 0;        // the layers whose rows this cache holds - the only rows it may lend
         int32_t first = -1;            // the first slot it may lend, for the chunk that was chosen
@@ -309,29 +310,29 @@ private:
     // tokens that row's pick follows, -1 padded in front.  Allocated once at the cap for the widest window; a
     // request without penalties gets a null buffer and takes the byte-for-byte neutral path (no upload, no buffer
     // handed to the sampler).
-    static constexpr size_t kHistSlots = (size_t) kPenaltyWindowCap* (size_t) basalt::kernels::kVerifyMaxT;
+    static constexpr size_t kHistSlots = (size_t) kPenaltyWindowCap* (size_t) basalt::models::museglimmer::kernels::kVerifyMaxT;
     int32_t* d_hist{};
     std::vector<int32_t> hist_stage{};
     int hist_dev{};
-    basalt::core::Verifier ver{};
-    basalt::core::VerifyHits vh{};
+    basalt::models::museglimmer::core::Verifier ver{};
+    basalt::models::museglimmer::core::VerifyHits vh{};
     // --diag-fixed-experts: the windows' residency tables, no expert in VRAM (the host's, and one per card), so the CPU
     // pool computes every row of a window whatever the cards hold
     std::vector<int32_t> fixed_res{};
     std::vector<std::pair<int, int32_t*>> fixed_res_d{};
     // Layer split: `ver` runs layers [0, K1) and hands its residual to the next stage's verifier, and so on; the
     // last runs the head.  The hand-offs are mapped pinned memory, portable: a stage on another GPU reads it.
-    basalt::core::Verifier ver_same{};
+    basalt::models::museglimmer::core::Verifier ver_same{};
     SplitDrive split_drive{};
     SplitDrive split_drive_b{};
-    basalt::core::Verifier ver_b{};   // pipelined windows: the second chain over the same sessions (stage 0)
+    basalt::models::museglimmer::core::Verifier ver_b{};   // pipelined windows: the second chain over the same sessions (stage 0)
     void* pair_snap{};
     int n_stages{};
     bool pipe_on{};
-    basalt::core::PoolMultiFn win_pool_fn{};
+    basalt::models::museglimmer::core::PoolMultiFn win_pool_fn{};
     void* win_pool_user{};
-    std::vector<basalt::core::SessionState> rviews{};
-    basalt::core::SessionState* rsp{};
+    std::vector<basalt::models::museglimmer::core::SessionState> rviews{};
+    basalt::models::museglimmer::core::SessionState* rsp{};
     // A layer split's mid-prompt checkpoints: when the last stage reports a chunk, the earlier ones already read
     // the next, so each stage saves its own part when it reaches a checkpoint position (the same rule as the main card's:
     // every `prompt_cache_every` tokens from where the request resumed), and the last stage puts them together.
@@ -403,7 +404,7 @@ private:
     std::vector<std::pair<int32_t, int32_t>> vram_evicted{};   // (residency index, slot) the shrinks took
     int64_t chunk_full{};
     int64_t kKvGrowCells{};
-    static constexpr int64_t kKvWindowCells = 2* basalt::kernels::kVerifyMaxT + 64;   // a decoding session's next window
+    static constexpr int64_t kKvWindowCells = 2* basalt::models::museglimmer::kernels::kVerifyMaxT + 64;   // a decoding session's next window
     static constexpr int64_t kPeerTakeCells = 32768;   // a fit backing this many new cells hands its experts to the peer
     int64_t kv_moves{};
     int64_t kv_ceiling_sent = -1;   // the elastic KV's ceiling the server was last told (INFO elastic_kv_ceiling)
@@ -422,7 +423,7 @@ private:
     // commit while it runs beside the drafts, and the slots whose next cells wait for a prompt read beside them
     std::vector<std::unique_ptr<QfnSlotSession>> slot_ss{};
     basalt::model::BatchShared slot_shared{};
-    int32_t win_out[basalt::kernels::kVerifyMaxT] = {};
+    int32_t win_out[basalt::models::museglimmer::kernels::kVerifyMaxT] = {};
     int win_rows{};
     int win_segs{};
     bool commit_open{};
@@ -466,10 +467,10 @@ private:
     uint64_t part_bytes(const PfPart& p, int32_t first);
     int init_prompt_paths();
     bool split_region(PromptStage& st, int64_t cells, int64_t chunk, int64_t l0, int64_t l1, uint8_t*& w_at, uint8_t*& s_at, uint8_t*& b_at);
-    basalt::core::Verifier& stage_ver(int st);
+    basalt::models::museglimmer::core::Verifier& stage_ver(int st);
     int pcie_num_of(double f);
-    basalt::core::Verifier& stage_verb(int st);
-    bool fixed_experts(basalt::core::VerifyHits& h, int dev);
+    basalt::models::museglimmer::core::Verifier& stage_verb(int st);
+    bool fixed_experts(basalt::models::museglimmer::core::VerifyHits& h, int dev);
     bool park_current(size_t held, int64_t kept) override;
     bool gpu_sync_ok();
     bool checkpoint_at(int64_t L, std::vector<ConvCheckpoint>* parts = nullptr, bool defer = false,
@@ -485,7 +486,7 @@ private:
     bool xq_advance(bool wait);
     bool xq_drain();
     void save_profile(const char* why);
-    void make_view(basalt::core::SessionState& v, int b);
+    void make_view(basalt::models::museglimmer::core::SessionState& v, int b);
     int32_t loan_plan(int64_t live, int64_t& chunk);
     void relend();
     /// Gives `p`'s lent slots their experts back: one held in RAM is copied from its pinned place, one that lives
@@ -506,12 +507,12 @@ private:
     bool peer_take(const std::vector<int32_t>& off, std::string& e);
     void peer_due_lent(std::vector<std::pair<int32_t, int32_t>>& lent);
     bool peer_due_apply(std::string& e);
-    bool kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
-    bool kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e);
+    bool kv_fit(basalt::models::museglimmer::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
+    bool kv_release(basalt::models::museglimmer::core::SessionState& s, int64_t cells, std::string& e);
     uint64_t row_hash(int t);
-    bool kv_give_back(int64_t ss_keep, const basalt::core::SessionState* skip, int skip_slot, const std::function<bool()>& enough, int64_t& given, std::string& e);
-    std::vector<std::pair<double, int>> idle_list(const basalt::core::SessionState* s, bool any);
-    int64_t park_idle(const basalt::core::SessionState* s, int64_t need, bool any, std::string& e);
+    bool kv_give_back(int64_t ss_keep, const basalt::models::museglimmer::core::SessionState* skip, int skip_slot, const std::function<bool()>& enough, int64_t& given, std::string& e);
+    std::vector<std::pair<double, int>> idle_list(const basalt::models::museglimmer::core::SessionState* s, bool any);
+    int64_t park_idle(const basalt::models::museglimmer::core::SessionState* s, int64_t need, bool any, std::string& e);
     bool park_one(int b, std::string& e);
     bool park_idle_engine(std::string& e) override;
     void enc_command(const std::string& cmd) override;

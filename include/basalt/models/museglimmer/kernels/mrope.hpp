@@ -15,12 +15,13 @@
 // The pointer must be set before any HIP graph is captured (kernels take it as an argument); the contents may
 // change between requests.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
 #include "basalt/models/museglimmer/kernels/rope_scaling.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// The table of the CURRENT device (a layer split sets one per device; null = the identity).
 void mrope_table_set(const int32_t* device_table);
@@ -60,4 +61,4 @@ __device__ __forceinline__ bool rope_tab_cs(const RopeTab& t, int p, int pair, f
 }
 #endif
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

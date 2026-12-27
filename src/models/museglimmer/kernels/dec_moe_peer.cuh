@@ -2,8 +2,9 @@
 #include "basalt/kernels/hip_ops.hpp"
 // src/models/museglimmer/kernels/dec_moe_peer.cuh - the peer window kernel, on dec_moe.cuh's device code.  One TU a variant (dec_moe_peer_*.cu): this kernel is by far the slowest to compile.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 // The peer's shared memory: the expert rings' or the mixer recurrence's (never both at once in a block).
@@ -238,4 +239,4 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
 }
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

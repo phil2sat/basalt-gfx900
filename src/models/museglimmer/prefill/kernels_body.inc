@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/wave32.hpp"
 // The prompt chunk's kernels, once per shape.  The including file defines the shape's widths as macros (not through
 // the Shape struct: a __global__ function may not read a host constexpr object):
@@ -301,16 +302,16 @@ template <bool TAB>
 __global__ void rope_kernel(float* __restrict__ x, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
                             float theta_scale, float freq_scale, float corr_low, float corr_high,
                             float ext_factor, float mscale, const int32_t* __restrict__ mtab,
-                            basalt::kernels::RopeTab rt) {
+                            basalt::models::museglimmer::kernels::RopeTab rt) {
     const int64_t row = blockIdx.x;             // t * heads + h
     const int pair = threadIdx.x;               // 0..31
     const int64_t t = row / heads, h = row % heads;
     float* p = x + t * ld + h * dim;
     float c, s;
-    if (!(TAB && basalt::kernels::rope_tab_cs(rt, basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
+    if (!(TAB && basalt::models::museglimmer::kernels::rope_tab_cs(rt, basalt::models::museglimmer::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
                                               s))) {
         const float theta_extrap =
-            (float) basalt::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
+            (float) basalt::models::museglimmer::kernels::mrope_pos(mtab, (int) (pos0 + t), pair) * powf(theta_scale, (float) pair);
         basalt::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
                                            pair, c, s);
     }
@@ -337,7 +338,7 @@ __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __res
 __global__ void kv_append_kernel(const float* __restrict__ K, const float* __restrict__ V, int64_t pos0,
                                  const int32_t* __restrict__ table, int64_t page_size, uint16_t* k_pool,
                                  uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-                                 basalt::kernels::KvHostPools host, basalt::kernels::KvHostPools stage) {
+                                 basalt::models::museglimmer::kernels::KvHostPools host, basalt::models::museglimmer::kernels::KvHostPools stage) {
     const int64_t t = blockIdx.x;
     const int kvh = blockIdx.y, g = blockIdx.z >> 1;
     const bool is_v = (blockIdx.z & 1) != 0;
@@ -398,11 +399,11 @@ __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict
 
 void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
+               void* stream, const basalt::models::museglimmer::kernels::KvHostPools* host, const basalt::models::museglimmer::kernels::KvHostPools* stage) {
     if (T <= 0) return;
     kv_append_kernel<<<dim3((unsigned) T, 2, 8), 64, 0, (hipStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
-        host ? *host : basalt::kernels::KvHostPools{}, stage ? *stage : basalt::kernels::KvHostPools{});
+        host ? *host : basalt::models::museglimmer::kernels::KvHostPools{}, stage ? *stage : basalt::models::museglimmer::kernels::KvHostPools{});
     check("kv_append");
 }
 void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
@@ -480,12 +481,12 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
     // The native router is the softmax / top-k / renormalise the decode path runs, built for the shapes' expert counts
     // and picks (512 or 256 experts, 8 or 10 picks): one implementation, so a prompt chunk and a decode token pick the
     // same experts.
-    if (basalt::kernels::native_router_supported(n_expert, k)) {
-        basalt::kernels::native_router_multi(logits, ids, weights, (int) T, (int) n_expert, (int) k, stream, norm);
+    if (basalt::models::museglimmer::kernels::native_router_supported(n_expert, k)) {
+        basalt::models::museglimmer::kernels::native_router_multi(logits, ids, weights, (int) T, (int) n_expert, (int) k, stream, norm);
         return;
     }
     if (!norm && k == 10)
-        basalt::kernels::router_top10(logits, (int) T, (int) n_expert, 10, ids, weights, stream);
+        basalt::models::museglimmer::kernels::router_top10(logits, (int) T, (int) n_expert, 10, ids, weights, stream);
     else
         basalt::log::error("basalt", "prefill route: no router built for %lld experts and %lld picks",
                            (long long) n_expert, (long long) k);
@@ -578,15 +579,15 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
     const basalt::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
-    const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
+    const basalt::models::museglimmer::kernels::RopeTab rt = basalt::models::museglimmer::kernels::rope_table_for(scaling);
     if (rt.cos != nullptr)
         rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (hipStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
-            basalt::kernels::mrope_table(), rt);
+            basalt::models::museglimmer::kernels::mrope_table(), rt);
     else
         rope_kernel<false><<<(unsigned) (T * heads), 32, 0, (hipStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
-            basalt::kernels::mrope_table(), rt);
+            basalt::models::museglimmer::kernels::mrope_table(), rt);
     check("rope");
 }
 void split_q(const float* q_full, float* q, int64_t T, void* stream) {

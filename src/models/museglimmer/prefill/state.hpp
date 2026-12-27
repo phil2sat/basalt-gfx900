@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "staging.hpp"
@@ -17,15 +18,15 @@
 #include <memory>
 #include <future>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 struct Prefill::Impl {
-    const core::WeightTable* wt = nullptr;
+    const basalt::core::WeightTable* wt = nullptr;
     const core::ModelGeometry* g = nullptr;
     core::SessionState* ss = nullptr;
-    core::ExpertSource* src = nullptr;
-    const core::ExpertCache* cache = nullptr;
+    basalt::core::ExpertSource* src = nullptr;
+    const basalt::core::ExpertCache* cache = nullptr;
     const int32_t* host_res = nullptr;
     int64_t T = 0, T_max = 0;
     bool borrowed = false;
@@ -42,6 +43,16 @@ struct Prefill::Impl {
     float* mixed = nullptr;
     uint16_t *mixed_bf = nullptr, *mixed_h = nullptr;
     float* bo = nullptr;
+    // MUSE GLIMMER (dense, g.hc == 0): the prompt chunk's rows and scratch.  A row is N wide (there are no
+    // hyper-connection streams), and the projections run through `prefill::mmq` on q8_1 activations.
+    float *mg_emb = nullptr, *mg_res = nullptr, *mg_xn = nullptr, *mg_bo = nullptr;
+    float *mg_q = nullptr, *mg_gate = nullptr, *mg_k = nullptr, *mg_v = nullptr, *mg_attn = nullptr;
+    float *mg_gu = nullptr, *mg_up = nullptr, *mg_hf = nullptr;
+    void *mg_xq = nullptr, *mg_hq = nullptr;
+    int32_t *mg_pos_dev = nullptr, *mg_bounds_dev = nullptr;
+    std::vector<int32_t> mg_pos_host;
+    int mg_xq_type = -1, mg_hq_type = -1;   // the weight type the buffer is quantized for
+    std::vector<std::pair<int, int>> mg_loaded;   // the (type, rows) tiles `mmq::load` was called for
     // GDN
     float *qkv = nullptr, *z = nullptr, *ab = nullptr, *gate = nullptr, *beta = nullptr, *hbuf = nullptr, *y = nullptr;
     uint16_t* y_h = nullptr;
@@ -77,8 +88,8 @@ struct Prefill::Impl {
     float *cpu_x = nullptr, *cpu_rows = nullptr;
     size_t cpu_x_n = 0, cpu_rows_n = 0;
     std::vector<uint8_t> cpu_nact;
-    std::vector<kernels::cpu::ActQ> cpu_actq;
-    std::vector<kernels::cpu::ExpertJobMulti> cpu_jobs;
+    std::vector<basalt::kernels::cpu::ActQ> cpu_actq;
+    std::vector<basalt::kernels::cpu::ExpertJobMulti> cpu_jobs;
     std::vector<char> cpu_need;
     hipStream_t cpu_s = nullptr;
     hipEvent_t cpu_ev_in = nullptr, cpu_ev_x = nullptr, cpu_gev[2] = {};
@@ -122,7 +133,7 @@ struct Prefill::Impl {
     uint64_t region_bytes = 0;
     PrefillStats* stats = nullptr;
     // KV streaming: one layer's whole K/V, staged from the host copy per layer and chunk (identity layout)
-    basalt::kernels::KvHostPools stage;
+    basalt::models::museglimmer::kernels::KvHostPools stage;
     int32_t* ident_table = nullptr;
     // layer split: the device, and the hand-off to the next stage (two pinned chunk buffers, used in turn)
     int device = -1;
@@ -133,10 +144,10 @@ struct Prefill::Impl {
     std::vector<int32_t> tok_host;
     std::unique_ptr<PeerPrefill> pp;         // multi-GPU: the peer GPU's expert share (set_peer)
     bool peer_share = true;                  // set_peer_share
-    core::PeerExperts* ring_peer = nullptr;  // --peer-exclusive: experts held only there are copied from its memory
+    basalt::core::PeerExperts* ring_peer = nullptr;  // --peer-exclusive: experts held only there are copied from its memory
     // set_ring_remote: another card's cache, read for the experts without a pinned host copy
     const int32_t* remote_res = nullptr;
-    const core::ExpertCache* remote_cache = nullptr;
+    const basalt::core::ExpertCache* remote_cache = nullptr;
     int remote_dev = -1;
     PeerStage peer_stage;                    // the asynchronous host-staged copy of those experts
     // row-cache warm-up of the prompt's later parts (set_ple_warm)
@@ -148,4 +159,4 @@ struct Prefill::Impl {
     } warm;
 };
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

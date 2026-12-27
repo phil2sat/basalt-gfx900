@@ -7,17 +7,18 @@
 // The header names the engine's types without including their headers: this is program-layer code, and the core
 // headers pull HIP in.  The one translation unit that needs the definitions includes them.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <functional>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 struct ModelGeometry;
 struct SessionState;
 struct SessionGraphs;
 struct Doorbell;
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core
 
 namespace basalt::models::museglimmer {
 
@@ -32,11 +33,11 @@ inline constexpr int kNotRequested = -1;
 /// runner that `--gpu-only-full` adds to the layer floor.
 struct GpuModeContext {
     const Options* o = nullptr;
-    const basalt::core::ModelGeometry* g = nullptr;
-    basalt::core::SessionState* ss = nullptr;
-    basalt::core::SessionGraphs* gr = nullptr;
+    const basalt::models::museglimmer::core::ModelGeometry* g = nullptr;
+    basalt::models::museglimmer::core::SessionState* ss = nullptr;
+    basalt::models::museglimmer::core::SessionGraphs* gr = nullptr;
     void* stream = nullptr;                        ///< the main stream
-    basalt::core::Doorbell* db = nullptr;             ///< `--gpu-stages` frees it, as it did inline
+    basalt::models::museglimmer::core::Doorbell* db = nullptr;             ///< `--gpu-stages` frees it, as it did inline
     void* d_next = nullptr;                        ///< `--gpu-stages` frees it, as it did inline
     std::function<bool(void*)> run_head;           ///< the LM head on a stream
     std::string* err = nullptr;

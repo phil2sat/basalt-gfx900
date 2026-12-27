@@ -1,10 +1,11 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -48,7 +49,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         const uint64_t dense_in = files.dense.size();
         uint64_t dense_size = dense_in;
         std::vector<uint64_t> from;   // each tensor's offset in the file's dense section, before it is re-placed
-        if (basalt::kernels::hc8_only()) {   // the hyper-connection matrices as 8-bit copies only: out of the blob
+        if (basalt::models::museglimmer::kernels::hc8_only()) {   // the hyper-connection matrices as 8-bit copies only: out of the blob
             uint64_t kept = 0, staged = 0;
             for (Tensor& t : tensors_) {
                 if (t.off + t.bytes > dense_in) { err = "mtp: the dense index names bytes past the dense section: " + t.name; return false; }
@@ -77,7 +78,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
                   (info == hipSuccess ? std::to_string(free_bytes >> 20) + " MiB" : "unknown");
             return false;
         }
-        if (basalt::kernels::hc8_only()) {
+        if (basalt::models::museglimmer::kernels::hc8_only()) {
             (void) hipMemset(dense_, 0, (size_t) dense_size);   // the gaps between the matrices read as zero
             for (size_t i = 0; i < tensors_.size(); ++i) {
                 if (is_hc8_matrix(tensors_[i])) continue;
@@ -131,7 +132,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         nlayout_ = basalt::kernels::native_expert_layout(gu, dn, g.n_embd, g.n_ff, 0.0f, up);
         native_experts_ = true;
     }
-    blob_bytes_ = native_experts_ ? (int64_t) nlayout_.bytes : (int64_t) basalt::kernels::cpu::BLOB;
+    blob_bytes_ = native_experts_ ? (int64_t) nlayout_.bytes : (int64_t) basalt::models::museglimmer::kernels::cpu::BLOB;
     {
         const uint64_t bytes = (uint64_t) g.n_expert * (uint64_t) blob_bytes_;
         if (files.experts.empty() || !files.experts.exists() || files.experts.size() < bytes) {
@@ -154,7 +155,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     for (const char* n : required) if (!q8(n)) { err = std::string("mtp: ") + n + " is missing (q8_0)"; return false; }
 
     // ---- the layer's own K/V (dense attention: no indexer state is read)
-    const basalt::kernels::QsaShapes s = shapes_of(g);
+    const basalt::models::museglimmer::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
     // KV streaming: the drafter only reads its last `window` cells, so with streaming on its K/V is a ring of the
     // window (plus the cells a round writes ahead of its queries) over a host copy, refilled on a resume. The host copy
@@ -238,7 +239,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     // ---- buffers
     window_ = (window > 0 && window < max_cells) ? window : 0;
     cap_ = (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
-    attn_scratch_floats_ = (int64_t) basalt::kernels::qsa_decode_attn_scratch_floats(cap_, s);
+    attn_scratch_floats_ = (int64_t) basalt::models::museglimmer::kernels::qsa_decode_attn_scratch_floats(cap_, s);
     const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
     const uint64_t R2 = 2 * T;   // step/pos rows: T catch-up rows + up to T-2 chain steps
@@ -276,8 +277,8 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         hit_xs_ = b.take<float>(T * (N / 32));
         hit_scratch_ = b.take<uint8_t>(native_experts_
                                            ? basalt::kernels::native_expert_scratch_bytes((int64_t) (T * K), g.n_ff)
-                                           : basalt::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
-        sh_scratch_ = (float*) b.take<uint8_t>(basalt::kernels::shared_expert_scratch_bytes(g.n_ff));
+                                           : basalt::models::museglimmer::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
+        sh_scratch_ = (float*) b.take<uint8_t>(basalt::models::museglimmer::kernels::shared_expert_scratch_bytes(g.n_ff));
         out_ids_ = b.take<int32_t>(T + 4);
         probs_ = b.take<float>(T + 4);
         dummy_inj_ = b.take<float>(HC);
@@ -317,7 +318,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         err = "mtp: second stream";
         return false;
     }
-    basalt::kernels::hc_fused_init();
+    basalt::models::museglimmer::kernels::hc_fused_init();
     if (hipStreamCreateWithPriority(&cs3_, hipStreamNonBlocking, prio) != hipSuccess ||
         hipEventCreateWithFlags(&ev_pf_, hipEventDisableTiming) != hipSuccess ||
         hipEventCreateWithFlags(&ev_pfj_, hipEventDisableTiming) != hipSuccess) {
@@ -325,7 +326,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         return false;
     }
     {
-        if (basalt::kernels::hc8_enabled()) {   // the draft layer's reads on 8-bit copies too
+        if (basalt::models::museglimmer::kernels::hc8_enabled()) {   // the draft layer's reads on 8-bit copies too
             const int LR = (int) g.hc_lr, D = (int) (g.hc * g.n_embd), HCn = (int) g.hc;
             for (const char* p : {"attn_hyper_connection.", "mlp_hyper_connection.", "hyper_connection_mixer."}) {
                 const std::string s(p);

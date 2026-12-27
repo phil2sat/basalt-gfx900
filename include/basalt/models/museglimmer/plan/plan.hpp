@@ -11,6 +11,7 @@
 // disagree the geometry wins and the disagreement is reported - a table transcribed by hand is not a
 // specification, and fitting formulas to it would hide exactly the errors this is supposed to catch.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 #include <stdexcept>

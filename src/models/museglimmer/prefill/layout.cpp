@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/ggml/ggml.h"
@@ -27,7 +28,7 @@
 #include <string>
 #include <memory>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 namespace detail {
@@ -51,14 +52,14 @@ bool fused_ring() {
 }
 
 // the staging pool of a streamed session: every page of one layer (same sequence in init and bytes_needed)
-void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
-                basalt::kernels::KvHostPools& st, bool& ok) {
+void take_stage(Alloc& o, const core::SessionState& ss, const basalt::models::museglimmer::kernels::QsaShapes& s,
+                basalt::models::museglimmer::kernels::KvHostPools& st, bool& ok) {
     const core::QsaState& q0 = ss.qsa_states[ss.qsa_primary()];
     if (q0.kv_mode != 1) return;
     const size_t rows = (size_t) q0.n_pages * s.n_head_kv * s.page_size;
     if (q0.kv_q4) {
-        st.k_q4 = o.take<uint8_t>(rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), ok);
-        st.v_q4 = o.take<uint8_t>(rows * basalt::kernels::kv_q4_bytes_per_head((int) s.head_dim), ok);
+        st.k_q4 = o.take<uint8_t>(rows * basalt::models::museglimmer::kernels::kv_q4_bytes_per_head((int) s.head_dim), ok);
+        st.v_q4 = o.take<uint8_t>(rows * basalt::models::museglimmer::kernels::kv_q4_bytes_per_head((int) s.head_dim), ok);
     } else if (q0.kv_int8) {
         st.k_q = o.take<int8_t>(rows * s.head_dim, ok);
         st.v_q = o.take<int8_t>(rows * s.head_dim, ok);
@@ -69,8 +70,8 @@ void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::Q
         st.v_pool = o.take<uint16_t>(rows * s.head_dim, ok);
     }
 }
-basalt::kernels::QsaAttnPools pools_of(const basalt::kernels::KvHostPools& h, const int32_t* table) {
-    basalt::kernels::QsaAttnPools p;
+basalt::models::museglimmer::kernels::QsaAttnPools pools_of(const basalt::models::museglimmer::kernels::KvHostPools& h, const int32_t* table) {
+    basalt::models::museglimmer::kernels::QsaAttnPools p;
     p.k_pool = h.k_pool; p.v_pool = h.v_pool; p.k_q = h.k_q; p.v_q = h.v_q; p.k_scale = h.k_scale; p.v_scale = h.v_scale;
     p.k_q4 = h.k_q4; p.v_q4 = h.v_q4;
     p.page_table = table;
@@ -98,13 +99,13 @@ uint64_t hc_set_bytes(size_t T) {
     return a.used;
 }
 uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_batch, int64_t attn_batch,
-                       const basalt::kernels::QsaShapes& s) {
+                       const basalt::models::museglimmer::kernels::QsaShapes& s) {
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * 512, ok); a.take<float>(T * 512, ok); a.take<float>(T * 2 * ZV, ok); a.take<float>(T * ZV, ok);
     a.take<float>(T * IDXD, ok); a.take<float>(T * IDXQ, ok); a.take<float>(T * ZV, ok); a.take<uint16_t>(T * ZV, ok);
     a.take<int32_t>(T * (size_t) cap, ok);
     a.take<float>((size_t) sel_batch * (size_t) max_blocks, ok);
-    a.take<float>((size_t) attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(cap, s), ok);
+    a.take<float>((size_t) attn_batch * basalt::models::museglimmer::kernels::qsa_decode_attn_scratch_floats(cap, s), ok);
     return a.used;
 }
 const MmqPlan& mmq_plan() {
@@ -248,15 +249,42 @@ bool Prefill::carve(size_t T, void* alloc) {
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     bool ok = true;
+    if (g.hc == 0) {
+        // Muse Glimmer (dense): the chunk's rows, the attention and SwiGLU scratch, and MMQ's quantized activations
+        // for the two widths.  No hyper-connection, GDN, QSA-indexer or expert buffers exist in this model.
+        const int64_t QD = (int64_t) g.n_head * g.head_dim, KD = (int64_t) g.n_head_kv * g.head_dim, FFd = g.n_ff;
+        m.mg_emb = o.take<float>(T * N, ok);
+        m.mg_res = o.take<float>(T * N, ok);
+        m.mg_xn = o.take<float>(T * N, ok);
+        m.mg_bo = o.take<float>(T * N, ok);
+        m.mg_q = o.take<float>(T * QD, ok);
+        m.mg_gate = o.take<float>(T * QD, ok);
+        m.mg_k = o.take<float>(T * KD, ok);
+        m.mg_v = o.take<float>(T * KD, ok);
+        m.mg_attn = o.take<float>(T * QD, ok);
+        m.mg_gu = o.take<float>(T * FFd, ok);
+        m.mg_up = o.take<float>(T * FFd, ok);
+        m.mg_hf = o.take<float>(T * FFd, ok);
+        m.mg_xq = o.take<uint8_t>(mmq::q8_bytes((int64_t) T, N), ok);
+        m.mg_hq = o.take<uint8_t>(mmq::q8_bytes((int64_t) T, FFd), ok);
+        m.mg_pos_dev = o.take<int32_t>(T * 3, ok);
+        m.mg_bounds_dev = o.take<int32_t>(2, ok);
+        m.xn16 = nullptr;
+        m.emb = m.mg_emb;          // `inputs` gathers the chunk's embedding rows here
+        m.region_bytes = 0;
+        m.T = (int64_t) T;
+        if (!m.mmq_ctx) m.mmq_ctx = std::make_unique<mmq::Context>();
+        return ok;
+    }
     m.R = o.take<float>(T * D, ok);
     m.inj = o.take<float>(T * HC, ok);
     m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
     m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<float>(T * N, ok);
-    m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+    m.steps_dev = o.take<int32_t>(T * basalt::models::museglimmer::kernels::kStepCount, ok);
+    basalt::models::museglimmer::kernels::QsaShapes s = basalt::models::museglimmer::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
-    m.cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
+    m.cap = basalt::models::museglimmer::kernels::qsa_selection_width(basalt::models::museglimmer::kernels::kTopkMaxCells, s);
     m.max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
@@ -289,7 +317,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.attn = b.take<float>(T * ZV, ok); m.attn_h = b.take<uint16_t>(T * ZV, ok);
         m.sel_ids = b.take<int32_t>(T * (size_t) m.cap, ok);
         m.sel_scores = b.take<float>((size_t) m.sel_batch * (size_t) m.max_blocks, ok);
-        m.attn_scratch = b.take<float>((size_t) m.attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(m.cap, s), ok);
+        m.attn_scratch = b.take<float>((size_t) m.attn_batch * basalt::models::museglimmer::kernels::qsa_decode_attn_scratch_floats(m.cap, s), ok);
         Alloc c;
         c.base = base; c.cap = region; c.owned = &m.owned;
         m.logits = c.take<float>(T * m.g->n_expert, ok); m.w = c.take<float>(T * K, ok); m.ids = c.take<int32_t>(T * K, ok);
@@ -326,7 +354,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.used_of[i] = i;
     }
     m.ple_emb = o.take<float>(T * N, ok);
-    m.ple_norm = o.take<float>((size_t) basalt::kernels::ple_hc_dim(), ok);
+    m.ple_norm = o.take<float>((size_t) basalt::models::museglimmer::kernels::ple_hc_dim(), ok);
     take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
     return ok;
@@ -361,7 +389,7 @@ int64_t Prefill::chunk() const { return impl_->T; }
 
 void Prefill::set_pinned_share(double share) { g_pinned_share = share; }
 void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
-void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
+void Prefill::set_cpu_pool(basalt::kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
@@ -378,14 +406,25 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
     o.take<uint8_t>(GEMM_WS, ok);
     auto f = [&](size_t n) { o.take<float>(n, ok); };
+    if (g.hc == 0) {   // Muse Glimmer's dense layout (see `carve`)
+        const int64_t QD = (int64_t) g.n_head * g.head_dim, KD = (int64_t) g.n_head_kv * g.head_dim, FFd = g.n_ff;
+        f(T * N); f(T * N); f(T * N); f(T * N);
+        f(T * QD); f(T * QD); f(T * KD); f(T * KD); f(T * QD);
+        f(T * FFd); f(T * FFd); f(T * FFd);
+        o.take<uint8_t>(mmq::q8_bytes((int64_t) T, N), ok);
+        o.take<uint8_t>(mmq::q8_bytes((int64_t) T, FFd), ok);
+        o.take<int32_t>(T * 3, ok);
+        o.take<int32_t>(2, ok);
+        return o.used + kSizingSlack;
+    }
     // `carve`'s order, buffer for buffer: R, inj, mixed, mixed_bf, mixed_h, bo (the hyper-connection rows live in the region).
     f(T * D);
     f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); f(T * N);
-    o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+    o.take<int32_t>(T * basalt::models::museglimmer::kernels::kStepCount, ok);
+    basalt::models::museglimmer::kernels::QsaShapes s = basalt::models::museglimmer::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
-    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
+    const int64_t cap = basalt::models::museglimmer::kernels::qsa_selection_width(basalt::models::museglimmer::kernels::kTopkMaxCells, s);
     const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T), qsa_set_bytes(T, cap, max_blocks, 256, 32, s),
                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true)),
@@ -400,8 +439,8 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     }
     for (int i = 0; i < ring_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
     f(T * N);
-    f((size_t) basalt::kernels::ple_hc_dim());
-    basalt::kernels::KvHostPools stage;
+    f((size_t) basalt::models::museglimmer::kernels::ple_hc_dim());
+    basalt::models::museglimmer::kernels::KvHostPools stage;
     take_stage(o, ss, s, stage, ok);
     return o.used + kSizingSlack;
 }
@@ -412,7 +451,7 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, 
     Impl& m = *p.impl_;
     m.g = &g;
     m.ss = &ss;
-    m.src = with_source ? reinterpret_cast<core::ExpertSource*>(alignof(std::max_align_t)) : nullptr;   // only tested for null
+    m.src = with_source ? reinterpret_cast<basalt::core::ExpertSource*>(alignof(std::max_align_t)) : nullptr;   // only tested for null
     const uint64_t cap = bytes_needed(g, ss, chunk) - kSizingSlack;   // the layout must fit the count itself
     bool ok = true;
     Alloc o;
@@ -429,4 +468,4 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, 
 
 int64_t Prefill::ring_slots_for(int64_t chunk) { return ring_slots((size_t) chunk); }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

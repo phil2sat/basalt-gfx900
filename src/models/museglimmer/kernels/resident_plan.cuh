@@ -6,12 +6,13 @@
 // order: distinct experts in routing order, their entries ascending.  One thread an entry, up to kResidentPlanMax
 // entries (a verify window's tokens x picks), so the caller's block holds kResidentPlanMax threads.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/native_router.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // one thread per window entry: up to kVerifyMaxT tokens x 10 routed experts (80), so 128 (a smaller table drops the last
 // entries of a long window)
@@ -118,4 +119,4 @@ __device__ inline void resident_plan_block(int tid, const int32_t* __restrict__ 
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

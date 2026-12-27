@@ -4,6 +4,7 @@
 // spare: `bytes_needed` for a chunk of T tokens, rounded up to whole blobs, against the slots left.  The cache, the
 // geometry and the session arrive as arguments; nothing here reads or holds engine state.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <cstdint>
@@ -20,8 +21,8 @@ namespace basalt::models::museglimmer::serve {
 int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need);
 
 /// The slots a prompt chunk of `cells` tokens needs from `xc`'s tail.
-int64_t lend_slots(const basalt::core::ExpertCache& xc, const basalt::core::ModelGeometry& g,
-                   const basalt::core::SessionState& ss, int64_t cells);
+int64_t lend_slots(const basalt::core::ExpertCache& xc, const basalt::models::museglimmer::core::ModelGeometry& g,
+                   const basalt::models::museglimmer::core::SessionState& ss, int64_t cells);
 
 /// One card's chunk request rounded up to the 256-token grid the prompt path works on, capped at `max_chunk`.
 int64_t request_chunk(int64_t tokens, int64_t max_chunk);
@@ -35,7 +36,7 @@ std::vector<int64_t> chunk_list(int64_t tokens, int64_t chunk, int64_t head);
 
 /// The largest chunk the lend can fund (with `prefill_auto`, the largest on the 256-token grid under the caps),
 /// written to `chunk`; returns the slots it needs, 0 when nothing fits.
-int64_t plan_lend(int64_t& chunk, const basalt::core::ExpertCache& xc, const basalt::core::ModelGeometry& g,
-                  const basalt::core::SessionState& ss, bool prefill_auto, int64_t auto_ceiling, int auto_lend_pct);
+int64_t plan_lend(int64_t& chunk, const basalt::core::ExpertCache& xc, const basalt::models::museglimmer::core::ModelGeometry& g,
+                  const basalt::models::museglimmer::core::SessionState& ss, bool prefill_auto, int64_t auto_ceiling, int auto_lend_pct);
 
 }  // namespace basalt::models::museglimmer::serve

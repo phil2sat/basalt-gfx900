@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -5,7 +6,7 @@
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::execute() {
@@ -35,4 +36,4 @@ bool Prefill::Run::Chunk::Experts::Group::compute(size_t j, const uint8_t* blob_
     return compute_fp16(j, blob_dev, slot);
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

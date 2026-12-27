@@ -1,9 +1,10 @@
 // basalt/models/museglimmer/geometry.hpp - the museglimmer expert widths and the blob layout.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/cpu/expert.hpp"
 
-namespace basalt::kernels::cpu {
+namespace basalt::models::museglimmer::kernels::cpu {
 
 inline constexpr int H = 2560;      // n_embd
 inline constexpr int FF = 640;      // expert intermediate width
@@ -20,4 +21,4 @@ inline constexpr size_t O_D_CODES = 2ull * FF * ROW_GU;
 inline constexpr size_t O_GU_SCALES = O_D_CODES + 1ull * H * ROW_D;
 inline constexpr size_t O_D_SCALES = O_GU_SCALES + 2ull * FF * SC_GU * 2;
 
-}  // namespace basalt::kernels::cpu
+}  // namespace basalt::models::museglimmer::kernels::cpu

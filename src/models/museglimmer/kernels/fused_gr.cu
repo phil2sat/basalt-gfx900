@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/fused_gr.cu - see include/basalt/models/museglimmer/kernels/fused_gr.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/fused_gr.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -21,7 +22,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -117,4 +118,4 @@ void fused_gr_check() {
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

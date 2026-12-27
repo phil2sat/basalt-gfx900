@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // Pinned llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d HIP weighted F32
 // RMSNorm for contiguous [n_cols, n_rows] data and equally shaped F32 gamma.
@@ -15,4 +16,4 @@ namespace basalt::kernels {
 void native_gr_rms_norm_weighted(const float* input, const float* gamma, float* output,
                                  int n_cols, int n_rows, float epsilon, void* stream);
 
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

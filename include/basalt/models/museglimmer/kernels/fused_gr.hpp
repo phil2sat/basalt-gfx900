@@ -16,10 +16,11 @@
 // judges the result).  Geometry is the artifact's: n_embd 2560, hc 4, hc_lr 320.  `inj_prev` and `inject_out`
 // must be different buffers (every block reads the former while one block writes the latter).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 struct FusedGrArgs {
     const float* R = nullptr;          ///< (hc, n_embd), read by `down`; `up` updates it in place when apply
@@ -65,4 +66,4 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
 void fused_gr_check();
 int fused_gr_variant();
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

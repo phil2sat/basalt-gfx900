@@ -1,13 +1,14 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 
-namespace basalt::core::mtp_detail {
+namespace basalt::models::museglimmer::core::mtp_detail {
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
-basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+basalt::models::museglimmer::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+    basalt::models::museglimmer::kernels::QsaShapes s = basalt::models::museglimmer::kernels::qsa_real_shapes();
     s.n_head = g.n_head;
     s.n_head_kv = g.n_head_kv;
     s.head_dim = g.head_dim;

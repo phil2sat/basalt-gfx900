@@ -1,5 +1,6 @@
 // basalt/models/museglimmer/options.hpp - the museglimmer flags on top of the common ones.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "basalt/program/options.hpp"

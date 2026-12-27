@@ -1,7 +1,8 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 // Pinned HIP weighted-reduction contract for one token, k in [1, 15].
 // The backend fuses k=2..15; k=1 is its ordinary multiply/contiguous/add path.
 // parts: k contiguous F32 rows of n_embd; weights: k F32 values. The first

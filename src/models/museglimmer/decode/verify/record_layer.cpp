@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -32,12 +33,13 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // pre(l, group): up to the ring
 bool Verifier::WindowRecorder::pre(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     // MUSE GLIMMER: no hyper-connections, no GDN and no MoE - the layer is the dense attention sublayer, and its FFN
     // runs in `post` (the two halves still split at the layer boundary, so the window's structure is unchanged)
     if (g.hc == 0) return muse_pre(l);
@@ -287,12 +289,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                       NE, n, cs);
             // the native router for the shape's expert count and picks (Flash-Next 512/10, Qwen4-35B-A3B 256/8)
-            if (basalt::kernels::native_router_supported(g.n_expert, K))
-                basalt::kernels::native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) g.n_expert, (int) K, cs,
+            if (basalt::models::museglimmer::kernels::native_router_supported(g.n_expert, K))
+                basalt::models::museglimmer::kernels::native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) g.n_expert, (int) K, cs,
                                                      g.norm_topk);
             else
                 for (int t = 0; t < n; ++t)
-                    basalt::kernels::router_top10(v_.logits_ + (size_t) t * g.n_expert, 1, (int) g.n_expert, (int) K,
+                    basalt::models::museglimmer::kernels::router_top10(v_.logits_ + (size_t) t * g.n_expert, 1, (int) g.n_expert, (int) K,
                                                   v_.ids_ + (size_t) t * K, v_.w_ + (size_t) t * K, cs);
         } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
     } else
@@ -422,4 +424,4 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

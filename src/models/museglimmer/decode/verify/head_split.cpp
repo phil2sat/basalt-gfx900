@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -16,7 +17,7 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // The head's rows are split by the time each card takes for its share: GPU0 streams its rows, the peer streams
@@ -24,7 +25,7 @@ using namespace verify_detail;
 // does not pay for its two hand-offs, so it is taken only when the peer's share is large.
 // GPU0's rows of the head split by vocabulary (0: no split), from the cards' bandwidths.
 static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1) {
-    if (type == 13 ? !basalt::kernels::q5k_head_supported(N, T) : type == 14) return 0;
+    if (type == 13 ? !basalt::models::museglimmer::kernels::q5k_head_supported(N, T) : type == 14) return 0;
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
     if (bw0 <= 0.0 || bw1 <= 0.0 || rb == 0) return 0;
     const double pcie = 25e9, cols = 3.0;   // the hand-off rate and a typical window
@@ -49,19 +50,19 @@ static int hs_plan_two(int V, int dev0, int dev1) {
 }
 
 bool Verifier::hs_two_stage(int type, int64_t n_vocab, int64_t n_embd, int max_t, int dev0, int dev1) {
-    return dev1 >= 0 && dev1 != dev0 && type == 8 && basalt::kernels::q80p_supported((int) n_embd, std::min(max_t, 8)) &&
+    return dev1 >= 0 && dev1 != dev0 && type == 8 && basalt::models::museglimmer::kernels::q80p_supported((int) n_embd, std::min(max_t, 8)) &&
            hs_plan_two((int) n_vocab, dev0, dev1) > 0;
 }
 
 // the peer's copy of the input: the q8_1 columns, then the list length
-static size_t hs_two_input_bytes(int N, int T) { return basalt::kernels::q80p_vhead_input_bytes(N, T); }
+static size_t hs_two_input_bytes(int N, int T) { return basalt::models::museglimmer::kernels::q80p_vhead_input_bytes(N, T); }
 
 int64_t Verifier::hs_peer_bytes(size_t row_bytes, int type, int64_t n_vocab, int64_t n_embd, int max_t, int dev0, int dev1) {
     if (dev1 < 0 || dev1 == dev0) return 0;
     if (hs_two_stage(type, n_vocab, n_embd, max_t, dev0, dev1)) {
         const int64_t r1 = n_vocab - hs_plan_two((int) n_vocab, dev0, dev1);
         return r1 * (int64_t) row_bytes + (int64_t) hs_two_input_bytes((int) n_embd, max_t) + (int64_t) max_t * r1 * 4 +
-               (int64_t) basalt::kernels::q80p_vhead_scratch_bytes();
+               (int64_t) basalt::models::museglimmer::kernels::q80p_vhead_scratch_bytes();
     }
     const int rows = hs_plan(row_bytes, type, (int) n_vocab, (int) n_embd, max_t, dev0, dev1);
     if (rows == 0) return 0;
@@ -77,17 +78,17 @@ void Verifier::hs_init() {
     if (head_->planes() && head_keep_d_ != nullptr && le_ >= g_->n_layers &&
         hs_two_stage(head_->type(), V, N, T, device_, dm_->pdev)) {   // the two-stage head's split
         const int rows = hs_plan_two(V, device_, dm_->pdev), r1 = V - rows;
-        const size_t xk = hs_two_input_bytes(N, T), lb = basalt::kernels::q80p_vhead_list_bytes(8, r1);
+        const size_t xk = hs_two_input_bytes(N, T), lb = basalt::models::museglimmer::kernels::q80p_vhead_list_bytes(8, r1);
         bool ok;
         {
             const OnDevice on(dm_->pdev);
             ok = hipMalloc(&hs_w_, (size_t) r1 * rb) == hipSuccess && hipMalloc(&hs_xq_, xk) == hipSuccess &&
                  hipMalloc((void**) &hs_y_, (size_t) T * r1 * 4) == hipSuccess &&
-                 hipMalloc(&hs_scr_, basalt::kernels::q80p_vhead_scratch_bytes()) == hipSuccess &&
-                 hipMemset(hs_scr_, 0, basalt::kernels::q80p_vhead_scratch_bytes()) == hipSuccess;
+                 hipMalloc(&hs_scr_, basalt::models::museglimmer::kernels::q80p_vhead_scratch_bytes()) == hipSuccess &&
+                 hipMemset(hs_scr_, 0, basalt::models::museglimmer::kernels::q80p_vhead_scratch_bytes()) == hipSuccess;
             ok = ok && hipMemcpyPeer(hs_w_, dm_->pdev, (const uint8_t*) head_->weights() + (size_t) rows * rb, device_,
                                       (size_t) r1 * rb) == hipSuccess && hipDeviceSynchronize() == hipSuccess;
-            if (ok) basalt::kernels::q80p_vhead_prepare();   // launched behind the peer's persistent window later
+            if (ok) basalt::models::museglimmer::kernels::q80p_vhead_prepare();   // launched behind the peer's persistent window later
         }
         {
             const OnDevice on(device_);
@@ -95,8 +96,8 @@ void Verifier::hs_init() {
             ok = ok && hipEventCreateWithFlags(&hs_fork_, hipEventDisableTiming) == hipSuccess &&
                  hipEventCreateWithFlags(&hs_post_, hipEventDisableTiming) == hipSuccess &&
                  hipStreamCreateWithFlags(&hs_cs_, hipStreamNonBlocking) == hipSuccess &&
-                 mapped(basalt::kernels::q80p_vhead_link_bytes(), &hs_link_, &d) &&
-                 mapped(basalt::kernels::q80p_vhead_input_bytes(N, T), &hs_input_, &d) && mapped(lb, &hs_list_, &d);
+                 mapped(basalt::models::museglimmer::kernels::q80p_vhead_link_bytes(), &hs_link_, &d) &&
+                 mapped(basalt::models::museglimmer::kernels::q80p_vhead_input_bytes(N, T), &hs_input_, &d) && mapped(lb, &hs_list_, &d);
         }
         if (!ok) {
             (void) hipGetLastError();
@@ -112,10 +113,10 @@ void Verifier::hs_init() {
         {   // one pass of the peer's part at load (window 0, list length 0, met at once by the zeroed link): its first
             // launches on the persistent window's stream are not paid by a request
             const OnDevice on(dm_->pdev);
-            basalt::kernels::q80p_vhead_fetch(hs_input_, hs_link_, hs_xq_, hs_k_, N, T, hs_scr_, dm_->ps);
-            basalt::kernels::q80p_vhead(hs_w_, hs_xq_, hs_y_, N, r1, T, hs_k_, hs_scr_, dm_->ps, -1, nullptr,
+            basalt::models::museglimmer::kernels::q80p_vhead_fetch(hs_input_, hs_link_, hs_xq_, hs_k_, N, T, hs_scr_, dm_->ps);
+            basalt::models::museglimmer::kernels::q80p_vhead(hs_w_, hs_xq_, hs_y_, N, r1, T, hs_k_, hs_scr_, dm_->ps, -1, nullptr,
                                         (const unsigned*) hs_link_);
-            basalt::kernels::q80p_vhead_list(hs_y_, r1, T, hs_k_, hs_scr_, hs_list_, hs_link_, dm_->ps);
+            basalt::models::museglimmer::kernels::q80p_vhead_list(hs_y_, r1, T, hs_k_, hs_scr_, hs_list_, hs_link_, dm_->ps);
             if (hipStreamSynchronize(dm_->ps) != hipSuccess) {
                 (void) hipGetLastError();
                 hs_free();
@@ -192,10 +193,10 @@ bool Verifier::hs_launch(int T, std::string& err) {
     const OnDevice on(dm_->pdev);
     const int N = (int) g_->n_embd, r1 = (int) n_vocab_ - hs_rows_;
     try {
-        basalt::kernels::q80p_vhead_fetch(hs_input_, hs_link_, hs_xq_, hs_k_, N, T, hs_scr_, dm_->ps);
-        basalt::kernels::q80p_vhead(hs_w_, hs_xq_, hs_y_, N, r1, T, hs_k_, hs_scr_, dm_->ps, -1, nullptr,
+        basalt::models::museglimmer::kernels::q80p_vhead_fetch(hs_input_, hs_link_, hs_xq_, hs_k_, N, T, hs_scr_, dm_->ps);
+        basalt::models::museglimmer::kernels::q80p_vhead(hs_w_, hs_xq_, hs_y_, N, r1, T, hs_k_, hs_scr_, dm_->ps, -1, nullptr,
                                     (const unsigned*) hs_link_);
-        basalt::kernels::q80p_vhead_list(hs_y_, r1, T, hs_k_, hs_scr_, hs_list_, hs_link_, dm_->ps);
+        basalt::models::museglimmer::kernels::q80p_vhead_list(hs_y_, r1, T, hs_k_, hs_scr_, hs_list_, hs_link_, dm_->ps);
     } catch (const std::exception& e) {
         err = std::string("verify: the peer's share of the head: ") + e.what();
         return false;
@@ -207,4 +208,4 @@ bool Verifier::hs_launch(int T, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

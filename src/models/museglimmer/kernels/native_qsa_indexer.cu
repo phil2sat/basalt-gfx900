@@ -18,6 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_seg.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
@@ -32,7 +33,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -87,4 +88,4 @@ void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, in
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

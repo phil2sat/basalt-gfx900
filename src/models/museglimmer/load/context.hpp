@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/loader.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -34,7 +35,7 @@ struct Context {
     basalt::kernels::RopeScaling* rope_cfg = nullptr;
     std::string* err = nullptr;
     double* main_link_gbps = nullptr;
-    basalt::core::ModelGeometry* g = nullptr;
+    basalt::models::museglimmer::core::ModelGeometry* g = nullptr;
     int64_t* K = nullptr;
     std::set<std::string>* skip = nullptr;
     std::vector<std::pair<int32_t, int32_t>>* profile = nullptr;
@@ -56,12 +57,12 @@ struct Context {
     int32_t ** d_mrope = nullptr;
     std::vector<int32_t>* mrope_host = nullptr;
     std::string* cvec_summary = nullptr;
-    basalt::core::SessionState* ss = nullptr;
+    basalt::models::museglimmer::core::SessionState* ss = nullptr;
     void ** sbuf = nullptr;
     hipStream_t* main_stream = nullptr;
     void *const* main_cs = nullptr;
-    basalt::core::Doorbell* db = nullptr;
-    basalt::kernels::PleTable* ple_table = nullptr;
+    basalt::models::museglimmer::core::Doorbell* db = nullptr;
+    basalt::models::museglimmer::kernels::PleTable* ple_table = nullptr;
     basalt::vision::HipEncoder* vis_enc = nullptr;
     float ** d_parts = nullptr;
     std::vector<std::unique_ptr<GpuStage>>* stages = nullptr;
@@ -73,13 +74,13 @@ struct Context {
     std::vector<int64_t>* slot_cap = nullptr;
     uint64_t* slot_kv_rocm0 = nullptr;
     bool* slot0_is_solo = nullptr;
-    basalt::core::MtpDrafter* mtp = nullptr;
+    basalt::models::museglimmer::core::MtpDrafter* mtp = nullptr;
     const bool* mtp_on = nullptr;
-    const basalt::core::QsaState *const* mtp_kv = nullptr;
+    const basalt::models::museglimmer::core::QsaState *const* mtp_kv = nullptr;
     const int64_t* n_vocab = nullptr;
     std::optional<basalt::program::grammar::PackVocab>* grammar_vocab = nullptr;
-    basalt::core::NativeHead* native_head = nullptr;
-    basalt::core::NativeHead* mtp_head = nullptr;
+    basalt::models::museglimmer::core::NativeHead* native_head = nullptr;
+    basalt::models::museglimmer::core::NativeHead* mtp_head = nullptr;
     float ** d_logits = nullptr;
     basalt::core::FileExpertSource* src = nullptr;
     basalt::core::ArenaExpertSource* arena_src = nullptr;
@@ -98,7 +99,7 @@ struct Context {
     TierPeers* peers = nullptr;   ///< gpu-mode peer: the tiers above, behind the shared PeerHooks driver
     Drive* drive = nullptr;
     std::FILE ** routing = nullptr;
-    basalt::core::SessionGraphs* gr = nullptr;
+    basalt::models::museglimmer::core::SessionGraphs* gr = nullptr;
     float ** d_emb = nullptr;
     int ** d_next = nullptr;
     const basalt::kernels::SamplerParams* sp = nullptr;
@@ -109,11 +110,11 @@ struct Context {
     double* ttft_ms = nullptr;
     const int64_t* n_prompt = nullptr;
     int64_t* tok = nullptr;
-    basalt::core::TokenGraph* tgraph = nullptr;
+    basalt::models::museglimmer::core::TokenGraph* tgraph = nullptr;
     std::vector<int32_t>* host_res = nullptr;
     std::function<hipError_t(int32_t *)> res_put;
     int32_t ** d_res = nullptr;
-    basalt::core::TokenHits* thits = nullptr;
+    basalt::models::museglimmer::core::TokenHits* thits = nullptr;
     const bool* graph_hits = nullptr;
     double* ms_ple = nullptr;
     double* ms_embed = nullptr;

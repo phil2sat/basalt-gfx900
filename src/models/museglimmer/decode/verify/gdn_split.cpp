@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -22,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // The GDN mixer splits by key head when the peer card streams the mixer's bytes faster than GPU0.  The unit is the
@@ -118,7 +119,7 @@ int64_t Verifier::gs_peer_bytes(const WeightTable& wt, const ModelGeometry& g, i
     const int nk0 = gs_plan(g, dev0, dev1);
     if (nk0 == 0) return 0;
     const int HK = (int) g.ssm_k_heads, HV = (int) g.ssm_v_heads, S = (int) g.ssm_state_size, HIST = (int) g.ssm_d_conv - 1;
-    const basalt::core::GdnHeadSlice sl{HK, HV, S, nk0, HK - nk0};
+    const basalt::models::museglimmer::core::GdnHeadSlice sl{HK, HV, S, nk0, HK - nk0};
     const int64_t N = g.n_embd, C1 = sl.c(), Z1 = sl.zv(), V1 = sl.nv();
     int64_t b = 0, layers = 0;
     for (int64_t l = 0; l < g.n_layers; ++l) {
@@ -130,7 +131,7 @@ int64_t Verifier::gs_peer_bytes(const WeightTable& wt, const ModelGeometry& g, i
              (int64_t) basalt::kernels::native_mmvq_weight_bytes(z->native_type, (int) N, (int) Z1) +
              (int64_t) basalt::kernels::native_mmvq_weight_bytes(o->native_type, (int) Z1, (int) N) +
              C1 * (HIST + 1) * 4 + V1 * N * 2 * 2 + V1 * 4 * 2 + (int64_t) S * 4 +
-             (int64_t) basalt::core::gdn_slice_state_floats(sl, HIST) * 4;
+             (int64_t) basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST) * 4;
         ++layers;
     }
     // the mixer's rows and per-allocation rounding
@@ -138,7 +139,7 @@ int64_t Verifier::gs_peer_bytes(const WeightTable& wt, const ModelGeometry& g, i
 }
 
 void Verifier::gs_init() {
-    using basalt::core::GdnHeadSlice;
+    using basalt::models::museglimmer::core::GdnHeadSlice;
     if (dm_ == nullptr || dm_->pdev < 0 || wt_ == nullptr) return;
     const ModelGeometry& g = *g_;
     const int HK = (int) g.ssm_k_heads, HV = (int) g.ssm_v_heads, S = (int) g.ssm_state_size, HIST = (int) g.ssm_d_conv - 1;
@@ -185,12 +186,12 @@ void Verifier::gs_init() {
         ok = ok && hipMalloc(dst, n) == hipSuccess && basalt::core::device_copy(*dst, part.data(), n, hipMemcpyHostToDevice) == hipSuccess;
         (dev == device_ ? own_bytes : peer_bytes) += n;
     };
-    auto rows = [&](const void* d, size_t row_bytes, int64_t n_rows, const std::vector<basalt::core::GdnRun>& runs,
+    auto rows = [&](const void* d, size_t row_bytes, int64_t n_rows, const std::vector<basalt::models::museglimmer::core::GdnRun>& runs,
                     void** dst, int dev) {
         if (!ok) return;
         down(d, row_bytes * (size_t) n_rows);
-        part.resize(row_bytes * (size_t) basalt::core::gdn_runs_len(runs));
-        basalt::core::gdn_gather_rows(full.data(), row_bytes, runs, part.data());
+        part.resize(row_bytes * (size_t) basalt::models::museglimmer::core::gdn_runs_len(runs));
+        basalt::models::museglimmer::core::gdn_gather_rows(full.data(), row_bytes, runs, part.data());
         up(part.size(), dst, dev);
     };
     // the out projection's columns of a slice's value heads
@@ -199,16 +200,16 @@ void Verifier::gs_init() {
         const size_t rb = basalt::kernels::native_mmvq_weight_bytes(type, (int) ZV, 1);
         down(d, rb * (size_t) N);
         part.resize(basalt::kernels::native_mmvq_weight_bytes(type, (int) h.zv(), (int) N));
-        basalt::core::gdn_gather_cols(full.data(), N, ZV, kBlockCols, rb / (size_t) (ZV / kBlockCols),
-                                      basalt::core::gdn_vhead_runs(h, S), part.data());
+        basalt::models::museglimmer::core::gdn_gather_cols(full.data(), N, ZV, kBlockCols, rb / (size_t) (ZV / kBlockCols),
+                                      basalt::models::museglimmer::core::gdn_vhead_runs(h, S), part.data());
         up(part.size(), dst, dev);
     };
     const int P = dm_->pdev, D0 = device_;
     // GPU0 runs its own heads in place in the full state (dec_gdn_rec's head map) from packed qkv/z rows and out columns
     const GdnHeadSlice sl0{HK, HV, S, 0, nk0};
-    const std::vector<basalt::core::GdnRun> qr = basalt::core::gdn_qkv_runs(sl), v1 = basalt::core::gdn_vhead_runs(sl, 1),
-                                           vs = basalt::core::gdn_vhead_runs(sl, S),
-                                           qr0 = basalt::core::gdn_qkv_runs(sl0), vs0 = basalt::core::gdn_vhead_runs(sl0, S);
+    const std::vector<basalt::models::museglimmer::core::GdnRun> qr = basalt::models::museglimmer::core::gdn_qkv_runs(sl), v1 = basalt::models::museglimmer::core::gdn_vhead_runs(sl, 1),
+                                           vs = basalt::models::museglimmer::core::gdn_vhead_runs(sl, S),
+                                           qr0 = basalt::models::museglimmer::core::gdn_qkv_runs(sl0), vs0 = basalt::models::museglimmer::core::gdn_vhead_runs(sl0, S);
     gs_layers_.assign(src.size(), GsLayer{});
     gs_dev_ = dm_->pdev;
     for (size_t i = 0; i < src.size() && ok; ++i) {
@@ -230,7 +231,7 @@ void Verifier::gs_init() {
         rows(s.z->native_data, rz, ZV, vs0, &L.wz0, D0);
         cols(s.out->native_data, L.to, sl0, &L.wo0, D0);
     }
-    const size_t state_bytes = basalt::core::gdn_slice_state_floats(sl, HIST) * 4 * src.size();
+    const size_t state_bytes = basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST) * 4 * src.size();
     if (ok) {
         const OnDevice on(dm_->pdev);
         ok = hipMalloc((void**) &gs_state_, state_bytes) == hipSuccess && hipMemset(gs_state_, 0, state_bytes) == hipSuccess;
@@ -247,7 +248,7 @@ void Verifier::gs_init() {
         const size_t nl = src.size();
         ok = ok && hipMalloc((void**) &gs_pscr_, (per * nl + shared) * 4) == hipSuccess;
         peer_bytes += (per * nl + shared) * 4;
-        std::vector<basalt::kernels::DmMixLayer> tab((size_t) dm_->rings);
+        std::vector<basalt::models::museglimmer::kernels::DmMixLayer> tab((size_t) dm_->rings);
         if (ok) {
             float* sh = gs_pscr_ + per * nl;
             float *px = sh, *pz = px + MT * N, *po = pz + MT * Z1;
@@ -256,11 +257,11 @@ void Verifier::gs_init() {
             for (int64_t l = lb_; l < le_; ++l) {
                 if (is_qsa_layer(g, l)) continue;
                 const GsLayer& L = gs_layers_[i];
-                basalt::kernels::DmMixLayer& m = tab[(size_t) (l - lb_)];
+                basalt::models::museglimmer::kernels::DmMixLayer& m = tab[(size_t) (l - lb_)];
                 m.wqkv = L.wqkv; m.wz = L.wz; m.wo = L.wo; m.tq = L.tq; m.tz = L.tz; m.to = L.to;
                 basalt::kernels::DecRecArgs& r = m.rec;
                 float* pl = gs_pscr_ + per * i;
-                r.state = gs_state_ + basalt::core::gdn_slice_state_floats(sl, HIST) * i;
+                r.state = gs_state_ + basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST) * i;
                 r.qkv = pl; r.h = pl + MT * C1; r.gate = pl + 2 * MT * C1; r.beta = r.gate + MT * V1;
                 r.conv_w = L.conv_w; r.x = px; r.w_alpha = L.wa; r.w_beta = L.wb; r.dt = L.dt; r.ssm_a = L.ssm_a;
                 r.z = pz; r.gamma = L.gamma; r.o = po; r.yq = pyq;
@@ -272,7 +273,7 @@ void Verifier::gs_init() {
         gs_ca_ = basalt::kernels::GdnCommitLayers{};
         gs_ca_.state = gs_state_; gs_ca_.qkv = gs_pscr_; gs_ca_.h = gs_pscr_ + MT * C1;
         gs_ca_.gate = gs_pscr_ + 2 * MT * C1; gs_ca_.beta = gs_ca_.gate + MT * V1;
-        gs_ca_.state_stride = basalt::core::gdn_slice_state_floats(sl, HIST); gs_ca_.h_stride = per; gs_ca_.gb_stride = per;
+        gs_ca_.state_stride = basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST); gs_ca_.h_stride = per; gs_ca_.gb_stride = per;
         gs_ca_.C = (int) C1; gs_ca_.h_k = HK - nk0; gs_ca_.h_v = (int) V1; gs_ca_.n_layers = (int) nl;
         ok = ok && hipMalloc((void**) &gs_mixl_, tab.size() * sizeof(tab[0])) == hipSuccess &&
              basalt::core::device_copy(gs_mixl_, tab.data(), tab.size() * sizeof(tab[0]), hipMemcpyHostToDevice) == hipSuccess;
@@ -283,12 +284,12 @@ void Verifier::gs_init() {
     if (ok) {   // gs_move's staging, pinned so the moves run at the bus rate
         const size_t full_f = (size_t) S * HV * S + (size_t) C * HIST, nl = (size_t) gs_ca_.n_layers;
         ok = hipHostMalloc((void**) &gs_h_full_, full_f * nl * 4, hipHostMallocPortable) == hipSuccess &&
-             hipHostMalloc((void**) &gs_h_slice_, basalt::core::gdn_slice_state_floats(sl, HIST) * nl * 4,
+             hipHostMalloc((void**) &gs_h_slice_, basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST) * nl * 4,
                            hipHostMallocPortable) == hipSuccess;
     }
     for (const Src& s : src)
-        ok = ok && basalt::kernels::dec_moe_mix_type_ok(s.qkv->native_type) &&
-             basalt::kernels::dec_moe_mix_type_ok(s.z->native_type) && basalt::kernels::dec_moe_mix_type_ok(s.out->native_type);
+        ok = ok && basalt::models::museglimmer::kernels::dec_moe_mix_type_ok(s.qkv->native_type) &&
+             basalt::models::museglimmer::kernels::dec_moe_mix_type_ok(s.z->native_type) && basalt::models::museglimmer::kernels::dec_moe_mix_type_ok(s.out->native_type);
     if (ok) {
         const OnDevice on(device_);
         const GdnHeadSlice s0{HK, HV, S, 0, nk0};
@@ -342,12 +343,12 @@ void Verifier::gs_free() {
 }
 
 bool Verifier::gs_move(bool to_peer, std::string& err) {
-    using basalt::core::GdnHeadSlice;
+    using basalt::models::museglimmer::core::GdnHeadSlice;
     const ModelGeometry& g = *g_;
     const int HK = (int) g.ssm_k_heads, HV = (int) g.ssm_v_heads, S = (int) g.ssm_state_size, HIST = (int) g.ssm_d_conv - 1;
     const GdnHeadSlice sl{HK, HV, S, gs_nk0_, HK - gs_nk0_};
     const size_t full_f = (size_t) S * HV * S + (size_t) g.ssm_conv_channels * HIST;
-    const size_t part_f = basalt::core::gdn_slice_state_floats(sl, HIST), nl = (size_t) gs_ca_.n_layers;
+    const size_t part_f = basalt::models::museglimmer::core::gdn_slice_state_floats(sl, HIST), nl = (size_t) gs_ca_.n_layers;
     SessionState& ss = to_peer ? *ss_ : *gs_ss_;
     const auto t0 = std::chrono::steady_clock::now();
     int64_t gdn_index = 0;
@@ -363,7 +364,7 @@ bool Verifier::gs_move(bool to_peer, std::string& err) {
              basalt::core::device_copy(full, full_d, full_n * 4, hipMemcpyDeviceToHost) == hipSuccess;
     }
     if (to_peer) {
-        for (size_t i = 0; i < nl; ++i) basalt::core::gdn_slice_state(sl, HIST, full + full_f * i, part + part_f * i);
+        for (size_t i = 0; i < nl; ++i) basalt::models::museglimmer::core::gdn_slice_state(sl, HIST, full + full_f * i, part + part_f * i);
         const OnDevice on(gs_dev_);
         ok = ok && hipStreamSynchronize(dm_->ps) == hipSuccess &&
              basalt::core::device_copy(gs_state_, part, part_n * 4, hipMemcpyHostToDevice) == hipSuccess;
@@ -374,7 +375,7 @@ bool Verifier::gs_move(bool to_peer, std::string& err) {
             ok = ok && hipStreamSynchronize(dm_->ps) == hipSuccess &&
                  basalt::core::device_copy(part, gs_state_, part_n * 4, hipMemcpyDeviceToHost) == hipSuccess;
         }
-        for (size_t i = 0; i < nl; ++i) basalt::core::gdn_unslice_state(sl, HIST, part + part_f * i, full + full_f * i);
+        for (size_t i = 0; i < nl; ++i) basalt::models::museglimmer::core::gdn_unslice_state(sl, HIST, part + part_f * i, full + full_f * i);
         const OnDevice on(device_);
         ok = ok && basalt::core::device_copy(full_d, full, full_n * 4, hipMemcpyHostToDevice) == hipSuccess;
     }
@@ -390,4 +391,4 @@ bool Verifier::gs_move(bool to_peer, std::string& err) {
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

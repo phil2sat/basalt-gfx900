@@ -29,6 +29,7 @@
 // `ssm_out` are K-quants (Q8_K), while `ssm_alpha` and `ssm_beta` are BF16 (bf16).  Using one activation format for
 // all five would be a percent-level error on the three that matter (`s_gemv_q8k_parity`, `bf16_gemv_parity`).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/core/weights.hpp"
@@ -45,7 +46,7 @@
 #include <string>
 #include "basalt/log.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 class KvArena;
 
@@ -233,8 +234,8 @@ struct QsaState {
     /// pages at `block % n_slots`, with the host copy for a resume. The pool pointers above point at the slots.
     int kv_mode = 0;
     int64_t n_slots = 0;
-    basalt::kernels::KvHostPools host;
-    basalt::kernels::KvStreamMap map;
+    basalt::models::museglimmer::kernels::KvHostPools host;
+    basalt::models::museglimmer::kernels::KvStreamMap map;
     int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled` (a ring, which has no indexer, keeps 2)
 
     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
@@ -303,12 +304,12 @@ inline int qsa_kv_format(const QsaState& st) {
         basalt::log::error("basalt", "qsa_kv_format: a hybrid K8V4 state must never reach the block movers");
         std::exit(1);   // the kernels' own "unsupported geometry" convention (kv_q8.cu, qsa_decode_attn.cu)
     }
-    return st.kv_q4 ? basalt::kernels::kKvQ4 : st.kv_int8 ? basalt::kernels::kKvInt8 : basalt::kernels::kKvF16;
+    return st.kv_q4 ? basalt::models::museglimmer::kernels::kKvQ4 : st.kv_int8 ? basalt::models::museglimmer::kernels::kKvInt8 : basalt::models::museglimmer::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
                         const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
-basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
+basalt::models::museglimmer::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
                     int64_t cap, void* stream);
 /// Zeroes the pools AND the indexer, so a fresh sequence matches the reference's own `zeros()`.  The KV pool
@@ -443,7 +444,7 @@ struct BlockBuffers {
     float* inject2 = nullptr;                 ///< hc
     float* gr_rs = nullptr;                   ///< hc: the fused read's per-stream 1/rms
     uint8_t* head_q8k = nullptr;              ///< `q8k_bytes(n_embd)`: the head's Q8_K activation image
-    basalt::kernels::GrWorkspace gr;          ///< `gr_read`'s scratch
+    basalt::models::museglimmer::kernels::GrWorkspace gr;          ///< `gr_read`'s scratch
 
     // ---- MUSE GLIMMER (dense, no hyper-connections): `mixed` and `block_out` are the normed activation and a
     // sublayer's output as in qwen4exp, and these are the rest of ONE TOKEN's layer - the residual stream, the four
@@ -500,6 +501,10 @@ uint64_t block_buffers_init(const ModelGeometry& g, void* base, BlockBuffers& b)
 bool embed_row(const WeightTable& tables, const ModelGeometry& g, int64_t token, float* out_dev, void* stream,
                std::string& err);
 
+/// The geometry the attention kernels want: `ModelGeometry`'s widths plus the kernel contracts `QsaShapes` carries
+/// (`n_rot`, `page_size`, `idx_block`).  A model without an indexer (Muse Glimmer) runs one cell a page.
+basalt::models::museglimmer::kernels::QsaShapes qsa_shapes(const ModelGeometry& g);
+
 /// `fin = GR.gr_read(R, output_hc_*..., inject=None, rms_eps); logits = output @ fin`.
 ///
 /// `R` is read from `bb.R` and the result goes to `logits`, which the caller sizes at `output.weight`'s `ne1`
@@ -540,8 +545,8 @@ bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockB
 struct PleRun {
     /// Null when the PLE is not wired (no table, or a model without `blk.1.ple_*`).  Then `block_layer_pre`
     /// SKIPS the module entirely.
-    basalt::kernels::PleTable* table = nullptr;
-    basalt::kernels::PleWeights w;
+    basalt::models::museglimmer::kernels::PleTable* table = nullptr;
+    basalt::models::museglimmer::kernels::PleWeights w;
     /// The session's PLE state, by pointer so `block_layer_pre` needs no `SessionState`.
     const int32_t* token = nullptr;    ///< the token being decoded
     const int32_t* prev = nullptr;     ///< (2,) predecessors, OLDEST FIRST, `-1` where there is none
@@ -553,7 +558,7 @@ struct PleRun {
     /// Internal workspace plus a disjoint normalized export for the next history row.
     /// Allocate ple_run_scratch_bytes(), not merely the lower-level ple_block_scratch_bytes().
     float* scratch = nullptr;
-    basalt::kernels::PleConsts consts;
+    basalt::models::museglimmer::kernels::PleConsts consts;
     bool ready() const {
         return table != nullptr && table->is_open() && hist != nullptr && emb_dev != nullptr &&
                emb_host != nullptr && scratch != nullptr && token != nullptr && prev != nullptr &&
@@ -625,4 +630,4 @@ bool block_layer_post(const WeightTable& tables, const ModelGeometry& g, int64_t
                       const MoEBuffers& mb, const BlockBuffers& bb, const float* parts, void* stream,
                       std::string& err);
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 // include/basalt/models/museglimmer/decode/gdn_head_split.hpp - the GDN mixer split by key-head group: the rows, columns and state a card
 // holds when it owns key heads [k0, k0 + nk) of a GDN layer.
 //
@@ -12,7 +13,7 @@
 #include <cstring>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 struct GdnHeadSlice {
     int h_k = 0, h_v = 0, s = 0;   // the layer's key heads, value heads and head size
@@ -112,4 +113,4 @@ inline void gdn_unslice_state(const GdnHeadSlice& g, int hist, const float* slic
     }
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

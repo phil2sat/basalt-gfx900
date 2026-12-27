@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
@@ -17,7 +18,7 @@
 #include <string>
 #include <thread>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 namespace verify_detail {
@@ -100,13 +101,13 @@ std::string Verifier::dm_note() const {
     const uint32_t seq = rd(h_seq_);
     std::string s = "; device plan: ring " + std::to_string(seq) + " published";
     if (seq >= 1 && (int64_t) seq <= d->rings) {
-        const basalt::kernels::DmRing& r = d->h_ring[seq - 1];
+        const basalt::models::museglimmer::kernels::DmRing& r = d->h_ring[seq - 1];
         s += " (entries: VRAM " + std::to_string(r.n_vram) + ", peer " + std::to_string(r.n_peer) + ", CPU " +
              std::to_string(r.n_cpu) + ")";
         // the ring the host read last: its layer, each token's routed experts and the tier each one was given
         // (g GPU0's VRAM, c the CPU pool, p<kind> a peer)
         const int k = ss_ != nullptr ? (int) ss_->k : 0;
-        const int n = std::min(r.n_tok * (k > 0 ? k : 1), basalt::kernels::kDmCap);
+        const int n = std::min(r.n_tok * (k > 0 ? k : 1), basalt::models::museglimmer::kernels::kDmCap);
         s += "; ring " + std::to_string(seq - 1) + " (layer " + std::to_string(r.layer) + ", " + std::to_string(r.n_tok) +
              " tokens):";
         for (int i = 0; i < n; ++i) {
@@ -125,7 +126,7 @@ std::string Verifier::dm_note() const {
         }
         s += "; peer card: rung for ring " + std::to_string(w & 0xffffu) + ((w >> 28) & 1u ? " (with entries)" : "") +
              ", finished ring " + std::to_string(done) + ", its kernel " + st;
-        const std::string ab = basalt::kernels::dec_moe_peer_diag(d->h_w + 32);
+        const std::string ab = basalt::models::museglimmer::kernels::dec_moe_peer_diag(d->h_w + 32);
         if (!ab.empty()) s += "; the peer window " + ab;
     }
     for (size_t q = 0; q < d->xp.size(); ++q) {
@@ -133,7 +134,7 @@ std::string Verifier::dm_note() const {
         const uint32_t w = rd(x.h_w + 0), done = rd(x.h_w + 16);
         s += "; peer " + std::to_string(q + 2) + ": rung for ring " + std::to_string(w & 0xffffu) +
              ((w >> 28) & 1u ? " (with entries)" : "") + ", finished ring " + std::to_string(done);
-        const std::string ab = basalt::kernels::dec_moe_peer_diag(x.h_w + 32);
+        const std::string ab = basalt::models::museglimmer::kernels::dec_moe_peer_diag(x.h_w + 32);
         if (!ab.empty()) s += ", its window " + ab;
     }
     // the host's own words of the serve loop, and where the loop stands
@@ -213,4 +214,4 @@ void Verifier::diag(std::FILE* f) const {
     if (dm_ != nullptr) std::fprintf(f, "  %s\n", dm_note().c_str() + 2);
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

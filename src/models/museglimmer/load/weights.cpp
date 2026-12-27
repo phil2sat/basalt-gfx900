@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -21,8 +22,10 @@ int weights(Context& context) {
     // ---- the model's bytes from the model file's tables: the dense weights, the 8-bit copies, the draft layer, the head
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
     uint64_t model_bytes = 0, expert_total_bytes = 0, rocm0_fixed_bytes = 0;   // the latter: all but the cache fill
-    for (int64_t l = 0; l < g.n_layers; ++l)
-        expert_total_bytes += (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l);
+    // a DENSE model (Muse Glimmer: n_expert 0) has no routed experts; there is no blob layout to ask for their size
+    if (g.n_expert > 0)
+        for (int64_t l = 0; l < g.n_layers; ++l)
+            expert_total_bytes += (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l);
     // The default expert mode copies every expert into RAM and keeps it there, so a machine that cannot hold them
     // would swap until it froze.  Refuse before anything is allocated.  (A shared arena may already be in RAM.)
     if (!o.mmap_experts && o.shared_expert_arena.empty()) {
@@ -40,17 +43,17 @@ int weights(Context& context) {
     std::set<std::string> index_names;
     for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
     const bool planned =
-        basalt::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
-        basalt::core::NativeHead::plan_bytes(o.native_shards, head_bytes, err) &&
+        basalt::models::museglimmer::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
+        basalt::models::museglimmer::core::NativeHead::plan_bytes(o.native_shards, head_bytes, err) &&
         (o.mtp.empty() || o.spec < 2 ||
-         basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs),
-                                               basalt::core::mtp_geometry(basalt::core::MtpFiles::from(srcs), g),
+         basalt::models::museglimmer::core::MtpDrafter::plan_bytes(basalt::models::museglimmer::core::MtpFiles::from(srcs),
+                                               basalt::models::museglimmer::core::mtp_geometry(basalt::models::museglimmer::core::MtpFiles::from(srcs), g),
                                                mtp_bytes, err));
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;
         rocm0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes +
-                            basalt::core::Verifier::hc8_plan_bytes(
+                            basalt::models::museglimmer::core::Verifier::hc8_plan_bytes(
                                 [&](const std::string& n) { return index_names.count(n) > 0; }, g);
         model_bytes = rocm0_fixed_bytes + expert_total_bytes;
     } else {
@@ -83,7 +86,7 @@ int weights(Context& context) {
         return fatal_start_error(err);
     }
     // every tensor's shape and engine form against what the kernels read (skipped rows keep their metadata)
-    if (!basalt::core::check_all(wt, g, err)) {
+    if (!basalt::models::museglimmer::core::check_all(wt, g, err)) {
         return fatal_start_error(o.model + ": " + err);
     }
     basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
@@ -93,7 +96,7 @@ int weights(Context& context) {
         // the matrices held only as 8-bit copies are registered from the model file's table
         for (const std::string& n : hc8_names) {
             const basalt::core::WeightRef* r0 = wt.find(n);
-            const void* q = r0 ? basalt::core::hc8_table_adopt(n, nullptr, (int) r0->ne1, (int) r0->ne0, *context.reads) : nullptr;
+            const void* q = r0 ? basalt::models::museglimmer::core::hc8_table_adopt(n, nullptr, (int) r0->ne1, (int) r0->ne0, *context.reads) : nullptr;
             if (q == nullptr || !wt.rebind(n, q)) {
                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", n.c_str());
                 return 1;
@@ -101,17 +104,17 @@ int weights(Context& context) {
         }
         for (const auto& kv : wt.all())   // the injections stay bf16 in the arena, with copies beside them
             if (kv.first.ends_with("_inject.weight") && kv.first.find(".hc_") != std::string::npos && kv.second.data &&
-                basalt::core::hc8_table_adopt(kv.first, (const uint16_t*) kv.second.data, (int) kv.second.ne1,
+                basalt::models::museglimmer::core::hc8_table_adopt(kv.first, (const uint16_t*) kv.second.data, (int) kv.second.ne1,
                                               (int) kv.second.ne0, *context.reads) == nullptr) {
                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", kv.first.c_str());
                 return 1;
             }
         basalt::log::info("basalt hc8", "%zu hyper-connection matrices held only as 8-bit copies (%.0f MiB of copies) "
                              "in %.1f s",
-                     hc8_names.size(), (double) basalt::kernels::hc8_bytes() / 1048576.0, load_s());
+                     hc8_names.size(), (double) basalt::models::museglimmer::kernels::hc8_bytes() / 1048576.0, load_s());
     }
 
-    basalt::core::NativeDense native_dense;
+    basalt::models::museglimmer::core::NativeDense native_dense;
     {
         if (!native_dense.load(o.native_shards, wt, err, true, 0, -1, nullptr, 0, context.reads)) {
             basalt::log::error("basalt generate", "native dense projections: %s", err.c_str());
@@ -123,7 +126,7 @@ int weights(Context& context) {
 
     // The fused hyper-connection read needs the layout where R lags by one pending write; the per-stage measurement
     // needs the unfused layout of R.
-    basalt::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
+    basalt::models::museglimmer::core::layer_set_fused_gr(!o.gpu_stages && !o.stage_timing);
     // The vision path: every rope kernel reads a cell's (t, h, w) from this table (basalt/kernels/mrope.hpp).  It is
     // the identity until an image request, and it is set here, before any HIP graph captures a rope kernel.
     int32_t* d_mrope = nullptr;
@@ -139,7 +142,7 @@ int weights(Context& context) {
             basalt::log::error("basalt generate", "cannot allocate the image position table");
             return 1;
         }
-        basalt::kernels::mrope_table_set(d_mrope);
+        basalt::models::museglimmer::kernels::mrope_table_set(d_mrope);
     }
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     std::string cvec_summary = "0";
@@ -156,7 +159,7 @@ int weights(Context& context) {
         return 2;
     }
 
-    basalt::core::SessionState ss;
+    basalt::models::museglimmer::core::SessionState ss;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to GPU0's own layer range (the carve)
     // The engine runs its captured graphs and kernels on its own stream, not the legacy default stream: every
     // session call - `session_capture`, `session_replay`, `session_token` and `session_loop` - is handed that stream,
@@ -168,8 +171,8 @@ int weights(Context& context) {
     }
     void* const main_cs = (void*) main_stream;
 
-    basalt::core::Doorbell db;
-    if (basalt::core::doorbell_init(g, K, db) == 0) {
+    basalt::models::museglimmer::core::Doorbell db;
+    if (basalt::models::museglimmer::core::doorbell_init(g, K, db) == 0) {
         basalt::log::error("basalt generate", "doorbell_init failed");
         return 1;
     }

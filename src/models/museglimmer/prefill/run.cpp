@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -8,7 +9,7 @@
 #include <algorithm>
 #include <string>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
@@ -64,7 +65,7 @@ bool Prefill::Run::finish() {
 }
 
 bool Prefill::Run::Chunk::execute() {
-    core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
+    basalt::core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
     if (!inputs()) return false;
     if (!start_stream()) return false;
@@ -75,4 +76,4 @@ bool Prefill::Run::Chunk::execute() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

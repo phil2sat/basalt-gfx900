@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -25,7 +26,7 @@
 #include <condition_variable>
 #include <cerrno>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 // The experts the arena could not pin are copied into pinned buffers by these threads, ahead of the launches.  Copied
@@ -208,7 +209,7 @@ struct Stager {
     }
 };
 // A stager job for the expert's blob `b`: read from the model file when that is where it lives.
-inline Stager::Job make_job(core::ExpertSource& src, int64_t l, int32_t e, const uint8_t* b, size_t bytes) {
+inline Stager::Job make_job(basalt::core::ExpertSource& src, int64_t l, int32_t e, const uint8_t* b, size_t bytes) {
     Stager::Job j{b, bytes};
     int fd = -1;
     uint64_t off = 0;
@@ -217,4 +218,4 @@ inline Stager::Job make_job(core::ExpertSource& src, int64_t l, int32_t e, const
 }
 
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

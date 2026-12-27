@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -74,7 +75,7 @@ int sessions(Context& context) {
         if (stage_trim) {
             const int64_t lb = split_at[i], le = i + 1 < split_at.size() ? split_at[i + 1] : g.n_layers;
             add_foreign(lb, le, skip_s);
-            basalt::core::NativeDense::set_layer_range((int) lb, (int) le);
+            basalt::models::museglimmer::core::NativeDense::set_layer_range((int) lb, (int) le);
             if (!basalt::core::WeightTable::pool_bytes(pack_files, pool_s, err, &skip_s)) {
                 return fatal_start_error(err);
             }
@@ -102,7 +103,7 @@ int sessions(Context& context) {
             return 1;
         }
         // this stage's fused hyper-connection reads need its device's copies
-        if (!basalt::core::Verifier::prepare_hc8(st.wt, g, *context.reads, err)) {
+        if (!basalt::models::museglimmer::core::Verifier::prepare_hc8(st.wt, g, *context.reads, err)) {
             basalt::log::error("basalt generate", "layer split, HIP%d: %s", st.dev, err.c_str());
             return 1;
         }
@@ -116,7 +117,7 @@ int sessions(Context& context) {
             return 1;
         }
         // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
-        if (!basalt::kernels::cvec_replicate(err)) {
+        if (!basalt::models::museglimmer::kernels::cvec_replicate(err)) {
             basalt::log::error("basalt generate", "layer split, HIP%d: %s", st.dev, err.c_str());
             return 1;
         }
@@ -129,7 +130,7 @@ int sessions(Context& context) {
                 basalt::log::error("basalt generate", "layer split, HIP%d: the image position table failed", st.dev);
                 return 1;
             }
-            basalt::kernels::mrope_table_set(st.mrope);
+            basalt::models::museglimmer::kernels::mrope_table_set(st.mrope);
         }
         // its own PCIe share of the missed experts (the same rule as GPU0's above: its link is probed)
         st.pcie_frac = o.pcie_frac;
@@ -169,7 +170,7 @@ int sessions(Context& context) {
     }
 
     uint64_t solo_kv_bytes = 0;   // the solo session's state on GPU0, reported once it is known to be a session of its own
-    // ---- THE ELASTIC KV.  A server on one GPU backs only the first core::kElasticKvBase cells of each session's K/V pools at
+    // ---- THE ELASTIC KV.  A server on one GPU backs only the first basalt::core::kElasticKvBase cells of each session's K/V pools at
     // start; the rest of their VRAM goes to the expert cache as its tail, and a request that needs more cells takes
     // them back from that tail (kv_fit below), so a short request decodes with the larger cache.  Not with KV
     // streaming (its pools are a fixed set of VRAM pages) nor with --vram-elastic (that resizes the same tail).
@@ -178,7 +179,7 @@ int sessions(Context& context) {
     const int64_t kv_base = o.batch > 0 ? basalt::core::kElasticKvBaseBatch : basalt::core::kElasticKvBase;
     const int64_t kv_floor = o.serve && !multi_gpu && o.kv_resident == 0 && !o.vram_elastic &&
                              o.max_context > kv_base ? kv_base : 0;
-    basalt::core::qsa_set_kv_elastic(kv_floor);
+    basalt::models::museglimmer::core::qsa_set_kv_elastic(kv_floor);
     // ---- GPU0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
     // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
     // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
@@ -186,12 +187,12 @@ int sessions(Context& context) {
     {
         const basalt::core::OnDevice on0(0);
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
-        if (hipMalloc(&sbuf, basalt::core::session_bytes(g, o.max_context, K, 0, hi0)) != hipSuccess) {
+        if (hipMalloc(&sbuf, basalt::models::museglimmer::core::session_bytes(g, o.max_context, K, 0, hi0)) != hipSuccess) {
             basalt::log::error("basalt generate", "session state allocation failed");
             return 1;
         }
-        solo_kv_bytes = basalt::core::session_bytes(g, o.max_context, K, 0, hi0);
-        if (basalt::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
+        solo_kv_bytes = basalt::models::museglimmer::core::session_bytes(g, o.max_context, K, 0, hi0);
+        if (basalt::models::museglimmer::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
             basalt::log::error("basalt generate", "session_init failed");
             return 1;
         }
@@ -199,34 +200,36 @@ int sessions(Context& context) {
             basalt::log::info("basalt generate", "KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
                                  "%.2f GiB of pinned RAM",
                          (long long) (ss.qsa_states[ss.qsa_primary()].n_slots * 4),
-                         (long long) o.max_context, (double) basalt::core::qsa_kv_host_bytes() / 1073741824.0);
+                         (long long) o.max_context, (double) basalt::models::museglimmer::core::qsa_kv_host_bytes() / 1073741824.0);
         // the PLE block above built everything but the history, which session_init has just carved
         ss.ple.hist = ss.ple_hist;
         // generate mode starts from an empty sequence, and nothing else zeroes this state before the prompt path or
         // the verifier reads it (--serve zeroes it per request when nothing is reused)
-        basalt::core::session_zero(ss, g, nullptr, main_cs);
+        basalt::models::museglimmer::core::session_zero(ss, g, nullptr, main_cs);
         if (hipDeviceSynchronize() != hipSuccess) {
             basalt::log::error("basalt generate", "zeroing the session state failed");
             return 1;
         }
-        if (!ss.ple.ready()) {
-            basalt::log::error("basalt generate", "the PLE run is not ready after construction");
-            return 1;
+        if (g.ple_layer > 0) {   // a dense model (Muse Glimmer) has no PLE run to be ready
+            if (!ss.ple.ready()) {
+                basalt::log::error("basalt generate", "the PLE run is not ready after construction");
+                return 1;
+            }
+            basalt::log::info("basalt generate", "PLE on, table %llu rows of %s",
+                         (unsigned long long) ple_table.rows(), o.model.c_str());
         }
-        basalt::log::info("basalt generate", "PLE on, table %llu rows of %s",
-                     (unsigned long long) ple_table.rows(), o.model.c_str());
     }
     for (size_t i = 0; i < stages.size(); ++i) {
         GpuStage& st = *stages[i];
         const basalt::core::OnDevice on(st.dev);
         void* sbuf_s = nullptr;
-        if (hipMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != hipSuccess ||
-            basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
+        if (hipMalloc(&sbuf_s, basalt::models::museglimmer::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != hipSuccess ||
+            basalt::models::museglimmer::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
             basalt::log::error("basalt generate", "layer split, HIP%d: the session state failed", st.dev);
             return 1;
         }
         basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(st.dev),
-                                       basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le), o.max_context);
+                                       basalt::models::museglimmer::core::session_bytes(g, o.max_context, K, st.lb, st.le), o.max_context);
         const bool last = i + 1 == stages.size();
         const basalt::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
@@ -285,16 +288,16 @@ int sessions(Context& context) {
             const basalt::core::OnDevice on_k(dev);
             uint64_t total = 0;
             for (int b = 0; b < fit; ++b) {
-                const uint64_t bytes = basalt::core::session_bytes(g, slot_cap[(size_t) b], K, lo, hi);
+                const uint64_t bytes = basalt::models::museglimmer::core::session_bytes(g, slot_cap[(size_t) b], K, lo, hi);
                 if (k == 0 && b == 0 && slot0_is_solo) {
                     bslot_ss[0].push_back(SlotSession(&ss, SlotDelete{false}));
                     basalt::log::info("basalt generate", "--batch: slot 0 on HIP%d is the solo session (%.2f GiB)", dev,
                                  (double) bytes / 1073741824.0);
                     continue;
                 }
-                SlotSession u(new basalt::core::SessionState());
+                SlotSession u(new basalt::models::museglimmer::core::SessionState());
                 void* buf = nullptr;
-                if (hipMalloc(&buf, bytes) != hipSuccess || basalt::core::session_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi) == 0) {
+                if (hipMalloc(&buf, bytes) != hipSuccess || basalt::models::museglimmer::core::session_init(g, slot_cap[(size_t) b], K, buf, *u, lo, hi) == 0) {
                     (void) hipGetLastError();
                     if (buf != nullptr) hip_check_log(hipFree(buf), "hipFree");
                     size_t fb = 0, tb = 0;
@@ -305,7 +308,7 @@ int sessions(Context& context) {
                     fit = b;
                     break;
                 }
-                basalt::core::session_zero(*u, g, nullptr, nullptr);
+                basalt::models::museglimmer::core::session_zero(*u, g, nullptr, nullptr);
                 bslot_ss[k].push_back(std::move(u));
                 total += bytes;
                 basalt::log::info("basalt generate", "--batch: slot %d on HIP%d holds %lld tokens (%.2f GiB)", b, dev,
@@ -330,22 +333,22 @@ int sessions(Context& context) {
             for (size_t k = 0; k < bslot_ss.size(); ++k)   // every slot session allocated, solo state included
                 for (int b = 0; b < o.batch; ++b)
                 {
-                    const uint64_t sb = basalt::core::session_bytes(g, slot_cap[(size_t) b], K, k == 0 ? 0 : stages[k - 1]->lb,
+                    const uint64_t sb = basalt::models::museglimmer::core::session_bytes(g, slot_cap[(size_t) b], K, k == 0 ? 0 : stages[k - 1]->lb,
                                                                     k == 0 ? (multi_gpu ? split_at[0] : -1) : stages[k - 1]->le);
-                    const basalt::core::SessionState& u = *bslot_ss[k][(size_t) b];
+                    const basalt::models::museglimmer::core::SessionState& u = *bslot_ss[k][(size_t) b];
                     basalt::core::LoadProgress::kv(
                         basalt::core::LoadProgress::hip(k == 0 ? 0 : stages[k - 1]->dev),
-                        sb + basalt::core::session_kv_mapped_bytes(u), slot_cap[(size_t) b], "slot",
-                        sb + basalt::core::session_kv_bytes_for(u, u.max_cells));
+                        sb + basalt::models::museglimmer::core::session_kv_mapped_bytes(u), slot_cap[(size_t) b], "slot",
+                        sb + basalt::models::museglimmer::core::session_kv_bytes_for(u, u.max_cells));
                 }
             slot_cap.resize((size_t) fit);
             // the sessions' VRAM is the expert cache's: say what it costs (the slots carved on GPU0 may be fewer than
             // were first carved when a later stage ran out)
             uint64_t kept = 0;
             for (int b = slot0_is_solo ? 1 : 0; b < o.batch; ++b)
-                kept += basalt::core::session_bytes(g, slot_cap[(size_t) b], K, 0, multi_gpu ? split_at[0] : -1);
+                kept += basalt::models::museglimmer::core::session_bytes(g, slot_cap[(size_t) b], K, 0, multi_gpu ? split_at[0] : -1);
             slot_kv_rocm0 = kept;
-            const uint64_t per_slot = basalt::core::session_bytes(g, slot_cap[0], K, 0, multi_gpu ? split_at[0] : -1);
+            const uint64_t per_slot = basalt::models::museglimmer::core::session_bytes(g, slot_cap[0], K, 0, multi_gpu ? split_at[0] : -1);
             basalt::log::info("basalt generate", "--batch %d: %.2f GiB of KV cache and state per slot (%lld tokens), "
                                  "%.2f GiB in all; the slots beyond the solo one take %.2f GiB of VRAM on GPU0 that "
                                  "the expert cache would otherwise hold", o.batch, (double) per_slot / 1073741824.0,
@@ -355,14 +358,14 @@ int sessions(Context& context) {
     }
 
     // the drafter's K/V is elastic like the sessions' (MtpDrafter::load keeps it whole with a K/V per batch slot)
-    basalt::core::qsa_set_kv_elastic(kv_floor);
+    basalt::models::museglimmer::core::qsa_set_kv_elastic(kv_floor);
     if (!slot0_is_solo)
         basalt::core::LoadProgress::kv(basalt::core::LoadProgress::hip(0),
-                                       solo_kv_bytes + basalt::core::session_kv_mapped_bytes(ss), o.max_context, "",
-                                       solo_kv_bytes + basalt::core::session_kv_bytes_for(ss, ss.max_cells));
+                                       solo_kv_bytes + basalt::models::museglimmer::core::session_kv_mapped_bytes(ss), o.max_context, "",
+                                       solo_kv_bytes + basalt::models::museglimmer::core::session_kv_bytes_for(ss, ss.max_cells));
     // Secure MTP's GPU0 allocations before the large host arena is registered with both HIP contexts: the driver can
     // refuse the draft weights after mapping tens of GiB of host pages.
-    basalt::core::MtpDrafter mtp;
+    basalt::models::museglimmer::core::MtpDrafter mtp;
     if (!o.mtp.empty()) {
         if (o.spec < 2) o.mtp.clear();
         if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
@@ -370,16 +373,16 @@ int sessions(Context& context) {
         // the draft layer's geometry: the pack's own when its drafter is the pack's next-n block, else the canonical
         // Flash-Next MTP head (512 experts), which a pruned target's geometry would not fit
         // (by value: `mtp_geometry` returns a geometry of its own, and a reference to that temporary would dangle)
-        const basalt::core::ModelGeometry draft_geometry =
-            basalt::core::mtp_geometry(basalt::core::MtpFiles::from(srcs), g);
+        const basalt::models::museglimmer::core::ModelGeometry draft_geometry =
+            basalt::models::museglimmer::core::mtp_geometry(basalt::models::museglimmer::core::MtpFiles::from(srcs), g);
         // with a layer split across GPUs the drafter stays on GPU0 (the fastest card) and reads the last stage's
         // residual rows through a relay
-        if (!o.mtp.empty() && !mtp.load(basalt::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
+        if (!o.mtp.empty() && !mtp.load(basalt::models::museglimmer::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::models::museglimmer::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
         mtp.set_ple_session(&ss);
     }
-    basalt::core::qsa_set_kv_elastic(0);   // every later state: whole
+    basalt::models::museglimmer::core::qsa_set_kv_elastic(0);   // every later state: whole
     const bool mtp_on = !o.mtp.empty();
-    const basalt::core::QsaState* const mtp_kv = mtp_on ? &mtp.kv_state() : nullptr;   // the draft layer's K/V, if any
+    const basalt::models::museglimmer::core::QsaState* const mtp_kv = mtp_on ? &mtp.kv_state() : nullptr;   // the draft layer's K/V, if any
     // THE HEAD BEFORE THE CACHE, AND BEFORE THE ARENA.  The expert cache takes what is free minus the reserve, so
     // everything allocated after it comes out of the reserve.  Loaded first, the cache is sized around the native
     // head, and the head is not refused after the expert arena has registered tens of GiB of host pages, like the
@@ -404,8 +407,8 @@ int sessions(Context& context) {
             return fatal_start_error("--grammar on: " + gerr);
         grammar_vocab = std::move(pv);
     }
-    basalt::core::NativeHead native_head;
-    basalt::core::NativeHead mtp_head;   // a layer split: the drafter's copy of the head on GPU0
+    basalt::models::museglimmer::core::NativeHead native_head;
+    basalt::models::museglimmer::core::NativeHead mtp_head;   // a layer split: the drafter's copy of the head on GPU0
     if (multi_gpu && mtp_on) {
         if (!mtp_head.load(o.native_shards, g.n_embd, n_vocab, *context.reads, err)) {
             basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str());

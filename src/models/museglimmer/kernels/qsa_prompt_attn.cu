@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/qsa_prompt_attn.cu - see include/basalt/models/museglimmer/kernels/qsa_prompt_attn.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstdlib>
 #include "basalt/models/museglimmer/kernels/qsa_prompt_attn.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q8.hpp"
@@ -21,7 +22,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -63,4 +64,4 @@ bool qsa_prompt_attn_gated(const float* q, const QsaAttnPools& pools, const int3
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

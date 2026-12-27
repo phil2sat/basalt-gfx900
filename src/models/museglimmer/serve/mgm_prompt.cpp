@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_prompt.cpp - how kFlash reads a prompt's parts: sampling setup, windows, loans, the split.

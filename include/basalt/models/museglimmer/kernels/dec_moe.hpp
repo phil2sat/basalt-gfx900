@@ -10,6 +10,7 @@
 // Every row is computed by the same arithmetic as the grouped kernels it replaces (native_expert_grouped), so a
 // tier gives the same bits as before; only the PCIe share is gone (those entries go to the CPU pool).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -18,7 +19,7 @@
 #include <cstdint>
 #include <string>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 constexpr int kDmCap = 128;          ///< entries per window: kVerifyMaxT tokens x top-10 fit
 constexpr int kDmMaxX = 2;           ///< peer cards past the first, each with its own ring, doorbell and done word
@@ -282,4 +283,4 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
                      const float* shared_gate = nullptr);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

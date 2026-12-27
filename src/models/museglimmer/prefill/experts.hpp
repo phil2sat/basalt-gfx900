@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "run.hpp"
 #include "basalt/ggml/ggml.h"
@@ -18,7 +19,7 @@
 #include <vector>
 #include <future>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 struct Prefill::Run::Chunk::Experts {
@@ -242,4 +243,4 @@ struct Prefill::Run::Chunk::Experts::Group {
     int fp4_n = 0;
 };
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

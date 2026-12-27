@@ -22,10 +22,11 @@
 // (`ggml_view_2d(tWc, 1, hc_dim, nb[1], k*nb[0])`) confirms which is meant.  `ple_key` and `ple_value` are
 // [2560, n] with ne0 = 2560 fast, which IS the reference's row-major orientation.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Weights of the single PLE layer (`ple.layers = [1]`).  `blk.1.*` in the pack.
 ///
@@ -109,4 +110,4 @@ void ple_history_advance(float* hist, const float* normalized, void* stream);
 /// Whether the HIP path is available.  The host hash and the table read work without it; the block does not.
 bool ple_block_available();
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

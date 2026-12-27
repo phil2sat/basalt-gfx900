@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -29,14 +30,14 @@ int cache_size(Context& context) {
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `hipMemGetInfo` inside `open`
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
-    if (!basalt::core::Verifier::prepare_hc8(wt, g, *context.reads, err)) {   // before the cache sizes itself
+    if (!basalt::models::museglimmer::core::Verifier::prepare_hc8(wt, g, *context.reads, err)) {   // before the cache sizes itself
         basalt::log::error("basalt generate", "%s", err.c_str());
         return 1;
     }
     // what the peer's prompt buffers take on its card: they are allocated after its tier is filled, so the tier leaves them
     // free.  A peer takes the rows of the routed-only chunks up to kPeerSlowRows, no streamed chunk.
     auto peer_prompt_bytes = [&]() -> uint64_t {
-        return o.serve && o.peer_device >= 1 ? basalt::prefill::Prefill::peer_bytes(o.prefill_chunk) : 0;
+        return o.serve && o.peer_device >= 1 ? basalt::models::museglimmer::prefill::Prefill::peer_bytes(o.prefill_chunk) : 0;
     };
     // the GDN mixer split is priced once, before either card sizes its experts: its peer reserve displaces experts
     // only when the cards cannot hold them all
@@ -52,7 +53,7 @@ int cache_size(Context& context) {
         (void) (void) hipGetLastError();
         const int max_t = std::max({o.spec, o.batch, 2});
         const int64_t hs = native_head.loaded()
-            ? basalt::core::Verifier::hs_peer_bytes(native_head.row_bytes(), native_head.type(), n_vocab, g.n_embd, max_t,
+            ? basalt::models::museglimmer::core::Verifier::hs_peer_bytes(native_head.row_bytes(), native_head.type(), n_vocab, g.n_embd, max_t,
                                                     d0, o.peer_device) : 0;
         const int64_t peer_room = (int64_t) f1 - (((int64_t) std::max(o.peer_reserve_mib, 128) << 20) +
                                                   (int64_t) basalt::core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) + hs +
@@ -60,8 +61,8 @@ int cache_size(Context& context) {
         // GPU0's cache: its free memory less the reserve and what loads after the cache
         const int64_t cache0 = std::max<int64_t>(0, (int64_t) f0 - (((int64_t) o.vram_reserve_mib + 1024) << 20));
         const int64_t outside = std::max<int64_t>(0, (int64_t) expert_total_bytes - cache0 - std::max<int64_t>(peer_room, 0));
-        const int64_t split = basalt::core::Verifier::gs_peer_bytes(wt, g, d0, o.peer_device);
-        basalt::core::Verifier::gs_decide(wt, g, d0, o.peer_device, max_t, std::min(split, outside));
+        const int64_t split = basalt::models::museglimmer::core::Verifier::gs_peer_bytes(wt, g, d0, o.peer_device);
+        basalt::models::museglimmer::core::Verifier::gs_decide(wt, g, d0, o.peer_device, max_t, std::min(split, outside));
     }
     basalt::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena
@@ -71,7 +72,7 @@ int cache_size(Context& context) {
     const bool auto_cache = o.expert_cache < 0;
     if (o.expert_cache < 0) {
         // the prompt path's cuBLAS handle is made now, so the free figure below already has its device memory out
-        if (o.serve && o.prefill_chunk > 0 && !basalt::prefill::Gemm::prepare_handle(err)) return fatal_start_error(err);
+        if (o.serve && o.prefill_chunk > 0 && !basalt::models::museglimmer::prefill::Gemm::prepare_handle(err)) return fatal_start_error(err);
         size_t free_b = 0, total_b = 0;
         hip_check_log(basalt::core::gpu_mem_info(&free_b, &total_b), "gpu_mem_info");
         // The batched prompt path's chunk buffers are allocated later, so they are reserved here - an over-subscribed
@@ -79,7 +80,7 @@ int cache_size(Context& context) {
         // path lends cache slots instead (`pf_borrow`, hoisted above so both cache-size branches read the same one).
         const int64_t prefill_mib = (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 : 0;
         // the draft layer's head and logits are allocated when it binds, after this, so they come out of the reserve
-        const basalt::core::NativeHead& draft_head = multi_gpu ? mtp_head : native_head;
+        const basalt::models::museglimmer::core::NativeHead& draft_head = multi_gpu ? mtp_head : native_head;
         const int64_t mtp_bind = (!o.mtp.empty() && draft_head.loaded())
                                      ? (int64_t) mtp.bind_bytes(draft_head.row_bytes(), draft_head.type(), n_vocab) : 0;
         // a server allocates its verify windows after the cache is sized: they come out of the reserve too, so the
@@ -104,13 +105,13 @@ int cache_size(Context& context) {
         if (o.peer_device >= 1) {
             int d0 = 0;
             hip_check_log(hipGetDevice(&d0), "hipGetDevice");
-            late_b += basalt::core::Verifier::gs_cuda0_bytes(wt, g, d0, o.peer_device);
+            late_b += basalt::models::museglimmer::core::Verifier::gs_cuda0_bytes(wt, g, d0, o.peer_device);
         }
         // the deferred checkpoint copy's spare device buffer is allocated after the cache, so it comes out of the reserve
         if (o.serve && o.prompt_cache > 0 && !multi_gpu) {
-            basalt::core::ConversationStateSizes zc;
+            basalt::models::museglimmer::core::ConversationStateSizes zc;
             std::string ce;
-            if (basalt::core::conversation_state_sizes(g, zc, ce)) late_b += (int64_t) zc.gdn;
+            if (basalt::models::museglimmer::core::conversation_state_sizes(g, zc, ce)) late_b += (int64_t) zc.gdn;
         }
         const int64_t base_b = reserve_b + ((int64_t) prefill_mib << 20) + mtp_bind + late_b;
         // the RAM copy of the experts the cache does not hold is page-locked and mapped, which takes device memory per
@@ -169,7 +170,7 @@ int cache_size(Context& context) {
         // room.  A card the default reserve leaves that much is sized as before.
         constexpr int kSmallReserveMib = 300;
         const int64_t min_slots = (o.prefill_chunk > 0 && pf_borrow)
-            ? ((int64_t) basalt::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + 128 : 1;
+            ? ((int64_t) basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + 128 : 1;
         if (o.expert_cache < min_slots && !o.vram_reserve_given && o.vram_reserve_mib > kSmallReserveMib) {
             // the largest reserve (in MiB) that still leaves min_slots
             const int64_t fit_mib = ((int64_t) free_b - mtp_bind - late_b - min_slots * blob) / (1 << 20) - prefill_mib;
@@ -193,7 +194,7 @@ int cache_size(Context& context) {
                                    ((int64_t) prefill_mib << 20) + mtp_bind + late_b + min_slots * blob;
             const int64_t short_mib = std::max<int64_t>(1, (need_b - (int64_t) free_b + (1 << 20) - 1) >> 20);
             const int64_t session_mib =
-                (int64_t) (basalt::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20);
+                (int64_t) (basalt::models::museglimmer::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20);
             const std::string reserve_tip =
                 o.vram_reserve_given && o.vram_reserve_mib > kSmallReserveMib
                     ? ", a smaller --vram-reserve-mib (" + std::to_string(o.vram_reserve_mib) + " now; " +
@@ -267,8 +268,8 @@ int cache_size(Context& context) {
     // the elastic KV: what the sessions' unbacked cells would take is the cache's tail, lent back to them on demand
     uint64_t kv_tail_bytes = 0;
     if (kv_floor > 0) {
-        auto add = [&](const basalt::core::SessionState& s) {
-            kv_tail_bytes += basalt::core::session_kv_bytes_for(s, s.max_cells) - basalt::core::session_kv_bytes_for(s, kv_floor);
+        auto add = [&](const basalt::models::museglimmer::core::SessionState& s) {
+            kv_tail_bytes += basalt::models::museglimmer::core::session_kv_bytes_for(s, s.max_cells) - basalt::models::museglimmer::core::session_kv_bytes_for(s, kv_floor);
         };
         add(ss);
         if (!bslot_ss.empty())

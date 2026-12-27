@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/qsa_decode_attn.cu - see include/basalt/models/museglimmer/kernels/qsa_decode_attn.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q8.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -17,7 +18,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -64,4 +65,4 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

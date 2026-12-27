@@ -1,6 +1,7 @@
 // src/models/museglimmer/kernels/q80_proxy.cu - see include/basalt/models/museglimmer/kernels/q80_proxy.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose one-column Q8_0 x q8_1 dot the exact rows repeat.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/q80_proxy.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -16,7 +17,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int WARP = 32, BPR = 80;   // a row of n_in 2560: 80 blocks of 32
@@ -211,4 +212,4 @@ void q80_mmvq_rows(const void* weights, const int32_t* rows, const void* x_q8_1,
     check("q80_mmvq_rows");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

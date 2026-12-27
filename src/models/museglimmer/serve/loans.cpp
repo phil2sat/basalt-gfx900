@@ -1,4 +1,5 @@
 // basalt/program/serve/loans.cpp - see loans.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "loans.hpp"
 
@@ -25,9 +26,9 @@ int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need) {
     return (int64_t) ((need + (uint64_t) blob - 1) / (uint64_t) blob);
 }
 
-int64_t lend_slots(const basalt::core::ExpertCache& xc, const basalt::core::ModelGeometry& g,
-                   const basalt::core::SessionState& ss, int64_t cells) {
-    return cache_slots_for(xc, basalt::prefill::Prefill::bytes_needed(g, ss, cells));
+int64_t lend_slots(const basalt::core::ExpertCache& xc, const basalt::models::museglimmer::core::ModelGeometry& g,
+                   const basalt::models::museglimmer::core::SessionState& ss, int64_t cells) {
+    return cache_slots_for(xc, basalt::models::museglimmer::prefill::Prefill::bytes_needed(g, ss, cells));
 }
 
 int64_t request_chunk(int64_t tokens, int64_t max_chunk) {
@@ -47,8 +48,8 @@ std::vector<int64_t> chunk_list(int64_t tokens, int64_t chunk, int64_t head) {
     return basalt::prefill::chunk_list(tokens, chunk, head);
 }
 
-int64_t plan_lend(int64_t& chunk, const basalt::core::ExpertCache& xc, const basalt::core::ModelGeometry& g,
-                  const basalt::core::SessionState& ss, bool prefill_auto, int64_t auto_ceiling, int auto_lend_pct) {
+int64_t plan_lend(int64_t& chunk, const basalt::core::ExpertCache& xc, const basalt::models::museglimmer::core::ModelGeometry& g,
+                  const basalt::models::museglimmer::core::SessionState& ss, bool prefill_auto, int64_t auto_ceiling, int auto_lend_pct) {
     const auto slots_for = [&](int64_t cells) { return lend_slots(xc, g, ss, cells); };
     if (prefill_auto) {
         // The scan bisects on the 256-token grid `request_chunk` rounds to: `bytes_needed` is a sum of (T x positive

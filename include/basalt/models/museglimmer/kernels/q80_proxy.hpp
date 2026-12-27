@@ -3,11 +3,12 @@
 // a subset read from the whole head through a row map.  The rows are the head's bit planes (q80_vhead.hpp), 2720
 // bytes each; every value is the Q8_0 row's.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// The 2-bit copy (q5k_proxy_bytes(n_cap) bytes) packed from the head's rows (row r at r * 2720 bytes): copy rows
 /// [row0, row0 + n).  With `rows`, copy row r is packed from head row rows[r]; a negative entry leaves the row as it is.
@@ -26,4 +27,4 @@ bool q80_proxy_top1(const void* proxy, const void* q80_rows, const void* x_q8_1,
 void q80_mmvq_rows(const void* weights, const int32_t* rows, const void* x_q8_1, float* y, int n_in, int n_out,
                    void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

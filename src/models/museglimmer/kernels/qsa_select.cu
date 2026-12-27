@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/qsa_select.cu - see include/basalt/models/museglimmer/kernels/qsa_select.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstdlib>
 #include <cstring>
 #include "basalt/models/museglimmer/kernels/qsa_select.hpp"
@@ -17,7 +18,7 @@
 #include <cstring>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int IDX_DIM = 128, IDX_HEADS = 4, R = 4;
@@ -978,4 +979,4 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 
 
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

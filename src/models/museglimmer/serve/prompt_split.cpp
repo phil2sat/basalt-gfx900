@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/prompt_split.cpp - request prompt_split operations.
@@ -77,9 +78,9 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         run.push_back(st);
     }
     PromptStage& last = *run.back();
-    std::vector<basalt::prefill::PrefillStats> st0;
+    std::vector<basalt::models::museglimmer::prefill::PrefillStats> st0;
     for (PromptStage* st : run) st0.push_back(st->sp.stats());
-    const basalt::prefill::PrefillStats sm0 = runtime_.sp.stats();
+    const basalt::models::museglimmer::prefill::PrefillStats sm0 = runtime_.sp.stats();
     // the tiers' swaps land first: no copy may still write a slot a stage takes
     for (PromptStage* st : run) {
         st->tier->apply_pending(true);
@@ -128,7 +129,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             give_back_all();
             return false;
         }
-        basalt::core::prompt_session_clear(st.ss, runtime_.g, (void*) st.stream);
+        basalt::models::museglimmer::core::prompt_session_clear(st.ss, runtime_.g, (void*) st.stream);
     }
     // a part after the start of the context: each stage's layers' state so far, every cell (after the clear),
     // all cards at once
@@ -137,7 +138,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         for (PromptStage* st : run) {
             const basalt::core::OnDevice on(st->dev);
             ok = ok && hipStreamSynchronize(st->stream) == hipSuccess &&
-                 basalt::core::session_copy_state(st->ss, *runtime_.rsp, runtime_.g, st->l0, st->l1, 0, a0,
+                 basalt::models::museglimmer::core::session_copy_state(st->ss, *runtime_.rsp, runtime_.g, st->l0, st->l1, 0, a0,
                                                   [&](void* d, const void* sr, uint64_t nb) {
                                                       return st->state_in.copy(d, sr, nb, e);
                                                   }, e);
@@ -227,7 +228,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             at += cl[i];
         }
     }
-    const basalt::prefill::Prefill& before_last = run.size() >= 2 ? run[run.size() - 2]->sp : runtime_.sp;
+    const basalt::models::museglimmer::prefill::Prefill& before_last = run.size() >= 2 ? run[run.size() - 2]->sp : runtime_.sp;
     const int64_t aside_rows = std::max<int64_t>(0, before_last.hand_rows() - chunk);
     int aside_buf = 0;
     int64_t aside_at = 0;
@@ -260,7 +261,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             const auto it = ck_main.find(done);
             std::string se;
             if (it != ck_main.end() &&
-                !basalt::core::conversation_checkpoint_save_layers(it->second, stp->ss, runtime_.g, stp->l0, stp->l1, se)) {
+                !basalt::models::museglimmer::core::conversation_checkpoint_save_layers(it->second, stp->ss, runtime_.g, stp->l0, stp->l1, se)) {
                 ce = "saving a conversation checkpoint failed: " + se;
                 return false;
             }
@@ -273,7 +274,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         const auto tc = Clock::now();
         bool ok = true;
         for (PromptStage* st : run)
-            ok = ok && basalt::core::session_copy_state(*runtime_.rsp, st->ss, runtime_.g, st->l0, st->l1, a0, c_end,
+            ok = ok && basalt::models::museglimmer::core::session_copy_state(*runtime_.rsp, st->ss, runtime_.g, st->l0, st->l1, a0, c_end,
                                                         [&](void* d, const void* sr, uint64_t nb) {
                                                             return st->state_back.copy(d, sr, nb, ce);
                                                         }, ce);
@@ -339,7 +340,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         }
         std::string se;
         if (!whole[0].ids.empty() &&
-            (!basalt::core::conversation_checkpoint_save_layers(whole[0], last.ss, runtime_.g, last.l0, last.l1, se) ||
+            (!basalt::models::museglimmer::core::conversation_checkpoint_save_layers(whole[0], last.ss, runtime_.g, last.l0, last.l1, se) ||
              !runtime_.checkpoint_at(p0 + T, &whole))) {
             ce = "saving a conversation checkpoint failed" + (se.empty() ? runtime_.ckpt_why : ": " + se);
             return false;
@@ -380,7 +381,7 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         const int64_t I = std::max<int64_t>(runtime_.g.qsa_interval, 1);
         for (PromptStage* st : run)
             for (int64_t q = st->l0 / I; q < st->l1 / I; ++q)
-                basalt::kernels::kv_stream_reset(runtime_.rsp->qsa_states[q].map, nullptr);
+                basalt::models::museglimmer::kernels::kv_stream_reset(runtime_.rsp->qsa_states[q].map, nullptr);
         if (hipStreamSynchronize(nullptr) != hipSuccess && ok) {
             ok = false;
             e = "prompt split: resetting the streamed K/V's residency";
@@ -445,11 +446,11 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         return false;
     }
     if (!ok) return false;
-    const basalt::prefill::PrefillStats& sm1 = runtime_.sp.stats();
+    const basalt::models::museglimmer::prefill::PrefillStats& sm1 = runtime_.sp.stats();
     std::string where, cards;
     for (size_t k = 0; k < run.size(); ++k) {
         const PromptStage& st = *run[k];
-        const basalt::prefill::PrefillStats& st1 = st.sp.stats();
+        const basalt::models::museglimmer::prefill::PrefillStats& st1 = st.sp.stats();
         size_t pfree = 0, ptotal = 0;
         {
             const basalt::core::OnDevice on(st.dev);

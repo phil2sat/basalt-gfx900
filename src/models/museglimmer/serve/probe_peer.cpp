@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/probe_peer.cpp - the peer path `PROBE rates` measures: dec_moe_parity's host-rung rings on a
@@ -15,7 +16,7 @@
 namespace basalt::models::museglimmer {
 
 using namespace basalt::models::museglimmer;
-namespace K = basalt::kernels;
+namespace K = basalt::models::museglimmer::kernels;
 namespace C = basalt::kernels::cpu;
 
 namespace {
@@ -39,7 +40,7 @@ public:
         L = K::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
         if (!K::dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type)) { why = "format_not_covered"; return false; }
         q2 = f.gu_type == 42;
-        core::OnDevice od(dev);
+        basalt::core::OnDevice od(dev);
         blocks_ = K::dec_moe_peer_blocks(q2);
         if (blocks_ <= 0) { why = "no_peer_kernel"; return false; }
         const size_t nexp = (size_t) env.n_expert;
@@ -89,7 +90,7 @@ public:
         std::memset(words.p, 0, 256);
         std::memset(diag.p, 0, K::kDmDiagWords * 4);
         {
-            core::OnDevice od(dev);
+            basalt::core::OnDevice od(dev);
             (void) hipMemsetAsync(arr.p, 0, 64, st.s);
             K::DmPeerArgs pa;
             pa.rings_m = (const K::DmRing*) ring_buf.p; pa.xq_m = (const uint8_t*) xq.p; pa.xq_stride = xq_stride;
@@ -117,7 +118,7 @@ public:
             w[32] = UINT32_MAX;
             err = "peer ring hang: " + K::dec_moe_peer_diag((const uint32_t*) diag.p);
         }
-        core::OnDevice od(dev);
+        basalt::core::OnDevice od(dev);
         (void) hipStreamSynchronize(st.s);
         return ok;
     }

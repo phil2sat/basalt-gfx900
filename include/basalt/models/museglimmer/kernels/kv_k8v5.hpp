@@ -10,10 +10,11 @@
 // request would otherwise size a pool for a layout nothing writes).  The arithmetic below stays because the state
 // sizing and the block movers name the format.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Values per block of the two ggml types: Q8_0 and Q5_1 both use 32.
 constexpr int kKvK8V5Block = 32;
@@ -34,4 +35,4 @@ inline uint64_t kv_k8v5_bytes_per_head(int head_dim) {
     return kv_k8v5_key_bytes_per_head(head_dim) + kv_k8v5_value_bytes_per_head(head_dim);
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

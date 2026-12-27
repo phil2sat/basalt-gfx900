@@ -3,6 +3,7 @@
 // The shared driver deals the experts hottest first by the cards' rooms and shares, refuses a peer that would hold
 // nothing, cuts the prompt stages' layers and writes each card's part of the start line; this fills the tiers it dealt.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
@@ -16,9 +17,8 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
-class LoadPlan;
-}
+namespace basalt::core { class LoadPlan; }
+
 
 namespace basalt::models::museglimmer::engine_local {
 

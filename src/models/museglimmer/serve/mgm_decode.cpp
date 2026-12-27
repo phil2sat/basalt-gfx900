@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_decode.cpp - kFlash's side of the window loop: verify windows, drafts, adaptive rounds.
@@ -50,8 +51,8 @@ void QfnRequest::seed_tiers() {
 }
 
 void QfnRequest::decode_state_begin() {
-    drafts = std::vector<int32_t>((size_t) std::max(runtime_.S, basalt::core::kMtpChainMax), 0);
-    dprob = std::vector<float>((size_t) std::max(runtime_.S, basalt::core::kMtpChainMax), 0.0f);
+    drafts = std::vector<int32_t>((size_t) std::max(runtime_.S, basalt::models::museglimmer::core::kMtpChainMax), 0);
+    dprob = std::vector<float>((size_t) std::max(runtime_.S, basalt::models::museglimmer::core::kMtpChainMax), 0.0f);
     sbuf = std::vector<int32_t>((size_t) runtime_.S, 0);
     if (runtime_.o.suffix_draft > 0 && (!in_slot || solo_req))
         runtime_.sfx->sync(ids32.data(), ids32.size());
@@ -71,7 +72,7 @@ void QfnRequest::decode_state_begin() {
     pair_hint = false;                // windows are accepted whole often enough to run the chain on for a guess
     pair_req = runtime_.pipe_on && ppl == nullptr && !relax_on && gguard == nullptr && hist_n == 0 && !in_slot && req_logprobs < 0 &&
                           runtime_.kv_floor == 0;
-    if (runtime_.pipe_on) runtime_.mtp.set_max_drafts((pair_req ? basalt::core::kMtpChainMax : runtime_.S_mtp) - 1);
+    if (runtime_.pipe_on) runtime_.mtp.set_max_drafts((pair_req ? basalt::models::museglimmer::core::kMtpChainMax : runtime_.S_mtp) - 1);
     pair_runs = 0;
     pair_holds = 0;
 }
@@ -141,23 +142,23 @@ inline int QfnRequest::before_window(int T, int64_t) {
         runtime_.drive.d.failed = false;
         // the previous adapt round's copies land first: with a non-blocking query, whether a swapped-in expert
         // ran on the GPU or the CPU (they round differently) would depend on the copy's timing
-        basalt::core::decode_gaps().mark(17);
+        basalt::models::museglimmer::core::decode_gaps().mark(17);
         // an adaptive round's swaps land before the second window after it (a fixed window, so reproducible),
         // applied beside the draft before it (apply_thr) when their copies are done; what that moved to the
         // peer lands one window later
         if (apply_thr.joinable()) apply_thr.join();
         if (copy_live && copy_done) {   // the RAM copies are done: their bookkeeping, between windows
-            basalt::core::decode_events().tag(1u << 3);
+            basalt::models::museglimmer::core::decode_events().tag(1u << 3);
             runtime_.src.commit_exchanges();
             copy_live = false;
         }
         ++adapt_age;
         if (adapt_age >= 2 && !(applied_early && adapt_age == 2)) {
-            if (!runtime_.pending.empty()) basalt::core::decode_events().tag(1u << 1);
+            if (!runtime_.pending.empty()) basalt::models::museglimmer::core::decode_events().tag(1u << 1);
             runtime_.apply_pending(true);
         }
         // the elastic KV: the next window's cells backed before it runs (between windows, rare)
-        if (runtime_.kv_floor > 0 && p + T + 64 > basalt::core::session_kv_cells(*runtime_.rsp)) {
+        if (runtime_.kv_floor > 0 && p + T + 64 > basalt::models::museglimmer::core::session_kv_cells(*runtime_.rsp)) {
             if (adapt_thr.joinable()) adapt_thr.join();
             if (copy_live) { runtime_.src.commit_exchanges(); copy_live = false; }   // as at the request's end
             if (!runtime_.kv_fit(*runtime_.rsp, p + runtime_.kKvGrowCells, runtime_.err, true, p + runtime_.kKvWindowCells)) {
@@ -168,7 +169,7 @@ inline int QfnRequest::before_window(int T, int64_t) {
                 return 2;
             }
         }
-        basalt::core::decode_gaps().mark(18);
+        basalt::models::museglimmer::core::decode_gaps().mark(18);
     return 0;
 }
 
@@ -177,13 +178,13 @@ inline void QfnRequest::spawn_adapt(bool early) {
             if (runtime_.adapt_fast) {   // a round, or the next step of the one in flight, beside the draft
                 if (!do_adapt && runtime_.xq_stage == 0) return;
                 if (do_adapt) adapt_age = 0;
-                basalt::core::decode_events().tag(1u << 0);
-                basalt::core::decode_events().tag(1u << (6 + runtime_.xq_stage));
+                basalt::models::museglimmer::core::decode_events().tag(1u << 0);
+                basalt::models::museglimmer::core::decode_events().tag(1u << (6 + runtime_.xq_stage));
                 adapt_early = early;
                 adapt_thr.run([&, early] {
                     auto ms = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
                     const auto ta = Clock::now();
-                    basalt::core::decode_events().stamp(8);
+                    basalt::models::museglimmer::core::decode_events().stamp(8);
                     std::vector<QfnRuntime::Swap> ranked;
                     const bool pre = early && runtime_.xq_stage == 0;
                     if (pre) runtime_.rank_swaps(ranked, runtime_.xq_across);
@@ -193,11 +194,11 @@ inline void QfnRequest::spawn_adapt(bool early) {
                     if (early && adapt_go.load(std::memory_order_acquire) != 1) return;
                     const auto tb = Clock::now();
                     adapt_ok = runtime_.xq_stage != 0 ? runtime_.xq_advance(false) : runtime_.xq_round(pre ? &ranked : nullptr);
-                    basalt::core::decode_events().stamp(6);
+                    basalt::models::museglimmer::core::decode_events().stamp(6);
                     std::string perr;
                     if (adapt_ok && !runtime_.ver.dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
-                    basalt::core::decode_events().stamp(7);
-                    basalt::core::decode_gaps().hms[20] += ms_pre + ms(tb);
+                    basalt::models::museglimmer::core::decode_events().stamp(7);
+                    basalt::models::museglimmer::core::decode_gaps().hms[20] += ms_pre + ms(tb);
                 });
                 return;
             }
@@ -210,7 +211,7 @@ inline void QfnRequest::spawn_adapt(bool early) {
                     std::string perr;
                     if (!runtime_.ver.dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
                 }
-                basalt::core::decode_gaps().hms[20] += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
+                basalt::models::museglimmer::core::decode_gaps().hms[20] += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
             });
         }
 
@@ -245,7 +246,7 @@ inline void QfnRequest::tier_after_commit() {
                     copy_live = true;
                     copy_done = false;
                 }
-                basalt::core::decode_events().tag(1u << 2);
+                basalt::models::museglimmer::core::decode_events().tag(1u << 2);
                 apply_thr.run([&, boundary, copies] {
                     if (boundary) {
                         runtime_.apply_pending(true, false);
@@ -398,7 +399,7 @@ inline void QfnRequest::note_draft_probs(bool from_sfx) {
 
 template <class After>
 inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, bool hold, bool will_draft, After& after_launch) {
-    basalt::core::decode_gaps().mark(5);
+    basalt::models::museglimmer::core::decode_gaps().mark(5);
     if (!from_sfx && e0 == 0) cum_adapt.observe(dprob.data(), T - 1, a);
     runtime_.mtp.set_cum_th(cum_adapt.th());
     bool drafted = true;
@@ -438,7 +439,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
             runtime_.mtp.set_cum_th(pair_hint ? cum_adapt.th() * kPairChainScale : cum_adapt.th());
             runtime_.mtp.set_host_th(cum_adapt.th());
             if (const int32_t* top = cv->top_ids())
-                runtime_.mtp.note_candidates(top, (a + 1) * basalt::core::Verifier::kTopIds);
+                runtime_.mtp.note_candidates(top, (a + 1) * basalt::models::museglimmer::core::Verifier::kTopIds);
             drafted = runtime_.mtp.draft_from(cv->final_R_all(), T, outv.data(), p, a, drafts.data(), runtime_.err, dprob.data(), &n_chain);
             runtime_.mtp.set_launch_hook(nullptr);
             if (drafted && runtime_.pipe_on) {   // the next window's first stage starts after the chain's kernels
@@ -458,7 +459,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
 
 inline void QfnRequest::window_timing(int T, int a, bool from_sfx, Clock::time_point round0, Clock::time_point tw0,
                                       Clock::time_point tw1, Clock::time_point tw2) {
-    basalt::core::decode_events().stamp(0);
+    basalt::models::museglimmer::core::decode_events().stamp(0);
         {
             const Clock::time_point tw3 = Clock::now();
             auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };

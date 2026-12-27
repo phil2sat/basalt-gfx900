@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/cvec.cu - see include/basalt/models/museglimmer/kernels/cvec.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/kernels/cvec.hpp"
 
@@ -8,7 +9,7 @@
 
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int THREADS = 256;
@@ -166,4 +167,4 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
     if (hipPeekAtLastError() != hipSuccess) throw std::runtime_error("cvec_apply: launch failed");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

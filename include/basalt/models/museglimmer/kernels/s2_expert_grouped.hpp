@@ -21,10 +21,11 @@
 // cannot be a per-layer grouped kernel with a fixed grid, and the hit list is passed **as data** so the caller
 // can keep one captured graph per layer with the maximum grid and a device-side count.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Bytes of caller-owned scratch `moe_hit_grouped_s2` needs for `n_hits` experts.
 ///
@@ -117,4 +118,4 @@ void moe_grouped_select_old(int old);
 /// previous query (the query clears it).  For the parity test, which must know the path it compared was taken.
 int moe_grouped_last_path();
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

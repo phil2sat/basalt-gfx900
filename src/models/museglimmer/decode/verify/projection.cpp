@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "common.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
 #include "basalt/models/museglimmer/kernels/dense_tc.hpp"
@@ -9,7 +10,7 @@
 #include <string>
 #include <tuple>
 
-namespace basalt::core::verify_detail {
+namespace basalt::models::museglimmer::core::verify_detail {
 
 // one stderr line per distinct fast-path fallback (what, a, b)
 void note_fallback(const char* what, int a, int b) {
@@ -27,7 +28,7 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
         kernels::dense_tc(type, w, xq, y, n_in, n_out, n, s);
     else {
         if (kernels::dense_tc_mask() & bit) note_fallback("dense_tc projection on native_mmvq", bit, type);
-        kernels::native_mmvq(type, w, xq, y, n_in, n_out, n, s);
+        basalt::kernels::native_mmvq(type, w, xq, y, n_in, n_out, n, s);
     }
 }
 
@@ -42,4 +43,4 @@ double card_bandwidth(int dev) {
     return 2.0 * khz * 1e3 * bits / 8.0;
 }
 
-}  // namespace basalt::core::verify_detail
+}  // namespace basalt::models::museglimmer::core::verify_detail

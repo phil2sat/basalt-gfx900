@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 // Internal Qwen4Exp S2 module. Include through s2_expert_grouped.cu to preserve dependencies and order.
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 void moe_grouped_select_old(int old) { g_select_old.store(old < 0 ? -1 : (old != 0 ? 1 : 0)); }
 
 int moe_grouped_last_path() { return g_last_path.exchange(-1, std::memory_order_relaxed); }
@@ -124,4 +125,4 @@ void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index,
         check("moe_hit_grouped_s2_dev/down", stream);
     }
 }
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

@@ -17,6 +17,7 @@
 //     are simply overwritten when their positions are processed again;
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/models/museglimmer/decode/layer.hpp"
@@ -34,11 +35,11 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
-class LoadPlan;
+namespace basalt::core { class LoadPlan; struct ConversationKv; }
+
+namespace basalt::models::museglimmer::core {
 
 class NativeHead;
-struct ConversationKv;
 
 /// The longest draft chain (the drafter's `max_t`): a verify window holds at most kVerifyMaxT rows, a chain may run on
 /// past it so a window launched ahead has drafts.
@@ -390,4 +391,4 @@ private:
     int64_t cap_ = 0, attn_scratch_floats_ = 0;
 };
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

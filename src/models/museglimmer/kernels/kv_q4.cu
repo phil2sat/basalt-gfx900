@@ -1,5 +1,6 @@
 // src/models/museglimmer/kernels/kv_q4.cu - see include/basalt/models/museglimmer/kernels/kv_q4.hpp. Q4_0 KV with Walsh-Hadamard rotation
 // (with KV-streaming integration and a deterministic group maximum).
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/museglimmer/kernels/kv_stream.hpp"
@@ -12,7 +13,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 void check(const char* what) {
@@ -231,4 +232,4 @@ void kv_gather_q4_step(const uint8_t* k_q4, const uint8_t* v_q4, const int32_t* 
     check("kv_gather_q4 launch");
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

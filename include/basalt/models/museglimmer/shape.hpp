@@ -7,6 +7,7 @@
 // qwen4exp shape read them - and are zero here.  A new shape is a row in `kShapes` and a case in every kernel file
 // built per shape.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 

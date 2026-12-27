@@ -398,6 +398,9 @@ bool ModelFile::register_gguf_view(std::string& err) const {
         TensorInfo ti;
         ti.name = name;
         for (const Json& d : shape->items) ti.shape.push_back(d.u64());
+        // the GGUF writer pads every shape to four dims (ne0..ne3) with trailing 1s: drop them so a [ne0, ne1] matrix
+        // reads as the two dims it is and a norm as the one it is, whatever the pack recorded
+        while (ti.shape.size() > 1 && ti.shape.back() == 1) ti.shape.pop_back();
         ti.type = (uint32_t) type_id->u64();
         // a tensor may name another section (the Engram table); its offset is relative to that section
         const Section* sec = gg;

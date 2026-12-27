@@ -14,6 +14,7 @@
 // kernels depend on.  A mismatch is reported with the tensor name, the shape found and the shape required,
 // at LOAD time - not as a wrong number inside a GEMV at token 4000.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/weights.hpp"
 
@@ -21,7 +22,7 @@
 #include <cstdint>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 /// The model's geometry, taken from the model definition and the artifact's own metadata.  Every field here
 /// is a number a kernel depends on, so a change is a change to a kernel contract and not a tuning knob.
@@ -155,4 +156,4 @@ private:
 /// at the right indices, every layer having the Muse tensor set.  Returns the first failure.
 bool check_all(const WeightTable& table, const ModelGeometry& g, std::string& err);
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

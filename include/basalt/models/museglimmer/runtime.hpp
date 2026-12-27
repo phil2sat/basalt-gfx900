@@ -1,5 +1,6 @@
 // Shared HIP runtime status helpers for Qwen4Exp host orchestration.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <chrono>
 #include <hip/hip_runtime_api.h>

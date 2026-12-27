@@ -1,4 +1,5 @@
 // The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/shipped_profiles.hpp"
@@ -84,7 +85,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // the prompt-time layer split over the expert tier cards (PromptStage), every card a stage; with --batch a read splits
     // only while no slot decodes
     bool split_want = o.serve && o.peer_device >= 1;
-    basalt::core::PeerExperts::set_min_scratch((size_t) basalt::kernels::moe_hit_grouped_scratch_bytes(basalt::kernels::cpu::MAXT * 10, basalt::kernels::cpu::H, basalt::kernels::cpu::FF)   /* the floor: the pack's own widths are set later, see token_path.cpp */);
+    basalt::core::PeerExperts::set_min_scratch((size_t) basalt::models::museglimmer::kernels::moe_hit_grouped_scratch_bytes(basalt::kernels::cpu::MAXT * 10, basalt::models::museglimmer::kernels::cpu::H, basalt::models::museglimmer::kernels::cpu::FF)   /* the floor: the pack's own widths are set later, see token_path.cpp */);
     basalt::core::set_peer_portable(o.peer_device >= 1 || split_mode);   // multi-GPU: the Portable flag on mapped host buffers only with a peer device (before any allocation)
     if (o.serve && o.conversation_cache_disk_mib > 0 && o.conversation_cache_dir.empty()) {
         basalt::log::error("basalt", "--conversation-cache-disk-mib needs --conversation-cache-dir");
@@ -141,16 +142,16 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // costs a stage nothing permanent.
     }
     if (const auto code = cli::prepare_input_options(o)) return *code;
-    basalt::core::qsa_set_kv_int8(o.kv == "int8");
-    basalt::core::qsa_set_kv_q4(o.kv == "q4_0");   // 4-bit codes after a Hadamard rotation (kv_q4.hpp)
-    basalt::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
+    basalt::models::museglimmer::core::qsa_set_kv_int8(o.kv == "int8");
+    basalt::models::museglimmer::core::qsa_set_kv_q4(o.kv == "q4_0");   // 4-bit codes after a Hadamard rotation (kv_q4.hpp)
+    basalt::models::museglimmer::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
     if (const auto code = cli::validate_kv_streaming(o)) return *code;
-    basalt::core::qsa_set_kv_resident(o.kv_resident);
+    basalt::models::museglimmer::core::qsa_set_kv_resident(o.kv_resident);
     const bool no_spec = cli::normalize_speculation_options(o);
-    basalt::core::layer_set_shared_early(true);
+    basalt::models::museglimmer::core::layer_set_shared_early(true);
     {
         // the source tensors hold the PLE table - a model that HAS per-layer embeddings (Muse Glimmer: none)
-        basalt::core::ModelGeometry g_ple;
+        basalt::models::museglimmer::core::ModelGeometry g_ple;
         {
             const basalt::GgufFile meta_gguf(o.model);
             (void) basalt::models::museglimmer::geometry_from_meta(meta_gguf, g_ple);
@@ -191,7 +192,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // The pack's own geometry: the layout is read against ITS widths (a 2048-wide Qwen4-35B-A3B pack's experts are
         // whole blocks of their type, Flash-Next's 640-wide ones are a different model), and the shape it names is the
         // one every kernel dispatches to from here on.
-        basalt::core::ModelGeometry g0;
+        basalt::models::museglimmer::core::ModelGeometry g0;
         {
             const basalt::GgufFile meta_gguf(o.model);
             const std::string refused = basalt::models::museglimmer::geometry_from_meta(meta_gguf, g0);
@@ -227,7 +228,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             // Q6_K experts run on the fast kernels only (decode-once grouped / device-planned tail, MMQ prefill, CPU
             // dot): a pair or shape outside them is refused rather than routed to a general path.
             if ((f.gu_type == 14 || f.d_type == 14) &&
-                (!basalt::kernels::dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type) ||
+                (!basalt::models::museglimmer::kernels::dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type) ||
                  !basalt::prefill::mmq::fits(f.gu_type, 2 * f.n_ff) || !basalt::prefill::mmq::fits(f.d_type, f.n_embd))) {
                 char msg[224];
                 std::snprintf(msg, sizeof msg, "layer %lld's experts are %s/%s: Q6_K experts have fast kernels only "
@@ -250,7 +251,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                          basalt::ggml_type_name((uint32_t) f.gu_type), mixed ? "+" : "",
                          mixed ? basalt::ggml_type_name((uint32_t) f.up_type) : "",
                          basalt::ggml_type_name((uint32_t) f.d_type), (long long) l, (long long) e,
-                         basalt::kernels::dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type)
+                         basalt::models::museglimmer::kernels::dec_moe_formats_ok(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type)
                              ? "device-planned tail + grouped kernels" : "grouped kernels",
                          basalt::prefill::mmq::fits(f.gu_type, 2 * f.n_ff) && basalt::prefill::mmq::fits(f.up_type, 2 * f.n_ff) &&
                                  basalt::prefill::mmq::fits(f.d_type, f.n_embd)

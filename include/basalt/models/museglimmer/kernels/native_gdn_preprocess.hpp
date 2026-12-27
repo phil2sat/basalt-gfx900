@@ -1,7 +1,8 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // Pinned HIP GDN preprocessing, called by the layer and by direct callers.
 // Require a nonnull ordered stream, finite inputs, and four-byte aligned spans.
@@ -33,4 +34,4 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
                          float* destination, int64_t heads, int64_t cols,
                          float epsilon, void* stream);
 
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

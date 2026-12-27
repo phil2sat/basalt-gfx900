@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_finish.cpp - what the end of a request does to kFlash's verifiers, drafter and tiers.
@@ -31,7 +32,7 @@ Flow QfnRequest::complete_begin() {
                      runtime_.drive.d.peer == nullptr ? "" : (", peer GPU " + fmt2((d1.peer - ds0.peer) / (w * L)) +
                                                      " (the pool waits " + fmt2((d1.peer_wait - ds0.peer_wait) / w) +
                                                      " ms/window for it)").c_str());
-        const std::string evr = basalt::core::decode_events().report();
+        const std::string evr = basalt::models::museglimmer::core::decode_events().report();
         if (!evr.empty()) basalt::log::raw("%s\n", evr.c_str());
         const std::string pr = runtime_.ver.profile_report();
         if (!pr.empty()) basalt::log::raw("basalt decode GPU stages (ms/window):%s\n", pr.c_str());
@@ -65,7 +66,7 @@ bool QfnRequest::admit_draft() {
 }
 
 void QfnRequest::slot_state_back(int slot) {
-    basalt::core::SessionState& t = *runtime_.bslot_ss[0][(size_t) slot];
+    basalt::models::museglimmer::core::SessionState& t = *runtime_.bslot_ss[0][(size_t) slot];
     t.ple_prev[0] = (*rview).ple_prev[0];
     t.ple_prev[1] = (*rview).ple_prev[1];
     t.ple_token = (*rview).ple_token;
@@ -129,8 +130,8 @@ void QfnRequest::report_request(const DoneCounts& dc) {
         uint64_t miss = 0, look = 0;
         bool over = false;
         for (int64_t j = 0; j < runtime_.ss.qsa_alloc; ++j) {
-            const basalt::kernels::KvStreamCounters c =
-                basalt::kernels::kv_stream_counters(runtime_.ss.qsa_states[runtime_.ss.qsa_ord0 + j].map);
+            const basalt::models::museglimmer::kernels::KvStreamCounters c =
+                basalt::models::museglimmer::kernels::kv_stream_counters(runtime_.ss.qsa_states[runtime_.ss.qsa_ord0 + j].map);
             miss += c.misses; look += c.lookups; over = over || c.overflow;
         }
         basalt::log::info("basalt serve", "KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "

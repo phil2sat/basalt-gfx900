@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_request.hpp - a kFlash request: its state and its phases.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
@@ -32,8 +33,8 @@ public:
                           hipMemcpyHostToDevice);
     }
     void mark_before_run() {
-        basalt::core::decode_gaps().mark(19);
-        basalt::core::decode_events().stamp(3);
+        basalt::models::museglimmer::core::decode_gaps().mark(19);
+        basalt::models::museglimmer::core::decode_events().stamp(3);
     }
     void spawn_adapt(bool early);
     void tier_before(int T, int e0, bool from_sfx);
@@ -69,7 +70,7 @@ public:
     }
     bool after_accept(int T, int& a, int e0, bool from_sfx, bool held_run, bool paired, bool& hold);
     void note_draft_probs(bool from_sfx);
-    void stamp_before_commit() { basalt::core::decode_events().stamp(9); }
+    void stamp_before_commit() { basalt::models::museglimmer::core::decode_events().stamp(9); }
     bool commit(int keep, std::string& e, int phase) { return cv->commit(keep, e, phase); }
     void on_token(int32_t tok) { if (runtime_.o.suffix_draft > 0) runtime_.sfx->append(tok); }
     void count_round() { ++runtime_.rounds; }
@@ -79,16 +80,16 @@ public:
     void window_timing(int T, int a, bool from_sfx, Clock::time_point round0, Clock::time_point tw0,
                        Clock::time_point tw1, Clock::time_point tw2);
     void mark_after_window() {
-        basalt::core::decode_events().stamp(1);
-        basalt::core::decode_gaps().mark(16);
+        basalt::models::museglimmer::core::decode_events().stamp(1);
+        basalt::models::museglimmer::core::decode_gaps().mark(16);
     }
     void observe_policy(bool from_sfx, int T, int a, int sfx_match, Clock::time_point round0) {
         runtime_.policy->observe(from_sfx, T, a, sfx_match,
                                  std::chrono::duration<double, std::milli>(Clock::now() - round0).count());
     }
-    void mark_loop_end() { basalt::core::decode_gaps().mark(17); }
+    void mark_loop_end() { basalt::models::museglimmer::core::decode_gaps().mark(17); }
     void shed_low() { runtime_.shed_if_low(); }
-    void stamp_loop_end() { basalt::core::decode_events().stamp(2); }
+    void stamp_loop_end() { basalt::models::museglimmer::core::decode_events().stamp(2); }
     void decode_end();
 
 private:
@@ -106,7 +107,7 @@ private:
     int wprob_n{};
     bool draft_failed{};
     using PfPart = QfnRuntime::PfPart;
-    basalt::core::SessionState* rview{};
+    basalt::models::museglimmer::core::SessionState* rview{};
     int64_t kv_need{};
     struct KeepRouted {   // only this admission's fits, while slots decode
                 bool& on;
@@ -140,8 +141,8 @@ private:
     int64_t sfx_windows{};
     int64_t sfx_drafts{};
     int64_t sfx_ok{};
-    basalt::core::Verifier* cv{};
-    basalt::core::Verifier* ov{};
+    basalt::models::museglimmer::core::Verifier* cv{};
+    basalt::models::museglimmer::core::Verifier* ov{};
     struct HeldWindow { bool on = false; int T = 0; std::vector<int32_t> win, out; };
     HeldWindow held{};
     std::vector<int32_t> win_b{};

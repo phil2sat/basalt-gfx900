@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "experts.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -13,12 +14,12 @@
 #include <string>
 #include <vector>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     // ======================= MoE =======================
-    const core::WeightRef *wr = need(v, "ffn_gate_inp.weight", err),
+    const basalt::core::WeightRef *wr = need(v, "ffn_gate_inp.weight", err),
                           *wgi = need(v, "ffn_gate_inp_shexp.weight", err),
                           *wsg = need(v, "ffn_gate_shexp.weight", err),
                           *wsu = need(v, "ffn_up_shexp.weight", err),
@@ -30,7 +31,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     if (!publish_route(l)) return false;
     if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
         const core::LayerView vn(*m.wt, l + 1);
-        const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
+        const basalt::core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;
         if (wrn != nullptr && bf16_proj(m.gemm, wrn, m.mixed_bf, m.logits, T, vn.name("ffn_gate_inp.weight"), e2)) {
             route(m.logits, m.guess_ids, m.guess_w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
@@ -54,10 +55,10 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     if (!cpu_download()) return false;
     // a stall here is the GPU (this layer's attention and router, or the previous layer's
     // work), not the host: the watchdog's report says so (only its text changes)
-    core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
+    basalt::core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
                       l, p0);
     hip_check_log(hipStreamSynchronize(m.cs), "hipStreamSynchronize");
-    core::progress_at("reading the prompt (batched): layer", l, p0);
+    basalt::core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);
         for (int64_t i = 0; i < T * K; ++i) {
@@ -123,4 +124,4 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -15,7 +16,7 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 namespace verify_detail {
@@ -23,7 +24,8 @@ bool g_commit_async = false;   // see Verifier::set_commit_async
 }
 
 basalt::kernels::GdnCommitLayers Verifier::commit_gdn_layer(int64_t gdn_index) const {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const ModelGeometry& g = *g_;
     const SessionState& ss = *ss_;
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, MT = max_t_;
@@ -74,7 +76,7 @@ void Verifier::apply_lazy() {
     if (!lz_pending_) return;
     lz_pending_ = false;
     const basalt::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
-    basalt::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
+    basalt::models::museglimmer::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
     hip_check_log(hipEventRecord(commit_done_, cm_), "hipEventRecord");
     commit_pending_ = true;
 }
@@ -96,7 +98,8 @@ void Verifier::order_after_commit(bool solo) {
 // blocks that claim them one at a time (the next window's finisher claims what is left).
 bool Verifier::capture_commit(std::string& err) {
     if (commit_exec_ != nullptr) return true;
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
     const QsaShapes s = shapes_of(g);
@@ -217,4 +220,4 @@ bool Verifier::wait_commit(std::string& err) {
     return next_ == nullptr || next_->wait_commit(err);
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

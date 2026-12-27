@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -12,7 +13,7 @@
 #include <exception>
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::capture_batch(int R, std::string& err) {
@@ -68,7 +69,8 @@ bool Verifier::instantiate_batch(hipGraphExec_t& ex, hipGraph_t graph, std::stri
 bool Verifier::capture_commit_batch(int R, std::string& err) {
     hipGraphExec_t& cex = commit_bm_[R];
     if (cex != nullptr) return true;
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     const ModelGeometry& g = *g_;
     const QsaShapes s = shapes_of(g);
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim, MT = max_t_;
@@ -132,4 +134,4 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
     return instantiate_batch(cex, graph, err);
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

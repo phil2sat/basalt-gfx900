@@ -2,6 +2,7 @@
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
 #include "resident_plan.cuh"
@@ -21,7 +22,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using gdn_dev::CommitPre;
 using gdn_dev::commit_pre_load;
 using gdn_dev::commit_pre_run;
@@ -1137,4 +1138,4 @@ void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (hipStream_t) stream>>>(buf, i, wall_clock_rate_khz());
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

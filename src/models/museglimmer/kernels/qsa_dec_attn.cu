@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/qsa_dec_attn.cu - see include/basalt/models/museglimmer/kernels/qsa_dec_attn.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_dec_attn.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_seg.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
@@ -27,7 +28,7 @@ using ushort = unsigned short;
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 using models::museglimmer::kFlash;
 using models::museglimmer::kMoe;
 using models::museglimmer::kMoeShape;
@@ -74,4 +75,4 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

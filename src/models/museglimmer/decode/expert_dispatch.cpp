@@ -1,4 +1,5 @@
 // src/models/museglimmer/decode/expert_dispatch.cpp - the pool's side of a layer: which routed experts go where.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/museglimmer/decode/expert_dispatch.hpp"
@@ -34,7 +35,7 @@
 #include <vector>
 #include "basalt/log.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 // ================================ THE ADAPTER ================================
 
@@ -58,7 +59,8 @@ void expert_pool_dispatch(void* user, const float*, const int32_t*, const float*
     ExpertDispatch& d = *(ExpertDispatch*) user;
     if (d.failed) return;   // a previous layer already failed; do not make it worse
 
-    using namespace basalt::kernels::cpu;
+    using namespace basalt::models::museglimmer::kernels::cpu;
+    using namespace basalt::models::museglimmer::kernels::cpu;
     // Clause 3: the blob's internal offsets are compile-time constants, so a mismatched geometry does not
     // produce a wrong answer - it produces a walk off the end of the blob into the next expert's bytes, which
     // is finite and plausible.  Refuse, name the number, and let the driver report it.
@@ -84,7 +86,8 @@ static_assert(basalt::kernels::cpu::MAXT * 10 <= kMaxWindowEntries, "a verify wi
 
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out) {
-    using namespace basalt::kernels::cpu;
+    using namespace basalt::models::museglimmer::kernels::cpu;
+    using namespace basalt::models::museglimmer::kernels::cpu;
     if (d.failed) return;
     // the pack's hidden width: the rows of x_f and out, and the activation quantizers, are n_embd wide
     const int64_t NE_ = d.n_embd > 0 ? d.n_embd : (int64_t) H;
@@ -396,8 +399,8 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             return;
         }
         basalt::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale,
-                                              d.n_embd > 0 ? d.n_embd : (int64_t) basalt::kernels::cpu::H, cs);
-        basalt::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
+                                              d.n_embd > 0 ? d.n_embd : (int64_t) basalt::models::museglimmer::kernels::cpu::H, cs);
+        basalt::models::museglimmer::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
@@ -424,4 +427,4 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
 
 // ================================ THE RESIDENT ARENA ================================
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

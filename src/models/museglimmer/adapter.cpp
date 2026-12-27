@@ -5,6 +5,7 @@
 // (the pack's `meta.arch`), the tokenizer is o200k/llama4 (`pretok_cased` + `ignore_merges`), the tool dialect is ATEM
 // (`<atem:function_calls>`) and the reply has its own thinking channel.  There are no side tables (no per-layer
 // embeddings) and the pack carries no drafter (DFlash 2 is not packed yet).
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "models/museglimmer/adapter.hpp"
 #include "models/museglimmer/load/engine_local.hpp"
 #include "models/museglimmer/meta.hpp"

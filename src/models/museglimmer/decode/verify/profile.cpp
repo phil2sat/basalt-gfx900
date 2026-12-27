@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -17,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 std::string Verifier::profile_report() {
@@ -294,4 +295,4 @@ void Verifier::collect_profile() {
     ++prof_windows_;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

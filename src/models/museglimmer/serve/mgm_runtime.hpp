@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_runtime.hpp - the persistent driver over startup's loaded engine.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "../../../program/serve/state.hpp"
@@ -13,11 +14,12 @@
 #include <functional>
 #include <optional>
 
-namespace basalt::core {
-class ModelFile;
+namespace basalt::core { class ModelFile; }
+
+namespace basalt::models::museglimmer::core {
 class MtpDrafter;
-}  // namespace basalt::core
-namespace basalt::kernels { class PleTable; }
+}  // namespace basalt::models::museglimmer::core
+namespace basalt::models::museglimmer::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
 namespace basalt::vision { class HipEncoder; }
 
@@ -39,7 +41,7 @@ struct Context {
     const bool& no_spec;
     std::string& err;
     double& main_link_gbps;
-    basalt::core::ModelGeometry& g;
+    basalt::models::museglimmer::core::ModelGeometry& g;
     int64_t& K;
     std::vector<std::pair<int32_t, int32_t>>& profile;
     double& peer_hot_share;
@@ -49,10 +51,10 @@ struct Context {
     int32_t*& d_mrope;
     std::vector<int32_t>& mrope_host;
     std::string& cvec_summary;
-    basalt::core::SessionState& ss;
+    basalt::models::museglimmer::core::SessionState& ss;
     hipStream_t& main_stream;
     void* const& main_cs;
-    basalt::kernels::PleTable& ple_table;
+    basalt::models::museglimmer::kernels::PleTable& ple_table;
     basalt::vision::HipEncoder& vis_enc;
     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
     engine_local::GpuStage* const& last_st;
@@ -62,13 +64,13 @@ struct Context {
     std::vector<std::vector<engine_local::SlotSession>>& bslot_ss;
     std::vector<int64_t>& slot_cap;
     bool& slot0_is_solo;
-    basalt::core::MtpDrafter& mtp;
+    basalt::models::museglimmer::core::MtpDrafter& mtp;
     const bool& mtp_on;
-    const basalt::core::QsaState* const& mtp_kv;
+    const basalt::models::museglimmer::core::QsaState* const& mtp_kv;
     const int64_t& n_vocab;
     std::optional<basalt::program::grammar::PackVocab>& grammar_vocab;
-    basalt::core::NativeHead& native_head;
-    basalt::core::NativeHead& mtp_head;
+    basalt::models::museglimmer::core::NativeHead& native_head;
+    basalt::models::museglimmer::core::NativeHead& mtp_head;
     basalt::core::FileExpertSource& src;
     basalt::core::ExpertSource*& srcp;
     basalt::core::ExpertCache& xcache;
@@ -78,7 +80,7 @@ struct Context {
     std::vector<int32_t>& host_res;
     std::function<hipError_t(int32_t*)> res_put;
     int32_t*& d_res;
-    basalt::core::TokenHits& thits;
+    basalt::models::museglimmer::core::TokenHits& thits;
     const bool& graph_hits;
     int64_t& auto_lend_pct;
     int64_t& auto_ceiling;

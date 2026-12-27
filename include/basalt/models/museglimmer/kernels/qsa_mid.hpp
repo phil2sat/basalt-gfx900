@@ -6,8 +6,9 @@
 // for that shape: each tile's values are the bits dense_tc writes for it, so the two halves together are dense_tc's
 // output.  The query half runs on every SM; the gate half on a share of them beside the attention.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// dense_tc takes this projection (its bit in dense_tc_mask, the type, the shape) as whole 16-row tiles, the layout
 /// the halves reproduce; n_out a multiple of 512; and the device has the SMs to run the gate half beside the attention.
@@ -21,4 +22,4 @@ bool qsa_qproj_half_supported(int ggml_type, const void* weights, int n_in, int 
 void qsa_qproj_half(int ggml_type, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                     int half, int blocks, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

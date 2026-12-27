@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "basalt/models/museglimmer/decode/mtp.hpp"
@@ -14,7 +15,7 @@
 #include "basalt/models/museglimmer/kernels/qsa_decode_attn.hpp"
 #include <vector>
 
-namespace basalt::prefill::detail {
+namespace basalt::models::museglimmer::prefill::detail {
 
 // Either hipMalloc (owned, freed with the object) or a bump allocation from a borrowed region; with no base and
 // no region it only counts, which is how `bytes_needed` sizes the region.
@@ -77,14 +78,14 @@ struct Fp4Ptrs {
 
 const MmqPlan& mmq_plan();
 float* grp_scales(uint8_t* grp_d);
-void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
-                basalt::kernels::KvHostPools& st, bool& ok);
-basalt::kernels::QsaAttnPools pools_of(const basalt::kernels::KvHostPools& h, const int32_t* table);
+void take_stage(Alloc& o, const core::SessionState& ss, const basalt::models::museglimmer::kernels::QsaShapes& s,
+                basalt::models::museglimmer::kernels::KvHostPools& st, bool& ok);
+basalt::models::museglimmer::kernels::QsaAttnPools pools_of(const basalt::models::museglimmer::kernels::KvHostPools& h, const int32_t* table);
 uint64_t gdn_qkv_bytes(size_t T);
 uint64_t gdn_set_bytes(size_t T);
 uint64_t hc_set_bytes(size_t T);
 uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_batch, int64_t attn_batch,
-                       const basalt::kernels::QsaShapes& s);
+                       const basalt::models::museglimmer::kernels::QsaShapes& s);
 uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused);
 bool fused_layout(size_t T, bool src);
 bool fp4_pack();
@@ -94,4 +95,4 @@ bool fp4_every_layer();
 size_t group_rows_cap(size_t T);
 Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t n_expert);
 
-}  // namespace basalt::prefill::detail
+}  // namespace basalt::models::museglimmer::prefill::detail

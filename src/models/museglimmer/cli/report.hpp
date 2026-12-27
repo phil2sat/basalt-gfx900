@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <cstdint>
@@ -7,33 +8,32 @@
 
 namespace basalt::models::museglimmer { struct Options; }
 namespace basalt::models::museglimmer::engine_local { struct Drive; }
-namespace basalt::core {
+namespace basalt::core { class ExpertSource; class FileExpertSource; class ExpertCache; }
+namespace basalt::kernels::cpu { class ExpertPool; }
+
+namespace basalt::models::museglimmer::core {
 struct ModelGeometry;
 struct TokenGraph;
 struct SessionGraphs;
-class ExpertSource;
-class FileExpertSource;
-class ExpertCache;
 class Verifier;
 class MtpDrafter;
 }
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 class PleTable;
-namespace cpu { class ExpertPool; }
 }
 
 namespace basalt::models::museglimmer::cli {
 
 struct StatsReport {
     const Options& o;
-    const basalt::core::ModelGeometry& g;
+    const basalt::models::museglimmer::core::ModelGeometry& g;
     const engine_local::Drive& drive;
     const basalt::kernels::cpu::ExpertPool& pool;
-    const basalt::kernels::PleTable& ple_table;
+    const basalt::models::museglimmer::kernels::PleTable& ple_table;
     const basalt::core::ExpertSource* srcp;
     const basalt::core::ExpertCache& xcache;
-    const basalt::core::TokenGraph& tgraph;
-    const basalt::core::SessionGraphs& gr;
+    const basalt::models::museglimmer::core::TokenGraph& tgraph;
+    const basalt::models::museglimmer::core::SessionGraphs& gr;
     double decode_ms;
     int64_t phase_tokens;
     double ms_ple;
@@ -46,13 +46,13 @@ struct StatsReport {
 
 struct SpeculationReport {
     const Options& o;
-    const basalt::core::ModelGeometry& g;
+    const basalt::models::museglimmer::core::ModelGeometry& g;
     const engine_local::Drive& drive;
     const basalt::kernels::cpu::ExpertPool& pool;
     const basalt::core::FileExpertSource& src;
     const basalt::core::ExpertSource* srcp;
-    const basalt::core::Verifier& ver;
-    const basalt::core::MtpDrafter& mtp;
+    const basalt::models::museglimmer::core::Verifier& ver;
+    const basalt::models::museglimmer::core::MtpDrafter& mtp;
     int64_t rounds;
     int64_t drafts_ok;
     int64_t drafts_total;

@@ -1,9 +1,11 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/ple.hpp"
 
-namespace basalt::kernels {
+namespace basalt::kernels { struct SegRow; }
 
-struct SegRow;
+namespace basalt::models::museglimmer::kernels {
+
 
 // museglimmer single-token geometry: embd = the active shape's hidden size (2560 below, Flash-Next's; 2048 for the
 // shapes at that width), streams=4, history=9, convolution kernel=4/dilation=3. All buffers are caller-owned and
@@ -55,4 +57,4 @@ struct PleWindowArgs {
 };
 void native_ple_window(const PleWindowArgs& a, const PleWeights& w, void* stream);
 
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

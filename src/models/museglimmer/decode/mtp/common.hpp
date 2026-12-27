@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/models/museglimmer/decode/conversation_snapshot.hpp"
@@ -62,7 +63,7 @@
 #include "basalt/log.hpp"
 
 
-namespace basalt::core::mtp_detail {
+namespace basalt::models::museglimmer::core::mtp_detail {
 
 constexpr float EPS = 1e-6f;
 constexpr int GGML_Q8_0 = 8;
@@ -76,7 +77,7 @@ constexpr int64_t kDraftCtxPromptRows = 384;
 constexpr int64_t kDraftCtxPickRows = 64;
 
 double ms_since(Clock::time_point t);
-basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g);
+basalt::models::museglimmer::kernels::QsaShapes shapes_of(const ModelGeometry& g);
 bool read_file(const FileRange& r, std::vector<uint8_t>& out);
 
 }

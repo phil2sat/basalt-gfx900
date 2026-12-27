@@ -9,6 +9,7 @@
 //
 // Requires the native weights: every quantized projection must carry its GGUF blocks.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
@@ -26,7 +27,7 @@
 namespace basalt::core { class PeerExperts; }
 namespace basalt::kernels::cpu { class ExpertPool; }
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 
 struct PrefillStats {
     int64_t tokens = 0;
@@ -41,9 +42,9 @@ struct PrefillStats {
     double ms_ple = 0;
 };
 
-}  // namespace basalt::prefill
-namespace basalt::core { class MtpDrafter; }
-namespace basalt::prefill {
+}  // namespace basalt::models::museglimmer::prefill
+namespace basalt::models::museglimmer::core { class MtpDrafter; }
+namespace basalt::models::museglimmer::prefill {
 
 class Prefill {
 public:
@@ -67,8 +68,8 @@ public:
     /// `host_res`: the static residency table (n_layers x n_expert, slot or -1) or null; `cache` its slots.
     /// `borrow`/`borrow_bytes`: device memory to carve every buffer from (the top slots of the expert cache,
     /// lent for the prompt and refilled after it); null = allocate normally.
-    bool init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
-              core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
+    bool init(const basalt::core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
+              basalt::core::ExpertSource* src, const basalt::core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
               void* stream, std::string& err, void* borrow = nullptr, uint64_t borrow_bytes = 0);
 
     /// With borrowed buffers: lay them out again for chunks of `chunk` tokens (at most `init`'s) in `borrow` - a
@@ -131,17 +132,17 @@ public:
 
     /// multi-GPU: the experts the peer GPU holds are computed THERE for every routed-only prompt chunk up to a fixed size,
     /// with the rows crossing through host memory.  Allocates the peer's buffers for those chunks.
-    bool set_peer(core::PeerExperts* peer, std::string& err);
+    bool set_peer(basalt::core::PeerExperts* peer, std::string& err);
     /// The bytes `set_peer` takes on the peer card for chunks of up to `chunk` tokens (0: no peer share); the peer tier
     /// leaves them free when it sizes itself.
     static uint64_t peer_bytes(int64_t chunk);
     /// --peer-exclusive: experts only `peer` holds have no host copy; the prompt path copies them from its memory
     /// through host staging into the ring.  Independent of set_peer.
-    void set_ring_peer(core::PeerExperts* peer);
+    void set_ring_peer(basalt::core::PeerExperts* peer);
     /// A stage on another card than the main one: an expert with no pinned host copy that the cache on `device` holds
     /// (`res`: n_layers x n_expert slot or -1, read at every chunk) is copied from that card through host staging into
     /// the ring.  Null `res`: none.
-    void set_ring_remote(const int32_t* res, const core::ExpertCache* cache, int device);
+    void set_ring_remote(const int32_t* res, const basalt::core::ExpertCache* cache, int device);
     /// Off: the peer card's share (set_peer) is skipped, every expert of a chunk stays on this card - while the peer
     /// card runs a stage of the same prompt.
     void set_peer_share(bool on);
@@ -152,7 +153,7 @@ public:
     /// non-resident experts with a host copy that few of its tokens route to, instead of streaming them; their rows
     /// go to the tail of Dm unweighted, like the peer's, and the combine weights them. The share is set by
     /// set_cpu_share(). Only for a pool no other thread runs meanwhile. Null: every expert on the GPU.
-    void set_cpu_pool(kernels::cpu::ExpertPool* pool);
+    void set_cpu_pool(basalt::kernels::cpu::ExpertPool* pool);
     /// The share, 0 to 1 (default 0.6), of the streamed experts the CPU computes; 0 leaves them all to the GPU. Fixed
     /// for the run, so the output does not depend on timing.
     void set_cpu_share(double share);
@@ -212,7 +213,7 @@ private:
     bool run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err);
     bool drain_pipeline(std::string& err);
 
-    kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
+    basalt::kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
     Prefill* next_ = nullptr;
@@ -232,4 +233,4 @@ private:
     PrefillStats stats_;
 };
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

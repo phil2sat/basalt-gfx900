@@ -16,10 +16,11 @@
 // Weights are the GGUF row-major blocks; x_q8_1 holds ncols (1..8) columns of n_in / 32 q8_1 blocks.  n_in must be a
 // multiple of 512, x_q8_1 16-byte aligned.  Needs thread-block clusters.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 bool dense_tc_supported(int ggml_type, int n_in) noexcept;
 /// The same for this call's shape and weights: IQ3_S only where each 16-row tile takes a block
@@ -50,4 +51,4 @@ int dense_tc_mask();
 /// The weight types dense_tc takes: Q4_K, Q5_K, Q6_K, IQ4_XS, IQ3_S, Q3_K, Q2_0, Q8_0.
 bool dense_tc_type_on(int ggml_type) noexcept;
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

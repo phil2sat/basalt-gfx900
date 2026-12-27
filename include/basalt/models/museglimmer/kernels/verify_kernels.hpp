@@ -13,12 +13,13 @@
 //
 // Everything that varies per window (token ids, `n_keep`) is read from DEVICE memory so the kernels can be captured.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
 #include "basalt/kernels/gdn_window.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 inline constexpr int kVerifyMaxT = 8;   // Flash-Next's verify window (at most kDecMaxT)
 static_assert(kVerifyMaxT <= kDecMaxT, "the verify window fits the GDN window kernels");
@@ -185,4 +186,4 @@ void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream);
 /// last `window` cells: ids[q * ids_stride + j] = max(0, n_kv - window) + j and the record's width = the count.
 void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

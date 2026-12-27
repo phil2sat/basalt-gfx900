@@ -15,11 +15,12 @@
 // reference HIP backend does.  The CPU oracle and some batched HIP paths instead round activations to BF16.
 // Activation precision is therefore fixed by the oracle backend and batch geometry, not inferred from weights.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 #include <cstddef>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Geometry of the hyper-connection.  The real model: n_embd = 2560, hc = 4, hc_lr = 320.
 struct GrShapes {
@@ -82,4 +83,4 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
 void gr_write(const float* R, const float* block_out, const float* inject, const GrShapes& s, float* R_out,
               void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

@@ -1,4 +1,5 @@
 // src/models/museglimmer/kernels/fused_gdn.cu - see include/basalt/models/museglimmer/kernels/fused_gdn.hpp.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/fused_gdn.hpp"
 
 #include <hip/hip_runtime.h>
@@ -9,7 +10,7 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 constexpr int S = 128;          // state size (rows = cols = 128)
@@ -166,4 +167,4 @@ void fused_gdn_step_norm(float* state, const float* q, const float* k, const flo
     }
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

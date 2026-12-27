@@ -1,8 +1,9 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -56,11 +57,11 @@ void MtpDrafter::ctx_flush(hipStream_t cs) {
     (void) hipMemcpyAsync(dxids_, xpend_.data(), (size_t) n * 4, hipMemcpyHostToDevice, cs);
     if (rows_mapped_) {   // a Q8_0 head: the rows are read through the map, so the ids and their 2-bit rows only
         (void) hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
-        if (proxy_ != nullptr) basalt::kernels::q80_proxy_pack(head_->weights(), at, n, proxy_, n_tier1_, cs, dvocab_);
+        if (proxy_ != nullptr) basalt::models::museglimmer::kernels::q80_proxy_pack(head_->weights(), at, n, proxy_, n_tier1_, cs, dvocab_);
     } else {
         const int64_t row_bytes = (int64_t) head_->row_bytes();
-        basalt::kernels::gather_rows((const uint8_t*) head_->weights(), row_bytes, dxids_, n, dhead_ + at * row_bytes, cs);
-        if (proxy_ != nullptr) basalt::kernels::q5k_proxy_pack(dhead_, at, n, proxy_, n_tier1_, cs);
+        basalt::models::museglimmer::kernels::gather_rows((const uint8_t*) head_->weights(), row_bytes, dxids_, n, dhead_ + at * row_bytes, cs);
+        if (proxy_ != nullptr) basalt::models::museglimmer::kernels::q5k_proxy_pack(dhead_, at, n, proxy_, n_tier1_, cs);
         (void) hipMemcpyAsync(dvocab_ + at, dxids_, (size_t) n * 4, hipMemcpyDeviceToDevice, cs);
     }
     if (!diag_map_.empty()) std::copy(xpend_.begin(), xpend_.end(), diag_map_.begin() + at);

@@ -1,6 +1,7 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 // Internal Qwen4Exp S2 module. Include through s2_expert_grouped.cu to preserve dependencies and order.
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 // Plan v0.3 P6: experts GROUPED - one blob pointer per group (a VRAM slot or a mapped host blob read over PCIe),
 // every entry of the group (a token routed to that expert) computed from ONE read of each row.  Per entry the
@@ -293,4 +294,4 @@ __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long
     }
 }
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

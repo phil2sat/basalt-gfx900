@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -9,7 +10,7 @@
 #include <chrono>
 #include <string>
 
-namespace basalt::prefill::detail {
+namespace basalt::models::museglimmer::prefill::detail {
 
 using Clock = std::chrono::steady_clock;
 constexpr float EPS = 1e-6f;
@@ -17,10 +18,10 @@ constexpr float EPS = 1e-6f;
 // reads at run time: `sync_dims` copies them in at each entry (init, bytes_needed, layout_fits), before anything here
 // is read.  kFlash's are 2560/320/640/512 experts/10 picks; Qwen4-35B-A3B's 2048/256/512/256/8.
 struct Dims {
-    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE;
+    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, HC, K, NE;
     constexpr explicit Dims(const basalt::models::museglimmer::Shape& s)
         : N(s.embd), D(4 * s.embd), C(s.conv()), ZV(s.value()), HV(s.gdn_v), FF(s.ff), NH(s.heads), IDXD(s.idx_dim),
-          IDXQ(s.idx_q()), SFF(s.ff), LR(s.lr), K(10), NE(512) {}
+          IDXQ(s.idx_q()), SFF(s.ff), LR(s.lr), HC(4), K(10), NE(512) {}
 };
 inline Dims g_dims{basalt::models::museglimmer::kMuse};
 inline void sync_dims(const core::ModelGeometry& g) {
@@ -29,11 +30,12 @@ inline void sync_dims(const core::ModelGeometry& g) {
     g_dims.SFF = g.ffn_width();
     g_dims.K = g.n_expert_used;       // experts the router picks per token (0: a dense model)
     g_dims.NE = g.n_expert;
+    g_dims.HC = g.hc;                 // hyper-connection streams (0: a dense model - Muse Glimmer)
+    g_dims.LR = g.hc_lr;
 }
 inline const int64_t &N = g_dims.N, &D = g_dims.D, &C = g_dims.C, &ZV = g_dims.ZV, &HV = g_dims.HV, &FF = g_dims.FF,
                      &NH = g_dims.NH, &IDXD = g_dims.IDXD, &IDXQ = g_dims.IDXQ, &SFF = g_dims.SFF, &LR = g_dims.LR,
-                     &K = g_dims.K, &NE = g_dims.NE;
-constexpr int64_t HC = 4;
+                     &HC = g_dims.HC, &K = g_dims.K, &NE = g_dims.NE;
 // staging holds the largest blob of the pack (a native pack's blobs differ per layer)
 inline int64_t MAXBLOB() { return (int64_t) basalt::kernels::cpu::expert_layout().max_blob; }
 // host->device expert staging ring of a chunk below stream_all_min(): two groups of MMQ_GROUP experts, so a slot is
@@ -72,19 +74,19 @@ inline double ms_since(Clock::time_point t) { return std::chrono::duration<doubl
 
 void up_mix(Gemm& gm, const uint16_t* w_up, const uint16_t* lo16, float* gated, const float* R, const float* rs,
             const float* w_norm, float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
-const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
-bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
+const basalt::core::WeightRef* need(const core::LayerView& v, const char* suffix, std::string& err);
+bool native_proj(Gemm& gm, const basalt::core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0);
 /// A projection in whichever of the pack's two forms it is held: the GGUF blocks the pack keeps verbatim, or a BF16
 /// matrix resident in the arena.  `x_f16` / `x_bf16` are the activation's two images (either may be null when the
 /// pack does not need it).
-bool proj(Gemm& gm, const core::WeightRef* w, const uint16_t* x_f16, const uint16_t* x_bf16, float* Y, int64_t T,
+bool proj(Gemm& gm, const basalt::core::WeightRef* w, const uint16_t* x_f16, const uint16_t* x_bf16, float* Y, int64_t T,
           const std::string& name, std::string& err, int64_t ldy = 0);
-bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
+bool bf16_proj(Gemm& gm, const basalt::core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;
 /// BASALT_PREFILL_PROF=1: GPU events at the layer's phases (hyper-connection read and write, the attention block, the
 /// MoE), summed and printed per run.  A diagnostic only: nothing is recorded without the variable.
 void prof_mark(const char* tag, void* stream);
 void prof_report();
-}  // namespace basalt::prefill::detail
+}  // namespace basalt::models::museglimmer::prefill::detail

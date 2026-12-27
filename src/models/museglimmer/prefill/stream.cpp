@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "run.hpp"
 #include "basalt/models/museglimmer/prefill/prefill.hpp"
@@ -14,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::publish_route(int64_t layer) {
@@ -35,6 +36,7 @@ bool Prefill::Run::Chunk::publish_route(int64_t layer) {
 }
 
 bool Prefill::Run::Chunk::start_stream() {
+    if (g.hc == 0) return true;   // dense (Muse Glimmer): no routed experts to stream
     if (stream_all && first_stage && single_chunk && LB == 0 && LE == g.n_layers && !ppc && m.hist_on) {
         const size_t bytes = (size_t) g.n_layers * g.n_expert * sizeof(uint32_t);
         route_snapshot.stream = cs;
@@ -91,7 +93,7 @@ bool Prefill::Run::Chunk::start_stream() {
     peer_async = remote_device >= 0 && m.peer_stage.setup(remote_device, (size_t) MAXBLOB());
     if (threaded_issue) {
         issuer = std::thread([this] {
-            const core::OnDevice od(m.device);
+            const basalt::core::OnDevice od(m.device);
             PinnedCopyDecision pinned_copy;
             for (size_t idx = 0; idx < seq.size(); ++idx) {
                 while (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
@@ -136,4 +138,4 @@ bool Prefill::Run::Chunk::start_stream() {
     return true;
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

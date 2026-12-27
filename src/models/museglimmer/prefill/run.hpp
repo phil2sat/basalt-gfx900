@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "state.hpp"
 #include "layout.hpp"
@@ -24,7 +25,7 @@
 #include <vector>
 #include <future>
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 using namespace detail;
 
 /// The two-pass QSA scorer's device counters (--exp qsa_two_pass_check=1), logged and zeroed at a prompt's end.
@@ -45,7 +46,7 @@ struct Prefill::Run {
     int64_t n, pos0;
     std::string& err;
     Impl& m = *owner.impl_;
-    const core::OnDevice on_device{m.device};
+    const basalt::core::OnDevice on_device{m.device};
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     const Clock::time_point t_start = Clock::now();
@@ -53,8 +54,8 @@ struct Prefill::Run {
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     // the pack's own shapes (qsa_real_shapes() is kFlash's: 24 heads)
-    basalt::kernels::QsaShapes s = [&] {
-        basalt::kernels::QsaShapes q = basalt::kernels::qsa_real_shapes();
+    basalt::models::museglimmer::kernels::QsaShapes s = [&] {
+        basalt::models::museglimmer::kernels::QsaShapes q = basalt::models::museglimmer::kernels::qsa_real_shapes();
         q.n_head = g.n_head; q.n_head_kv = g.n_head_kv; q.head_dim = g.head_dim;
         q.idx_n_head = g.idx_q_heads; q.idx_dim = g.idx_key_dim; q.idx_block = g.idx_block;
         q.idx_top_k = g.idx_top_k; q.n_rot = g.n_rot;
@@ -74,7 +75,7 @@ struct Prefill::Run {
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
-                           m.region_bytes / ((uint64_t) (3 * basalt::kernels::ple_hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
+                           m.region_bytes / ((uint64_t) (3 * basalt::models::museglimmer::kernels::ple_hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
     std::string ple_next_err;
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
@@ -91,11 +92,12 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
+    bool muse_layer(int64_t l);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);
-    bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
-                       const core::WeightRef* wsu, const core::WeightRef* wsd);
+    bool shared_expert(const core::LayerView& v, const basalt::core::WeightRef* wgi, const basalt::core::WeightRef* wsg,
+                       const basalt::core::WeightRef* wsu, const basalt::core::WeightRef* wsd);
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
@@ -182,4 +184,4 @@ struct Prefill::Run::Chunk {
     bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
 };
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

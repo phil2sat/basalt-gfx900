@@ -20,6 +20,7 @@
 // A streamed slot (kv_mode 1, INT8) carries its residency map; a resident one a null map, which the resolve skips.
 // Rows are `steps`-indexed as in the single-sequence kernels (the row's own position and counts), INT8 or FP16 pools.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/kernels/kv_stream.hpp"
 #include "basalt/models/museglimmer/kernels/native_qsa_indexer.hpp"
@@ -36,7 +37,7 @@
 #define QSA_SEG_HD
 #endif
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 struct QsaSegSlot {
     uint16_t *k_pool = nullptr, *v_pool = nullptr;   ///< FP16 pools, or null
@@ -115,4 +116,4 @@ struct QsaSegCommit {
 /// native_qsa_indexer_commit_layers on that slot alone, bitwise.
 void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, const RopeScaling& scaling, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

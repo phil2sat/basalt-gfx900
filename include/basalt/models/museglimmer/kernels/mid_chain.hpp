@@ -8,10 +8,11 @@
 // first read and the second read is its dependent).  A hand-off wait that passes its bound sets the abort word and
 // falls through (wait_abort.hpp).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/kernels/gdn_window.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 constexpr int kMidChainMaxT = 8;
 
@@ -40,4 +41,4 @@ int mid_chain_ring_slots(int type_q, int type_z, int type_o);
 /// Enqueue the layer's middle on `stream`.  Aborts on invalid arguments.
 void mid_chain(const MidChainArgs& a, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

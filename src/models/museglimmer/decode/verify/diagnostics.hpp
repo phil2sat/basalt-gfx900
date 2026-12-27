@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -6,7 +7,7 @@
 #include <cstdio>
 #include <string>
 
-namespace basalt::core::verify_detail {
+namespace basalt::models::museglimmer::core::verify_detail {
 constexpr int kLiveMax = 16;
 extern std::atomic<Verifier*> g_live[kLiveMax];
 extern std::atomic<const Verifier*> g_diag_verifier;

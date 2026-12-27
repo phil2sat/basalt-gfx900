@@ -3,11 +3,12 @@
 // warps did, a block reads the columns' activations once into shared memory for all its rows, and a warp loads its
 // next row's weights while it computes this one.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 bool q6k_head_supported(int n_in, int ncols);
 /// y[j * n_out + r] = row r of `weights` (Q6_K, n_in / 256 blocks per row) . column j of `x_q8_1`
@@ -51,4 +52,4 @@ bool q6k_vhead_supported(int n_in, int n_out, int ncols);
 void q6k_vhead(const void* proxy, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                void* scratch, void* stream, const int* col_from = nullptr);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

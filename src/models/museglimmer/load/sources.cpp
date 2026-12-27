@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "context.hpp"
 
@@ -53,7 +54,9 @@ int sources(Context& context) {
     }
     basalt::core::ArenaExpertSource arena_src;
     basalt::core::ExpertSource* srcp = nullptr;
-    if (o.mmap_experts) {
+    // a DENSE model (Muse Glimmer: n_expert 0) has no routed experts, so there is no arena, no mmap source and no
+    // expert layout to match: `srcp` stays null and every expert path below sees its guard
+    if (g.n_expert > 0 && o.mmap_experts) {
         // The low-RAM mode: the experts come from the model file through the OS cache instead of a pinned copy in
         // RAM, for a machine whose GPU holds most of them but whose RAM cannot hold them all.
         if (!src.open(expert_files.experts, g.n_layers, g.n_expert, err)) {
@@ -61,7 +64,7 @@ int sources(Context& context) {
         }
         basalt::log::info("basalt generate", "experts via mmap (--mmap-experts)");
         srcp = &src;
-    } else {
+    } else if (g.n_expert > 0) {
         if (!arena_src.open(expert_files, g.n_layers, g.n_expert, /*threads=*/6, err, o.shared_expert_arena)) {
             return fatal_start_error(err);
         }

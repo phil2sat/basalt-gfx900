@@ -15,6 +15,7 @@
 // neither `rope_neox_apply` nor the indexer's pooling kernel takes any scaling argument: the config
 // enters once, here, at build time (`rope_scaling.hpp`).
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
@@ -26,7 +27,7 @@
 #define ROPE_HD
 #endif
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// ONE NEOX PAIR: `(a, b) -> (a*c - b*s, a*s + b*c)`.
 ///
@@ -63,4 +64,4 @@ void build_rope_table(int n_rot, const RopeScaling& scaling, int max_pos, float*
 void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int n_rot, const float* cos_tab,
                      const float* sin_tab, const int* pos, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

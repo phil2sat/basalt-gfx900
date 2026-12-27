@@ -1,9 +1,10 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <cstdint>
 
 #include "basalt/kernels/route_lossy.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 // Pinned HIP topk-moe contract for ONE token, n_expert experts, top k, softmax,
 // no selection bias, lower normalization clamp 2^-14, and scale 1.

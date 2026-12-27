@@ -2,8 +2,9 @@
 #include "basalt/kernels/hip_ops.hpp"
 // src/models/museglimmer/kernels/dec_moe_kernels.cuh - the decode MoE tail's route, stage, wait and test kernels (one TU: dec_moe.cu), on dec_moe.cuh's device code.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 
 // Block 0 plans GPU0's groups and publishes the ring's header; the other blocks quantize the FFN input (256 values
@@ -269,4 +270,4 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
 
 
 }  // namespace
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

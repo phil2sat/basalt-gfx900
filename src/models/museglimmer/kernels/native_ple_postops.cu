@@ -18,6 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/native_ple_postops.hpp"
 #include "basalt/models/museglimmer/kernels/native_gr_norm.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
@@ -33,7 +34,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 // the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had
 #define PLE_NS ple_2560
 #define PLE_N 2560
@@ -68,4 +69,4 @@ void native_ple_postops_batch(const float* key, float* hidden, const float* valu
     if (ple_wide()) ple_2560::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
     else ple_2048::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
 }
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

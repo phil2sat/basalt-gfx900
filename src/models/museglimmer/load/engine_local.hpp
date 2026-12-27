@@ -1,6 +1,7 @@
 // basalt/program/engine_local.hpp - program-level helpers and shapes used by more than one translation unit.
 // Private to src/program: nothing here is part of the engine's public surface.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include <atomic>
@@ -117,7 +118,7 @@ private:
 };
 /// The pool's adapter plus the wall-clock it spent, so the report can say how much of the token was the CPU.
 struct Drive {
-    basalt::core::ExpertDispatch d;
+    basalt::models::museglimmer::core::ExpertDispatch d;
     double cpu_ms = 0;
     int64_t calls = 0;
     /// The routing trace: written once per layer from the calling thread, so it needs no lock.
@@ -137,25 +138,25 @@ struct SplitDrive {
 };
 struct SlotDelete {
     bool own = true;
-    void operator()(basalt::core::SessionState* p) const { if (own) delete p; }
+    void operator()(basalt::models::museglimmer::core::SessionState* p) const { if (own) delete p; }
 };
-using SlotSession = std::unique_ptr<basalt::core::SessionState, SlotDelete>;
+using SlotSession = std::unique_ptr<basalt::models::museglimmer::core::SessionState, SlotDelete>;
 
 struct GpuStage {
     int dev = 0;
     int64_t lb = 0, le = 0;
     double pcie_frac = 0.0;
     basalt::core::WeightTable wt;
-    basalt::core::NativeDense dense;
-    basalt::core::NativeHead head;
-    basalt::core::SessionState ss;
+    basalt::models::museglimmer::core::NativeDense dense;
+    basalt::models::museglimmer::core::NativeHead head;
+    basalt::models::museglimmer::core::SessionState ss;
     hipStream_t stream = nullptr;
     basalt::core::ExpertCache cache;
     std::vector<std::pair<int32_t, int32_t>> profile;   ///< its layers' share of the profile, hottest first
     int32_t* d_res = nullptr;                            ///< the residency table on its device
-    basalt::core::Verifier ver;
-    basalt::core::Verifier ver_b;                        ///< the second chain's verifier (pipelined windows)
-    basalt::prefill::Prefill sp;
+    basalt::models::museglimmer::core::Verifier ver;
+    basalt::models::museglimmer::core::Verifier ver_b;                        ///< the second chain's verifier (pipelined windows)
+    basalt::models::museglimmer::prefill::Prefill sp;
     hipStream_t adapt_stream = nullptr;
     hipEvent_t adapt_ev = nullptr;
     bool adapt_live = false;                             ///< swaps of this request are in flight on it
@@ -176,11 +177,11 @@ struct PromptStage {
     std::set<std::string> skip;           ///< the tensors outside its layers
     uint64_t pool = 0;                    ///< its arena's bytes
     basalt::core::WeightTable wt;         ///< its rows point into the lent slots, where the image is copied
-    basalt::core::NativeDense dense;      ///< its native projections' rows (in the image) and their scratch
+    basalt::models::museglimmer::core::NativeDense dense;      ///< its native projections' rows (in the image) and their scratch
     uint8_t* image = nullptr;             ///< pinned: the weights' bytes, the arena then the native blocks
     uint64_t arena_bytes = 0, image_bytes = 0;
-    basalt::core::SessionState ss;        ///< carved per prompt in the lent slots
-    basalt::prefill::Prefill sp;
+    basalt::models::museglimmer::core::SessionState ss;        ///< carved per prompt in the lent slots
+    basalt::models::museglimmer::prefill::Prefill sp;
     hipStream_t stream = nullptr;
     basalt::core::StagedCopy state_in, state_back;   ///< its layers' state from the main session and back to it
     std::vector<int32_t> res;             ///< its layers' experts in the tier's slots (n_layers x n_expert, -1 elsewhere)

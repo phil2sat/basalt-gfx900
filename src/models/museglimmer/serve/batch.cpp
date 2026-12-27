@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/batch.cpp - the batch slots' rounds on kFlash: the shared rounds (batch_round.cpp) over
@@ -19,15 +20,15 @@ uint64_t QfnRuntime::row_hash(int t) {
 
 // one round of the active slots (the shared rounds): an idle slot is not touched, so it keeps the conversation it holds
 bool QfnRuntime::next_batch_window() {
-    constexpr int MR = basalt::kernels::kVerifyMaxT;
+    constexpr int MR = basalt::models::museglimmer::kernels::kVerifyMaxT;
     // the elastic KV: each slot's next cells backed ahead of its windows; beside a prompt read only from free
     // VRAM, and a slot that needs more than that waits for the read to end
     kv_wait.assign(bs.size(), 0);
     if (kv_floor > 0)
         for (int b = 0; b < (int) bs.size(); ++b) {
             if (!bs[(size_t) b].active) continue;
-            basalt::core::SessionState& u = *bslot_ss[0][(size_t) b];
-            const int64_t backed = basalt::core::session_kv_cells(u), at = bs[(size_t) b].p;
+            basalt::models::museglimmer::core::SessionState& u = *bslot_ss[0][(size_t) b];
+            const int64_t backed = basalt::models::museglimmer::core::session_kv_cells(u), at = bs[(size_t) b].p;
             if (at + 2 * MR + 64 <= backed) continue;
             std::string ke;
             if (!ov_active && ba_job) { ba_thr.join(); ba_job = false; }   // its copies land before the drain
@@ -148,7 +149,7 @@ bool QfnRuntime::next_batch_window() {
 // One window of the slots' segments on the verifier: segment i is reqs[i] in slot ss[i]'s state.  The last window's
 // commit lands first; each row's pick goes to win_out.
 bool QfnRuntime::slot_windows(QfnSlotSession* const* ss, const basalt::model::DecodeRequest* reqs, int n, std::string& e) {
-    constexpr int MR = basalt::kernels::kVerifyMaxT;
+    constexpr int MR = basalt::models::museglimmer::kernels::kVerifyMaxT;
     if (!commit_settle(e)) return false;
     int slots[MR] = {}, lens[MR] = {};
     int64_t pos[MR] = {};

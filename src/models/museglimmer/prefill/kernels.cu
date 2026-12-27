@@ -3,6 +3,7 @@
 // Every kernel is instantiated once per built shape and the entry points below dispatch on the active one.  A shape's
 // copy differs only in the widths it is compiled for (embd, hc_lr, the expert width, the head count), which is why
 // the bodies live in kernels_body.inc and not here.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
 #include "basalt/models/museglimmer/kernels/mrope.hpp"
 #include "basalt/models/museglimmer/kernels/native_router.hpp"
@@ -24,7 +25,7 @@
 
 #include "basalt/models/museglimmer/shape.hpp"
 
-namespace basalt::prefill {
+namespace basalt::models::museglimmer::prefill {
 
 // ONE SHAPE: Muse Glimmer's, once (qwen4exp instantiates this body three times and dispatches; this model has one
 // shape, so the entry points below are direct calls to its copy).
@@ -169,7 +170,7 @@ void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t 
 }
 void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const basalt::kernels::KvHostPools* host, const basalt::kernels::KvHostPools* stage) {
+               void* stream, const basalt::models::museglimmer::kernels::KvHostPools* host, const basalt::models::museglimmer::kernels::KvHostPools* stage) {
     {
         prefill_muse::kv_append(K, V, T, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale, stream, host, stage);
     }
@@ -215,4 +216,4 @@ void warm_prompt_kernels() {
     (void) (void) hipGetLastError();
 }
 
-}  // namespace basalt::prefill
+}  // namespace basalt::models::museglimmer::prefill

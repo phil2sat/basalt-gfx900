@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include "common.hpp"
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -13,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 struct Verifier::WindowRecorder {
     WindowRecorder(Verifier& v, int T, hipStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
@@ -64,7 +65,7 @@ struct Verifier::WindowRecorder {
     // is one of them or another plain kernel; never with the profile's stamps.
     const bool pdl = v_.pdl_rec_ && !v_.prof_on_;
     // the chain's kernels let their dependents in early (pdl.hpp), which stage their weights
-    const bool pdl2 = pdl && kernels::pdl2_requested();
+    const bool pdl2 = pdl && basalt::kernels::pdl2_requested();
 
     bool ple_side = false;
     bool ple_open = false;   // the PLE side branch is forked and not joined yet
@@ -73,7 +74,7 @@ struct Verifier::WindowRecorder {
     std::vector<int64_t> gdn_idx, qsa_idx;
     int64_t gdn_first = -1;
     bool lazy = false;
-    kernels::GdnCommitLayers lazy_args{};
+    basalt::kernels::GdnCommitLayers lazy_args{};
     bool lz_open = false;   // a lazy launch not joined yet
     bool ring_fork = false;   // the group's ring stream is joined in post
     int mid_ord = 0;   // the mid chain's launches so far in this graph
@@ -84,4 +85,4 @@ struct Verifier::WindowRecorder {
     bool fuse_head_gr = false;
 };
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

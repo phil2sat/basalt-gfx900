@@ -6,6 +6,7 @@
 // residual add.  The residual stream is `emb_` (one row per token: `Ht(t)`), the activations go through the window's
 // existing row buffers, and every projection is a native GGUF block read with `native_mmvq` over the window's T
 // columns (the pack keeps the quantized tensors as their GGUF blocks).
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -14,11 +15,12 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 bool Verifier::WindowRecorder::muse_pre(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     using namespace basalt::models::museglimmer;
     const int n = T;
     stamp(l, 0);
@@ -70,7 +72,8 @@ bool Verifier::WindowRecorder::muse_pre(int64_t l) {
 }
 
 bool Verifier::WindowRecorder::muse_post(int64_t l) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     using namespace basalt::models::museglimmer;
     const int n = T;
     stamp(l, 1);
@@ -103,7 +106,8 @@ bool Verifier::WindowRecorder::muse_post(int64_t l) {
 
 bool Verifier::WindowRecorder::muse_proj(const WeightRef* w, const std::string& name, const float* x, float* y,
                                         int64_t n_in, int64_t n_out) {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     if (w == nullptr || w->native_data == nullptr || w->native_type < 0) {
         err = name + " is not a native GGUF block in this pack (the window path reads the projected weights that way)";
         return false;
@@ -113,4 +117,4 @@ bool Verifier::WindowRecorder::muse_proj(const WeightRef* w, const std::string& 
     return true;
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

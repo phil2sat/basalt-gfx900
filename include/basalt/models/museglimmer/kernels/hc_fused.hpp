@@ -18,11 +18,12 @@
 //
 // `pf` / `pf_bytes`: up to four ranges (e.g. the next read's weights) prefetched into L2 once this read is done.
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 struct HcFusedArgs {
     int n_embd = 2560;                  ///< the shape's hidden size (2048 for Qwen4-35B-A3B; the FP8 chain needs it)
@@ -129,4 +130,4 @@ void hc_fused_set_debug(unsigned long long* dbg);
 /// *started once running.
 void hc_test_hold_sms(int k, int* go, int* started, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

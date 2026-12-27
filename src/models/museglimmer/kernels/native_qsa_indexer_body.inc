@@ -1,5 +1,6 @@
 // The QSA indexer's per-shape code (Q4_NS, Q4_SHAPE from the including file).
 // Generated from the single-shape kernel: the indexer's head width is the shape's idx_dim.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 namespace Q4_NS {
 namespace {
 constexpr int D = Q4_SHAPE.idx_dim, R = 4, ROT = 64, THREADS = 256;

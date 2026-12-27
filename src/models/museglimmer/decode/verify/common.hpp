@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 
 #include "basalt/models/museglimmer/decode/verify.hpp"
@@ -9,7 +10,7 @@
 #include <cstring>
 #include <string>
 
-namespace basalt::core::verify_detail {
+namespace basalt::models::museglimmer::core::verify_detail {
 
 constexpr float EPS = 1e-6f;
 using Clock = std::chrono::steady_clock;
@@ -31,8 +32,8 @@ inline bool mapped(size_t bytes, void** h, void** d) {
     return hipHostGetDevicePointer(d, *h, 0) == hipSuccess;
 }
 
-inline basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
-    basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+inline basalt::models::museglimmer::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+    basalt::models::museglimmer::kernels::QsaShapes s = basalt::models::museglimmer::kernels::qsa_real_shapes();
     s.n_head = g.n_head;
     s.n_head_kv = g.n_head_kv;
     s.head_dim = g.head_dim;
@@ -86,4 +87,4 @@ extern bool g_commit_async;
 void note_fallback(const char* what, int a, int b);
 double card_bandwidth(int dev);
 
-}  // namespace basalt::core::verify_detail
+}  // namespace basalt::models::museglimmer::core::verify_detail

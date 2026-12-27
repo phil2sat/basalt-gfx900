@@ -1,6 +1,7 @@
 // src/models/museglimmer/kernels/ngram.cpp - the PLE n-gram hash and the IQ4_NL table read.
 //
 // See include/basalt/models/museglimmer/kernels/ngram.hpp for the semantics, the rival readings, and the note on MADV_RANDOM.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/ngram.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/artifact/dequant.hpp"
@@ -29,7 +30,7 @@
 #include "basalt/log.hpp"
 
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 PleConsts ple_artifact_consts() {
     // the GGUF metadata, verbatim.  Written once here rather than derived, because `head_offsets` is
@@ -359,7 +360,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->n_rows = n_rows;
     }
     if (io.mode == PleIo::Mmap && io.lock && impl_->data != nullptr) {
-        // --ple-io ram: the table whole in anonymous memory on 2 MiB pages, held in RAM (core::RamTable, as
+        // --ple-io ram: the table whole in anonymous memory on 2 MiB pages, held in RAM (basalt::core::RamTable, as
         // DeepSeek-V4.1 and Hy4-flash keep theirs) instead of a 4 KiB-stuck file view.  Its bytes come with the
         // start's pass (io.reads), or with a pass of their own here.
         const uint64_t table_offset = impl_->file->data_start() + t->offset;
@@ -367,14 +368,14 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         delete impl_->file;
         impl_->file = nullptr;
         impl_->data = nullptr;
-        core::LoadPlan own;
-        if (!impl_->ram.open(gguf_path, table_offset, n_rows * (uint64_t) impl_->rb, core::RamTable::kNgramPart,
+        basalt::core::LoadPlan own;
+        if (!impl_->ram.open(gguf_path, table_offset, n_rows * (uint64_t) impl_->rb, basalt::core::RamTable::kNgramPart,
                              io.reads != nullptr ? *io.reads : own, err)) {
             close();
             return false;
         }
         if (io.reads == nullptr) {
-            core::Loader loader;
+            basalt::core::Loader loader;
             if (!loader.run(own, err)) {
                 close();
                 return false;
@@ -761,4 +762,4 @@ void PleTable::gather(const uint32_t* rows16, float* out2560) const {
     for (int h = 0; h < PLE_N_HEADS; ++h) read_row(rows16[h], out2560 + (size_t) h * impl_->hd);
 }
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

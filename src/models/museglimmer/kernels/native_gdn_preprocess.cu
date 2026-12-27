@@ -22,6 +22,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/kernels/native_gdn_preprocess.hpp"
 #include <hip/hip_runtime.h>
 #include "basalt/kernels/wave32.hpp"
@@ -32,7 +33,7 @@
 #include <initializer_list>
 #include <stdexcept>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 namespace {
 constexpr int S = 128;
 
@@ -198,4 +199,4 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
     out_norm<<<unsigned(heads), 256, 0, static_cast<hipStream_t>(stream)>>>(output, z, gamma, destination, epsilon);
     check_launch();
 }
-} // namespace basalt::kernels
+} // namespace basalt::models::museglimmer::kernels

@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -9,7 +10,7 @@
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
 #include <string>
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
 
 // The decode window's overlap structure (all always on): in windows of 2+ tokens the shared expert's side kernels run
@@ -33,7 +34,8 @@ bool Verifier::record_window(int T, hipStream_t cs, std::string& err) {
 }
 
 bool Verifier::WindowRecorder::run() {
-    using namespace basalt::kernels;
+    using namespace basalt::models::museglimmer::kernels;
+    using namespace basalt::models::museglimmer::kernels;
     if (!inputs()) return false;
     fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
@@ -54,4 +56,4 @@ bool Verifier::WindowRecorder::run() {
     return head();
 }
 
-}  // namespace basalt::core
+}  // namespace basalt::models::museglimmer::core

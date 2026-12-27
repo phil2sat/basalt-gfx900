@@ -1,3 +1,4 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/slot_session.cpp - a batch slot as a session of the shared batch driver: its windows on the
@@ -30,7 +31,7 @@ void QfnSlotSession::reset() {
     n_dr_ = 0;
 }
 
-int QfnSlotSession::batch_rows() const { return std::min(basalt::kernels::kVerifyMaxT, rt_.ver.max_t()); }
+int QfnSlotSession::batch_rows() const { return std::min(basalt::models::museglimmer::kernels::kVerifyMaxT, rt_.ver.max_t()); }
 int QfnSlotSession::max_window() const { return rt_.batch_spec ? rt_.S : 1; }
 int64_t QfnSlotSession::batch_context() const { return rt_.slot_cap[(size_t) b_]; }
 basalt::model::BatchShared& QfnSlotSession::batch_shared() { return rt_.slot_shared; }
@@ -40,8 +41,8 @@ hipStream_t QfnSlotSession::batch_stream() const { return rt_.ver.stream(); }
 bool QfnSlotSession::batch_reserve(const basalt::model::DecodeRequest&, std::string& err) { return rt_.commit_settle(err); }
 
 bool QfnSlotSession::batch_forward(const basalt::model::BatchView& v, std::string& err) {
-    QfnSlotSession* ss[basalt::kernels::kVerifyMaxT] = {};
-    if (v.n > basalt::kernels::kVerifyMaxT) { err = "a batch of more slots than the verifier's window"; return false; }
+    QfnSlotSession* ss[basalt::models::museglimmer::kernels::kVerifyMaxT] = {};
+    if (v.n > basalt::models::museglimmer::kernels::kVerifyMaxT) { err = "a batch of more slots than the verifier's window"; return false; }
     for (int i = 0; i < v.n; ++i) ss[i] = static_cast<QfnSlotSession*>(v.ss[i]);   // the driver checked they are this model's
     return rt_.slot_windows(ss, v.reqs, v.n, err);
 }
@@ -90,7 +91,7 @@ Result QfnSlotSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
 Result QfnSlotSession::decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) {
     QfnRuntime& rt = rt_;
     if (n != rt.win_segs) return {Status::Error, "museglimmer: the kept rows do not match the last window's segments"};
-    int nk[basalt::kernels::kVerifyMaxT] = {};
+    int nk[basalt::models::museglimmer::kernels::kVerifyMaxT] = {};
     for (int i = 0; i < n; ++i) {
         QfnSlotSession& s = *static_cast<QfnSlotSession*>(sessions[i]);
         if (kept[i] < 1 || kept[i] > s.rows_) return {Status::Error, "museglimmer: a kept row count out of range"};
@@ -127,7 +128,7 @@ Result QfnSlotSession::draft_begin(int32_t anchor, int64_t pos, int n) {
 // commit.  When not every slot can verify drafts (the window holds as many rows as slots), the slots likeliest to use
 // them draft and the others only advance their draft K/V.
 Result QfnSlotSession::draft_batch(basalt::model::ModelSession* const* peers, const int32_t*, const int64_t* pos, const int*, int count) {
-    constexpr int MR = basalt::kernels::kVerifyMaxT;
+    constexpr int MR = basalt::models::museglimmer::kernels::kVerifyMaxT;
     QfnRuntime& rt = rt_;
     if (!rt.batch_spec) return {Status::NotImplemented, "museglimmer: the slots draft nothing"};
     if (count < 1 || count > MR) return {Status::Error, "museglimmer: drafts for more slots than a window holds"};

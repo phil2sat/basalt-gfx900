@@ -29,10 +29,11 @@
 // column for the whole step and no barrier is needed anywhere in the recurrence.  (The decay must still be
 // applied BEFORE the rank-1 update - the test pins that.)
 #pragma once
+#include "basalt/models/museglimmer/shared_compat.hpp"
 
 #include <cstdint>
 
-namespace basalt::kernels {
+namespace basalt::models::museglimmer::kernels {
 
 /// Geometry of one GDN layer.  The real artifact: S = 128, h_k = 16, h_v = 48.
 struct GdnShapes {
@@ -85,4 +86,4 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream);
 void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t h_v, int64_t S,
                   float eps, void* stream);
 
-}  // namespace basalt::kernels
+}  // namespace basalt::models::museglimmer::kernels

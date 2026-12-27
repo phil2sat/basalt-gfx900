@@ -1,8 +1,9 @@
+#include "basalt/models/museglimmer/shared_compat.hpp"
 #include <chrono>
 #include <hip/hip_runtime.h>
 #include "common.hpp"
 
-namespace basalt::core {
+namespace basalt::models::museglimmer::core {
 
 using namespace mtp_detail;
 
@@ -49,7 +50,7 @@ bool MtpDrafter::is_hc8_matrix(const Tensor& t) {
 
 bool MtpDrafter::plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint64_t& out, std::string& err) {
     uint64_t dense = files.dense.size();
-    if (basalt::kernels::hc8_only()) {   // the dense blob without the matrices that are held as 8-bit copies only
+    if (basalt::models::museglimmer::kernels::hc8_only()) {   // the dense blob without the matrices that are held as 8-bit copies only
         std::vector<Tensor> tensors;
         if (!parse_index(files.index, tensors, err)) return false;
         uint64_t kept = 0;
@@ -60,7 +61,7 @@ bool MtpDrafter::plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint6
         dense = kept;
     }
     // the experts' blob: the layout's (native GGUF blocks) or the drafter's Q2_0 blob
-    uint64_t blob = basalt::kernels::cpu::BLOB;
+    uint64_t blob = basalt::models::museglimmer::kernels::cpu::BLOB;
     if (!files.experts_layout.empty() && files.experts_layout.exists()) {
         std::vector<uint8_t> text;
         if (!read_file(files.experts_layout, text)) { err = "mtp: cannot read " + files.experts_layout.path; return false; }
