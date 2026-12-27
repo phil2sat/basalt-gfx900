@@ -166,17 +166,20 @@ bool Verifier::WindowRecorder::head() {
                 return false;
             }
         }
-        if (g.hc == 0)
-            basalt::models::museglimmer::logit_softcap(v_.head_logits_, (int64_t) T * v_.n_vocab_,
-                                                        (float) g.logit_scale, (float) g.softcap, cs);
-        // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
-        // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
-        // fresh draw counter: a captured sampler would bake them in and replay the same draws forever.
-        SamplerParams sp;
-        sp.greedy = true;
-        sp.temperature = 0.0f;
-        sample_tokens(v_.head_logits_, T, (int) v_.n_vocab_, nullptr, 0, sp, v_.m_out_, cs);
     }
+    // BOTH head paths (the dense Muse head above and the hyper-connection head) have written `v_.head_logits_` here:
+    // the pack's softcap applies to the dense model (its `logit_scale`/`softcap`), and the greedy pick is recorded for
+    // both - inside the HC `else` neither ran for `g.hc == 0`, so `h_out_` kept the zero `mapped()` wrote.
+    if (g.hc == 0)
+        basalt::models::museglimmer::logit_softcap(v_.head_logits_, (int64_t) T * v_.n_vocab_,
+                                                   (float) g.logit_scale, (float) g.softcap, cs);
+    // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
+    // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
+    // fresh draw counter: a captured sampler would bake them in and replay the same draws forever.
+    SamplerParams sp;
+    sp.greedy = true;
+    sp.temperature = 0.0f;
+    sample_tokens(v_.head_logits_, T, (int) v_.n_vocab_, nullptr, 0, sp, v_.m_out_, cs);
     stamp(g.n_layers, 1);
     return true;
 }
