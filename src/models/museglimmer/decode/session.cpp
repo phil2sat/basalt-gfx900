@@ -440,6 +440,7 @@ bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, Sessi
                     void* stream, std::string& err) {
     if (!gr.captured || gr.n != g.n_layers) { err = "session_replay: not captured"; return false; }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const hipError_t e = hipGraphLaunch(gr.execs[l], cs);
@@ -458,6 +459,7 @@ bool session_replay_full(const ModelGeometry& g, int64_t pos, int32_t pos_base, 
         return false;
     }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
     for (int64_t l = 0; l < g.n_layers; ++l) {
         // `pre[l]` then `post[l]`, in the order `session_loop` uses.  The two are ordered on one stream, and
@@ -484,6 +486,7 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
         return false;
     }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
 
     // Four events PER LAYER rather than four reused ones: reusing them would need a synchronisation after
@@ -541,6 +544,7 @@ bool session_replay_stage_sweep(const ModelGeometry& g, int64_t pos, int32_t pos
     }
     if (k < 1 || k > 5) { err = "session_replay_stage_sweep: k must be 1..5"; return false; }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
 
     hipEvent_t a, b;
@@ -581,6 +585,7 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
         return false;
     }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     stage_token(g, pos, pos_base, s);
     const int64_t n = g.n_layers;
     const size_t r_floats = (size_t) g.hc * (size_t) g.n_embd;
@@ -716,7 +721,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     if (s.db == nullptr) { err = "session_loop: no doorbell; the loop has nothing to poll"; return false; }
 
     hipStream_t cs = (hipStream_t) stream;
-    if (!conversation_ring_prepare_write(s, g, pos, 1, stream, err)) return false;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     const int64_t k = s.k;
     const size_t parts_bytes = (size_t) k * g.n_embd * 4;
     ++gr.calls_total;
@@ -918,7 +923,7 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
                    SessionState& s, const float* parts, void* stream, bool sync_every_layer,
                    std::string& err) {
     hipStream_t cs = (hipStream_t) stream;
-    if (!conversation_ring_prepare_write(s, g, pos, 1, stream, err)) return false;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     int64_t gdn_index = 0;
 
     for (int64_t l = 0; l < g.n_layers; ++l) {
@@ -1035,6 +1040,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     if (!tg.captured) { err = "session_run_token: not captured"; return false; }
     if (y_miss_host != tg.y_src) { err = "session_run_token: the staging buffer is not the captured one"; return false; }
     hipStream_t cs = (hipStream_t) stream;
+    if (!conversation_ring_prepare_write(s, g, pos + (int64_t) pos_base, 1, stream, err)) return false;
     ++tg.calls;
     stage_token(g, pos, pos_base, s);
     doorbell_reset(*s.db);
