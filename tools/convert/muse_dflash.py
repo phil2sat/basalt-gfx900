@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from gguf_reader import GGUFFile
-from model_sections import ConvertError
+from model_sections import ConvertError, _dims
 
 
 _TARGET_ARCH = "museglimmer"
@@ -32,7 +32,7 @@ def _shape(tensors: dict[str, Any], name: str, expected: tuple[int, ...]):
     tensor = tensors.get(name)
     if tensor is None:
         raise ConvertError(f"DFlash GGUF: required tensor {name} is missing")
-    actual = tuple(int(d) for d in tensor.shape)
+    actual = tuple(_dims(tensor))   # the GGUF pads every shape to four dims (trailing 1s)
     if actual != expected:
         raise ConvertError(f"DFlash GGUF: {name} has shape {actual}, expected {expected}")
     return tensor
