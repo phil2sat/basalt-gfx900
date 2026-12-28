@@ -38,6 +38,10 @@ public:
     /// As CpuEncoder::encode (a picture's 768-wide rows or a video group's 1536-wide ones); the taps copy to the host
     /// and are for parity runs only.
     bool encode(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap = {});
+    Geometry geometry() const;
+    bool is_muse_glimmer() const;
+    int output_dim() const;
+    Size output_grid(Size canvas, bool video = false) const;
     /// As CpuEncoder::encode_padded (the class-token tower): the picture's bytes go to the device, which cuts the patch rows.
     bool encode_padded(const Image& img, std::vector<float>& out, const TapFn& tap = {});
 

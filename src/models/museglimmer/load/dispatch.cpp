@@ -175,6 +175,7 @@ int dispatch(Context& context) {
             .main_cs = main_cs,
             .ple_table = ple_table,
             .vis_enc = vis_enc,
+            .native_dense = *context.native_dense,
             .stages = stages,
             .last_st = last_st,
             .stage_of = stage_of,

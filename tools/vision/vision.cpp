@@ -110,7 +110,6 @@ int main(int argc, char** argv) {
     }
     if (!mp.open(file.range("vision/mmproj"), err)) { std::printf("ERR cannot load the vision encoder %s: %s\n", model.c_str(), err.c_str()); std::fflush(stdout); return 1; }
     Geometry geo;
-    if (max_tokens > 0) geo.max_tokens = std::max(max_tokens, geo.min_tokens);
     if (threads <= 0) threads = (int) std::max(1u, std::thread::hardware_concurrency() / 2);
     CpuEncoder cpu;
 #ifdef BASALT_VISION_HIP
@@ -120,7 +119,9 @@ int main(int argc, char** argv) {
 #ifdef BASALT_VISION_HIP
         // Sized and warmed at the largest picture before READY: the engine is started after this process and sizes
         // its expert cache from the memory that is left, so nothing may be allocated later.
-        if (!hip.init(mp, geo.max_tokens, err)) { std::printf("ERR cannot load the vision encoder: %s\n", err.c_str()); std::fflush(stdout); return 1; }
+        const int requested_tokens = max_tokens > 0 ? max_tokens : mp.hp().max_tokens;
+        if (!hip.init(mp, requested_tokens, err)) { std::printf("ERR cannot load the vision encoder: %s\n", err.c_str()); std::fflush(stdout); return 1; }
+        geo = hip.geometry();
         mp.release();   // the weights are on the device: give the mapped file back
 #else
         std::printf("ERR this build has no GPU encoder\n");
@@ -131,7 +132,17 @@ int main(int argc, char** argv) {
         std::printf("ERR cannot load the vision encoder: %s\n", err.c_str());
         std::fflush(stdout);
         return 1;
+    } else {
+        geo = cpu.geometry();
     }
+    if (!gpu && max_tokens > 0) geo.max_tokens = std::max(max_tokens, geo.min_tokens);
+    const bool muse = gpu ? hip.is_muse_glimmer() : cpu.is_muse_glimmer();
+    auto output_grid = [&](Size canvas, bool video) {
+#ifdef BASALT_VISION_HIP
+        if (gpu) return hip.output_grid(canvas, video);
+#endif
+        return cpu.output_grid(canvas, video);
+    };
     auto encode = [&](const std::vector<float>& patches, Size sz, std::vector<float>& out) {
 #ifdef BASALT_VISION_HIP
         if (gpu) return hip.encode(patches, sz, out);
@@ -145,10 +156,15 @@ int main(int argc, char** argv) {
         const Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
         const Size sz = fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;
-        normalize_planar(to_canvas(gray, sz), planar);
-        patchify(planar, sz, geo, patches);
+        const Image canvas = to_canvas(gray, sz, geo.lanczos);
+        if (muse) patchify_muse(canvas, geo, patches);
+        else {
+            normalize_planar(canvas, planar);
+            patchify(planar, sz, geo, patches);
+        }
         const bool ok = encode(patches, sz, out);
-        std::fprintf(stderr, "basalt-vision: warmed up at %d image tokens%s in %.1f s\n", sz.w / 32 * (sz.h / 32), ok ? "" : " (failed)",
+        const Size grid = output_grid(sz, false);
+        std::fprintf(stderr, "basalt-vision: warmed up at %d image tokens%s in %.1f s\n", grid.w * grid.h, ok ? "" : " (failed)",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - warm_t0).count());
     } else {
         std::fprintf(stderr, "basalt-vision: on the CPU, %d threads, no warm-up\n", threads);
@@ -166,7 +182,17 @@ int main(int argc, char** argv) {
             const auto t0 = std::chrono::steady_clock::now();
             std::string vid_path, out_path;
             VideoOptions vo;
-            vo.group_tokens = geo.max_tokens;
+            if (muse) {
+                vo.max_frames = 600;
+                vo.max_tokens = 76800;
+                vo.group_tokens = 256;
+                vo.alignment = 56;
+                vo.pixels_per_token = 6272;
+                vo.max_held_pixels = 512ll << 20;
+                vo.lanczos = true;
+            } else {
+                vo.group_tokens = geo.max_tokens;
+            }
             Video v;
             if (!parse_encv(line, vid_path, out_path, vo, err) || !read_video(vid_path, vo, v, err)) {
                 std::printf("ERR %s\n", err.c_str());
@@ -174,13 +200,27 @@ int main(int argc, char** argv) {
                 continue;
             }
             std::vector<float> patches, out;
-            patchify_video(v.frames, (int) v.indices.size(), v.canvas, geo, patches);
-            const int nx = v.canvas.w / 32, ny = v.canvas.h / 32, n = nx * ny;
-            const size_t per = (size_t) n * 4 * 1536;
+            if (!muse) patchify_video(v.frames, (int) v.indices.size(), v.canvas, geo, patches);
+            const Size grid = output_grid(v.canvas, true);
+            const int nx = grid.w, ny = grid.h, n = nx * ny;
+            const size_t per = patches.empty() ? 0 : patches.size() / (size_t) v.groups();
+            const size_t frame_bytes = (size_t) v.canvas.w * v.canvas.h * 3;
             FILE* o = std::fopen(out_path.c_str(), "wb");
             bool ok = o != nullptr;
             for (int gi = 0; ok && gi < v.groups(); ++gi) {
-                const std::vector<float> group(patches.begin() + gi * per, patches.begin() + (gi + 1) * per);
+                std::vector<float> group;
+                if (muse) {
+                    const int first = std::min(2 * gi, (int) v.indices.size() - 1);
+                    const int second = std::min(2 * gi + 1, (int) v.indices.size() - 1);
+                    std::vector<uint8_t> pair(frame_bytes * 2);
+                    std::memcpy(pair.data(), v.frames.data() + (size_t) first * frame_bytes, frame_bytes);
+                    std::memcpy(pair.data() + frame_bytes,
+                                v.frames.data() + (size_t) second * frame_bytes, frame_bytes);
+                    patchify_muse_video(pair, 2, v.canvas, geo, group);
+                } else {
+                    group.assign(patches.begin() + (ptrdiff_t) (gi * per),
+                                 patches.begin() + (ptrdiff_t) ((gi + 1) * per));
+                }
                 const int32_t hdr[5] = {0x31455653, n, nx, ny, n_embd};
                 ok = encode(group, v.canvas, out) && std::fwrite(hdr, sizeof hdr, 1, o) == 1 &&
                      std::fwrite(out.data(), sizeof(float) * (size_t) n_embd, (size_t) n, o) == (size_t) n;
@@ -207,10 +247,15 @@ int main(int argc, char** argv) {
         }
         const Size sz = fit_size(img.w, img.h, geo);
         std::vector<float> planar, patches, out;
-        normalize_planar(to_canvas(img, sz), planar);
-        patchify(planar, sz, geo, patches);
+        const Image canvas = to_canvas(img, sz, geo.lanczos);
+        if (muse) patchify_muse(canvas, geo, patches);
+        else {
+            normalize_planar(canvas, planar);
+            patchify(planar, sz, geo, patches);
+        }
         if (!encode(patches, sz, out)) { std::printf("ERR the vision encoder failed\n"); std::fflush(stdout); continue; }
-        const int nx = sz.w / 32, ny = sz.h / 32, n = nx * ny;
+        const Size grid = output_grid(sz, false);
+        const int nx = grid.w, ny = grid.h, n = nx * ny;
         FILE* o = std::fopen(out_path.c_str(), "wb");
         if (!o) { std::printf("ERR cannot write %s\n", out_path.c_str()); std::fflush(stdout); continue; }
         const int32_t hdr[5] = {0x31455653, n, nx, ny, n_embd};

@@ -712,6 +712,242 @@ inline unsigned blocks(size_t total, int per) { return (unsigned) ((total + per 
 
 }  // namespace
 
+
+#if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
+
+__global__ void __launch_bounds__(256) muse_gemm_f16_k(const float* __restrict__ X, const __half* __restrict__ W,
+                                                       float* __restrict__ Y, int M, int N, int K,
+                                                       int ldx, int x_offset) {
+    __shared__ float sA[64][17], sB[64][17];
+    const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * 16 + tx;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 64;
+    float acc[4][4] = {};
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+#pragma unroll
+        for (int i = tid; i < 64 * 16; i += 256) {
+            const int r = i >> 4, col = i & 15, gk = k0 + col;
+            const int gm = m0 + r, gn = n0 + r;
+            sA[r][col] = (gm < M && gk < K) ? X[(size_t) gm * ldx + x_offset + gk] : 0.0f;
+            sB[r][col] = (gn < N && gk < K) ? __half2float(W[(size_t) gn * K + gk]) : 0.0f;
+        }
+        __syncthreads();
+#pragma unroll
+        for (int kk = 0; kk < 16; ++kk) {
+            float a[4], b[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) a[i] = sA[i * 16 + ty][kk];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) b[j] = sB[j * 16 + tx][kk];
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[i][j] = fmaf(a[i], b[j], acc[i][j]);
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int gm = m0 + i * 16 + ty;
+        if (gm < M) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int gn = n0 + j * 16 + tx;
+                if (gn < N) Y[(size_t) gm * N + gn] = acc[i][j];
+            }
+        }
+    }
+}
+
+#else
+__global__ void __launch_bounds__(256) muse_gemm_f16_k(const float* __restrict__ X, const __half* __restrict__ W,
+                                                       float* __restrict__ Y, int M, int N, int K,
+                                                       int ldx, int x_offset) {
+    const size_t index = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t total = (size_t) M * N;
+    if (index >= total) return;
+    const int row = (int) (index / N), col = (int) (index % N);
+    const float* xr = X + (size_t) row * ldx + x_offset;
+    const __half* wr = W + (size_t) col * K;
+    float sum = 0.0f;
+    for (int k = 0; k < K; ++k) sum = fmaf(xr[k], __half2float(wr[k]), sum);
+    Y[index] = sum;
+}
+#endif
+
+__global__ void __launch_bounds__(256) muse_embed_k(float* x, const float* second, const float* bias,
+                                                     const float* pos, int n, int gx, int gy, int edge, int E) {
+    const int token = blockIdx.x;
+    const int px = token % gx, py = token / gx;
+    const float src_x = ((float) px + 0.5f) * (float) edge / (float) gx - 0.5f;
+    const float src_y = ((float) py + 0.5f) * (float) edge / (float) gy - 0.5f;
+    const float floor_x = floorf(src_x), floor_y = floorf(src_y);
+    const int x0 = max(0, min((int) floor_x, edge - 1));
+    const int x1 = max(0, min((int) floor_x + 1, edge - 1));
+    const int y0 = max(0, min((int) floor_y, edge - 1));
+    const int y1 = max(0, min((int) floor_y + 1, edge - 1));
+    const float dx = fmaxf(0.0f, fminf(src_x - floor_x, 1.0f));
+    const float dy = fmaxf(0.0f, fminf(src_y - floor_y, 1.0f));
+    for (int c = threadIdx.x; c < E; c += blockDim.x) {
+        const float p00 = pos[((size_t) y0 * edge + x0) * E + c];
+        const float p01 = pos[((size_t) y0 * edge + x1) * E + c];
+        const float p10 = pos[((size_t) y1 * edge + x0) * E + c];
+        const float p11 = pos[((size_t) y1 * edge + x1) * E + c];
+        const float top = p00 * (1.0f - dx) + p01 * dx;
+        const float bottom = p10 * (1.0f - dx) + p11 * dx;
+        x[(size_t) token * E + c] += second[(size_t) token * E + c] + bias[c] +
+                                       top * (1.0f - dy) + bottom * dy;
+    }
+}
+
+__global__ void __launch_bounds__(64) muse_layer_norm_k(const float* x, const float* w, const float* b, float* y,
+                                                         int rows, int cols, float eps) {
+    const int row = blockIdx.x, lane = threadIdx.x;
+    const float* src = x + (size_t) row * cols;
+    float* dst = y + (size_t) row * cols;
+    float sum = 0.0f;
+    for (int c = lane; c < cols; c += 64) sum += src[c];
+    for (int offset = 32; offset > 0; offset >>= 1) sum += __shfl_xor(sum, offset, 64);
+    const float mean = sum / (float) cols;
+    float square_sum = 0.0f;
+    for (int c = lane; c < cols; c += 64) {
+        const float delta = src[c] - mean;
+        square_sum += delta * delta;
+    }
+    for (int offset = 32; offset > 0; offset >>= 1) square_sum += __shfl_xor(square_sum, offset, 64);
+    const float inv = rsqrtf(square_sum / (float) cols + eps);
+    for (int c = lane; c < cols; c += 64) dst[c] = (src[c] - mean) * inv * w[c] + b[c];
+}
+
+__global__ void muse_copy_k(const float* x, float* y, size_t count) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) y[i] = x[i];
+}
+
+__global__ void muse_gather_k(const float* x, const int32_t* indices, float* y, int n, int cols) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (size_t) n * cols) return;
+    const int row = (int) (i / cols), col = (int) (i % cols);
+    y[i] = x[(size_t) indices[row] * cols + col];
+}
+
+__global__ void muse_add_bias_k(float* x, const float* bias, size_t count, int cols) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) x[i] += bias[i % (size_t) cols];
+}
+
+__global__ void muse_rope_k(float* q, float* k, const int32_t* pos_w, const int32_t* pos_h,
+                            int n, int E, int heads, int D, float theta) {
+    const int token = blockIdx.x;
+    const int axis_dim = D / 2;
+    const int pairs_per_axis = axis_dim / 2;
+    for (int idx = threadIdx.x; idx < heads * pairs_per_axis; idx += blockDim.x) {
+        const int head = idx / pairs_per_axis;
+        const int pair = idx % pairs_per_axis;
+        const int base = head * D;
+        const float inv = powf(theta, -(2.0f * pair) / (float) axis_dim);
+
+        const float aw = (float) pos_w[token] * inv;
+        float sw, cw;
+        sincosf(aw, &sw, &cw);
+        const int w0 = base + 2 * pair, w1 = w0 + 1;
+        const size_t qi0 = (size_t) token * E + w0, qi1 = (size_t) token * E + w1;
+        const size_t ki0 = qi0, ki1 = qi1;
+        const float q0 = q[qi0], q1 = q[qi1], k0 = k[ki0], k1 = k[ki1];
+        q[qi0] = q0 * cw - q1 * sw;
+        q[qi1] = q0 * sw + q1 * cw;
+        k[ki0] = k0 * cw - k1 * sw;
+        k[ki1] = k0 * sw + k1 * cw;
+
+        const float ah = (float) pos_h[token] * inv;
+        sincosf(ah, &sw, &cw);
+        const int h0 = base + axis_dim + 2 * pair, h1 = h0 + 1;
+        const size_t qh0 = (size_t) token * E + h0, qh1 = qh0 + 1;
+        const float qa = q[qh0], qb = q[qh1], ka = k[qh0], kb = k[qh1];
+        q[qh0] = qa * cw - qb * sw;
+        q[qh1] = qa * sw + qb * cw;
+        k[qh0] = ka * cw - kb * sw;
+        k[qh1] = ka * sw + kb * cw;
+    }
+}
+
+__global__ void __launch_bounds__(64) muse_attention_k(const float* q, const float* k, const float* v, float* out,
+                                                        const int32_t* window_begin, const int32_t* window_end,
+                                                        int n, int E, int heads, int D, bool global, float scale) {
+    const int token = blockIdx.x;
+    const int head = blockIdx.y;
+    const int lane = threadIdx.x;
+    const float* qr = q + (size_t) token * E + head * D;
+    const int begin = global ? 0 : window_begin[token];
+    const int end = global ? n : window_end[token];
+    float maximum = -INFINITY;
+    float denom = 0.0f;
+    float accum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int key = begin; key < end; ++key) {
+        const float* kr = k + (size_t) key * E + head * D;
+        float dot = 0.0f;
+        for (int d = lane; d < D; d += 64) dot = fmaf(qr[d], kr[d], dot);
+        for (int offset = 32; offset > 0; offset >>= 1) dot += __shfl_xor(dot, offset, 64);
+        const float score = dot * scale;
+        const float next_max = fmaxf(maximum, score);
+        const float alpha = isinf(maximum) ? 0.0f : expf(maximum - next_max);
+        const float beta = expf(score - next_max);
+        const float* vr = v + (size_t) key * E + head * D;
+        for (int d = lane; d < D; d += 64) {
+            accum[d / 64] = accum[d / 64] * alpha + beta * vr[d];
+        }
+        denom = denom * alpha + beta;
+        maximum = next_max;
+    }
+    for (int d = lane; d < D; d += 64) {
+        out[(size_t) token * E + head * D + d] = denom > 0.0f ? accum[d / 64] / denom : 0.0f;
+    }
+}
+
+__global__ void muse_residual_k(float* x, const float* y, const float* bias, size_t count, int cols) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) x[i] += y[i] + bias[i % (size_t) cols];
+}
+
+__global__ void muse_gelu_bias_k(float* x, const float* bias, size_t count, int cols) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float value = x[i] + (bias ? bias[i % (size_t) cols] : 0.0f);
+        x[i] = 0.5f * value * (1.0f + erff(value * 0.70710678118654752440f));
+    }
+}
+
+__global__ void muse_pool_k(const float* x, float* y, int gx, int gy, int E, int factor) {
+    const size_t count = (size_t) (gx / factor) * (gy / factor) * E;
+    const size_t index = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count) return;
+    const int Eindex = (int) (index % E);
+    const int pixel = (int) (index / E);
+    const int out_w = gx / factor;
+    const int ox = pixel % out_w, oy = pixel / out_w;
+    float sum = 0.0f;
+    for (int dy = 0; dy < factor; ++dy)
+        for (int dx = 0; dx < factor; ++dx) {
+            const int sx = ox * factor + dx, sy = oy * factor + dy;
+            sum += x[((size_t) sy * gx + sx) * E + Eindex];
+        }
+    y[index] = sum / (float) (factor * factor);
+}
+
+__global__ void muse_shuffle_k(const float* x, const int32_t* ds_perm, float* y,
+                               int n_pooled, int n_out, int E) {
+    const size_t count = (size_t) n_out * 4 * E;
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const int channel = (int) (i % E);
+    const int sub = (int) ((i / E) % 4);
+    const int out_token = (int) (i / ((size_t) E * 4));
+    const int source = ds_perm[out_token * 4 + sub];
+    if (source < 0 || source >= n_pooled) return;
+    y[i] = x[(size_t) source * E + channel];
+}
+
 void launch_embed_finish(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, hipStream_t s) {
     embed_finish_k<<<n, 128, 0, s>>>(x, bias, pos_table, gx, gy);
 }
@@ -792,6 +1028,61 @@ void launch_to_bf16(const float* x, __hip_bfloat16* y, size_t count, hipStream_t
 }
 
 #if defined(BASALT_HIP)
+
+void launch_muse_gemm_f16(const float* X, const __half* W, float* Y, int M, int N, int K,
+                          int ldx, int x_offset, hipStream_t s) {
+    if (M <= 0 || N <= 0 || K <= 0) return;
+    const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));
+    const dim3 block(16, 16);
+    muse_gemm_f16_k<<<grid, block, 0, s>>>(X, W, Y, M, N, K, ldx, x_offset);
+}
+void launch_muse_embed(float* x, const float* second, const float* bias, const float* pos,
+                       int n, int gx, int gy, int edge, int embd, hipStream_t s) {
+    if (n > 0) muse_embed_k<<<n, 256, 0, s>>>(x, second, bias, pos, n, gx, gy, edge, embd);
+}
+void launch_muse_layer_norm(const float* x, const float* w, const float* b, float* y,
+                            int n, int cols, float eps, hipStream_t s) {
+    if (n > 0) muse_layer_norm_k<<<n, 64, 0, s>>>(x, w, b, y, n, cols, eps);
+}
+void launch_muse_copy(const float* x, float* y, size_t count, hipStream_t s) {
+    if (count > 0) muse_copy_k<<<blocks(count, 256), 256, 0, s>>>(x, y, count);
+}
+void launch_muse_gather(const float* x, const int32_t* indices, float* y, int n, int cols, hipStream_t s) {
+    if (n > 0 && cols > 0) muse_gather_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, indices, y, n, cols);
+}
+void launch_muse_add_bias(float* x, const float* bias, int n, int cols, hipStream_t s) {
+    if (n > 0 && cols > 0) muse_add_bias_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, bias, (size_t) n * cols, cols);
+}
+void launch_muse_rope(float* q, float* k, const int32_t* pos_w, const int32_t* pos_h,
+                      int n, int embd, int heads, int head_dim, float theta, hipStream_t s) {
+    if (n > 0) muse_rope_k<<<n, 256, 0, s>>>(q, k, pos_w, pos_h, n, embd, heads, head_dim, theta);
+}
+void launch_muse_attention(const float* q, const float* k, const float* v, float* out,
+                           const int32_t* window_begin, const int32_t* window_end,
+                           int n, int embd, int heads, int head_dim, bool global, float scale, hipStream_t s) {
+    if (n > 0 && heads > 0) muse_attention_k<<<dim3(n, heads), 64, 0, s>>>(q, k, v, out, window_begin, window_end,
+                                                                          n, embd, heads, head_dim, global, scale);
+}
+void launch_muse_residual(float* x, const float* y, const float* bias, int n, int cols, hipStream_t s) {
+    if (n > 0 && cols > 0) muse_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, y, bias, (size_t) n * cols, cols);
+}
+void launch_muse_gelu_bias(float* x, const float* bias, size_t count, int cols, hipStream_t s) {
+    if (count > 0) muse_gelu_bias_k<<<blocks(count, 256), 256, 0, s>>>(x, bias, count, cols);
+}
+void launch_muse_pool(const float* x, float* y, int gx, int gy, int embd, int factor, hipStream_t s) {
+    if (factor == 1) {
+        launch_muse_copy(x, y, (size_t) gx * gy * embd, s);
+    } else {
+        const size_t count = (size_t) (gx / factor) * (gy / factor) * embd;
+        if (count > 0) muse_pool_k<<<blocks(count, 256), 256, 0, s>>>(x, y, gx, gy, embd, factor);
+    }
+}
+void launch_muse_shuffle(const float* x, const int32_t* ds_perm, float* y,
+                         int n_pooled, int n_out, int embd, hipStream_t s) {
+    const size_t count = (size_t) n_out * 4 * embd;
+    if (count > 0) muse_shuffle_k<<<blocks(count, 256), 256, 0, s>>>(x, ds_perm, y, n_pooled, n_out, embd);
+}
+
 void launch_gemm_bf16(const __hip_bfloat16* X, const __hip_bfloat16* W, float* Y, int M, int N, int K, hipStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((M + 63) / 64));

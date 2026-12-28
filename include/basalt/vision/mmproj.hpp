@@ -26,6 +26,13 @@ struct TensorRef {
 struct Hparams {
     int image_size = 0, patch = 0, embd = 0, ffn = 0, layers = 0, heads = 0, merge = 0, proj = 0;
     int min_pixels = 0;   ///< smallest input area in pixels, when the file states one
+    int max_tokens = 4096;
+    int window_side = 0;
+    int sparse_factor = 1;
+    int video_pool_factor = 1;
+    float rope_theta = 10000.0f;
+    bool use_lanczos = false;
+    bool muse_glimmer = false;
     float eps = 0.f;
     float mean[3] = {0, 0, 0}, std[3] = {1, 1, 1};
 };
@@ -38,9 +45,9 @@ public:
     Mmproj& operator=(const Mmproj&) = delete;
 
     /// Reads the projector GGUF at `range` in place (a whole file, or the `vision/mmproj` section of a .basalt; mapped
-    /// when the file system refuses unbuffered reads), parses the header and checks it is the `projector` type.  False
-    /// with `err` otherwise.
-    bool open(const core::FileRange& range, std::string& err, const char* projector = "qwen3vl_merger");
+    /// when the file system refuses unbuffered reads). A non-null `projector` requires an exact type match; otherwise
+    /// the type is detected from the GGUF metadata. False with `err` on an invalid or unsupported file.
+    bool open(const core::FileRange& range, std::string& err, const char* projector = nullptr);
 
     /// Drops the file's bytes: tensor pointers are invalid afterwards, hp() stays.  For callers that copied the weights.
     void release();
@@ -62,5 +69,10 @@ private:
     std::string projector_;
     std::map<std::string, TensorRef> tensors_;
 };
+
+/// Converts F32, F16, or BF16 scalar tensor storage to F32.
+bool tensor_to_f32(const TensorRef& tensor, std::vector<float>& out, std::string& err);
+/// Converts F32, F16, or BF16 scalar tensor storage to F16 bit patterns.
+bool tensor_to_f16(const TensorRef& tensor, std::vector<uint16_t>& out, std::string& err);
 
 }  // namespace basalt::vision

@@ -5,8 +5,10 @@
 #include "basalt/platform/memory.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace basalt::vision {
 
@@ -151,8 +153,9 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         kv[key] = read_value(c, t);
     }
     if (!c.ok) { err = "truncated GGUF metadata"; return false; }
-    if (arch != "clip" || proj_type != projector) {
-        err = std::string("not a ") + projector + " projector (architecture '" + arch + "', projector '" + proj_type + "')";
+    if (arch != "clip" || proj_type.empty() || (projector != nullptr && proj_type != projector)) {
+        const std::string expected = projector != nullptr ? projector : "CLIP";
+        err = "not a " + expected + " projector (architecture '" + arch + "', projector '" + proj_type + "')";
         return false;
     }
     auto num = [&](const char* k, double def, bool must = true) {
@@ -171,9 +174,17 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
     hp_.heads = (int) num("clip.vision.attention.head_count", 0);
     hp_.merge = (int) num("clip.vision.spatial_merge_size", kv.count("clip.vision.projector.scale_factor") ? num("clip.vision.projector.scale_factor", 2, false) : 2, false);
     hp_.min_pixels = (int) num("clip.vision.image_min_pixels", 0, false);
-    projector_ = projector;
+    projector_ = proj_type;
     hp_.proj = (int) num("clip.vision.projection_dim", 0);
     hp_.eps = (float) num("clip.vision.attention.layer_norm_epsilon", 1e-6, false);
+    hp_.muse_glimmer = projector_ == "muse-glimmer-1.5";
+    if (hp_.muse_glimmer) {
+        hp_.max_tokens = 1024;
+        hp_.sparse_factor = 4;
+        hp_.video_pool_factor = 2;
+        hp_.rope_theta = 10000.0f;
+        hp_.use_lanczos = true;
+    }
     if (!err.empty()) return false;
     for (const char* k : {"clip.vision.image_mean", "clip.vision.image_std"}) {
         auto it = kv.find(k);
@@ -208,7 +219,95 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         r.data = base + data0 + t.off;
         tensors_[t.name] = std::move(r);
     }
+    if (hp_.muse_glimmer) {
+        const TensorRef* position = find("v.position_embd.weight");
+        if (position == nullptr || position->ne.size() != 2 ||
+            position->ne[0] != hp_.embd || position->ne[1] <= 0) {
+            err = "Muse Glimmer projector has an incompatible position embedding tensor";
+            return false;
+        }
+        const int edge = (int) std::lround(std::sqrt((double) position->ne[1]));
+        if (edge < 2 || (int64_t) edge * edge != position->ne[1]) {
+            err = "Muse Glimmer position embedding is not a square grid";
+            return false;
+        }
+        hp_.window_side = edge;
+    }
     return true;
+}
+
+
+namespace {
+
+float f16_to_float(uint16_t bits) {
+    _Float16 value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return (float) value;
+}
+
+float bf16_to_float(uint16_t bits) {
+    const uint32_t word = (uint32_t) bits << 16;
+    float value;
+    std::memcpy(&value, &word, sizeof(value));
+    return value;
+}
+
+uint16_t float_to_f16(float value) {
+    const _Float16 half = (_Float16) value;
+    uint16_t bits;
+    std::memcpy(&bits, &half, sizeof(bits));
+    return bits;
+}
+
+}  // namespace
+
+bool tensor_to_f32(const TensorRef& tensor, std::vector<float>& out, std::string& err) {
+    const int64_t elements = tensor.elems();
+    if (elements < 0 || (uint64_t) elements > (std::numeric_limits<size_t>::max)() / sizeof(float)) {
+        err = "tensor " + tensor.name + " has an invalid element count";
+        return false;
+    }
+    const size_t count = (size_t) elements;
+    out.resize(count);
+    if (tensor.type == 0) {
+        std::memcpy(out.data(), tensor.data, count * sizeof(float));
+        return true;
+    }
+    if (tensor.type == 1 || tensor.type == 30) {
+        const auto* source = static_cast<const uint16_t*>(tensor.data);
+        for (size_t i = 0; i < count; ++i) {
+            out[i] = tensor.type == 1 ? f16_to_float(source[i]) : bf16_to_float(source[i]);
+        }
+        return true;
+    }
+    err = "tensor " + tensor.name + " has an unsupported scalar type " + std::to_string(tensor.type);
+    return false;
+}
+
+bool tensor_to_f16(const TensorRef& tensor, std::vector<uint16_t>& out, std::string& err) {
+    const int64_t elements = tensor.elems();
+    if (elements < 0 || (uint64_t) elements > (std::numeric_limits<size_t>::max)() / sizeof(uint16_t)) {
+        err = "tensor " + tensor.name + " has an invalid element count";
+        return false;
+    }
+    const size_t count = (size_t) elements;
+    out.resize(count);
+    if (tensor.type == 1) {
+        std::memcpy(out.data(), tensor.data, count * sizeof(uint16_t));
+        return true;
+    }
+    if (tensor.type == 0) {
+        const auto* source = static_cast<const float*>(tensor.data);
+        for (size_t i = 0; i < count; ++i) out[i] = float_to_f16(source[i]);
+        return true;
+    }
+    if (tensor.type == 30) {
+        const auto* source = static_cast<const uint16_t*>(tensor.data);
+        for (size_t i = 0; i < count; ++i) out[i] = float_to_f16(bf16_to_float(source[i]));
+        return true;
+    }
+    err = "tensor " + tensor.name + " has an unsupported scalar type " + std::to_string(tensor.type);
+    return false;
 }
 
 const TensorRef* Mmproj::find(const std::string& name) const {

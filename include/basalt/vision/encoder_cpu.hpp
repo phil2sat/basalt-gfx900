@@ -11,6 +11,7 @@
 
 #include "basalt/vision/mmproj.hpp"
 #include "basalt/vision/preprocess.hpp"
+#include "basalt/vision/muse_glimmer_layout.hpp"
 
 namespace basalt::vision {
 
@@ -32,6 +33,11 @@ public:
     /// of whole cells (patch x merge pixels a side; patchify_padded). out: [cells][proj] floats, the cells in raster order.
     bool encode_padded(const Image& img, std::vector<float>& out, const TapFn& tap = {});
 
+    Geometry geometry() const { return geometry_; }
+    bool is_muse_glimmer() const { return muse_; }
+    int output_dim() const { return mp_ ? mp_->hp().proj : 0; }
+    Size output_grid(Size canvas, bool video = false) const;
+
 private:
     struct Layer {
         const float *ln1w, *ln1b, *ln2w, *ln2b, *bqkv, *bo, *bup, *bdown;
@@ -39,7 +45,23 @@ private:
         const float *ls1 = nullptr, *ls2 = nullptr;   ///< the class-token tower's layer scales
     };
     bool init_cls(const Mmproj& mp, std::string& err);
+    bool init_muse(const Mmproj& mp, std::string& err);
+    bool encode_muse(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap);
+    struct MuseLayer {
+        std::vector<uint16_t> q, k, v, out, up, down;
+        std::vector<float> q_bias, k_bias, v_bias, out_bias, up_bias, down_bias;
+        std::vector<float> ln1w, ln1b, ln2w, ln2b;
+    };
     const Mmproj* mp_ = nullptr;
+    Geometry geometry_{};
+    bool muse_ = false;
+    int muse_pos_side_ = 0;
+    std::vector<uint16_t> muse_patch_w0_, muse_patch_w1_;
+    std::vector<float> muse_patch_bias_, muse_position_;
+    std::vector<float> muse_pre_ln_w_, muse_pre_ln_b_, muse_post_ln_w_, muse_post_ln_b_;
+    std::vector<MuseLayer> muse_layers_;
+    std::vector<uint16_t> muse_mm0_, muse_mm1_, muse_mm2_;
+    int muse_mm0_hidden_ = 0, muse_mm1_hidden_ = 0;
     int threads_ = 1;
     bool round_ = false, f16_ = false;
     std::vector<Layer> layers_;

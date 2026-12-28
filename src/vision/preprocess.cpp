@@ -62,6 +62,40 @@ bool decode_image(const uint8_t* data, size_t len, Image& out, std::string& err,
 Size fit_size(int w, int h, const Geometry& g) {
     if (w <= 0 || h <= 0) return {0, 0};
     const int f = g.patch * g.merge;
+    if (g.muse_glimmer) {
+        double patch_h = (double) h / f;
+        double patch_w = (double) w / f;
+        const double ratio = patch_h > 0.0 ? patch_w / patch_h : 1.0;
+        if (patch_h * patch_w > (double) g.max_tokens) {
+            patch_h = std::sqrt((double) g.max_tokens / ratio);
+            patch_w = patch_h * ratio;
+        }
+        const int heights[2] = {(int) std::floor(patch_h), (int) std::ceil(patch_h)};
+        const int widths[2] = {(int) std::floor(patch_w), (int) std::ceil(patch_w)};
+        const double target_ar = (double) h / (double) w;
+        int best_h = -1, best_w = -1;
+        double best_delta = 0.0;
+        for (int ih = 0; ih < 2; ++ih) {
+            for (int iw = 0; iw < 2; ++iw) {
+                const int candidate_h = heights[ih], candidate_w = widths[iw];
+                if (candidate_h < 1 || candidate_w < 1 ||
+                    (int64_t) candidate_h * candidate_w > g.max_tokens) continue;
+                const double delta = std::fabs((double) candidate_h / candidate_w - target_ar);
+                const int candidate_tokens = candidate_h * candidate_w;
+                const int best_tokens = best_h * best_w;
+                if (best_h < 0 || delta < best_delta || (delta == best_delta && candidate_tokens > best_tokens)) {
+                    best_h = candidate_h;
+                    best_w = candidate_w;
+                    best_delta = delta;
+                }
+            }
+        }
+        if (best_h < 0) {
+            best_h = std::max(1, (int) std::lround(patch_h));
+            best_w = std::max(1, (int) std::lround(patch_w));
+        }
+        return {best_w * f, best_h * f};
+    }
     const int64_t min_px = (int64_t) g.min_tokens * f * f, max_px = (int64_t) g.max_tokens * f * f;
     // the reference smart_resize's arithmetic: doubles, and Python round() (nearbyint rounds half to even in the
     // default rounding mode)
@@ -174,6 +208,68 @@ std::vector<uint8_t> resample_y(const uint8_t* src, int iw, int oh, const Taps& 
     return dst;
 }
 
+
+double sinc_lanczos(double x) {
+    if (x == 0.0) return 1.0;
+    const double px = x * 3.141592653589793238462643383279502884;
+    return std::sin(px) / px;
+}
+
+Taps make_lanczos_taps(int in, int out) {
+    constexpr int kBits = 22;
+    const double scale = (double) in / out;
+    const double filter_scale = std::max(1.0, scale);
+    const double support = 3.0 * filter_scale;
+    Taps taps;
+    taps.ksize = (int) std::ceil(support) * 2 + 1;
+    taps.start.resize(out);
+    taps.count.resize(out);
+    taps.w.assign((size_t) out * taps.ksize, 0);
+    std::vector<double> weights((size_t) taps.ksize);
+    for (int o = 0; o < out; ++o) {
+        const double center = (o + 0.5) * scale;
+        int first = (int) (center - support + 0.5);
+        int last = (int) (center + support + 0.5);
+        first = std::max(first, 0);
+        last = std::min(last, in) - first;
+        const double inverse_scale = 1.0 / filter_scale;
+        double total = 0.0;
+        for (int i = 0; i < last; ++i) {
+            const double x = (i + first - center + 0.5) * inverse_scale;
+            weights[(size_t) i] = std::fabs(x) < 3.0
+                ? sinc_lanczos(x) * sinc_lanczos(x / 3.0) : 0.0;
+            total += weights[(size_t) i];
+        }
+        for (int i = 0; i < last; ++i) {
+            const double value = total != 0.0 ? weights[(size_t) i] / total : weights[(size_t) i];
+            const double fixed = value * (double) (1 << kBits);
+            taps.w[(size_t) o * taps.ksize + i] = (int32_t) (fixed + (value < 0.0 ? -0.5 : 0.5));
+        }
+        taps.start[(size_t) o] = first;
+        taps.count[(size_t) o] = last;
+    }
+    return taps;
+}
+
+Image resize_lanczos(const Image& src, int width, int height) {
+    Image out;
+    out.w = width;
+    out.h = height;
+    const bool resize_x = width != src.w;
+    const bool resize_y = height != src.h;
+    if (resize_x && resize_y) {
+        const auto intermediate = resample_x(src.rgb.data(), src.w, src.h, width, make_lanczos_taps(src.w, width));
+        out.rgb = resample_y(intermediate.data(), width, height, make_lanczos_taps(src.h, height));
+    } else if (resize_x) {
+        out.rgb = resample_x(src.rgb.data(), src.w, src.h, width, make_lanczos_taps(src.w, width));
+    } else if (resize_y) {
+        out.rgb = resample_y(src.rgb.data(), src.w, height, make_lanczos_taps(src.h, height));
+    } else {
+        out.rgb = src.rgb;
+    }
+    return out;
+}
+
 Image resize_bicubic(const Image& s, int ow, int oh) {
     Image d;
     d.w = ow;
@@ -195,9 +291,14 @@ Image resize_bicubic(const Image& s, int ow, int oh) {
 }  // namespace
 
 Image resize_bicubic_to(const Image& src, int w, int h) { return resize_bicubic(src, w, h); }
+Image resize_lanczos_to(const Image& src, int w, int h) { return resize_lanczos(src, w, h); }
 
 Image to_canvas(const Image& src, Size target) {
     return resize_bicubic(src, target.w, target.h);
+}
+
+Image to_canvas(const Image& src, Size target, bool lanczos) {
+    return lanczos ? resize_lanczos(src, target.w, target.h) : resize_bicubic(src, target.w, target.h);
 }
 
 void normalize_planar(const Image& c, std::vector<float>& out) {
@@ -205,6 +306,80 @@ void normalize_planar(const Image& c, std::vector<float>& out) {
     out.resize(n * 3);
     for (size_t i = 0; i < n; ++i)
         for (int ch = 0; ch < 3; ++ch) out[ch * n + i] = ((float) c.rgb[i * 3 + ch] / 255.0f - 0.5f) / 0.5f;
+}
+
+
+void patchify_muse(const Image& canvas, const Geometry& g, std::vector<float>& out) {
+    if (g.patch <= 0 || canvas.w <= 0 || canvas.h <= 0 ||
+        canvas.w % g.patch != 0 || canvas.h % g.patch != 0 ||
+        canvas.rgb.size() != (size_t) canvas.w * canvas.h * 3) {
+        out.clear();
+        return;
+    }
+    const int gx = canvas.w / g.patch;
+    const int gy = canvas.h / g.patch;
+    const int patch = g.patch;
+    const size_t values_per_patch = (size_t) 3 * patch * patch;
+    out.resize((size_t) gx * gy * values_per_patch);
+    for (int y = 0; y < gy; ++y) {
+        for (int x = 0; x < gx; ++x) {
+            float* dst = out.data() + ((size_t) y * gx + x) * values_per_patch;
+            for (int channel = 0; channel < 3; ++channel) {
+                for (int py = 0; py < patch; ++py) {
+                    for (int px = 0; px < patch; ++px) {
+                        const int sx = x * patch + px;
+                        const int sy = y * patch + py;
+                        const uint8_t value = canvas.rgb[((size_t) sy * canvas.w + sx) * 3 + channel];
+                        dst[((size_t) channel * patch + py) * patch + px] =
+                            ((float) value / 255.0f - g.mean[channel]) / g.std[channel];
+                    }
+                }
+            }
+        }
+    }
+}
+
+void patchify_muse_video(const std::vector<uint8_t>& frames, int n, Size canvas,
+                         const Geometry& g, std::vector<float>& out) {
+    if (n <= 0 || g.patch <= 0 || canvas.w <= 0 || canvas.h <= 0 ||
+        canvas.w % g.patch != 0 || canvas.h % g.patch != 0 ||
+        frames.size() != (size_t) n * canvas.w * canvas.h * 3) {
+        out.clear();
+        return;
+    }
+    const int gx = canvas.w / g.patch;
+    const int gy = canvas.h / g.patch;
+    const int patch = g.patch;
+    const int groups = (n + 1) / 2;
+    const size_t frame_bytes = (size_t) canvas.w * canvas.h * 3;
+    const size_t values_per_patch = (size_t) 3 * patch * patch;
+    out.resize((size_t) groups * gx * gy * 2 * values_per_patch);
+    for (int group = 0; group < groups; ++group) {
+        const uint8_t* source[2] = {
+            frames.data() + (size_t) (2 * group) * frame_bytes,
+            frames.data() + (size_t) std::min(2 * group + 1, n - 1) * frame_bytes
+        };
+        for (int y = 0; y < gy; ++y) {
+            for (int x = 0; x < gx; ++x) {
+                float* dst = out.data() + (((size_t) group * gx * gy + (size_t) y * gx + x) *
+                                           2 * values_per_patch);
+                for (int frame = 0; frame < 2; ++frame) {
+                    for (int channel = 0; channel < 3; ++channel) {
+                        for (int py = 0; py < patch; ++py) {
+                            for (int px = 0; px < patch; ++px) {
+                                const int sx = x * patch + px;
+                                const int sy = y * patch + py;
+                                const uint8_t value = source[frame][((size_t) sy * canvas.w + sx) * 3 + channel];
+                                dst[(size_t) frame * values_per_patch +
+                                    ((size_t) channel * patch + py) * patch + px] =
+                                    ((float) value / 255.0f - g.mean[channel]) / g.std[channel];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void patchify(const std::vector<float>& planar, Size canvas, const Geometry& g, std::vector<float>& out) {

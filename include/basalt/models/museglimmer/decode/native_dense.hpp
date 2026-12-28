@@ -54,9 +54,28 @@ public:
     uint64_t weight_bytes() const { return bytes_; }
     size_t tensor_count() const { return weights_.size(); }
 
+    // Dynamic vision temporarily reuses this exact allocation. Every native_data pointer stays stable,
+    // so captured inference graphs remain valid after restore().
+    bool borrowable() const;
+    void* borrow_base() const { return slab_base_; }
+    uint64_t borrow_capacity() const { return slab_bytes_; }
+    bool restore(void* stream, std::string& err) const;
+
 private:
+    struct RestoreEntry {
+        const TensorInfo* tensor = nullptr;
+        size_t shard = 0;
+        uint64_t bytes = 0;
+        void* destination = nullptr;
+    };
+
     std::vector<void*> weights_;   // each matrix
     std::vector<void*> allocs_;    // the device allocations holding them
+    std::unique_ptr<GgufModel> model_;  // keeps the original .basalt GGUF view mapped for weight restoration
+    std::vector<RestoreEntry> restore_;
+    void* slab_base_ = nullptr;
+    uint64_t slab_bytes_ = 0;
+    int device_ = -1;
     void* scratch_ = nullptr;
     uint64_t bytes_ = 0;
 };

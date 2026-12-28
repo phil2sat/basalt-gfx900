@@ -8,6 +8,7 @@
 
 namespace basalt::models::museglimmer::core {
 class DFlashModel;
+class NativeDense;
 class NativeDenseStream;
 }
 
@@ -70,6 +71,7 @@ struct Context {
     basalt::models::museglimmer::core::Doorbell* db = nullptr;
     basalt::models::museglimmer::kernels::PleTable* ple_table = nullptr;
     basalt::vision::HipEncoder* vis_enc = nullptr;
+    basalt::models::museglimmer::core::NativeDense* native_dense = nullptr;
     float ** d_parts = nullptr;
     std::vector<std::unique_ptr<GpuStage>>* stages = nullptr;
     GpuStage *const* last_st = nullptr;
