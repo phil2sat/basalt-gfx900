@@ -81,7 +81,9 @@ __global__ void __launch_bounds__(64) dflash_block_attn_kernel(
     const int row = (int) blockIdx.y;
     const int queries_per_kv = query_heads / kv_heads;
     const int kv_head = query_head / queries_per_kv;
-    const int64_t first = max((int64_t) 0, pos0 - window + 1);
+    // the sliding window is per query row: row r sits at pos0 + r and sees [pos0 + r - window + 1, hi).
+    // (llama.cpp only shares one window across a whole block for DSpark's block_uniform, not for DFlash)
+    const int64_t first = max((int64_t) 0, pos0 + (int64_t) row - window + 1);
     const float scale = rsqrtf(128.0f);
 
     // One wave handles one query head and one query row. Mapping each query head
