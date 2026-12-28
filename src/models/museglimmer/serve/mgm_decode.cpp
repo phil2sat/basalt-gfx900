@@ -457,6 +457,14 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                                                       p, (void*) stream, runtime_.err) &&
                           runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err);
             }
+            if (encoded && will_draft && draft_log != nullptr) {
+                const hipError_t encode_status = hipStreamSynchronize(stream);
+                if (encode_status != hipSuccess) {
+                    runtime_.err = std::string("DFlash encoder synchronization: ") + hipGetErrorString(encode_status);
+                    encoded = false;
+                    (void) hipGetLastError();
+                }
+            }
             dflash_encode_ms = std::chrono::duration<double, std::milli>(Clock::now() - encode_begin).count();
             if (!encoded) {
                 if (runtime_.err.empty()) runtime_.err = "DFlash: verifier taps or sequence state are unavailable";
@@ -471,13 +479,12 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                 const bool sample_dflash = runtime_.o.dflash_probabilistic &&
                                            !req_sp.greedy && req_sp.temperature > 0.0f;
                 const float draft_temperature = sample_dflash ? req_sp.temperature : 1.0f;
-                const auto block_begin = Clock::now();
                 drafted = runtime_.dflash->draft_block(*session, runtime_.native_head, outv[(size_t) a],
                                                        p + (int64_t) a + 1, max_draft_tokens, sample_dflash,
                                                        draft_temperature, runtime_.o.dflash_p_min, req_sp.seed,
                                                        block_tokens, draft_log != nullptr ? &block_diagnostics : nullptr,
+                                                       draft_log != nullptr ? &dflash_block_ms : nullptr,
                                                        (void*) stream, runtime_.err);
-                dflash_block_ms = std::chrono::duration<double, std::milli>(Clock::now() - block_begin).count();
                 draft_block_synced = drafted;   // draft_block synchronizes before copying its tokens to the host.
                 if (drafted && draft_log != nullptr) {
                     dflash_diag_n = std::min((int) block_diagnostics.size(), 16);

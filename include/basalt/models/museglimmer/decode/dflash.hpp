@@ -188,7 +188,7 @@ public:
     bool draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor, int64_t pos0,
                      int max_draft_tokens, bool probabilistic, float temperature, float p_min, uint64_t seed,
                      std::vector<int32_t>& tokens, std::vector<DFlashDraftRow>* diagnostics,
-                     void* stream, std::string& err);
+                     double* block_ms, void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }

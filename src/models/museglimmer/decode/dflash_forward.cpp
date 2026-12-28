@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -123,7 +124,10 @@ bool project_bf16(const DFlashTensor& weights, const float* input, float* output
 bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor,
                               int64_t pos0, int max_draft_tokens, bool probabilistic, float temperature,
                               float p_min, uint64_t seed, std::vector<int32_t>& tokens,
-                              std::vector<DFlashDraftRow>* diagnostics, void* stream, std::string& err) {
+                              std::vector<DFlashDraftRow>* diagnostics, double* block_ms,
+                              void* stream, std::string& err) {
+    const auto block_begin = std::chrono::steady_clock::now();
+    if (block_ms != nullptr) *block_ms = 0.0;
     err.clear();
     if (!loaded() || !session.initialized() || !head.loaded() || anchor < 0 ||
         anchor >= 202048 || pos0 < 0 || stream == nullptr || !std::isfinite(temperature) ||
@@ -352,6 +356,8 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
         err = std::string("DFlash draft stream synchronization: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
+    if (block_ms != nullptr)
+        *block_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - block_begin).count();
     const hipError_t copied = hipMemcpy(raw_tokens.data(), session.draft_tokens(),
                                         raw_tokens.size() * sizeof(int32_t), hipMemcpyDeviceToHost);
     if (copied != hipSuccess) {
