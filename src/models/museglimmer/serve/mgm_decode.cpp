@@ -456,8 +456,11 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                 // Commit and emit this target window while the assistant computes its next diffusion block.
                 after_launch();
                 std::vector<int32_t> block_tokens;
+                const int max_draft_tokens = std::max(
+                    1, std::min(runtime_.S - 1, (int) runtime_.dflash->geometry().block_size - 1));
                 drafted = runtime_.dflash->draft_block(*session, runtime_.native_head, outv[(size_t) a],
-                                                       p + (int64_t) a + 1, block_tokens, (void*) stream, runtime_.err);
+                                                       p + (int64_t) a + 1, max_draft_tokens,
+                                                       block_tokens, (void*) stream, runtime_.err);
                 if (drafted) {
                     n_chain = std::min((int) block_tokens.size(), std::max(runtime_.S - 1, 0));
                     std::copy_n(block_tokens.begin(), n_chain, drafts.begin());
