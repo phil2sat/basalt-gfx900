@@ -485,7 +485,9 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                         const auto& row = block_diagnostics[(size_t) i];
                         dflash_candidate[i] = row.candidate;
                         dflash_token[i] = row.drafted;
+                        dflash_head_top_token[i] = row.head_top_token;
                         dflash_head_p[i] = row.head_probability;
+                        dflash_head_top_p[i] = row.head_top_probability;
                         dflash_q_selected[i] = row.selector_probability;
                         dflash_q_max[i] = row.selector_max_probability;
                     }
@@ -555,8 +557,9 @@ inline void QfnRequest::window_timing(int T, int a, bool from_sfx, Clock::time_p
                 if (dflash_diag_n > 0) {
                     std::fprintf(draft_log, "D %.3f %.3f", dflash_encode_ms, dflash_block_ms);
                     for (int i = 0; i < dflash_diag_n; ++i) {
-                        std::fprintf(draft_log, " %d:%d:%.6g:%.6g:%.6g",
+                        std::fprintf(draft_log, " %d:%d:%.6g:%d:%.6g:%.6g:%.6g",
                                      dflash_candidate[i], dflash_token[i], dflash_head_p[i],
+                                     dflash_head_top_token[i], dflash_head_top_p[i],
                                      dflash_q_selected[i], dflash_q_max[i]);
                     }
                     std::fputc('\n', draft_log);

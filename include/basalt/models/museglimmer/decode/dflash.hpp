@@ -58,7 +58,9 @@ struct DFlashGeometry {
 struct DFlashDraftRow {
     int32_t candidate = -1;
     int32_t drafted = -1;
+    int32_t head_top_token = -1;
     float head_probability = 0.0f;
+    float head_top_probability = 0.0f;
     float selector_probability = -1.0f;
     float selector_max_probability = 0.0f;
 };

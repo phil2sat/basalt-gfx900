@@ -110,7 +110,9 @@ private:
     int dflash_diag_n{};
     int32_t dflash_candidate[16]{};
     int32_t dflash_token[16]{};
+    int32_t dflash_head_top_token[16]{};
     float dflash_head_p[16]{};
+    float dflash_head_top_p[16]{};
     float dflash_q_selected[16]{};
     float dflash_q_max[16]{};
     bool draft_failed{};

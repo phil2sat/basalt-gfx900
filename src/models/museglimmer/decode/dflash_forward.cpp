@@ -408,11 +408,15 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
             if (probe_token < 0 || probe_token >= vocab) continue;
             const float* row_logits = head_logits.data() + (size_t) i * (size_t) vocab;
             float maximum = -INFINITY;
+            int maximum_token = -1;
             for (int token = 0; token < vocab; ++token) {
                 float value = row_logits[token] * logit_scale;
                 if (!geometry_.selector_softcap_after_correction && softcap > 0.0f)
                     value = softcap * std::tanh(value / softcap);
-                if (std::isfinite(value) && value > maximum) maximum = value;
+                if (std::isfinite(value) && value > maximum) {
+                    maximum = value;
+                    maximum_token = token;
+                }
             }
             if (!std::isfinite(maximum)) continue;
 
@@ -430,8 +434,12 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
                     selected_finite = true;
                 }
             }
-            if (total > 0.0 && selected_finite)
-                diag.head_probability = (float) (std::exp((double) selected_logit - (double) maximum) / total);
+            if (total > 0.0) {
+                diag.head_top_token = maximum_token;
+                diag.head_top_probability = (float) (1.0 / total);
+                if (selected_finite)
+                    diag.head_probability = (float) (std::exp((double) selected_logit - (double) maximum) / total);
+            }
         }
     }
     return true;
