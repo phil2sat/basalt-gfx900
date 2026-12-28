@@ -99,10 +99,9 @@ bool CpuEncoder::init(const Mmproj& mp, int threads, bool round_bf16, bool f16_q
     threads_ = threads > 0 ? threads : (int) std::max(1u, std::thread::hardware_concurrency());
     round_ = round_bf16;
     const Hparams& h = mp.hp();
-    if (mp.projector() == "muse-glimmer-1.5") {
-        err = "Muse Glimmer 1.5 requires its sparse ViT-G/14 encoder; the generic CPU vision encoder does not support it";
-        return false;
-    }
+    muse_ = false;
+    if (h.muse_glimmer) return init_muse(mp, err);
+    geometry_ = Geometry{};
     if (mp.find("v.class_embd")) return init_cls(mp, err);   // the class-token tower
     if (h.embd != 1152 || h.heads != 16 || h.patch != 16 || h.ffn != 4304 || h.merge != 2 || h.layers < 1) {
         err = "unexpected projector hyper-parameters";
@@ -190,6 +189,7 @@ bool CpuEncoder::init(const Mmproj& mp, int threads, bool round_bf16, bool f16_q
 }
 
 bool CpuEncoder::encode(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap) {
+    if (muse_) return encode_muse(patches, canvas, out, tap);
     const Hparams& hp = mp_->hp();
     const int E = hp.embd, F = hp.ffn, H = hp.heads, D = E / H, gx = canvas.w / 16, gy = canvas.h / 16;
     const int n = gx * gy;

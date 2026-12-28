@@ -5,6 +5,7 @@
 // 72-wide heads, [n][64] for the 64-wide ones.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include <hip/hip_bf16.h>
@@ -79,6 +80,30 @@ void launch_qkv_axial(const float* g, const float* bias, const float* rope, __ha
 void launch_bias_scale_residual(float* x, const float* g, const float* bias, const float* scale, int n, int cols, hipStream_t s);
 /// y[i] = bf16(x[i]) for i < count
 void launch_to_bf16(const float* x, __hip_bfloat16* y, size_t count, hipStream_t s);
+
+#if defined(BASALT_HIP)
+/// Muse Glimmer 1.5: Y[M][N] = X[M][ldx] . W[N][K]^T, with F16 weights and F32 input/output.
+/// The input row begins at x_offset; ldx may be 2*K for interleaved video frame pairs.
+void launch_muse_gemm_f16(const float* X, const __half* W, float* Y, int M, int N, int K,
+                          int ldx, int x_offset, hipStream_t s);
+void launch_muse_embed(float* x, const float* second, const float* bias, const float* pos,
+                       int n, int gx, int gy, int edge, int embd, hipStream_t s);
+void launch_muse_layer_norm(const float* x, const float* w, const float* b, float* y,
+                            int n, int cols, float eps, hipStream_t s);
+void launch_muse_copy(const float* x, float* y, size_t count, hipStream_t s);
+void launch_muse_gather(const float* x, const int32_t* indices, float* y, int n, int cols, hipStream_t s);
+void launch_muse_add_bias(float* x, const float* bias, int n, int cols, hipStream_t s);
+void launch_muse_rope(float* q, float* k, const int32_t* pos_w, const int32_t* pos_h,
+                      int n, int embd, int heads, int head_dim, float theta, hipStream_t s);
+void launch_muse_attention(const float* q, const float* k, const float* v, float* out,
+                           const int32_t* window_begin, const int32_t* window_end,
+                           int n, int embd, int heads, int head_dim, bool global, float scale, hipStream_t s);
+void launch_muse_residual(float* x, const float* y, const float* bias, int n, int cols, hipStream_t s);
+void launch_muse_gelu_bias(float* x, const float* bias, size_t count, int cols, hipStream_t s);
+void launch_muse_pool(const float* x, float* y, int gx, int gy, int embd, int factor, hipStream_t s);
+void launch_muse_shuffle(const float* x, const int32_t* ds_perm, float* y,
+                         int n_pooled, int n_out, int embd, hipStream_t s);
+#endif
 
 #if defined(BASALT_HIP)
 /// Y[M][N] = X[M][K] . W[N][K]^T (row-major bf16 inputs, fp32 output; gfx1201 WMMA).

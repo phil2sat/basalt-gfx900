@@ -145,14 +145,18 @@ int vision(Context& context) {
     // later upload fills the same addresses before any inference graph is captured. At request time the same slab
     // is borrowed again and its original GGUF matrices are restored in place.
     basalt::vision::HipEncoder vis_enc;
-    const int vis_max_tokens = basalt::vision::Geometry{}.max_tokens;
+    int vis_max_tokens = basalt::vision::Geometry{}.max_tokens;
     if (o.vision_in_engine && o.serve) {
         const auto t0 = Clock::now();
         std::string verr;
         basalt::vision::Mmproj mp;
         if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
-        if (!verr.empty() ||
-            !mp.open(context.srcs->vision, verr, "muse-glimmer-1.5") ||
+        if (!verr.empty() || !mp.open(context.srcs->vision, verr, "muse-glimmer-1.5")) {
+            basalt::log::error("basalt generate", "the Muse Glimmer image encoder: %s", verr.c_str());
+            return 1;
+        }
+        vis_max_tokens = mp.hp().max_tokens;
+        if (vis_max_tokens <= 0 ||
             !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
             basalt::log::error("basalt generate", "the Muse Glimmer image encoder: %s", verr.c_str());
             return 1;
@@ -174,11 +178,16 @@ int vision(Context& context) {
         }
 
         const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
-        const basalt::vision::Geometry geo;
+        const basalt::vision::Geometry geo = vis_enc.geometry();
         const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
         std::vector<float> planar, patches, out;
-        basalt::vision::normalize_planar(basalt::vision::to_canvas(gray, sz), planar);
-        basalt::vision::patchify(planar, sz, geo, patches);
+        const auto canvas = basalt::vision::to_canvas(gray, sz, geo.lanczos);
+        if (vis_enc.is_muse_glimmer()) {
+            basalt::vision::patchify_muse(canvas, geo, patches);
+        } else {
+            basalt::vision::normalize_planar(canvas, planar);
+            basalt::vision::patchify(planar, sz, geo, patches);
+        }
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
         if (!warm) {

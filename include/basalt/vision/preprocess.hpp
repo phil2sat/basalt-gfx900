@@ -21,8 +21,14 @@ struct Image {
 struct Geometry {
     int patch = 16;          ///< pixels per patch side
     int merge = 2;           ///< patches per merged token side
-    int min_tokens = 8;      ///< merged tokens
+    int min_tokens = 8;      ///< output tokens
     int max_tokens = 4096;
+    int video_pool_factor = 1;
+    int min_pixels = 0;
+    float mean[3] = {0.5f, 0.5f, 0.5f};
+    float std[3] = {0.5f, 0.5f, 0.5f};
+    bool muse_glimmer = false;
+    bool lanczos = false;
 };
 
 struct Size {
@@ -43,19 +49,28 @@ bool decode_image(const uint8_t* data, size_t len, Image& out, std::string& err,
 
 /// `src` resampled to w x h (Pillow-style bicubic).
 Image resize_bicubic_to(const Image& src, int w, int h);
+/// `src` resampled to w x h using the Pillow-compatible Lanczos-3 filter.
+Image resize_lanczos_to(const Image& src, int w, int h);
 
 /// The canvas size for a w x h picture: a multiple of patch * merge, within [min_tokens, max_tokens] merged tokens.
 Size fit_size(int w, int h, const Geometry& g);
 
 /// The picture resized to the `target` canvas, each side on its own (no padding).
 Image to_canvas(const Image& src, Size target);
+/// The picture resized with the selected model filter.
+Image to_canvas(const Image& src, Size target, bool lanczos);
 
 /// The canvas as planar float [3][h][w], (v / 255 - 0.5) / 0.5.
 void normalize_planar(const Image& canvas, std::vector<float>& out);
 
-/// Patch rows [n_patches][3 * patch * patch] (channel, row, column order), the patches in merge order: for each
-/// 2x2 group of patches in raster order, its (dy, dx) patches.  `planar` as from normalize_planar.
+/// Patch rows [n_patches][3 * patch * patch] in 2x2 merge order. `planar` as from normalize_planar.
 void patchify(const std::vector<float>& planar, Size canvas, const Geometry& g, std::vector<float>& out);
+
+/// Muse Glimmer image patch rows [n_patches][3 * patch * patch], in raster order.
+void patchify_muse(const Image& canvas, const Geometry& g, std::vector<float>& out);
+/// Muse Glimmer video rows [groups * n_patches][2 * 3 * patch * patch], frame 0 then frame 1 per patch.
+void patchify_muse_video(const std::vector<uint8_t>& frames, int n, Size canvas,
+                         const Geometry& g, std::vector<float>& out);
 
 /// The canvas of whole merge groups (patch * merge pixels a side) holding a w x h picture at its top left.
 Size padded_canvas(int w, int h, const Geometry& g);

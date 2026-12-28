@@ -30,9 +30,56 @@ std::vector<int64_t> sample_indices(int64_t total, double src_fps, const VideoOp
     return idx;
 }
 
+namespace {
+
+Size muse_grid_size(int width, int height, int alignment, int max_tokens) {
+    if (width <= 0 || height <= 0 || alignment <= 0 || max_tokens <= 0) return {0, 0};
+    double patch_h = (double) height / alignment;
+    double patch_w = (double) width / alignment;
+    const double ratio = patch_h > 0.0 ? patch_w / patch_h : 1.0;
+    if (patch_h * patch_w > (double) max_tokens) {
+        patch_h = std::sqrt((double) max_tokens / ratio);
+        patch_w = patch_h * ratio;
+    }
+    const int heights[2] = {(int) std::floor(patch_h), (int) std::ceil(patch_h)};
+    const int widths[2] = {(int) std::floor(patch_w), (int) std::ceil(patch_w)};
+    const double target_ar = (double) height / (double) width;
+    int best_h = -1, best_w = -1;
+    double best_delta = 0.0;
+    for (int ih = 0; ih < 2; ++ih) {
+        for (int iw = 0; iw < 2; ++iw) {
+            const int candidate_h = heights[ih], candidate_w = widths[iw];
+            if (candidate_h < 1 || candidate_w < 1 ||
+                (int64_t) candidate_h * candidate_w > max_tokens) continue;
+            const double delta = std::fabs((double) candidate_h / candidate_w - target_ar);
+            const int candidate_tokens = candidate_h * candidate_w;
+            const int best_tokens = best_h * best_w;
+            if (best_h < 0 || delta < best_delta || (delta == best_delta && candidate_tokens > best_tokens)) {
+                best_h = candidate_h;
+                best_w = candidate_w;
+                best_delta = delta;
+            }
+        }
+    }
+    if (best_h < 0) {
+        best_h = std::max(1, (int) std::lround(patch_h));
+        best_w = std::max(1, (int) std::lround(patch_w));
+    }
+    return {best_w * alignment, best_h * alignment};
+}
+
+}  // namespace
+
 Size fit_video(int frames, int w, int h, const VideoOptions& o) {
     if (frames <= 0 || w <= 0 || h <= 0) return {0, 0};
-    constexpr int f = 32;
+    if (o.lanczos) {
+        if ((double) std::max(w, h) / (double) std::min(w, h) > 200.0) return {0, 0};
+        const int groups = (frames + 1) / 2;
+        const int budget = std::max(1, std::min(o.group_tokens, o.max_tokens / groups));
+        return muse_grid_size(w, h, o.alignment, budget);
+    }
+    const int f = o.alignment;
+    if (f <= 0 || o.pixels_per_token <= 0 || o.max_tokens <= 0 || o.group_tokens <= 0) return {0, 0};
     double hh = h, ww = w;
     if (h < f || w < f) {   // a frame under one merged token is scaled up first, aspect kept
         const double scale = std::max((double) f / h, (double) f / w);
@@ -40,7 +87,7 @@ Size fit_video(int frames, int w, int h, const VideoOptions& o) {
         ww = (double) (int) (w * scale);
     }
     if (std::max(hh, ww) / std::min(hh, ww) > 200) return {0, 0};
-    const int64_t max_px = (int64_t) o.max_tokens * 2048, min_px = o.min_volume;
+    const int64_t max_px = (int64_t) o.max_tokens * o.pixels_per_token, min_px = o.min_volume;
     const int64_t t_bar = (int64_t) std::nearbyint(frames / 2.0) * 2;
     int64_t hb = (int64_t) std::nearbyint(hh / f) * f, wb = (int64_t) std::nearbyint(ww / f) * f;
     const double vol = (double) frames * hh * ww;
@@ -104,7 +151,10 @@ void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, cons
     }
 }
 
-Image video_frame_to_canvas(const Image& frame, Size canvas) { return resize_bicubic_to(frame, canvas.w, canvas.h); }
+Image video_frame_to_canvas(const Image& frame, Size canvas, bool lanczos) {
+    return lanczos ? resize_lanczos_to(frame, canvas.w, canvas.h)
+                   : resize_bicubic_to(frame, canvas.w, canvas.h);
+}
 
 bool parse_encv(const std::string& line, std::string& video, std::string& output, VideoOptions& o, std::string& err) {
     std::vector<std::string> words;
@@ -124,7 +174,7 @@ bool parse_encv(const std::string& line, std::string& video, std::string& output
         const double x = std::strtod(v.c_str(), &end);
         if (v.empty() || end == nullptr || *end != 0 || !(x > 0)) { err = "ENCV: " + words[i] + " is not a positive number"; return false; }
         if (k == "fps" && x <= 60) o.fps = x;
-        else if (k == "max_frames" && x == std::floor(x) && x >= o.min_frames && x <= 768) o.max_frames = (int) x;
+        else if (k == "max_frames" && x == std::floor(x) && x >= o.min_frames && x <= o.max_frames) o.max_frames = (int) x;
         else if (k == "max_tokens" && x == std::floor(x) && x >= 16 && x <= 1 << 20) o.max_tokens = (int) x;
         else { err = "ENCV: " + words[i] + " is not a known option in range"; return false; }
     }
@@ -223,7 +273,8 @@ struct Reader {
 // PyAV does, resize to the canvas and write the slot. The first error stops the rest.
 class Converters {
 public:
-    Converters(const Ffmpeg& f, const ff::AbiRow& a, Video& v, int n) : F(f), A(a), V(v), n_(n) {}
+    Converters(const Ffmpeg& f, const ff::AbiRow& a, Video& v, int n, bool lanczos)
+        : F(f), A(a), V(v), n_(n), lanczos_(lanczos) {}
     Converters(const Converters&) = delete;
     Converters& operator=(const Converters&) = delete;
     ~Converters() { finish(); }
@@ -375,7 +426,7 @@ private:
             for (int r = 1; r < h; ++r)   // row 0 is in place; a row's source and destination can overlap
                 std::memmove(img.rgb.data() + (size_t) r * w * 3, img.rgb.data() + (size_t) r * stride, (size_t) w * 3);
         img.rgb.resize((size_t) w * h * 3);
-        const Image c = video_frame_to_canvas(img, V.canvas);
+        const Image c = video_frame_to_canvas(img, V.canvas, lanczos_);
         std::memcpy(&V.frames[j.slot * c.rgb.size()], c.rgb.data(), c.rgb.size());
         return "";
     }
@@ -384,6 +435,7 @@ private:
     const ff::AbiRow& A;
     Video& V;
     int n_;
+    bool lanczos_ = false;
     size_t cap_ = 2;
     std::mutex m_;
     std::condition_variable ready_, room_;
@@ -448,7 +500,7 @@ bool read_video(const std::string& path, const VideoOptions& o, Video& out, std:
     }
     // Sampled frames go to converters on worker threads (to RGB with the frame's own colour matrix, then resized
     // to the canvas); the decoded frame is cloned for the job and stays on the host.
-    Converters conv(*F, a, out, (int) n);
+    Converters conv(*F, a, out, (int) n, o.lanczos);
     size_t k = 0;
     int64_t i = 0;
     int r;

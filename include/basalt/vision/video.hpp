@@ -19,9 +19,12 @@ namespace basalt::vision {
 struct VideoOptions {
     double fps = 2.0;                  ///< frames sampled per second of the source
     int min_frames = 4, max_frames = 768;
-    int max_tokens = 8192;             ///< merged tokens over all groups (a volume of max_tokens * 2048 pixels)
+    int max_tokens = 8192;             ///< total output-token budget across sampled frames
     int min_volume = 4096;             ///< the smallest frames x height x width volume
-    int group_tokens = 4096;           ///< the most merged tokens one group may have (the encoder's sized picture)
+    int group_tokens = 4096;           ///< the most output tokens per frame pair
+    int alignment = 32;                ///< canvas side alignment in pixels
+    int pixels_per_token = 2048;       ///< video resize budget multiplier
+    bool lanczos = false;              ///< use the model's resize filter
     double max_seconds = 600;          ///< decode guards: the source's length and frames, one decoded frame's
     int64_t max_source_frames = 100000;   ///< pixels, and the pixels of the sampled frames held at their canvas
     int64_t max_frame_pixels = 64ll << 20;
@@ -61,7 +64,7 @@ bool read_video(const std::string& path, const VideoOptions& o, Video& out, std:
 
 /// The sampled frames resized to `canvas` from decoded frames: the step `read_video` takes per frame, for callers that
 /// decoded elsewhere.
-Image video_frame_to_canvas(const Image& frame, Size canvas);
+Image video_frame_to_canvas(const Image& frame, Size canvas, bool lanczos = false);
 
 /// An encoder process's video request, `ENCV <video> <output> [fps=F] [max_frames=N] [max_tokens=N]` (paths without
 /// spaces): the paths, and the options over `o`'s. False with `err` for a malformed line or a value out of range.

@@ -91,6 +91,24 @@ void gemm_bf16w(const float* X, const uint16_t* W, float* Y, int M, int N, int K
     });
 }
 
+
+void gemm_f16w(const float* X, const uint16_t* W, float* Y, int M, int N, int K, int threads, bool round_x) {
+    std::vector<float> rounded;
+    if (round_x) {
+        rounded.resize((size_t) M * K);
+        for (size_t i = 0; i < rounded.size(); ++i) rounded[i] = bf16_round(X[i]);
+        X = rounded.data();
+    }
+    run(X, Y, M, N, K, threads, [&](int n, float* dst) {
+        const uint16_t* row = W + (size_t) n * K;
+        for (int k = 0; k < K; ++k) {
+            _Float16 value;
+            std::memcpy(&value, row + k, sizeof(value));
+            dst[k] = (float) value;
+        }
+    });
+}
+
 void gemm_f32w(const float* X, const float* W, float* Y, int M, int N, int K, int threads) {
     run(X, Y, M, N, K, threads, [&](int n, float* dst) { std::memcpy(dst, W + (size_t) n * K, sizeof(float) * K); });
 }

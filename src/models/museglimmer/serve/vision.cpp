@@ -6,6 +6,8 @@
 #include "basalt/vision/video.hpp"
 
 #include <future>
+#include <cstring>
+#include <utility>
 
 #include <chrono>
 #include <hip/hip_runtime.h>
@@ -49,14 +51,33 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     if (!video && (words.empty() || words.size() % 2 != 0)) { reply_err("expected: ENC <image> <output> [<image> <output> ...]"); return; }
     const auto t0 = Clock::now();
     // a picture is one group of 768-wide rows; a video is `groups` groups of 1536-wide rows, `times` their times
-    struct Job { std::string out; basalt::vision::Size sz; std::vector<float> patches; int groups = 1; std::string times; };
+    struct Job {
+        std::string out;
+        basalt::vision::Size sz;
+        std::vector<float> patches;
+        std::vector<uint8_t> video_frames;
+        int frame_count = 0;
+        int groups = 1;
+        std::string times;
+    };
     std::vector<Job> jobs;
-    const basalt::vision::Geometry geo;
+    const basalt::vision::Geometry geo = vis_enc.geometry();
+    const bool muse = vis_enc.is_muse_glimmer();
     int max_patches = 0;
     if (video) {
         std::string vpath, opath, verr;
         basalt::vision::VideoOptions vo;
-        vo.group_tokens = geo.max_tokens;
+        if (muse) {
+            vo.max_frames = 600;
+            vo.max_tokens = 76800;
+            vo.group_tokens = 256;
+            vo.alignment = 56;
+            vo.pixels_per_token = 6272;
+            vo.max_held_pixels = 512ll << 20;
+            vo.lanczos = true;
+        } else {
+            vo.group_tokens = geo.max_tokens;
+        }
         basalt::vision::Video v;
         if (!basalt::vision::parse_encv(cmd, vpath, opath, vo, verr)) { reply_err(verr); return; }
 
@@ -76,8 +97,13 @@ void QfnRuntime::enc_command(const std::string& cmd) {
         j.sz = v.canvas;
         j.groups = v.groups();
         j.times = basalt::vision::times_text(basalt::vision::group_times(v.indices, v.fps));
-        basalt::vision::patchify_video(v.frames, (int) v.indices.size(), v.canvas, geo, j.patches);
-        max_patches = j.sz.w / 16 * (j.sz.h / 16);
+        if (muse) {
+            j.frame_count = (int) v.indices.size();
+            j.video_frames = std::move(v.frames);
+        } else {
+            basalt::vision::patchify_video(v.frames, (int) v.indices.size(), v.canvas, geo, j.patches);
+        }
+        max_patches = j.sz.w / geo.patch * (j.sz.h / geo.patch);
         jobs.push_back(std::move(j));
     }
     for (size_t i = 0; i < words.size(); i += 2) {
@@ -94,13 +120,19 @@ void QfnRuntime::enc_command(const std::string& cmd) {
         Job j;
         j.out = words[i + 1];
         j.sz = basalt::vision::fit_size(img.w, img.h, geo);
-        std::vector<float> planar;
-        basalt::vision::normalize_planar(basalt::vision::to_canvas(img, j.sz), planar);
-        basalt::vision::patchify(planar, j.sz, geo, j.patches);
-        max_patches = std::max(max_patches, j.sz.w / 16 * (j.sz.h / 16));
+        const auto canvas = basalt::vision::to_canvas(img, j.sz, geo.lanczos);
+        if (muse) {
+            basalt::vision::patchify_muse(canvas, geo, j.patches);
+        } else {
+            std::vector<float> planar;
+            basalt::vision::normalize_planar(canvas, planar);
+            basalt::vision::patchify(planar, j.sz, geo, j.patches);
+        }
+        max_patches = std::max(max_patches, j.sz.w / geo.patch * (j.sz.h / geo.patch));
         jobs.push_back(std::move(j));
     }
-    const int tokens = std::max(max_patches / 4, geo.min_tokens);
+    const int pool_divisor = muse && video ? geo.video_pool_factor * geo.video_pool_factor : 1;
+    const int tokens = std::max(max_patches / (4 * pool_divisor), geo.min_tokens);
     const auto t_dec = Clock::now();
 
     // Drain every operation that can read or mutate the native projections before lending their slab.
@@ -135,16 +167,30 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     for (size_t i = 0; attached && i < jobs.size(); ++i) {
         const Job& j = jobs[i];
         const auto ti = Clock::now();
-        const int nx = j.sz.w / 32, ny = j.sz.h / 32, n = nx * ny, n_embd = (int) g.n_embd;
+        const basalt::vision::Size grid = vis_enc.output_grid(j.sz, video);
+        const int nx = grid.w, ny = grid.h, n = nx * ny, n_embd = vis_enc.output_dim();
         std::FILE* fo = std::fopen(j.out.c_str(), "wb");
         if (!fo) { attached = false; eerr = "cannot write " + j.out; break; }
-        const size_t per = j.patches.size() / (size_t) j.groups;
+        const size_t per = j.groups > 1 && !j.patches.empty()
+            ? j.patches.size() / (size_t) j.groups : 0;
+        const size_t frame_bytes = (size_t) j.sz.w * j.sz.h * 3;
         for (int gi = 0; attached && gi < j.groups; ++gi) {
             std::vector<float> out, part;
-            if (j.groups > 1)
+            if (muse && video) {
+                part.resize(0);
+                std::vector<uint8_t> pair(frame_bytes * 2);
+                const int first = std::min(2 * gi, j.frame_count - 1);
+                const int second = std::min(2 * gi + 1, j.frame_count - 1);
+                std::memcpy(pair.data(), j.video_frames.data() + (size_t) first * frame_bytes, frame_bytes);
+                std::memcpy(pair.data() + frame_bytes,
+                            j.video_frames.data() + (size_t) second * frame_bytes, frame_bytes);
+                basalt::vision::patchify_muse_video(pair, 2, j.sz, geo, part);
+            } else if (j.groups > 1) {
                 part.assign(j.patches.begin() + (ptrdiff_t) (gi * per),
                             j.patches.begin() + (ptrdiff_t) ((gi + 1) * per));
-            if (!vis_enc.encode(j.groups > 1 ? part : j.patches, j.sz, out)) {
+            }
+            const std::vector<float>& input = (muse && video) || j.groups > 1 ? part : j.patches;
+            if (!vis_enc.encode(input, j.sz, out)) {
                 attached = false;
                 eerr = "the vision encoder failed: " + vis_enc.last_error();
                 break;
