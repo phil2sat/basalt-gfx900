@@ -62,11 +62,20 @@ Reference source locations:
 - [llama.cpp DFlash target tap extraction](https://github.com/ggml-org/llama.cpp/blob/master/common/speculative.cpp)
 - [llama.cpp layer-input indexing](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-context.cpp)
 
+## Tap-index correction committed
+
+The runtime correction uses the GGUF layer-input index directly in both capture paths:
+
+- Verify configuration and capture now retain the GGUF ID unchanged.
+- Prefill capture now matches the direct GGUF ID.
+- The final-boundary ID `n_layers` is captured after the last target block and before the target's final `output_norm`, matching the upstream `llama_get_embeddings_nextn()` path.
+
+The assistant's own `output_norm.weight` remains unchanged, and the target LM head remains shared.
+
 ## Next diagnostic sequence
 
-1. Correct both Basalt tap mappings to use the GGUF layer-input ID directly.
-2. Keep the assistant's own `output_norm.weight` and shared target LM head, matching the reference.
-3. Rebuild and compare the same 24-token request, especially Assistant `head_top_p`, target `target_top_p`, `target_p_drafted`, and accepted proposals.
-4. Only if the mismatch remains, inspect assistant decoder hidden-state RMS, final RMSNorm output, and output logits against the reference.
+1. Build the new branch HEAD on gfx900.
+2. Repeat the same request and compare Assistant `head_top_p`, target `target_top_p`, `target_p_drafted`, and accepted proposals.
+3. If the distributions remain mismatched, inspect assistant decoder hidden-state RMS, final RMSNorm output, and output logits against the reference.
 
-No runtime source change is included in this checkpoint.
+Compilation and GPU execution of this commit have not yet been verified.

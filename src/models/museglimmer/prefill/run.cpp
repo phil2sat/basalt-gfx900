@@ -78,6 +78,9 @@ bool Prefill::Run::Chunk::execute() {
         if (!layer(l)) return false;
     }
     if (ss.dflash_session != nullptr) {
+        // GGUF layer ID n_layers is the residual after the final target block, before output_norm.
+        if (!ss.dflash_session->capture_target_layer(g.n_layers, m.mg_res, (void*) m.cs, err))
+            return false;
         if (!ss.dflash_session->finish_prefill_chunk(err)) return false;
         if (ss.dflash_model == nullptr ||
             !ss.dflash_model->encode_prefill_chunk(*ss.dflash_session, (void*) m.cs, err))

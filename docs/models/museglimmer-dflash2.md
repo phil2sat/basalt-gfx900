@@ -19,7 +19,7 @@ The published MuseGlimmerAssistant contract is:
 - Block size 16; mask token ID 201818.
 - Each draft block uses non-causal self-attention over its available sliding-window context; the five-layer assistant has no causal mask.
 - No independent token embedding or LM head. The drafter consumes the target model's input embeddings and shares its output projection.
-- Context is the concatenation of five target hidden-state taps. The assistant HF config defaults to target output layers `[1, 13, 25, 37, 49]`. The llama.cpp GGUF conversion stores DFlash input-layer IDs one higher (`dflash.target_layers` `[2, 14, 26, 38, 50]`). The converter must preserve the GGUF metadata verbatim; the runtime must interpret these as layer-input tap IDs, not blindly reuse the HF output-layer numbering.
+- Context is the concatenation of five target hidden-state taps. The assistant HF config defaults to target output layers `[1, 13, 25, 37, 49]` (zero-based). The llama.cpp GGUF conversion adds one and stores `dflash.target_layers = [2, 14, 26, 38, 50]`; these are direct zero-based indices of the corresponding target layer inputs. The runtime must use each GGUF ID unchanged when capturing the input to that layer. ID `n_layers`, when present, denotes the residual after the final target block and is captured before the target's final output norm.
 - The target verifies the drafted block in one verify window; DFlash is not autoregressive MTP.
 
 References:

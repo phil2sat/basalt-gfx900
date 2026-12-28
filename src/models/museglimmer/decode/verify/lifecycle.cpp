@@ -427,10 +427,10 @@ bool Verifier::set_target_taps(const std::vector<int64_t>& layer_ids, std::strin
     target_tap_layers_.reserve(layer_ids.size());
     int64_t previous = -1;
     for (const int64_t id : layer_ids) {
-        // GGUF IDs are one-based input-state indices: ID 1 is the embedding output,
-        // ID 2 is the input to zero-based target layer 1, and so on.
-        const int64_t layer = id - 1;
-        if (id < 1 || layer < 0 || layer >= g_->n_layers || layer <= previous) {
+        // GGUF target_layers are direct zero-based target layer-input indices.
+        // The value n_layers denotes the final residual after the last target block.
+        const int64_t layer = id;
+        if (id < 1 || layer > g_->n_layers || layer <= previous) {
             target_tap_layers_.clear();
             err = "DFlash target tap IDs must be strictly increasing and in [1, 52]";
             return false;

@@ -456,7 +456,7 @@ bool DFlashSession::capture_target_layer(int64_t layer, const float* hidden_rows
         return false;
     }
     for (size_t tap = 0; tap < geometry_.target_layers.size(); ++tap) {
-        if (geometry_.target_layers[tap] - 1 != layer) continue;
+        if (geometry_.target_layers[tap] != layer) continue;
         const uint32_t bit = 1u << (unsigned) tap;
         if ((tap_mask_ & bit) != 0) {
             err = "DFlash session: target tap for layer " + std::to_string(layer) + " was captured twice";
