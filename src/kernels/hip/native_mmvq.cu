@@ -1565,7 +1565,20 @@ __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, cons
     float acc[NCOLS];
 #pragma unroll
     for (int c = 0; c < NCOLS; ++c) acc[c] = 0.0f;
+    // stage the columns' q8_1 blocks of the current 256-value block once (the multi-column path was bound by the
+    // per-column global loads of the activations: 16 dword loads and their addresses per (block, lane, shift, column))
+    __shared__ int xs_u[NCOLS][8][8];
+    __shared__ float xs_d[NCOLS][8];
     for (int kbx = kb0; kbx < bpr; kbx += NKB) {
+        if (NCOLS > 1) {
+            for (int i = tid; i < NCOLS * 64; i += 128) {
+                const int c = i / 64, b = (i % 64) / 8, q = i % 8;
+                const Q81Block* xb = x + (size_t) c * x_stride + (size_t) kbx * 8 + b;
+                xs_u[c][b][q] = reinterpret_cast<const int*>(xb->qs)[q];
+                if (q == 0) xs_d[c][b] = __low2float(*reinterpret_cast<const __half2*>(&xb->ds));
+            }
+            __syncthreads();
+        }
         const size_t blk = (size_t) rrow * bpr + kbx;
         const uint4 q16 = reinterpret_cast<const uint4*>(P.qs + blk * 64)[lane];
         const uint4 h16 = reinterpret_cast<const uint4*>(P.hm + blk * 32 + (lane % 2) * 16)[0];
@@ -1584,37 +1597,38 @@ __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, cons
         }
         const int8_t* scales = reinterpret_cast<const int8_t*>(aux);
         const float d = __half2float(*reinterpret_cast<const __half*>(&P.d[blk]));
-        float block_acc[NCOLS];
-#pragma unroll
-        for (int c = 0; c < NCOLS; ++c) block_acc[c] = 0.0f;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int scj = (int) scales[n * 8 + part + 2 * j] - 32;
-            int vi[4];
+            // the 16 weights of this lane for this shift, unpacked to float once, shared by every column
+            float wf[16];
 #pragma unroll
             for (int t = 0; t < 4; ++t) {
                 const int vh = ~hd[t] >> (4 * n);
-                vi[t] = sub_s8x4_sat((qd[t] >> (2 * j)) & 0x03030303, ((vh >> j) << 2) & 0x04040404);
+                const int vv = sub_s8x4_sat((qd[t] >> (2 * j)) & 0x03030303, ((vh >> j) << 2) & 0x04040404);
+#pragma unroll
+                for (int b = 0; b < 4; ++b) wf[4 * t + b] = (float) (int8_t) ((vv >> (8 * b)) & 0xff);
             }
+            const float wscale = d * (float) scj;
 #pragma unroll
             for (int c = 0; c < NCOLS; ++c) {
                 const Q81Block* xb = x + (size_t) c * x_stride + (size_t) kbx * 8 + (4 * n + j);
-                const float d8 = __low2float(*reinterpret_cast<const __half2*>(&xb->ds));
+                const float d8 = NCOLS > 1 ? xs_d[c][4 * n + j]
+                                           : __low2float(*reinterpret_cast<const __half2*>(&xb->ds));
                 float sumf = 0.0f;
 #pragma unroll
                 for (int t = 0; t < 4; ++t) {
-                    const int iqs = 4 * lane + t;
-                    const int u = reinterpret_cast<const int*>(xb->qs)[iqs % 8];
-                    const int vv = vi[t];
+                    const int q = (4 * lane + t) % 8;
+                    const int u = NCOLS > 1 ? xs_u[c][4 * n + j][q]
+                                            : reinterpret_cast<const int*>(xb->qs)[q];
 #pragma unroll
                     for (int b = 0; b < 4; ++b)
-                        sumf += (float) (int8_t) ((vv >> (8 * b)) & 0xff) * (float) (int8_t) ((u >> (8 * b)) & 0xff);
+                        sumf += wf[4 * t + b] * (float) (int8_t) ((u >> (8 * b)) & 0xff);
                 }
-                block_acc[c] += d8 * (sumf * (float) scj);
+                acc[c] += wscale * (d8 * sumf);
             }
         }
-#pragma unroll
-        for (int c = 0; c < NCOLS; ++c) acc[c] += d * block_acc[c];
+        if (NCOLS > 1) __syncthreads();
     }
     __shared__ float red[4][NCOLS][ROWS];
 #pragma unroll
