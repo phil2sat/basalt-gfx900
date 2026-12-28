@@ -1,6 +1,10 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <vector>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_decode.cpp - kFlash's side of the window loop: verify windows, drafts, adaptive rounds.
 #include "basalt/models/museglimmer/decode/dflash.hpp"
@@ -355,6 +359,53 @@ inline bool QfnRequest::after_accept(int T, int& a, int e0, bool from_sfx, bool 
         }
         if (runtime_.logit_hash)   // the accepted rows' logits, per position (equality of the batch rows with these)
             for (int t = 0; t <= a; ++t) basalt::log::raw("LH -1 %lld %016llx\n", (long long) (p + t), (unsigned long long) runtime_.row_hash(t));
+
+        // Compare each previous DFlash proposal with the exact target distribution that verifies it.
+        // copy_logits returns post-output-norm, post-head-scale and post-softcap logits. Do not apply
+        // request temperature here: this is the raw transformed head distribution, matching D diagnostics.
+        if (draft_log != nullptr && dflash_diag_n > 0 && !from_sfx && ppl == nullptr) {
+            const int verify_diag_n = std::min({T - 1, dflash_diag_n, 16});
+            std::vector<float> target_logits((size_t) runtime_.n_vocab);
+            std::fprintf(draft_log, "V %d", verify_diag_n);
+            for (int row = 0; row < verify_diag_n; ++row) {
+                const int32_t drafted = dflash_token[row];
+                if (!cv->copy_logits(row, target_logits.data())) {
+                    std::fprintf(draft_log, " %d:%d:copy-failed", row, drafted);
+                    continue;
+                }
+
+                float maximum = -std::numeric_limits<float>::infinity();
+                int32_t maximum_token = -1;
+                for (int token = 0; token < runtime_.n_vocab; ++token) {
+                    const float value = target_logits[(size_t) token];
+                    if (std::isfinite(value) && value > maximum) {
+                        maximum = value;
+                        maximum_token = token;
+                    }
+                }
+                if (maximum_token < 0) {
+                    std::fprintf(draft_log, " %d:%d:-1:0:0", row, drafted);
+                    continue;
+                }
+
+                double total = 0.0;
+                double drafted_weight = 0.0;
+                for (int token = 0; token < runtime_.n_vocab; ++token) {
+                    const float value = target_logits[(size_t) token];
+                    if (!std::isfinite(value)) continue;
+                    const double weight = std::exp((double) value - (double) maximum);
+                    total += weight;
+                    if (token == drafted) drafted_weight = weight;
+                }
+                const double top_probability = total > 0.0 ? 1.0 / total : 0.0;
+                const double drafted_probability = total > 0.0 ? drafted_weight / total : 0.0;
+                std::fprintf(draft_log, " %d:%d:%d:%.6g:%.6g", row, drafted, maximum_token,
+                             top_probability, drafted_probability);
+            }
+            std::fputc('\\n', draft_log);
+            std::fflush(draft_log);
+        }
+
         if (from_sfx) { ++sfx_windows; sfx_drafts += T - 1; sfx_ok += a; }
         if (tk_log != nullptr && tk_valid && !from_sfx && ppl == nullptr && req_temperature > 0.0) {
             std::vector<float> lg((size_t) runtime_.n_vocab);
