@@ -2,6 +2,7 @@
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
+#include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "context.hpp"
 
 #include "basalt/artifact/dequant.hpp"
@@ -309,6 +310,8 @@ int prompt_split(Context& context) {
     if (split_stages == 0) peers.peer_drop_stages();   // the start line shows no prompt layers
     // ---- the start's one pass: every byte the phases queued lands, then what needs them landed runs
     if (!basalt::core::place_start(*context.loader, *context.reads, err)) return fatal_start_error("reading the model: " + err);
+    if (!basalt::models::museglimmer::core::NativeDense::repack_q3k(err))
+        return fatal_start_error("repacking the Q3_K matrices: " + err);
     for (auto& step : *context.after)
         if (!step(err)) return fatal_start_error(err);
     context.after->clear();

@@ -24,6 +24,7 @@
 // SOFTWARE.
 
 #include "basalt/kernels/native_mmvq.hpp"
+#include <unordered_set>
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -1511,6 +1512,153 @@ __launch_bounds__(WARPS * WARP, 4)   // native_mmvq_multi_kernel's bound at one 
 __global__ void native_mmvq_multi_seg_kernel(const typename F::Block* __restrict__ w, SegArgs a, int n_in) {
     const SegPick p = seg_pick(a, int(blockIdx.x));
     mmvq_multi_body<F, NCOLS, WARPS, 1>(w + std::size_t(p.row0) * (n_in / F::DIV), p.x, p.y, n_in, p.n_out, p.bx);
+}
+
+// ---------------------------------------------------------------- Q3_K in four planes (gfx900)
+// The interleaved 110-byte Q3_K block caps at ~200 GB/s even as a pure load (4-byte words, scattered scale
+// bytes), and the emulated DP4A (gfx900 has no V_DOT4: four v_mul_i32_i24 on the quarter-rate pipe) costs another
+// 1.6x.  Repacking a Q3_K matrix in place into four planes - qs [nblk][64], hmask [nblk][32], scales [nblk][12],
+// d [nblk] fp16, the same 110 bytes a block - lets the kernel read 16-byte (uint4) words (351 GB/s in isolation) and
+// do the dot as plain fp32 FMAs: the 3-bit weights (|w| <= 4) times int8 activations (|a| <= 127) sum to at most
+// 2032, exact in fp32.  Measured 0.265 ms / 215 GB/s for the 6656->19968 Q3_K gate (was 0.457-0.522 / 109-125).
+struct Q3KPlane {
+    const uint8_t* qs;
+    const uint8_t* hm;
+    const uint8_t* sc;
+    const uint16_t* d;
+};
+
+__device__ __forceinline__ Q3KPlane q3k_plane_of(const uint8_t* base, int64_t nblk) {
+    return {base, base + (size_t) nblk * 64, base + (size_t) nblk * 96,
+            reinterpret_cast<const uint16_t*>(base + (size_t) nblk * 108)};
+}
+
+__global__ void q3k_to_planes_kernel(const uint8_t* __restrict__ src, uint8_t* __restrict__ dst, int64_t nblk) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nblk) return;
+    const uint8_t* b = src + (size_t) i * 110;
+    for (int k = 0; k < 64; ++k) dst[(size_t) i * 64 + k] = b[32 + k];
+    for (int k = 0; k < 32; ++k) dst[(size_t) nblk * 64 + (size_t) i * 32 + k] = b[k];
+    for (int k = 0; k < 12; ++k) dst[(size_t) nblk * 96 + (size_t) i * 12 + k] = b[96 + k];
+    dst[(size_t) nblk * 108 + (size_t) i * 2 + 0] = b[108];
+    dst[(size_t) nblk * 108 + (size_t) i * 2 + 1] = b[109];
+}
+
+// 32 groups of 4 lanes: ROWS output rows and 128/(ROWS*4) 256-value blocks in flight.
+template<int NCOLS, int ROWS>
+__launch_bounds__(128)
+__global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, const Q81Block* __restrict__ x,
+                                          float* __restrict__ y, int n_in, int n_out) {
+    const int64_t nblk = (int64_t) n_out * (n_in / 256);
+    const Q3KPlane P = q3k_plane_of(base, nblk);
+    const int tid = (int) threadIdx.x;
+    const int lane = tid % 4;             // 4 lanes a block: lane = 2 * half + part
+    const int grp = tid / 4;              // 0 .. 31
+    const int row = (int) blockIdx.x * ROWS + grp % ROWS;
+    const int kb0 = grp / ROWS;
+    constexpr int NKB = 128 / (ROWS * 4);
+    const int bpr = n_in / 256;
+    const int x_stride = n_in / 32;
+    const int n = lane / 2, part = lane % 2;
+    const bool active = row < n_out;
+    const int rrow = active ? row : n_out - 1;
+    float acc[NCOLS];
+#pragma unroll
+    for (int c = 0; c < NCOLS; ++c) acc[c] = 0.0f;
+    for (int kbx = kb0; kbx < bpr; kbx += NKB) {
+        const size_t blk = (size_t) rrow * bpr + kbx;
+        const uint4 q16 = reinterpret_cast<const uint4*>(P.qs + blk * 64)[lane];
+        const uint4 h16 = reinterpret_cast<const uint4*>(P.hm + blk * 32 + (lane % 2) * 16)[0];
+        const int qd[4] = {(int) q16.x, (int) q16.y, (int) q16.z, (int) q16.w};
+        const int hd[4] = {(int) h16.x, (int) h16.y, (int) h16.z, (int) h16.w};
+        uint32_t aux[4] = {0, 0, 0, 0};
+        aux[0] = reinterpret_cast<const uint32_t*>(P.sc + blk * 12)[0];
+        aux[1] = reinterpret_cast<const uint32_t*>(P.sc + blk * 12)[1];
+        aux[2] = reinterpret_cast<const uint32_t*>(P.sc + blk * 12)[2];
+        {
+            const uint32_t km1 = 0x03030303u, km2 = 0x0f0f0f0fu, tmp = aux[2];
+            aux[2] = ((aux[0] >> 4) & km2) | (((tmp >> 4) & km1) << 4);
+            aux[3] = ((aux[1] >> 4) & km2) | (((tmp >> 6) & km1) << 4);
+            aux[0] = (aux[0] & km2) | (((tmp >> 0) & km1) << 4);
+            aux[1] = (aux[1] & km2) | (((tmp >> 2) & km1) << 4);
+        }
+        const int8_t* scales = reinterpret_cast<const int8_t*>(aux);
+        const float d = __half2float(*reinterpret_cast<const __half*>(&P.d[blk]));
+        float block_acc[NCOLS];
+#pragma unroll
+        for (int c = 0; c < NCOLS; ++c) block_acc[c] = 0.0f;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int scj = (int) scales[n * 8 + part + 2 * j] - 32;
+            int vi[4];
+#pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                const int vh = ~hd[t] >> (4 * n);
+                vi[t] = sub_s8x4_sat((qd[t] >> (2 * j)) & 0x03030303, ((vh >> j) << 2) & 0x04040404);
+            }
+#pragma unroll
+            for (int c = 0; c < NCOLS; ++c) {
+                const Q81Block* xb = x + (size_t) c * x_stride + (size_t) kbx * 8 + (4 * n + j);
+                const float d8 = __low2float(*reinterpret_cast<const __half2*>(&xb->ds));
+                float sumf = 0.0f;
+#pragma unroll
+                for (int t = 0; t < 4; ++t) {
+                    const int iqs = 4 * lane + t;
+                    const int u = reinterpret_cast<const int*>(xb->qs)[iqs % 8];
+                    const int vv = vi[t];
+#pragma unroll
+                    for (int b = 0; b < 4; ++b)
+                        sumf += (float) (int8_t) ((vv >> (8 * b)) & 0xff) * (float) (int8_t) ((u >> (8 * b)) & 0xff);
+                }
+                block_acc[c] += d8 * (sumf * (float) scj);
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < NCOLS; ++c) acc[c] += d * block_acc[c];
+    }
+    __shared__ float red[4][NCOLS][ROWS];
+#pragma unroll
+    for (int c = 0; c < NCOLS; ++c) {
+        float v = acc[c];
+        v += __shfl_xor_sync(0xffffffffffffffffull, v, 1, WARP);
+        v += __shfl_xor_sync(0xffffffffffffffffull, v, 2, WARP);
+        if (lane == 0) red[kb0][c][grp % ROWS] = v;
+    }
+    __syncthreads();
+    if (tid < ROWS && (int) blockIdx.x * ROWS + tid < n_out) {
+#pragma unroll
+        for (int c = 0; c < NCOLS; ++c)
+            y[(size_t) c * n_out + (int) blockIdx.x * ROWS + tid] =
+                red[0][c][tid] + red[1][c][tid] + red[2][c][tid] + red[3][c][tid];
+    }
+}
+
+template<int NCOLS>
+void launch_q3_k_planes(const void* base, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
+    constexpr int ROWS = 8;
+    launch_pdl(native_q3_k_planes_kernel<NCOLS, ROWS>, dim3(unsigned((n_out + ROWS - 1) / ROWS)), dim3(128), 0, s,
+               static_cast<const uint8_t*>(base), static_cast<const Q81Block*>(x_q8_1), y, n_in, n_out);
+}
+
+void launch_q3_k_planes_cols(const void* base, const void* x_q8_1, float* y, int n_in, int n_out, int col0, int ncols,
+                             hipStream_t s) {
+    const Q81Block* x = static_cast<const Q81Block*>(x_q8_1) + (size_t) col0 * (n_in / 32);
+    float* yy = y + (size_t) col0 * n_out;
+    switch (ncols) {
+    case 1: launch_q3_k_planes<1>(base, x, yy, n_in, n_out, s); break;
+    case 2: launch_q3_k_planes<2>(base, x, yy, n_in, n_out, s); break;
+    case 3: launch_q3_k_planes<3>(base, x, yy, n_in, n_out, s); break;
+    case 4: launch_q3_k_planes<4>(base, x, yy, n_in, n_out, s); break;
+    case 5: launch_q3_k_planes<5>(base, x, yy, n_in, n_out, s); break;
+    case 6: launch_q3_k_planes<6>(base, x, yy, n_in, n_out, s); break;
+    case 7: launch_q3_k_planes<7>(base, x, yy, n_in, n_out, s); break;
+    default: launch_q3_k_planes<8>(base, x, yy, n_in, n_out, s); break;
+    }
+}
+
+std::unordered_set<const void*>& q3k_plane_set() {
+    static std::unordered_set<const void*> s;
+    return s;
 }
 
 // ---------------------------------------------------------------- Q6_K columns on short rows (exact layout)
@@ -3580,6 +3728,32 @@ void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void*
     launch_check();
 }
 
+bool native_q3_k_planes_query(const void* weights) { return q3k_plane_set().count(weights) != 0; }
+
+void native_q3_k_planes_repack(void* weights, int n_in, int n_out, void* stream) {
+    if (n_in % 256 != 0 || n_out <= 0 || weights == nullptr) throw std::invalid_argument("Q3_K planes: bad shape");
+    const int64_t nblk = (int64_t) n_out * (n_in / 256);
+    const size_t bytes = (size_t) nblk * 110;
+    void* tmp = nullptr;
+    if (hipMalloc(&tmp, bytes) != hipSuccess) throw std::bad_alloc();
+    const auto s = static_cast<hipStream_t>(stream);
+    const unsigned blocks = unsigned((nblk + 255) / 256);
+    hipLaunchKernelGGL(q3k_to_planes_kernel, dim3(blocks), dim3(256), 0, s,
+                       static_cast<const uint8_t*>(weights), static_cast<uint8_t*>(tmp), nblk);
+    if (hipMemcpyAsync(weights, tmp, bytes, hipMemcpyDeviceToDevice, s) != hipSuccess) {
+        (void) hipGetLastError();
+        (void) hipFree(tmp);
+        throw std::runtime_error("Q3_K planes: copy back failed");
+    }
+    if (hipStreamSynchronize(s) != hipSuccess) {
+        (void) hipGetLastError();
+        (void) hipFree(tmp);
+        throw std::runtime_error("Q3_K planes: repack stream failed");
+    }
+    (void) hipFree(tmp);
+    q3k_plane_set().insert(weights);
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
@@ -3588,7 +3762,16 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 7: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 8: native_q8_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 20: native_iq4_nl_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 11: native_q3_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 11:
+        if (q3k_plane_set().count(weights) != 0) {
+            const auto s = static_cast<hipStream_t>(stream);
+            for (int c = 0; c < ncols; c += 8)
+                launch_q3_k_planes_cols(weights, x_q8_1, y, n_in, n_out, c, std::min(8, ncols - c), s);
+            launch_check();
+            break;
+        }
+        native_q3_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+        break;
     case 12: native_q4_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 13: native_q5_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 14: native_q6_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;

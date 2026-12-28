@@ -12,6 +12,7 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include <algorithm>
 #include <string>
 #include <map>
@@ -169,6 +170,19 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
                     void* xq, int& qtype, float* y, int64_t rows) -> bool {
         const int type = w->native_type;
         if (!w->native_data) { err = "prefill: " + v.name(suffix) + " is not in its GGUF form"; return false; }
+        // a Q3_K matrix repacked into the gfx900 planes is read by the native kernel (not by llama.cpp's MMQ)
+        if (type == 11 && basalt::kernels::native_q3_k_planes_query(w->native_data)) {
+            // one column a call: the plane kernel's multi-column path scales with the columns (measured: ncols 1
+            // 160 GB/s, 2 69, 4 45, 8 27), so the weights-once gain is at one column
+            constexpr int64_t kColChunk = 1;
+            for (int64_t c0 = 0; c0 < T; c0 += kColChunk) {
+                const int nc = (int) std::min<int64_t>(kColChunk, T - c0);
+                basalt::kernels::native_quantize_q8_1(x + c0 * cols, m.mg_qn, (int) cols, nc, m.cs);
+                basalt::kernels::native_mmvq(type, w->native_data, m.mg_qn, y + c0 * rows, (int) cols, (int) rows, nc,
+                                             (void*) m.cs);
+            }
+            return true;
+        }
         const bool known = std::any_of(m.mg_loaded.begin(), m.mg_loaded.end(),
                                        [&](const auto& p) { return p.first == type && p.second == (int) rows; });
         if (!known) {

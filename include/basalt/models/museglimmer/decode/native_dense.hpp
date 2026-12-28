@@ -51,6 +51,9 @@ public:
     /// taken out of `skip` and `load` does not upload the source tensor over it.  A quantized row leaves `skip`
     /// unchanged.
     static bool keep_unquantized_ple_key(const PackFiles& pack, std::set<std::string>& skip, std::string& err);
+    /// Q3_K matrices move into the four-plane layout the gfx900 matvec reads 16 bytes at a time.  The repack must
+    /// run AFTER the queued reads landed (`place_start`), not inside `load`, which only queues them into a LoadPlan.
+    static bool repack_q3k(std::string& err);
     uint64_t weight_bytes() const { return bytes_; }
     size_t tensor_count() const { return weights_.size(); }
 

@@ -8,6 +8,7 @@
 #include "basalt/models/museglimmer/kernels/ngram.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/museglimmer/geometry.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/museglimmer/kernels/qsa.hpp"
 #include "basalt/models/museglimmer/kernels/kv_stream.hpp"
@@ -267,6 +268,8 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.mg_hf = o.take<float>(T * FFd, ok);
         m.mg_xq = o.take<uint8_t>(mmq::q8_bytes((int64_t) T, N), ok);
         m.mg_hq = o.take<uint8_t>(mmq::q8_bytes((int64_t) T, FFd), ok);
+        // the plane Q3_K path quantizes 64 columns at a time (native_q8_1_bytes caps ncols at 320)
+        m.mg_qn = o.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) std::max(N, FFd), (int) std::min<int64_t>(T, 64)), ok);
         m.mg_pos_dev = o.take<int32_t>(T * 3, ok);
         m.mg_bounds_dev = o.take<int32_t>(2, ok);
         m.xn16 = nullptr;

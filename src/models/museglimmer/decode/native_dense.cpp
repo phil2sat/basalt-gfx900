@@ -420,6 +420,26 @@ bool NativeDenseStream::stage_layer(int64_t layer, void* stream, std::string& er
     return true;
 }
 
+namespace {
+// Q3_K matrices to move into the four-plane layout after the load plan ran: data, ne0 (n_in), ne1 (n_out)
+std::vector<std::array<int64_t, 3>>& q3k_pending() {
+    static std::vector<std::array<int64_t, 3>> v;
+    return v;
+}
+}  // namespace
+
+bool NativeDense::repack_q3k(std::string& err) {
+    try {
+        for (const auto& e : q3k_pending())
+            basalt::kernels::native_q3_k_planes_repack((void*) e[0], (int) e[1], (int) e[2], nullptr);
+    } catch (const std::exception& error) {
+        err = std::string("Q3_K planes: ") + error.what();
+        return false;
+    }
+    q3k_pending().clear();
+    return true;
+}
+
 NativeDense::~NativeDense() {
     if (scratch_) hip_check_log(hipFree(scratch_), "hipFree");
     for (void* p : allocs_) hip_check_log(hipFree(p), "hipFree");
@@ -598,6 +618,11 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             item.ref->native_q8_1 = scratch.get();
             weights_.push_back(item.data);
             if (item.owned) allocs_.push_back(item.owned.release());
+            // Q3_K matrices are repacked into the four planes once the queued reads have landed (repack_q3k, which
+            // runs after place_start; `into` only queues the reads, so the bytes are not here yet)
+            if (item.type == 11 && item.data != nullptr && item.ref != nullptr && item.ref->ne0 >= 256 &&
+                item.ref->ne0 % 256 == 0 && item.ref->ne1 > 0)
+                q3k_pending().push_back({(int64_t) item.data, item.ref->ne0, item.ref->ne1});
         }
         if (slab) allocs_.push_back(slab.release());
         scratch_ = scratch.release();

@@ -143,4 +143,11 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
 void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void* x_q8_1, float* y0, float* y1,
                       int n_in, int n_out, void* stream);
 
+/// Q3_K in four planes (qs / hmask / scales / d, the same 110 bytes a block) for gfx900: 16-byte word loads and
+/// fp32 FMA dots.  `native_q3_k_planes_repack` converts a Q3_K matrix in place and registers its pointer; from then
+/// on `native_mmvq(11, ...)` on that pointer takes the plane kernel.  `native_q3_k_planes_query` tells whether a
+/// pointer is repacked (the prefill path must not hand it to llama.cpp's MMQ).
+void native_q3_k_planes_repack(void* weights, int n_in, int n_out, void* stream);
+bool native_q3_k_planes_query(const void* weights);
+
 } // namespace basalt::kernels

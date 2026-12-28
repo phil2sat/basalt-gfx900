@@ -49,6 +49,7 @@ struct Prefill::Impl {
     float *mg_q = nullptr, *mg_gate = nullptr, *mg_k = nullptr, *mg_v = nullptr, *mg_attn = nullptr;
     float *mg_gu = nullptr, *mg_up = nullptr, *mg_hf = nullptr;
     void *mg_xq = nullptr, *mg_hq = nullptr;
+    void *mg_qn = nullptr;   // native q8_1 activations for a repacked (plane) Q3_K projection
     int32_t *mg_pos_dev = nullptr, *mg_bounds_dev = nullptr;
     std::vector<int32_t> mg_pos_host;
     int mg_xq_type = -1, mg_hq_type = -1;   // the weight type the buffer is quantized for
