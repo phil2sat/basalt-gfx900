@@ -99,6 +99,10 @@ bool CpuEncoder::init(const Mmproj& mp, int threads, bool round_bf16, bool f16_q
     threads_ = threads > 0 ? threads : (int) std::max(1u, std::thread::hardware_concurrency());
     round_ = round_bf16;
     const Hparams& h = mp.hp();
+    if (mp.projector() == "muse-glimmer-1.5") {
+        err = "Muse Glimmer 1.5 requires its sparse ViT-G/14 encoder; the generic CPU vision encoder does not support it";
+        return false;
+    }
     if (mp.find("v.class_embd")) return init_cls(mp, err);   // the class-token tower
     if (h.embd != 1152 || h.heads != 16 || h.patch != 16 || h.ffn != 4304 || h.merge != 2 || h.layers < 1) {
         err = "unexpected projector hyper-parameters";

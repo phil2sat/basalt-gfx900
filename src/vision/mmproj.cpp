@@ -151,8 +151,9 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         kv[key] = read_value(c, t);
     }
     if (!c.ok) { err = "truncated GGUF metadata"; return false; }
-    if (arch != "clip" || proj_type != projector) {
-        err = std::string("not a ") + projector + " projector (architecture '" + arch + "', projector '" + proj_type + "')";
+    if (arch != "clip" || proj_type.empty() || (projector != nullptr && proj_type != projector)) {
+        const std::string expected = projector != nullptr ? projector : "CLIP";
+        err = "not a " + expected + " projector (architecture '" + arch + "', projector '" + proj_type + "')";
         return false;
     }
     auto num = [&](const char* k, double def, bool must = true) {
@@ -171,7 +172,7 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
     hp_.heads = (int) num("clip.vision.attention.head_count", 0);
     hp_.merge = (int) num("clip.vision.spatial_merge_size", kv.count("clip.vision.projector.scale_factor") ? num("clip.vision.projector.scale_factor", 2, false) : 2, false);
     hp_.min_pixels = (int) num("clip.vision.image_min_pixels", 0, false);
-    projector_ = projector;
+    projector_ = proj_type;
     hp_.proj = (int) num("clip.vision.projection_dim", 0);
     hp_.eps = (float) num("clip.vision.attention.layer_norm_epsilon", 1e-6, false);
     if (!err.empty()) return false;

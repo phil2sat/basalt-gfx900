@@ -196,6 +196,10 @@ struct HipEncoder::Impl {
     }
 
     bool stage(const Mmproj& m, bool pinned, std::string& e) {
+        if (m.projector() == "muse-glimmer-1.5") {
+            e = "Muse Glimmer 1.5 requires its sparse ViT-G/14 encoder; the generic HIP vision encoder does not support it";
+            return false;
+        }
         const Hparams& h = m.hp();
         cls = m.find("v.class_embd") != nullptr;
         if (cls) {
