@@ -10,6 +10,7 @@
 #include "basalt/models/museglimmer/options.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -52,6 +53,17 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--prefill-until") o.prefill_until = std::atoll(args.next("--prefill-until"));
     else if (a == "--dump-final-r") o.dump_final_r = args.next("--dump-final-r");
     else if (a == "--spec") { o.spec = std::atoi(args.next("--spec")); o.spec_given = true; }
+    else if (a == "--spec-draft-sampling") {
+        const std::string mode = args.next("--spec-draft-sampling");
+        if (mode == "probabilistic") o.dflash_probabilistic = true;
+        else if (mode == "greedy") o.dflash_probabilistic = false;
+        else {
+            basalt::log::error("basalt", "--spec-draft-sampling: expected greedy or probabilistic, got '%s'", mode.c_str());
+            code = 2;
+            return true;
+        }
+    }
+    else if (a == "--spec-draft-p-min") o.dflash_p_min = (float) std::atof(args.next("--spec-draft-p-min"));
     else if (a == "--spec-oracle") o.spec_oracle = args.next("--spec-oracle");
     else if (a == "--spec-corrupt") o.spec_corrupt = std::atoi(args.next("--spec-corrupt"));
     else if (a == "--mtp-window") o.mtp_window = std::atoll(args.next("--mtp-window"));
@@ -153,6 +165,10 @@ std::optional<int> finish_flags(Options& o) {
         return 2;
     }
     o.kv = "fp16";
+    if (!std::isfinite(o.dflash_p_min) || o.dflash_p_min < 0.0f || o.dflash_p_min > 1.0f) {
+        basalt::log::error("basalt", "--spec-draft-p-min must be between 0 and 1");
+        return 2;
+    }
     // `--spec > 1` runs the pack's DFlash-2 assistant (the `dflash/gguf` section); a pack without that section is
     // refused by the loader, which is where the model file is known
     if (o.vision) {
