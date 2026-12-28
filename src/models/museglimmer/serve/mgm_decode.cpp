@@ -444,6 +444,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
         } else if (dflash_on) {
             basalt::models::museglimmer::core::DFlashSession* const session = runtime_.dflash->session();
             const hipStream_t stream = cv->stream();
+            bool draft_block_synced = false;
             const int keep_rows = basalt::program::serve::reply_rows(
                 outv.data(), e0, a, produced_n, max_new, runtime_.o.eos_ids, ppl != nullptr).keep;
             if (session == nullptr ||
@@ -465,6 +466,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                                                        p + (int64_t) a + 1, max_draft_tokens, sample_dflash,
                                                        draft_temperature, runtime_.o.dflash_p_min, req_sp.seed,
                                                        block_tokens, (void*) stream, runtime_.err);
+                draft_block_synced = drafted;   // draft_block synchronizes before copying its tokens to the host.
                 if (drafted) {
                     n_chain = std::min((int) block_tokens.size(), std::max(runtime_.S - 1, 0));
                     std::copy_n(block_tokens.begin(), n_chain, drafts.begin());
@@ -482,11 +484,13 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                     cv->set_sampling(draft_sp);
                 }
             }
-            const hipError_t stream_status = hipStreamSynchronize(stream);
-            if (stream_status != hipSuccess) {
-                runtime_.err = std::string("DFlash verify refresh: ") + hipGetErrorString(stream_status);
-                (void) hipGetLastError();
-                drafted = false;
+            if (!draft_block_synced) {
+                const hipError_t stream_status = hipStreamSynchronize(stream);
+                if (stream_status != hipSuccess) {
+                    runtime_.err = std::string("DFlash verify refresh: ") + hipGetErrorString(stream_status);
+                    (void) hipGetLastError();
+                    drafted = false;
+                }
             }
         } else if (will_draft && runtime_.mtp_on) {
             runtime_.mtp.set_launch_hook(after_launch);
