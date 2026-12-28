@@ -74,3 +74,20 @@ The actual tensor inventory and GGUF metadata still must be checked against the 
 ## Progress commits
 
 Commit each independently reviewable stage to this branch. Never leave a large uncommitted batch as the only copy of work. The initial branch point is the `triton` commit above.
+
+
+## Probabilistic selector sampling
+
+The serving engine supports DFlash2's selector proposal sampling and passes the selected proposal distributions to the target verifier's exact rejection sampler.
+
+Use the llama.cpp-compatible controls:
+
+```bash
+basalt serve --spec-draft-n-max 2 --spec-draft-sampling probabilistic --spec-draft-p-min 0
+```
+
+- `--spec-draft-n-max N` sets the number of proposed tokens; Basalt accounts for the anchor row internally. The equivalent target window is `--spec N+1`.
+- `--spec-draft-sampling probabilistic` samples each selector transition using the request temperature and enables target rejection sampling with the recorded proposal distribution. `greedy` retains argmax selector walks.
+- `--spec-draft-p-min P` stops the proposal block at the first position whose maximum conditional selector probability is below `P`. Zero disables this cutoff.
+
+The DFlash assistant and proposal buffers are resident on the target GPU. CPU draft priority and draft-layer offload controls from llama.cpp do not apply to this embedded path. N-gram-map options are a separate drafter and are not combined with DFlash2.
