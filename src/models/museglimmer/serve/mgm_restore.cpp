@@ -66,10 +66,10 @@ Flow QfnRequest::slot_bind() {
 void QfnRequest::validate_incoming() {
     const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
     if (dflash_on) {
-        // Only the active live conversation has the matching assistant K/V state. A parked snapshot or an
-        // earlier checkpoint contains target state only, so discard it and rebuild from the prompt.
+        // Only the active live conversation has matching assistant K/V state. Parked snapshots and
+        // checkpoints contain target state only; keep the live prefix or read the prompt from token zero.
         if (incoming) {
-            basalt::log::info("basalt dflash", "parked conversation restore skipped; rebuilding the assistant context from the prompt");
+            basalt::log::info("basalt dflash", "parked conversation restore skipped; only the active live assistant state can be reused");
             incoming.reset();
         }
         if (!from_live) resume = 0;
