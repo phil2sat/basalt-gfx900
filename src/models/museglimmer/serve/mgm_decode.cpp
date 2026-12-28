@@ -2,6 +2,7 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_decode.cpp - kFlash's side of the window loop: verify windows, drafts, adaptive rounds.
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "mgm_request.hpp"
 #include "../../../program/serve/decode_loop.hpp"
@@ -32,7 +33,8 @@ QfnRequest::DecSnap QfnRequest::dec_snap() {
 }
 
 Flow QfnRequest::decode_begin() {
-    if (runtime_.mtp_on && !runtime_.mtp.use_main(runtime_.err)) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }   // the windows between prompt chunks swapped it
+    const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
+    if (runtime_.mtp_on && !dflash_on && !runtime_.mtp.use_main(runtime_.err)) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }   // the windows between prompt chunks swapped it
     if (!runtime_.peer_due_apply(runtime_.err)) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }
     return Flow::proceed;
 }
@@ -112,9 +114,11 @@ void QfnRequest::decode_stats_begin() {
 }
 
 inline int QfnRequest::draft_window() {
+    const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
+    if (dflash_on) return std::min(runtime_.S, n_chain + 1);
     int T = 1;
-        if (held.on) T = held.T;
-        else
+    if (held.on) T = held.T;
+    else
         while (T < runtime_.S_mtp && basalt::core::draft_keep(dprob.data(), T - 1, cum_adapt.th())) ++T;
     return T;
 }
@@ -392,6 +396,8 @@ inline bool QfnRequest::after_accept(int T, int& a, int e0, bool from_sfx, bool 
 }
 
 inline void QfnRequest::note_draft_probs(bool from_sfx) {
+    const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
+    if (dflash_on) { wprob_n = 0; return; }
     wprob_n = std::min(runtime_.S_mtp, 16);
     if (draft_log != nullptr)
         for (int i = 0; i < wprob_n; ++i) wprob[i] = first_window || from_sfx ? -1.0f : dprob[(size_t) i];
@@ -400,8 +406,9 @@ inline void QfnRequest::note_draft_probs(bool from_sfx) {
 template <class After>
 inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, bool hold, bool will_draft, After& after_launch) {
     basalt::models::museglimmer::core::decode_gaps().mark(5);
-    if (!from_sfx && e0 == 0) cum_adapt.observe(dprob.data(), T - 1, a);
-    runtime_.mtp.set_cum_th(cum_adapt.th());
+    const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
+    if (!dflash_on && !from_sfx && e0 == 0) cum_adapt.observe(dprob.data(), T - 1, a);
+    if (!dflash_on) runtime_.mtp.set_cum_th(cum_adapt.th());
     bool drafted = true;
     draft_failed = false;
         if (hold) {
@@ -433,6 +440,27 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
             held.T = TB;
             for (int i = 0; i < TB; ++i) held.win[(size_t) i] = win_b[(size_t) i];
             std::swap(cv, ov);
+        } else if (will_draft && dflash_on) {
+            basalt::models::museglimmer::core::DFlashSession* const session = runtime_.dflash->session();
+            const hipStream_t stream = cv->stream();
+            if (session == nullptr ||
+                !session->ingest_verify_taps(cv->target_taps(), cv->target_tap_stride(), 0, a + 1,
+                                             p, (void*) stream, runtime_.err) ||
+                !runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err)) {
+                if (runtime_.err.empty()) runtime_.err = "DFlash: verifier taps or sequence state are unavailable";
+                drafted = false;
+            } else {
+                // Commit and emit this target window while the assistant computes its next diffusion block.
+                after_launch();
+                std::vector<int32_t> block_tokens;
+                drafted = runtime_.dflash->draft_block(*session, runtime_.native_head, outv[(size_t) a],
+                                                       p + (int64_t) a + 1, block_tokens, (void*) stream, runtime_.err);
+                if (drafted) {
+                    n_chain = std::min((int) block_tokens.size(), std::max(runtime_.S - 1, 0));
+                    std::copy_n(block_tokens.begin(), n_chain, drafts.begin());
+                    std::fill(dprob.begin(), dprob.end(), 0.0f);
+                }
+            }
         } else if (will_draft && runtime_.mtp_on) {
             runtime_.mtp.set_launch_hook(after_launch);
             pair_hint = pair_req && full_ema >= kPairFull;
