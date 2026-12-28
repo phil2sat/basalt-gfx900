@@ -384,8 +384,15 @@ int QfnRuntime::init_prompt() {
     const bool dflash_spec = !no_spec && dflash != nullptr && dflash->loaded() && o.spec >= 2;
     if (dflash_spec) {
         // The CLI's suffix-draft expansion is for MTP plus lookup. DFlash owns the draft stream.
-        // Restore the requested verify width before the verifier and its graphs are initialized.
-        if (o.mtp_max_t > 0) o.spec = std::min(o.mtp_max_t, basalt::models::museglimmer::kernels::kVerifyMaxT);
+        // The assistant always computes 16 rows; the target verifier in this build accepts at most 8.
+        // Preserve the unsuffixed request width when present, then cap it before verifier initialization.
+        const int requested_verify_rows = o.mtp_max_t > 0 ? o.mtp_max_t : o.spec;
+        const int verify_rows = std::max(2, std::min(requested_verify_rows,
+                                                    basalt::models::museglimmer::kernels::kVerifyMaxT));
+        if (verify_rows != requested_verify_rows)
+            basalt::log::warn("basalt dflash", "target verify width capped at %d rows (assistant block remains %lld rows)",
+                              verify_rows, (long long) dflash->geometry().block_size);
+        o.spec = verify_rows;
         o.suffix_draft = 0;
         // The embedded assistant owns one sequence-local K/V state and has no conversation snapshot format yet.
         // Re-read each request's prompt so its context is rebuilt from the same target taps as the verifier.
