@@ -387,6 +387,12 @@ int QfnRuntime::init_prompt() {
         // Restore the requested verify width before the verifier and its graphs are initialized.
         if (o.mtp_max_t > 0) o.spec = std::min(o.mtp_max_t, basalt::models::museglimmer::kernels::kVerifyMaxT);
         o.suffix_draft = 0;
+        // The embedded assistant owns one sequence-local K/V state and has no conversation snapshot format yet.
+        // Re-read each request's prompt so its context is rebuilt from the same target taps as the verifier.
+        if (o.prompt_cache > 0) {
+            basalt::log::info("basalt dflash", "prompt-prefix reuse disabled: the DFlash assistant has one live sequence state");
+            o.prompt_cache = 0;
+        }
     }
     if ((!no_spec && (o.spec < 2 || (o.mtp.empty() && !dflash_spec))) || o.prefill_chunk <= 0 ||
         (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
