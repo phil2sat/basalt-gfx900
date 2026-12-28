@@ -441,7 +441,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
             held.T = TB;
             for (int i = 0; i < TB; ++i) held.win[(size_t) i] = win_b[(size_t) i];
             std::swap(cv, ov);
-        } else if (will_draft && dflash_on) {
+        } else if (dflash_on) {
             basalt::models::museglimmer::core::DFlashSession* const session = runtime_.dflash->session();
             const hipStream_t stream = cv->stream();
             if (session == nullptr ||
@@ -450,7 +450,7 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                 !runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err)) {
                 if (runtime_.err.empty()) runtime_.err = "DFlash: verifier taps or sequence state are unavailable";
                 drafted = false;
-            } else {
+            } else if (will_draft) {
                 // Commit and emit this target window while the assistant computes its next diffusion block.
                 after_launch();
                 std::vector<int32_t> block_tokens;
