@@ -121,7 +121,7 @@ bool project_bf16(const DFlashTensor& weights, const float* input, float* output
 }  // namespace
 
 bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor,
-                              int64_t pos0, std::vector<int32_t>& tokens,
+                              int64_t pos0, int max_draft_tokens, std::vector<int32_t>& tokens,
                               void* stream, std::string& err) {
     err.clear();
     if (!loaded() || !session.initialized() || !head.loaded() || anchor < 0 ||
@@ -149,12 +149,16 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
     const int q_width = (int) (geometry_.query_heads * geometry_.head_dim);
     const int kv_width = (int) (geometry_.kv_heads * geometry_.head_dim);
     const int dynamic_width = 2 * (int) geometry_.conv_kernel * (hidden / (int) geometry_.conv_group);
-    const int rows = (int) geometry_.block_size;
+    const int block_rows = (int) geometry_.block_size;
     const int vocab = 202048;
-    if (rows != kDraftRows || session.cache_cells() <= geometry_.sliding_window) {
-        err = "DFlash draft: unsupported block or KV ring geometry";
+    if (block_rows != kDraftRows || max_draft_tokens < 1 || max_draft_tokens >= kDraftRows ||
+        session.cache_cells() <= geometry_.sliding_window) {
+        err = "DFlash draft: unsupported block length or KV ring geometry";
         return false;
     }
+    // DFlash2 supports shorter prefixes of its trained block. Keep the 16-row workspace,
+    // but execute only the anchor plus the number of proposals the target can verify.
+    const int rows = std::min(block_rows, max_draft_tokens + 1);
     if (geometry_.attention_scale < 0.0f || geometry_.attention_value_scale < 0.0f ||
         geometry_.logit_scale < 0.0f || geometry_.final_logit_softcapping < 0.0f) {
         err = "DFlash draft: negative attention or selector scaling metadata is invalid";
@@ -316,10 +320,12 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
 
     basalt::kernels::rms_norm_rows(session.hidden(), (const float*) output_norm->data,
                                    session.norm(), rows, hidden, geometry_.rms_epsilon, cs);
-    if (!head.run_rows(session.norm(), session.logits(), 8, cs, err) ||
-        !head.run_rows(session.norm() + (int64_t) 8 * hidden,
-                       session.logits() + (int64_t) 8 * vocab, 8, cs, err))
-        return false;
+    for (int row = 0; row < rows; row += kProjectionRows) {
+        const int count = std::min(kProjectionRows, rows - row);
+        if (!head.run_rows(session.norm() + (int64_t) row * hidden,
+                           session.logits() + (int64_t) row * vocab, count, cs, err))
+            return false;
+    }
     if (!project_bf16(*selector_hidden, session.norm(), session.selector_gate(),
                       rows, hidden, (int) geometry_.selector_rank, cs, err))
         return false;
