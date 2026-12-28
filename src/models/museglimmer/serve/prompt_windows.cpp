@@ -1,6 +1,7 @@
 // src/models/museglimmer/serve/prompt_windows.cpp - request prompt_windows operations.
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "mgm_request.hpp"
 
 namespace basalt::models::museglimmer::serve {
@@ -44,6 +45,18 @@ bool QfnRequest::read_windows(int64_t a, int64_t b, std::string& e) {
             return false;
         }
         if (!runtime_.ver.commit(T, e) || (runtime_.mtp_on && !runtime_.mtp.prefill(runtime_.ver.final_R_all(), nxt.data(), T, q, e))) return false;
+        // The draft assistant's KV must see the prompt rows read through windows as well. Without this the
+        // target positions covered here stay zero in the assistant's rings and every later draft block attends
+        // to empty cells - the more of the prompt arrives through windows, the worse the drafts.
+        if (auto* const dflash = runtime_.dflash; dflash != nullptr && dflash->loaded() && runtime_.o.spec >= 2) {
+            auto* const session = dflash->session();
+            void* const stream = (void*) runtime_.ver.stream();
+            if (session == nullptr ||
+                !session->ingest_verify_taps(runtime_.ver.target_taps(), runtime_.ver.target_tap_stride(), 0, T, q,
+                                             stream, e) ||
+                !dflash->encode_prefill_chunk(*session, stream, e))
+                return false;
+        }
         q += T;
         runtime_.pp_reached = q;
     }

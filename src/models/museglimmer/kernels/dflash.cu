@@ -184,14 +184,11 @@ __global__ void dflash_conv2_kernel(const float* __restrict__ x,
     out[index] = value;
 }
 
-__global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
-                                                const float* __restrict__ gate,
-                                                const uint16_t* __restrict__ predecessor,
-                                                const uint16_t* __restrict__ successor,
-                                                const int32_t* __restrict__ anchor,
-                                                float* __restrict__ lattice,
-                                                int rows, int vocab, int stride, int top_k,
-                                                int rank, float logit_scale, float softcap, bool softcap_after_correction) {
+// Phase 1: each block's top-k candidates (they depend on the logits only).
+__global__ void dflash_lattice_topk_kernel(const float* __restrict__ logits,
+                                           float* __restrict__ lattice,
+                                           int rows, int vocab, int stride, int top_k,
+                                           float logit_scale, float softcap, bool softcap_after_correction) {
     const int row = (int) blockIdx.x + 1;
     if (row >= rows) return;
 
@@ -273,33 +270,48 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
 
     float* lattice_row = lattice + (int64_t) row * stride;
     if (tid < top_k) lattice_row[tid] = (float) best_ids[tid];
+}
 
-    // One thread per (previous candidate, current candidate) edge.
+// Phase 2: one thread per (previous candidate, current candidate) edge.  It reads the candidate ids of rows
+// row and row-1 from the lattice, which phase 1 of the launch has already written (the same kernel could not
+// do that: rows run in different blocks, so a block read row-1 before its block had written it).
+__global__ void dflash_lattice_scores_kernel(const float* __restrict__ logits,
+                                             const float* __restrict__ gate,
+                                             const uint16_t* __restrict__ predecessor,
+                                             const uint16_t* __restrict__ successor,
+                                             const int32_t* __restrict__ anchor,
+                                             float* __restrict__ lattice,
+                                             int rows, int vocab, int stride, int top_k,
+                                             int rank, float logit_scale, float softcap, bool softcap_after_correction) {
+    const int row = (int) blockIdx.x + 1;
+    if (row >= rows) return;
+    const int tid = (int) threadIdx.x;
     const int edge = tid;
     const int previous = edge / top_k;
     const int current = edge - previous * top_k;
-    if (previous < top_k) {
-        const int32_t previous_token = row == 1
-            ? *anchor
-            : (int32_t) lattice[(int64_t) (row - 1) * stride + previous];
-        const int32_t current_token = best_ids[current];
-        const uint16_t* pred = predecessor + (int64_t) previous_token * rank;
-        const uint16_t* succ = successor + (int64_t) current_token * rank;
-        const float* g = gate + (int64_t) row * rank;
-        float transition = 0.0f;
-        for (int r = 0; r < rank; ++r) {
-            const float pv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(pred)[r]);
-            const float sv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(succ)[r]);
-            transition = fmaf(pv * g[r], sv, transition);
-        }
-        float candidate_logit = row_logits[current_token] * logit_scale;
-        if (!softcap_after_correction && softcap > 0.0f)
-            candidate_logit = softcap * tanhf(candidate_logit / softcap);
-        float score = transition + candidate_logit;
-        if (softcap_after_correction && softcap > 0.0f)
-            score = softcap * tanhf(score / softcap);
-        lattice_row[top_k + previous * top_k + current] = score;
+    if (previous >= top_k) return;
+    const float* row_logits = logits + (int64_t) row * vocab;
+    float* lattice_row = lattice + (int64_t) row * stride;
+    const int32_t previous_token = row == 1
+        ? *anchor
+        : (int32_t) lattice[(int64_t) (row - 1) * stride + previous];
+    const int32_t current_token = (int32_t) lattice_row[current];
+    const uint16_t* pred = predecessor + (int64_t) previous_token * rank;
+    const uint16_t* succ = successor + (int64_t) current_token * rank;
+    const float* g = gate + (int64_t) row * rank;
+    float transition = 0.0f;
+    for (int r = 0; r < rank; ++r) {
+        const float pv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(pred)[r]);
+        const float sv = __bfloat162float(reinterpret_cast<const __hip_bfloat16*>(succ)[r]);
+        transition = fmaf(pv * g[r], sv, transition);
     }
+    float candidate_logit = row_logits[current_token] * logit_scale;
+    if (!softcap_after_correction && softcap > 0.0f)
+        candidate_logit = softcap * tanhf(candidate_logit / softcap);
+    float score = transition + candidate_logit;
+    if (softcap_after_correction && softcap > 0.0f)
+        score = softcap * tanhf(score / softcap);
+    lattice_row[top_k + previous * top_k + current] = score;
 }
 
 __device__ __forceinline__ uint64_t dflash_mix64(uint64_t value) {
@@ -490,11 +502,16 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
         std::fprintf(stderr, "DFlash selector: invalid arguments\n");
         std::abort();
     }
-    hipLaunchKernelGGL(dflash_selector_lattice_kernel, dim3((unsigned) (rows - 1)),
+    hipLaunchKernelGGL(dflash_lattice_topk_kernel, dim3((unsigned) (rows - 1)),
+                       dim3(kThreads), 0, (hipStream_t) stream,
+                       logits, lattice, rows, vocab, stride, top_k,
+                       logit_scale, softcap, softcap_after_correction);
+    check_launch("lattice_topk");
+    hipLaunchKernelGGL(dflash_lattice_scores_kernel, dim3((unsigned) (rows - 1)),
                        dim3(kThreads), 0, (hipStream_t) stream,
                        logits, selector_gate, predecessor, successor, anchor, lattice,
                        rows, vocab, stride, top_k, rank, logit_scale, softcap, softcap_after_correction);
-    check_launch("selector_lattice");
+    check_launch("lattice_scores");
 }
 
 void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
