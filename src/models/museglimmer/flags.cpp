@@ -53,6 +53,16 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--prefill-until") o.prefill_until = std::atoll(args.next("--prefill-until"));
     else if (a == "--dump-final-r") o.dump_final_r = args.next("--dump-final-r");
     else if (a == "--spec") { o.spec = std::atoi(args.next("--spec")); o.spec_given = true; }
+    else if (a == "--spec-draft-n-max") {
+        const int n = std::atoi(args.next("--spec-draft-n-max"));
+        if (n < 1 || n >= 16) {
+            basalt::log::error("basalt", "--spec-draft-n-max must be between 1 and 15 for Muse Glimmer DFlash2");
+            code = 2;
+            return true;
+        }
+        o.spec = n + 1;   // --spec counts the anchor row as well as the draft rows.
+        o.spec_given = true;
+    }
     else if (a == "--spec-draft-sampling") {
         const std::string mode = args.next("--spec-draft-sampling");
         if (mode == "probabilistic") o.dflash_probabilistic = true;
