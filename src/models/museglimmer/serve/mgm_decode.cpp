@@ -444,8 +444,10 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
         } else if (dflash_on) {
             basalt::models::museglimmer::core::DFlashSession* const session = runtime_.dflash->session();
             const hipStream_t stream = cv->stream();
+            const int keep_rows = basalt::program::serve::reply_rows(
+                outv.data(), e0, a, produced_n, max_new, runtime_.o.eos_ids, ppl != nullptr).keep;
             if (session == nullptr ||
-                !session->ingest_verify_taps(cv->target_taps(), cv->target_tap_stride(), 0, a + 1,
+                !session->ingest_verify_taps(cv->target_taps(), cv->target_tap_stride(), 0, keep_rows,
                                              p, (void*) stream, runtime_.err) ||
                 !runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err)) {
                 if (runtime_.err.empty()) runtime_.err = "DFlash: verifier taps or sequence state are unavailable";
