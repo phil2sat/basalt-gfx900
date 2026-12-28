@@ -101,3 +101,72 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
 - The environment is the TheRock **axolotl overlay**: `source ~/therock/activate axolotl` (the repo's `.venv` links to
   `~/therock/apps/axolotl/.venv`). `~/.zshenv` activates it only in an interactive shell (`zsh -lic '…'`); plain `bash -c`,
   `zsh -l -c` and background jobs do not get it. Under the overlay `hipcc` is not on `PATH`: call `$ROCM_PATH/bin/hipcc`.
+
+## Local machine (phawk-pc): paths, shell, what trips you up
+
+**The repo is `/models/basalt-gfx900` and nothing else.** `/home/phil2sat/basalt-gfx900` is a symlink to it (a
+stale second checkout used to live there and made `./bin/basalt` pick an old binary). Always call the binary by its
+absolute path `/models/basalt-gfx900/bin/basalt`.
+
+**Shell: `zsh -lic '…'` for anything that needs the Python overlay** (converter, `serve.server`, `hfget`). Plain
+`bash -c`, `zsh -l -c` and background jobs do not get it (`ModuleNotFoundError: regex`, no `hfget`). The repo's
+`.venv/bin/python` works without the overlay for the `serve` package. Builds: `zsh -lc` with
+`source ~/therock/activate axolotl`.
+
+- Build: `source ~/therock/activate axolotl && cmake --build build-gfx900 --target basalt -j$(nproc)` (~2–4 min,
+  ccache). **Unload the model first**: `curl -s -X POST http://192.168.1.100:12434/api/models/unload/museglimmer`.
+- Run standalone HIP probes: `$ROCM/bin/amdclang++ -x hip --rocm-path=$ROCM --hip-device-lib-path=$ROCM/lib/llvm/amdgcn/bitcode
+  -O3 -DNDEBUG --offload-arch=gfx900 -std=c++17 -I include X.cu -x none -o X <archives>.a -L$ROCM/lib` with
+  `ROCM=~/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel`; `-x none` before the `.a` files or clang parses
+  them as source. At run time `LD_LIBRARY_PATH=$ROCM/lib:$ROCM/../_rocm_sdk_core/lib`. No `hipcc` on PATH, **no
+  `rocprof`** (only `amd-smi` in `_rocm_sdk_core/bin`, `rocgdb`, `librocprofiler-register`).
+- Downloads: `zsh -lic 'hfget <url>'` (`hfget` is a zsh function in `~/.zshrc`: aria2c with `$HF_TOKEN`).
+
+**Files (all under `/models/museglimmer/`)**
+- `Amuse-Glummer-30B-v1h-Q3_K_M.basalt` — the pack (18.122 GiB; sections `tokenizer/*`, `dense`, `dense.index`,
+  `gguf` 12.73 GiB, `vision/mmproj` 3.585 GiB, `vision/text_vocab`, `dflash/gguf` 1.755 GiB, `meta`).
+- `Amuse-Glummer-30B-v1h-Q3_K_M.gguf` — the same target as a GGUF, arch `museglimmer` (what basalt reads).
+- `Amuse-Glummer-30B-v1h-Q3_K_M.muse-glimmer-arch.gguf.orig` — the pre-rename copy, arch `muse-glimmer`; **llama.cpp
+  needs this one** (its arch table has `muse-glimmer`, not `museglimmer`).
+- `Muse-Glimmer-1.5-30B.mmproj-f16.gguf`, `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` (the DFlash-2 assistant).
+- `basalt_config.json` — what llama-swap serves (`engine`: prefill 512, spec 2, spec-draft-p-min 0.6).
+- llama-swap: `http://192.168.1.100:12434` (`/v1/chat/completions`, model id `museglimmer`,
+  `/api/models/unload/museglimmer`), config `/etc/llama-swap/config.yaml`; engine log
+  `/var/lib/llama-swap/.cache/basalt/<hash>/engine.log` (read with `sudo -n`).
+- llama.cpp reference: `/home/phil2sat/llama.cpp` (ROCm; supports `dflash`/`draft-dflash2`, needs
+  `-fa on -c 1024 -ngl 99 --fit off` and the `.orig` GGUF). `/models/llama.cpp` is a Vulkan build and dies with
+  `ErrorDeviceLost` on this card. In the `/home` tree the drafter's block lines are logged as
+  `dflash2 block pos0=… anchor=… drafted: …` and `dflash2 prompt N=…: <ids>` (patched for debugging).
+
+**How to drive `basalt --serve` on stdin (no llama-swap)**: it prints `READY` **once** at start, then takes
+`GEN <n> [key=value …] <comma ids>` → one `T <id>` line per token, then a `DONE <n> <prompt> <prefill_ms> <gen_ms>
+length <accepted> <drafted> …` line; `QUIT` at the end. Do **not** wait for another `READY` between `GEN`s (that
+deadlocks). Sampling keys go on the `GEN` line: `GEN 200 temperature=0.7 seed=47 …` — there is no `--temp` option.
+Useful flags: `--spec N` (window rows, anchor included), `--spec-draft-n-max N` (sets window N+1),
+`--spec-draft-sampling greedy|probabilistic`, `--spec-draft-p-min P`, `--draft-log FILE` (W/D/V records),
+`--decode-timing`, `--profile`, `--exp name=value`.
+
+**Numbers that explain most of the timing**
+- Card: WX 9100 / gfx900, 64 CU, 15.98 GiB, measured peaks **fp32 17.5 TFLOP/s, packed fp16 (`__hfma2`) 38.2
+  TFLOP/s, VRAM read 408 GB/s**; the core clock moves between 852 and 1269 MHz, so micro-benchmarks scatter ±30 %
+  — compare end-to-end (`--decode-timing`, tok/s) only.
+- **gfx900 has no `V_DOT4`/`V_DOT2`**: an int8 dot is 4 × `v_mul_i32_i24` (quarter-rate pipe) + 2 adds → the mmq
+  int8 path tops out near 3.1 TFLOP/s (measured 1.74 = 28.6 tok/s prefill). 100 tok/s prefill needs 6 TFLOP/s
+  (34 % of fp32 peak, 16 % of packed fp16 peak) via a dequant-in-registers GEMM.
+- Limits in the kernels: `native_quantize_q8_1` ncols ≤ 320; `native_mmvq` ncols ≤ 8 (dispatch);
+  `mmq` at J≈8 (verify) is slow (~37 GB/s), so verify uses MMQ only from T ≥ 6.
+- Prefill 171 tokens: 5.99 s (28.6 tok/s). Decode: 6.0–6.3 tok/s without spec, 6.6 (`spec 2, p-min 0.6`),
+  7.6 (`--spec-draft-n-max 3` probabilistic, p-min 0). VRAM: ~14.96 GB loaded, ~610–640 MiB free; verify window
+  8.6 MiB per row, DFlash sequence state 136.39 MiB; only one model fits.
+- Branches: `museglimmer` = known-good; `museglimmer-q3k-planes` = Q3_K four-plane experiment (decode 6.3→7.9,
+  prefill 28.6→11.5 — not a net win).
+
+**Code traps already paid for** (do not re-introduce): `serve::Context context{…}` in `load/dispatch.cpp` shadowed
+the load context (`.dflash = context.dflash` read the new member → `nullptr`); `read_windows` must run
+`ingest_verify_taps` + `encode_prefill_chunk` after `commit`; the selector lattice needs two launches (top-k, then
+scores — row r read row r-1's candidates from another block); the block attention masks the sliding window per
+query row (`pos0+row-window+1`), `block_uniform` is DSpark-only; pack `meta.gguf_kv` arrays keep only 64 items
+(`Json::kJsonArrayKeep`) with the real length in `count`; GGUF shapes are padded to four dims (trim trailing 1s);
+selector `logit_scale`/`softcap` come from the draft GGUF (absent → none); conv coefficients are
+`[side][tap][group]`; `--reasoning-budget-tokens` in `basalt_config.json`'s `server` block stops the server from
+starting.
