@@ -141,13 +141,17 @@ bool same_vocab(const GgufFile& target, const GgufFile& draft, uint64_t& vocab, 
         return false;
     }
     if (a->elem != MetaType::STRING || b->elem != MetaType::STRING ||
-        a->items.size() != a->count || b->items.size() != b->count) {
-        err = "DFlash GGUF: full target and assistant tokenizer vocabularies are not available for comparison";
+        b->items.size() != b->count || a->items.empty() || a->items.size() > a->count) {
+        err = "DFlash GGUF: the assistant tokenizer vocabulary is not fully available for comparison";
         return false;
     }
-    for (uint64_t i = 0; i < a->count; ++i) {
-        const MetaValue& target_token = a->items[(size_t) i];
-        const MetaValue& draft_token = b->items[(size_t) i];
+    // The target's metadata is the pack's `meta.gguf_kv`, whose arrays keep only a leading sample
+    // (`Json::kJsonArrayKeep`) with the real length in `count`; the converter already compared the full
+    // vocabularies (tools/convert/muse_dflash.py), so the runtime compares the sample it has.  A target read
+    // from a GGUF file carries every entry and is compared in full.
+    for (size_t i = 0; i < a->items.size(); ++i) {
+        const MetaValue& target_token = a->items[i];
+        const MetaValue& draft_token = b->items[i];
         if (target_token.type != MetaType::STRING || draft_token.type != MetaType::STRING ||
             target_token.s != draft_token.s) {
             err = "DFlash GGUF: assistant tokenizer differs from the target at token " + std::to_string(i);
@@ -165,7 +169,11 @@ bool tensor_shape(const GgufFile& file, const std::string& name,
         err = "DFlash GGUF: missing tensor " + name;
         return false;
     }
-    if (tensor->shape.size() != shape.size() || !std::equal(tensor->shape.begin(), tensor->shape.end(), shape.begin())) {
+    // The GGUF writer pads every shape to four dims (ne0..ne3) with trailing 1s: drop them the way the model
+    // file's GGUF view does (src/core/model_file.cpp, register_gguf_view)
+    std::vector<uint64_t> actual = tensor->shape;
+    while (actual.size() > 1 && actual.back() == 1) actual.pop_back();
+    if (actual.size() != shape.size() || !std::equal(actual.begin(), actual.end(), shape.begin())) {
         err = "DFlash GGUF: tensor shape mismatch for " + name;
         return false;
     }
