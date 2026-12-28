@@ -381,7 +381,9 @@ bool QfnRequest::park_read(int64_t q, int ys, std::string& ye, int64_t chunk) {
 }
 
 int QfnRuntime::init_prompt() {
-    const bool dflash_spec = !no_spec && dflash != nullptr && dflash->loaded() && o.spec >= 2;
+    const bool dflash_present = dflash != nullptr && dflash->present();
+    const bool dflash_loaded = dflash != nullptr && dflash->loaded();
+    const bool dflash_spec = !no_spec && dflash_loaded && o.spec >= 2;
     if (dflash_spec) {
         // The CLI's suffix-draft expansion is for MTP plus lookup. DFlash owns the draft stream.
         // The assistant always computes 16 rows; the target verifier in this build accepts at most 8.
@@ -395,11 +397,28 @@ int QfnRuntime::init_prompt() {
         o.spec = verify_rows;
         o.suffix_draft = 0;
     }
-    if ((!no_spec && (o.spec < 2 || (o.mtp.empty() && !dflash_spec))) || o.prefill_chunk <= 0 ||
-        (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
-        basalt::log::error("basalt serve", "needs --spec T (0 for none; T >= 2 also needs MTP or an embedded DFlash assistant) "
-                             "and --prefill CHUNK (and a fillable "
-                             "--expert-cache; the graphed hit path additionally needs an expert profile)");
+
+    const bool spec_gate_failed =
+        !no_spec && (o.spec < 2 || (o.mtp.empty() && !dflash_spec));
+    if (spec_gate_failed) {
+        basalt::log::error("basalt serve",
+                           "spec gate failed: needs --spec T (T >= 2 also needs MTP or embedded DFlash); "
+                           "no_spec=%d, spec=%d, mtp=%s, dflash_pointer=%s, dflash_section=%s, dflash_weights=%s",
+                           no_spec ? 1 : 0, o.spec, o.mtp.empty() ? "empty" : "set",
+                           dflash == nullptr ? "null" : "set",
+                           dflash_present ? "present" : "absent",
+                           dflash_loaded ? "loaded" : "not-loaded");
+        return 2;
+    }
+    if (o.prefill_chunk <= 0) {
+        basalt::log::error("basalt serve", "prefill gate failed: --prefill CHUNK must be positive (value=%lld)",
+                           (long long) o.prefill_chunk);
+        return 2;
+    }
+    if (graph_hits && (thits.d_res == nullptr || host_res.empty())) {
+        basalt::log::error("basalt serve",
+                           "graphed expert-hit path is missing its resources: device_table=%s, host_table_entries=%zu",
+                           thits.d_res == nullptr ? "null" : "set", host_res.size());
         return 2;
     }
 
