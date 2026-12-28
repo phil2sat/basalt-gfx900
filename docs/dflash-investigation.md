@@ -36,20 +36,37 @@ Checked against the current upstream Transformers and llama.cpp source:
 
 Therefore, replacing the assistant `output_norm.weight` with the target weight, or multiplying the result by a blanket factor of six, is not justified by the reference implementation.
 
-## Basalt implementation points to verify
+## Confirmed target-layer index contract
 
-- `Verifier::set_target_taps()` converts each GGUF target-layer ID using `layer = id - 1`.
-- `WindowRecorder::run()` iterates target layers with zero-based `l`, calls `pre(l)`, then `post(l)`.
-- For Muse Glimmer, `pre(l)` calls `muse_pre(l)`; `muse_pre(l)` calls `capture_target_tap(l, ..., v_.emb_, ...)` before the current layer's attention work.
-- Thus the Basalt tap currently captures the residual stream at the input of zero-based target layer `l`.
+The upstream mapping is now resolved:
 
-The exact mapping between HF's recorded `hidden_states[i + 1]`, the GGUF `target_layers` IDs, and Basalt's `capture_target_tap(l)` remains the highest-priority correctness check. The upstream conversion comment and Basalt's local one-based-ID comment are not sufficiently precise to resolve the mapping by themselves. Do not change the offset until this contract is traced end-to-end.
+1. The HF assistant configuration uses `target_layer_ids = [1, 13, 25, 37, 49]`. Transformers requests hidden-state outputs at indices `target_layer_ids + 1`, i.e. the outputs of target layers 1, 13, 25, 37, and 49 (zero-based).
+2. The upstream llama.cpp converter writes GGUF `target_layers = [2, 14, 26, 38, 50]` by adding one to those HF IDs. These values are **direct zero-based target layer-input indices**: the output of layer 1 is the input to layer 2, and so on.
+3. Upstream `common/speculative.cpp` passes each GGUF ID unchanged to `llama_set_embeddings_layer_inp(ctx_tgt, id, true)` and `llama_get_embeddings_layer_inp(ctx_tgt, id)`.
+4. Upstream `llama_context::get_embeddings_layer_inp(lid)` reads `embd_layer_inp[lid]`; `extract_layer_inputs()` obtains the same `res->get_layer_inp(il)`. Thus the GGUF value is already the zero-based target layer-input index. No subtraction is required.
+
+Basalt's two capture paths currently subtract one:
+
+- Verify: `Verifier::set_target_taps()` maps `id` to `id - 1`. `WindowRecorder::muse_pre(l)` captures `v_.emb_` before target layer `l`, so the current tap set is `[1, 13, 25, 37, 49]` instead of `[2, 14, 26, 38, 50]`.
+- Prefill: `DFlashSession::capture_target_layer()` matches `geometry_.target_layers[tap] - 1 == layer`. `Prefill::Run::Chunk::muse_layer(l)` calls it before executing target layer `l`, so it has the same one-layer-early error.
+
+**Confirmed defect:** Basalt feeds the DFlash encoder the input to each preceding target layer, not the input to the layer encoded by the assistant's GGUF metadata. Both the prompt-prefill tap path and the verify tap path are affected.
+
+This is a strong explanation for the assistant/target distribution mismatch, but it does not prove that the tap offset is the only issue. The correction must update both paths together, then the user must rebuild and compare the D/V diagnostics and acceptance rate.
+
+Reference source locations:
+
+- [Transformers Muse Glimmer Assistant config](https://github.com/huggingface/transformers/blob/main/src/transformers/models/muse_glimmer_assistant/configuration_muse_glimmer_assistant.py)
+- [Transformers DFlash candidate generator](https://github.com/huggingface/transformers/blob/main/src/transformers/generation/candidate_generator.py)
+- [llama.cpp Muse Glimmer conversion](https://github.com/ggml-org/llama.cpp/blob/master/conversion/muse_glimmer.py)
+- [llama.cpp DFlash target tap extraction](https://github.com/ggml-org/llama.cpp/blob/master/common/speculative.cpp)
+- [llama.cpp layer-input indexing](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-context.cpp)
 
 ## Next diagnostic sequence
 
-1. Trace the upstream target `layer_inp_dev` indexing and the HF output-recorder indexing to establish the exact activation represented by each GGUF `target_layers` entry.
-2. Compare the five captured target tap tensors against the exact reference layer-input/output states for a small sequence, not merely their norms.
-3. Only after tap parity is established, inspect assistant decoder hidden-state RMS, assistant final RMSNorm output, and output logits against the reference.
-4. Keep debug-only diagnostics gated; do not use their timings as throughput measurements.
+1. Correct both Basalt tap mappings to use the GGUF layer-input ID directly.
+2. Keep the assistant's own `output_norm.weight` and shared target LM head, matching the reference.
+3. Rebuild and compare the same 24-token request, especially Assistant `head_top_p`, target `target_top_p`, `target_p_drafted`, and accepted proposals.
+4. Only if the mismatch remains, inspect assistant decoder hidden-state RMS, final RMSNorm output, and output logits against the reference.
 
-No runtime source change is made by this checkpoint.
+No runtime source change is included in this checkpoint.
