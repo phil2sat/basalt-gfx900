@@ -1,8 +1,9 @@
 # Muse Glimmer 1.5 30B (`museglimmer`, GGUF architecture `muse-glimmer`)
 
-A dense 30B transformer from Meta, packed from a llama.cpp GGUF as it is (no NVIDIA format). Runs with the same command as
-any model: `basalt serve PACK` (or through llama-swap). Text only in this build: the vision tower and Meta's DFlash 2
-drafter are not packed (see [open work](#open-work)).
+A dense 30B transformer from Meta, packed from a llama.cpp GGUF as it is (no NVIDIA format). Text inference runs with the
+same command as any model: `basalt serve PACK` (or through llama-swap). The converter can also package the Muse Glimmer
+1.5 vision projector with `--mmproj`; the model-specific runtime image encoder is not complete yet. The optional DFlash 2
+assistant is added separately with `--dflash`.
 
 ## Geometry
 
@@ -17,10 +18,10 @@ drafter are not packed (see [open work](#open-work)).
 
 ## Pack
 
-`tools/convert/convert.py --gguf MODEL.gguf --out MODEL.basalt` (arch module `tools/convert/arch/museglimmer.py`). Every
-tensor keeps its GGUF bytes: the quantized projections, embedding and head are served from the `gguf` section as they are
-(Q3_K/Q4_K/Q5_K/Q6_K; also Q4_0/Q5_0/Q8_0/IQ4_NL/IQ4_XS), the F32 norms are in it too. There are no routed experts and no
-side sections (no `hc8`, no `mtp/*`, no `vision/*`).
+`tools/convert/convert.py --gguf MODEL.gguf --out MODEL.basalt` (arch module `tools/convert/arch/museglimmer.py`). Every tensor keeps its GGUF bytes: the quantized projections, embedding and head are served from the `gguf` section as they are
+(Q3_K/Q4_K/Q5_K/Q6_K; also Q4_0/Q5_0/Q8_0/IQ4_NL/IQ4_XS), the F32 norms are in it too. There are no routed experts.
+When `--mmproj` is supplied, the converter adds `vision/mmproj` and `vision/text_vocab`; `--dflash` adds `dflash/gguf`.
+The base text-only pack has neither optional section.
 
 A pack on the WX 9100 (15.98 GiB of VRAM, one card):
 
@@ -102,10 +103,25 @@ and the decode is bandwidth-bound in the Q3_K/Q4_K GEMVs, not in the attention.
 ```
 
 - The context is capped by the metadata (1,048,576); the default is 32,768.
-- No drafter (`--spec` > 1 is refused): the pack carries none.
-- No images (`--vision` is refused): the vision tower is not packed.
+- A DFlash 2 assistant is optional: include it with `--dflash`; a base pack does not contain one.
+- Muse Glimmer image inference is not ready yet. `--mmproj` packages the projector, but the current encoder implementation
+  does not implement Muse Glimmer 1.5's ViT geometry and attention.
 - Conversations: the checkpoint's running state is the KV cache plus the position (`running_state`), so prompt caching and
   the conversation cache work.
+
+## Vision: packaging versus runtime
+
+The converter accepts `--mmproj MMPROJ.gguf` for Muse Glimmer 1.5. It writes the original projector to
+`vision/mmproj` and a tokenizer-only GGUF to `vision/text_vocab`; the pack format and source metadata are therefore
+ready to carry vision data. This does **not** make the pack image-capable yet.
+
+The runtime has the dense-weight lending mechanism: it reuses the `NativeDense` projection slab, runs the encoder in that
+same allocation, and restores each original quantized projection to its original address. This avoids an expert cache,
+which Muse Glimmer does not have, and preserves captured graph pointers. The current generic `CpuEncoder` / `HipEncoder`
+still implements a different 1,152-wide, patch-16 vision tower with global attention. Muse Glimmer 1.5 needs its own
+ViT-G/14 path, including patch-pair temporal merging, 2D RoPE, sparse window attention, inverse raster permutation,
+video spatial pooling and the adapter / projection layers. Until those kernels and their parity tests are in place,
+`--vision` must remain disabled for Muse Glimmer.
 
 ## Chat, tokens
 
@@ -137,8 +153,11 @@ and the decode is bandwidth-bound in the Q3_K/Q4_K GEMVs, not in the attention.
    estimated ~40 ms/token at today's kernel.
 2. **Prompt speed.** 24 t/s against llama.cpp's 53: the prompt GEMM is `prefill::mmq` at 512-row chunks; the
    `prefill::Gemm` (dequant + hipBLAS) path and larger chunks are the A/B to measure.
-3. **Vision tower** (ViT-G/14 + projector) and **DFlash 2 drafter** from the release are not packed; upstream's
-   `checkpoint_museglimmer*.py` and `src/models/museglimmer/vision/`, `drafter*.cpp` are the reference.
+3. **Muse Glimmer 1.5 vision runtime.** The converter already embeds `vision/mmproj` and the tokenizer-only
+   `vision/text_vocab` when given `--mmproj`. Dynamic loading now borrows the dense projection slab in place and restores
+   the original quantized matrices to their stable addresses afterwards. The actual vision forward is still missing:
+   patch-14 preprocessing, temporal patch-pair merge, 2D RoPE, sparse window attention and the 1.5 video pooling / projector
+   path must match upstream `conversion/muse_glimmer.py` and `tools/mtmd/models/muse-glimmer.cpp`.
 4. **KV formats** `fp8`, `int8`, `nvfp4` (upstream's `--kv`): only fp16 here.
 5. **Prefill/prompt-cache grid**: upstream checks `--prompt-cache-every` against a 16-row grid (a cut inside a chunk's
    first window can switch rows from prompt to decode arithmetic); this build's rows do not depend on the cut (both paths
