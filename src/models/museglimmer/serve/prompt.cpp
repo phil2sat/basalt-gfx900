@@ -2,6 +2,8 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/models/museglimmer/decode/dflash.hpp"
+#include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "basalt/platform/file.hpp"
 #include "mgm_request.hpp"
@@ -379,9 +381,16 @@ bool QfnRequest::park_read(int64_t q, int ys, std::string& ye, int64_t chunk) {
 }
 
 int QfnRuntime::init_prompt() {
-    if ((!no_spec && (o.spec < 2 || o.mtp.empty())) || o.prefill_chunk <= 0 ||
+    const bool dflash_spec = !no_spec && dflash != nullptr && dflash->loaded() && o.spec >= 2;
+    if (dflash_spec) {
+        // The CLI's suffix-draft expansion is for MTP plus lookup. DFlash owns the draft stream.
+        // Restore the requested verify width before the verifier and its graphs are initialized.
+        if (o.mtp_max_t > 0) o.spec = std::min(o.mtp_max_t, basalt::models::museglimmer::kernels::kVerifyMaxT);
+        o.suffix_draft = 0;
+    }
+    if ((!no_spec && (o.spec < 2 || (o.mtp.empty() && !dflash_spec))) || o.prefill_chunk <= 0 ||
         (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
-        basalt::log::error("basalt serve", "needs --spec T (0 for none; T >= 2 also needs the model's draft layer) "
+        basalt::log::error("basalt serve", "needs --spec T (0 for none; T >= 2 also needs MTP or an embedded DFlash assistant) "
                              "and --prefill CHUNK (and a fillable "
                              "--expert-cache; the graphed hit path additionally needs an expert profile)");
         return 2;
