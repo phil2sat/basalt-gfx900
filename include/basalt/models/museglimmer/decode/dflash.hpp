@@ -45,8 +45,8 @@ struct DFlashGeometry {
     float attention_scale = 0.0f;       ///< 0: use 1/sqrt(head_dim).
     float attention_value_scale = 0.0f;
     float rms_epsilon = 1.0e-5f;
-    float logit_scale = 0.0f;
-    float final_logit_softcapping = 0.0f;
+    float logit_scale = 0.0f;             ///< Shared target LM-head output scale.
+    float final_logit_softcapping = 0.0f;  ///< Shared target LM-head final softcap.
     float rope_theta = 10000.0f;
     float rope_scale = 1.0f;
     bool attention_causal = false;  ///< DFlash2 applies non-causal attention across each diffusion block.

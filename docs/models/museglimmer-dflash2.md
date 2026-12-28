@@ -102,3 +102,8 @@ D encoder_ms block_ms candidate:drafted:head_p:head_top_token:head_top_p:q_selec
 ```
 
 `encoder_ms` measures accepted target-tap ingestion and assistant KV refresh through a stream synchronization. `block_ms` measures the DFlash block from its first input upload through completion of the selector kernel; diagnostic downloads and CPU probability calculations are excluded. The diagnostic mode synchronizes the encoder before the block to keep these timings separate, so `--draft-log` adds synchronization overhead and should not be used for throughput measurements. `head_p` is the drafted token's probability under the transformed full-vocabulary assistant head distribution at temperature 1. `head_top_token` and `head_top_p` identify the highest-probability token and its probability under that same distribution. `q_selected` is the conditional selector probability of the drafted token, or -1 when stopped; `q_max` is the maximum conditional selector probability among the 16 candidates. A drafted token of `-1` marks the first row stopped by `--spec-draft-p-min`; its candidate and `q_max` still describe that row. The `W` record's final time column remains the combined commit-plus-draft interval.
+
+
+### Shared target-head transforms
+
+The DFlash2 selector uses the target model's shared LM head. Its selector logits therefore use the target model's `museglimmer.logit_scale` and `museglimmer.final_logit_softcapping` metadata, not optional assistant-side defaults. The runtime logs both values when it loads the embedded assistant.

@@ -10,6 +10,7 @@
 #include "basalt/kernels/hip_check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/log.hpp"
 #include "../meta.hpp"
 
 #include <hip/hip_runtime.h>
@@ -719,6 +720,9 @@ bool DFlashModel::load(basalt::core::LoadPlan& plan, std::string& err) {
     tensors_.swap(pending);
     basalt::log::info("basalt dflash", "queued %zu assistant tensors (%llu MiB) on HIP%d",
                       tensors_.size(), (unsigned long long) (device_bytes_ >> 20), device_);
+    basalt::log::info("basalt dflash",
+                      "target head transform: logit scale %.9g, final softcap %.6g",
+                      geometry_.logit_scale, geometry_.final_logit_softcapping);
     return true;
 }
 
@@ -790,18 +794,17 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
         }
 
 
-        // Preserve the assistant's own runtime parameters. These are not inferred from the target:
-        // in particular the DFlash attention/selector output transforms differ from Muse target attention.
+        // The DFlash2 selector consumes the shared target LM head, so its logits must use
+        // the target model's output scale and final softcap exactly as the target sampler does.
         geometry_.rope_theta = (float) target.rope_theta;
         geometry_.rms_epsilon = (float) target.rms_eps;
+        geometry_.logit_scale = (float) target.logit_scale;
+        geometry_.final_logit_softcapping = (float) target.softcap;
         if (!optional_real(*draft, prefix + "embedding_scale", 1.0f, geometry_.embedding_scale, err, true) ||
             !optional_real(*draft, prefix + "attention.scale", 0.0f, geometry_.attention_scale, err) ||
             !optional_real(*draft, prefix + "attention.value_scale", 0.0f, geometry_.attention_value_scale, err) ||
             !optional_real(*draft, prefix + "attention.layer_norm_rms_epsilon", geometry_.rms_epsilon,
                            geometry_.rms_epsilon, err, true) ||
-            !optional_real(*draft, prefix + "logit_scale", 0.0f, geometry_.logit_scale, err) ||
-            !optional_real(*draft, prefix + "final_logit_softcapping", 0.0f,
-                           geometry_.final_logit_softcapping, err) ||
             !optional_real(*draft, prefix + "rope.freq_base", geometry_.rope_theta, geometry_.rope_theta, err, true) ||
             !optional_real(*draft, prefix + "rope.scale_linear", 1.0f, geometry_.rope_scale, err, true) ||
             !optional_integer(*draft, prefix + "attention.sliding_window", 2048,
