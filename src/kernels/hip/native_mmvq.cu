@@ -1544,19 +1544,19 @@ __global__ void q3k_to_planes_kernel(const uint8_t* __restrict__ src, uint8_t* _
     dst[(size_t) nblk * 108 + (size_t) i * 2 + 1] = b[109];
 }
 
-// 32 groups of 4 lanes: ROWS output rows and 128/(ROWS*4) 256-value blocks in flight.
-template<int NCOLS, int ROWS>
+// 128 threads = 32 output rows x 4 lanes, all threads in lock-step over the 256-value blocks (the blocked staging
+// of the columns needs that: staggered block indices made the barrier cover different blocks).  NCOLS > 1 stages the
+// columns' q8_1 blocks of the current K block in shared memory once.
+template<int NCOLS>
 __launch_bounds__(128)
 __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, const Q81Block* __restrict__ x,
                                           float* __restrict__ y, int n_in, int n_out) {
+    constexpr int ROWS = 32;
     const int64_t nblk = (int64_t) n_out * (n_in / 256);
     const Q3KPlane P = q3k_plane_of(base, nblk);
     const int tid = (int) threadIdx.x;
-    const int lane = tid % 4;             // 4 lanes a block: lane = 2 * half + part
-    const int grp = tid / 4;              // 0 .. 31
-    const int row = (int) blockIdx.x * ROWS + grp % ROWS;
-    const int kb0 = grp / ROWS;
-    constexpr int NKB = 128 / (ROWS * 4);
+    const int lane = tid % 4;
+    const int row = (int) blockIdx.x * ROWS + tid / 4;
     const int bpr = n_in / 256;
     const int x_stride = n_in / 32;
     const int n = lane / 2, part = lane % 2;
@@ -1565,11 +1565,9 @@ __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, cons
     float acc[NCOLS];
 #pragma unroll
     for (int c = 0; c < NCOLS; ++c) acc[c] = 0.0f;
-    // stage the columns' q8_1 blocks of the current 256-value block once (the multi-column path was bound by the
-    // per-column global loads of the activations: 16 dword loads and their addresses per (block, lane, shift, column))
     __shared__ int xs_u[NCOLS][8][8];
     __shared__ float xs_d[NCOLS][8];
-    for (int kbx = kb0; kbx < bpr; kbx += NKB) {
+    for (int kbx = 0; kbx < bpr; ++kbx) {
         if (NCOLS > 1) {
             for (int i = tid; i < NCOLS * 64; i += 128) {
                 const int c = i / 64, b = (i % 64) / 8, q = i % 8;
@@ -1600,7 +1598,6 @@ __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, cons
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int scj = (int) scales[n * 8 + part + 2 * j] - 32;
-            // the 16 weights of this lane for this shift, unpacked to float once, shared by every column
             float wf[16];
 #pragma unroll
             for (int t = 0; t < 4; ++t) {
@@ -1630,27 +1627,19 @@ __global__ void native_q3_k_planes_kernel(const uint8_t* __restrict__ base, cons
         }
         if (NCOLS > 1) __syncthreads();
     }
-    __shared__ float red[4][NCOLS][ROWS];
 #pragma unroll
     for (int c = 0; c < NCOLS; ++c) {
         float v = acc[c];
         v += __shfl_xor_sync(0xffffffffffffffffull, v, 1, WARP);
         v += __shfl_xor_sync(0xffffffffffffffffull, v, 2, WARP);
-        if (lane == 0) red[kb0][c][grp % ROWS] = v;
-    }
-    __syncthreads();
-    if (tid < ROWS && (int) blockIdx.x * ROWS + tid < n_out) {
-#pragma unroll
-        for (int c = 0; c < NCOLS; ++c)
-            y[(size_t) c * n_out + (int) blockIdx.x * ROWS + tid] =
-                red[0][c][tid] + red[1][c][tid] + red[2][c][tid] + red[3][c][tid];
+        if (lane == 0 && active) y[(size_t) c * n_out + row] = v;
     }
 }
 
 template<int NCOLS>
 void launch_q3_k_planes(const void* base, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
-    constexpr int ROWS = 8;
-    launch_pdl(native_q3_k_planes_kernel<NCOLS, ROWS>, dim3(unsigned((n_out + ROWS - 1) / ROWS)), dim3(128), 0, s,
+    constexpr int ROWS = 32;
+    launch_pdl(native_q3_k_planes_kernel<NCOLS>, dim3(unsigned((n_out + ROWS - 1) / ROWS)), dim3(128), 0, s,
                static_cast<const uint8_t*>(base), static_cast<const Q81Block*>(x_q8_1), y, n_in, n_out);
 }
 
