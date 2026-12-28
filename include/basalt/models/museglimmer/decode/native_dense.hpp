@@ -56,7 +56,7 @@ public:
 
     // Dynamic vision temporarily reuses this exact allocation. Every native_data pointer stays stable,
     // so captured inference graphs remain valid after restore().
-    bool borrowable() const { return slab_base_ != nullptr && model_ != nullptr && !restore_.empty(); }
+    bool borrowable() const;
     void* borrow_base() const { return slab_base_; }
     uint64_t borrow_capacity() const { return slab_bytes_; }
     bool restore(void* stream, std::string& err) const;

@@ -427,6 +427,20 @@ NativeDense::~NativeDense() {
     for (void* p : allocs_) hip_check_log(hipFree(p), "hipFree");
 }
 
+bool NativeDense::borrowable() const {
+    if (slab_base_ == nullptr || model_ == nullptr || restore_.empty() || slab_bytes_ == 0) return false;
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(slab_base_);
+    if (slab_bytes_ > (uint64_t) (std::numeric_limits<std::uintptr_t>::max)() - base) return false;
+    const std::uintptr_t limit = base + (std::uintptr_t) slab_bytes_;
+    for (const RestoreEntry& entry : restore_) {
+        if (entry.tensor == nullptr || entry.shard >= model_->size() || entry.destination == nullptr) return false;
+        const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(entry.destination);
+        if (address < base || address > limit || entry.bytes > (uint64_t) (limit - address)) return false;
+    }
+    return true;
+}
+
 bool NativeDense::restore(void* stream, std::string& err) const {
     if (!borrowable()) {
         err = "native dense: there is no contiguous, restorable projection slab";
