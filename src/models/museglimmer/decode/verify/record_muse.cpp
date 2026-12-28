@@ -14,6 +14,8 @@
 #include "basalt/models/museglimmer/kernels/attn.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include <utility>
+#include <set>
 
 namespace basalt::models::museglimmer::core {
 using namespace verify_detail;
@@ -114,6 +116,36 @@ bool Verifier::WindowRecorder::muse_proj(const WeightRef* w, const std::string& 
     if (w == nullptr || w->native_data == nullptr || w->native_type < 0) {
         err = name + " is not a native GGUF block in this pack (the window path reads the projected weights that way)";
         return false;
+    }
+    // T >= 2: MMQ reads each matrix once for all T rows.  Multi-column mmvq re-reads the whole matrix per column
+    // (ncols 4 2.5x, ncols 8 4.1x of one column) - the reason a wider verify window cost ~35 ms per extra row.
+    // Measured (WX 9100): MMQ tiles win from 6 rows on (T=6: 332 ms vs 378, T=8: 338 vs 460), while at 4 rows the
+    // multi-column mmvq is still faster (277 vs 326).
+    if (T >= 6 && v_.muse_mmq_ctx_ != nullptr && v_.muse_mmq_xq_ != nullptr && v_.muse_mmq_bounds_ != nullptr &&
+        (n_in % 512) == 0 && basalt::prefill::mmq::fits(w->native_type, n_out)) {
+        static std::set<std::pair<int, int64_t>> loaded;
+        const std::pair<int, int64_t> key((int) w->native_type, n_out);
+        if (loaded.find(key) == loaded.end()) {
+            basalt::prefill::mmq::load(w->native_type, n_out);
+            loaded.insert(key);
+        }
+        basalt::prefill::mmq::quantize(x, nullptr, v_.muse_mmq_xq_, w->native_type, n_in, n_in, T, (void*) cs);
+        basalt::prefill::mmq::Product p;
+        p.w = w->native_data;
+        p.type = w->native_type;
+        p.w_rows = n_out;
+        p.w_cols = n_in;
+        p.expert_bytes = 0;
+        p.n = 1;
+        p.xq = v_.muse_mmq_xq_;
+        p.bounds = v_.muse_mmq_bounds_ + 2 * (int64_t) T;
+        p.ids = nullptr;
+        p.total_rows = T;
+        p.max_rows = T;
+        p.dst = y;
+        p.ld_dst = n_out;
+        v_.muse_mmq_ctx_->run(p, (void*) cs);
+        return true;
     }
     native_quantize_q8_1(x, v_.xq_, (int) n_in, T, cs);
     native_mmvq(w->native_type, w->native_data, v_.xq_, y, (int) n_in, (int) n_out, T, cs);

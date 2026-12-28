@@ -267,6 +267,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             muse_gate_ = b.take<float>(T * NH * HD);
             muse_hf_ = b.take<float>(T * (uint64_t) g.n_ff);
             muse_work_ = b.take<float>((uint64_t) basalt::models::museglimmer::decode_work_floats(T));
+            muse_mmq_xq_ = b.take<uint8_t>(basalt::prefill::mmq::q8_bytes(T, (int64_t) g.n_ff));
+            muse_mmq_bounds_ = b.take<int32_t>(2 * (T + 1));
         }
         sh_gate_ = b.take<float>(T * (uint64_t) g.n_ff);
         sh_up_ = b.take<float>(T * (uint64_t) g.n_ff); sh_g_ = b.take<float>(T + 4);
@@ -291,6 +293,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         return false;
     }
     hip_check_log(hipMemset(arena_, 0, count.used), "hipMemset");
+    if (muse_mmq_bounds_ != nullptr) {   // the MMQ row bounds for a window of T rows: {0, T} at index T
+        std::vector<int32_t> bounds(2 * (size_t) (max_t_ + 1), 0);
+        for (int t = 1; t <= max_t_; ++t) { bounds[(size_t) (2 * t)] = 0; bounds[(size_t) (2 * t + 1)] = t; }
+        hip_check_log(hipMemcpy(muse_mmq_bounds_, bounds.data(), bounds.size() * sizeof(int32_t),
+                                hipMemcpyHostToDevice), "hipMemcpy bounds");
+    }
+    if (g.hc == 0 && max_t_ >= 2 && basalt::prefill::mmq::built() && !muse_mmq_ctx_)
+        muse_mmq_ctx_ = std::make_unique<basalt::prefill::mmq::Context>();
     prof_on_ = diagnostics().profile;
     if (prof_on_) decode_gaps().host_on = true;
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);

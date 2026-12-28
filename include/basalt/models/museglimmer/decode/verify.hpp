@@ -28,6 +28,7 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/museglimmer/decode/layer.hpp"
 #include "basalt/models/museglimmer/decode/session.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_seg.hpp"
 #include "basalt/models/museglimmer/kernels/verify_kernels.hpp"
@@ -676,6 +677,13 @@ private:
     // the sigmoid gate of the attention output (T*n_head*head_dim), swiglu(gate, up) (T*n_ff) and the attention's
     // split partials (decode_work_floats(T))
     float *muse_gate_ = nullptr, *muse_hf_ = nullptr, *muse_work_ = nullptr;
+    // Muse Glimmer verify, T >= 2: the projections run through the MMQ tiles (llama.cpp's MMQ), which read a
+    // matrix once for all T rows; the multi-column mmvq re-reads it per column (ncols 4 -> 2.5x, ncols 8 -> 4.1x
+    // the one-column time).  `muse_mmq_xq_` holds the MMQ q8_1 activations of the T rows, `muse_mmq_bounds_` the
+    // device table [max_t + 1][2] with {0, T} at index T.
+    uint8_t* muse_mmq_xq_ = nullptr;
+    int32_t* muse_mmq_bounds_ = nullptr;
+    std::unique_ptr<basalt::prefill::mmq::Context> muse_mmq_ctx_;
     // head split: GPU0 computes rows [0, hs_rows_), the peer the rest; hs_rows_ 0 means no split
     int hs_rows_ = 0, hs_dev_ = -1;
     void* hs_w_ = nullptr;           // peer: head rows [hs_rows_, n_vocab_)
