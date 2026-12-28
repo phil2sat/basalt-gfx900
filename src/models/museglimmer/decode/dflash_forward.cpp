@@ -121,11 +121,13 @@ bool project_bf16(const DFlashTensor& weights, const float* input, float* output
 }  // namespace
 
 bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor,
-                              int64_t pos0, int max_draft_tokens, std::vector<int32_t>& tokens,
+                              int64_t pos0, int max_draft_tokens, bool probabilistic, float temperature,
+                              float p_min, uint64_t seed, std::vector<int32_t>& tokens,
                               void* stream, std::string& err) {
     err.clear();
     if (!loaded() || !session.initialized() || !head.loaded() || anchor < 0 ||
-        anchor >= 202048 || pos0 < 0 || stream == nullptr) {
+        anchor >= 202048 || pos0 < 0 || stream == nullptr || !std::isfinite(temperature) ||
+        temperature <= 0.0f || !std::isfinite(p_min) || p_min < 0.0f || p_min > 1.0f) {
         err = "DFlash draft: model, session, target head, anchor and stream must be valid";
         return false;
     }
@@ -340,8 +342,9 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
         (int) geometry_.selector_top_k, (int) geometry_.selector_rank,
         logit_scale, softcap, geometry_.selector_softcap_after_correction, cs);
     basalt::models::museglimmer::kernels::dflash_selector_walk(
-        session.lattice(), rows, hidden, (int) geometry_.selector_top_k,
-        session.draft_tokens(), cs);
+        session.lattice(), rows, hidden, (int) geometry_.selector_top_k, probabilistic,
+        temperature, p_min, seed, pos0, session.draft_tokens(),
+        session.selector_q_ids(), session.selector_q_p(), cs);
 
     tokens.resize((size_t) rows - 1);
     if (hipStreamSynchronize(cs) != hipSuccess) {
@@ -354,6 +357,8 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
         err = std::string("DFlash draft token download: ") + hipGetErrorString(copied);
         return false;
     }
+    const auto first_missing = std::find(tokens.begin(), tokens.end(), -1);
+    tokens.erase(first_missing, tokens.end());
     return true;
 }
 
