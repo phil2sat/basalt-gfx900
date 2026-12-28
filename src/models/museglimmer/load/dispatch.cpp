@@ -144,6 +144,9 @@ int dispatch(Context& context) {
     }
     if (!o.serve) report_expert_tiers();
     if (o.serve) {
+        // the serve context below shadows this function's `context`: read the load-side fields out first,
+        // or `.dflash = context.dflash` would read the new (still default) member instead of the loaded model
+        basalt::models::museglimmer::core::DFlashModel* const dflash_model = context.dflash;
         basalt::models::museglimmer::serve::Context context{
             .o = o,
             .ppl_base = ppl_base,
@@ -181,7 +184,7 @@ int dispatch(Context& context) {
             .slot_cap = slot_cap,
             .slot0_is_solo = slot0_is_solo,
             .mtp = mtp,
-            .dflash = context.dflash,
+            .dflash = dflash_model,
             .mtp_on = mtp_on,
             .mtp_kv = mtp_kv,
             .n_vocab = n_vocab,
