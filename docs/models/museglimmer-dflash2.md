@@ -106,4 +106,4 @@ D encoder_ms block_ms candidate:drafted:head_p:head_top_token:head_top_p:q_selec
 
 ### Shared target-head transforms
 
-The DFlash2 selector uses the target model's shared LM head. Its selector logits therefore use the target model's `museglimmer.logit_scale` and `museglimmer.final_logit_softcapping` metadata, not optional assistant-side defaults. The runtime logs both values when it loads the embedded assistant.
+The DFlash2 selector uses the target model's shared LM head. Its logit scale and final softcap come from the DRAFT GGUF's `dflash.logit_scale` and `dflash.final_logit_softcapping`, as in llama.cpp; an absent key means no transform. The dynamic convolution coefficients (`*_conv_proj` outputs) are laid out `[token][side][tap][group]`, group fastest.

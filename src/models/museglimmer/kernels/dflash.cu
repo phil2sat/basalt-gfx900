@@ -168,14 +168,16 @@ __global__ void dflash_conv2_kernel(const float* __restrict__ x,
     const int row = (int) (index / hidden);
     const int channel = (int) (index - (int64_t) row * hidden);
     const int group = channel / group_size;
-    const int dynamic_stride = (hidden / group_size) * kernel_size * 2;
+    const int groups = hidden / group_size;
+    const int dynamic_stride = groups * kernel_size * 2;
 
     float value = 0.0f;
     for (int tap = 0; tap < kernel_size; ++tap) {
         const int source_row = row - tap;
         if (source_row < 0) continue;
         const int base_index = channel + hidden * (tap + kernel_size * side);
-        const int dynamic_index = row * dynamic_stride + group * kernel_size * 2 + tap * 2 + side;
+        // conv_proj rows are [side][tap][group], the group running fastest (llama.cpp build_dflash2_conv)
+        const int dynamic_index = row * dynamic_stride + (side * kernel_size + tap) * groups + group;
         const float coefficient = base[base_index] + dynamic[dynamic_index];
         value = fmaf(coefficient, x[(int64_t) source_row * hidden + channel], value);
     }

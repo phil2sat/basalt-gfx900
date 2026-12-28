@@ -721,7 +721,7 @@ bool DFlashModel::load(basalt::core::LoadPlan& plan, std::string& err) {
     basalt::log::info("basalt dflash", "queued %zu assistant tensors (%llu MiB) on HIP%d",
                       tensors_.size(), (unsigned long long) (device_bytes_ >> 20), device_);
     basalt::log::info("basalt dflash",
-                      "target head transform: logit scale %.9g, final softcap %.6g",
+                      "selector head transform (draft metadata, 0 = none): logit scale %.9g, final softcap %.6g",
                       geometry_.logit_scale, geometry_.final_logit_softcapping);
     return true;
 }
@@ -794,13 +794,13 @@ bool DFlashModel::inspect(const FileRange& section, const std::string& target_gg
         }
 
 
-        // The DFlash2 selector consumes the shared target LM head, so its logits must use
-        // the target model's output scale and final softcap exactly as the target sampler does.
+        // The selector's logits take the output scale and softcap of the DRAFT's metadata, as llama.cpp does
+        // (build_logits); a key the draft does not have means no transform, whatever the target's is.
         geometry_.rope_theta = (float) target.rope_theta;
         geometry_.rms_epsilon = (float) target.rms_eps;
-        geometry_.logit_scale = (float) target.logit_scale;
-        geometry_.final_logit_softcapping = (float) target.softcap;
-        if (!optional_real(*draft, prefix + "embedding_scale", 1.0f, geometry_.embedding_scale, err, true) ||
+        if (!optional_real(*draft, prefix + "logit_scale", 0.0f, geometry_.logit_scale, err) ||
+            !optional_real(*draft, prefix + "final_logit_softcapping", 0.0f, geometry_.final_logit_softcapping, err) ||
+            !optional_real(*draft, prefix + "embedding_scale", 1.0f, geometry_.embedding_scale, err, true) ||
             !optional_real(*draft, prefix + "attention.scale", 0.0f, geometry_.attention_scale, err) ||
             !optional_real(*draft, prefix + "attention.value_scale", 0.0f, geometry_.attention_value_scale, err) ||
             !optional_real(*draft, prefix + "attention.layer_norm_rms_epsilon", geometry_.rms_epsilon,
