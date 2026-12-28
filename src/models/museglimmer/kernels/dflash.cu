@@ -77,48 +77,49 @@ __global__ void __launch_bounds__(64) dflash_block_attn_kernel(
     const uint16_t* __restrict__ value_cache, int query_heads, int kv_heads,
     int64_t pos0, int64_t hi, int64_t window, int64_t cache_capacity, float* __restrict__ out) {
     const int lane = (int) threadIdx.x;
-    const int kv_head = (int) blockIdx.x;
+    const int query_head = (int) blockIdx.x;
     const int row = (int) blockIdx.y;
     const int queries_per_kv = query_heads / kv_heads;
+    const int kv_head = query_head / queries_per_kv;
     const int64_t first = max((int64_t) 0, pos0 - window + 1);
     const float scale = rsqrtf(128.0f);
 
-    for (int local_head = 0; local_head < queries_per_kv; ++local_head) {
-        const int query_head = kv_head * queries_per_kv + local_head;
-        const float* query = q + ((int64_t) row * query_heads + query_head) * 128 + 2 * lane;
-        const float q0 = query[0];
-        const float q1 = query[1];
+    // One wave handles one query head and one query row. Mapping each query head
+    // to its own wave exposes four times as much parallelism as serializing the
+    // four query heads that share a KV head.
+    const float* query = q + ((int64_t) row * query_heads + query_head) * 128 + 2 * lane;
+    const float q0 = query[0];
+    const float q1 = query[1];
 
-        float maximum = -INFINITY;
-        float denominator = 0.0f;
-        float accumulator0 = 0.0f;
-        float accumulator1 = 0.0f;
+    float maximum = -INFINITY;
+    float denominator = 0.0f;
+    float accumulator0 = 0.0f;
+    float accumulator1 = 0.0f;
 
-        for (int64_t position = first; position < hi; ++position) {
-            const int64_t cell = position % cache_capacity;
-            const int64_t kv_base = (cell * kv_heads + kv_head) * 128 + 2 * lane;
-            const float2 key = dflash_load_half2(key_cache + kv_base);
-            float dot = q0 * key.x + q1 * key.y;
+    for (int64_t position = first; position < hi; ++position) {
+        const int64_t cell = position % cache_capacity;
+        const int64_t kv_base = (cell * kv_heads + kv_head) * 128 + 2 * lane;
+        const float2 key = dflash_load_half2(key_cache + kv_base);
+        float dot = q0 * key.x + q1 * key.y;
 #pragma unroll
-            for (int offset = 32; offset > 0; offset >>= 1)
-                dot += __shfl_xor_sync(kFullMask, dot, offset, kWave);
+        for (int offset = 32; offset > 0; offset >>= 1)
+            dot += __shfl_xor_sync(kFullMask, dot, offset, kWave);
 
-            const float score = dot * scale;
-            const float next_maximum = fmaxf(maximum, score);
-            const float old_factor = expf(maximum - next_maximum);
-            const float new_factor = expf(score - next_maximum);
-            const float2 value = dflash_load_half2(value_cache + kv_base);
-            denominator = denominator * old_factor + new_factor;
-            accumulator0 = accumulator0 * old_factor + new_factor * value.x;
-            accumulator1 = accumulator1 * old_factor + new_factor * value.y;
-            maximum = next_maximum;
-        }
-
-        float* destination = out + ((int64_t) row * query_heads + query_head) * 128 + 2 * lane;
-        const float inverse = denominator > 0.0f ? 1.0f / denominator : 0.0f;
-        destination[0] = accumulator0 * inverse;
-        destination[1] = accumulator1 * inverse;
+        const float score = dot * scale;
+        const float next_maximum = fmaxf(maximum, score);
+        const float old_factor = expf(maximum - next_maximum);
+        const float new_factor = expf(score - next_maximum);
+        const float2 value = dflash_load_half2(value_cache + kv_base);
+        denominator = denominator * old_factor + new_factor;
+        accumulator0 = accumulator0 * old_factor + new_factor * value.x;
+        accumulator1 = accumulator1 * old_factor + new_factor * value.y;
+        maximum = next_maximum;
     }
+
+    float* destination = out + ((int64_t) row * query_heads + query_head) * 128 + 2 * lane;
+    const float inverse = denominator > 0.0f ? 1.0f / denominator : 0.0f;
+    destination[0] = accumulator0 * inverse;
+    destination[1] = accumulator1 * inverse;
 }
 
 __global__ void dflash_scale_kernel(float* __restrict__ values, int64_t count, float scale) {
@@ -456,7 +457,7 @@ void dflash_block_attn(const float* q, const uint16_t* key_cache, const uint16_t
         std::fprintf(stderr, "DFlash block attention: invalid Muse Glimmer geometry or buffer\n");
         std::abort();
     }
-    hipLaunchKernelGGL(dflash_block_attn_kernel, dim3((unsigned) kv_heads, (unsigned) rows),
+    hipLaunchKernelGGL(dflash_block_attn_kernel, dim3((unsigned) query_heads, (unsigned) rows),
                        dim3(kWave), 0, (hipStream_t) stream, q, key_cache, value_cache,
                        query_heads, kv_heads, pos0, hi, window, cache_capacity, out);
     check_launch("block_attention");
