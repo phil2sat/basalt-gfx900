@@ -35,9 +35,11 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
                              int rows, int vocab, int stride, int top_k, int rank,
                              float logit_scale, float softcap, bool softcap_after_correction, void* stream);
 
-/// Greedily walk the selector lattice, writing rows-1 draft token IDs.
+/// Walk the DFlash2 selector lattice, optionally sampling each conditional top-k distribution.
+/// When sampling, q_ids and q_p receive rows-1 contiguous proposal distributions for target rejection sampling.
 void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
-                          int32_t* tokens, void* stream);
+                          bool sample, float temperature, float p_min, uint64_t seed, int64_t pos0,
+                          int32_t* tokens, int32_t* q_ids, float* q_p, void* stream);
 
 
 /// Run DFlash-2's non-causal block attention over one shared anchor window.
