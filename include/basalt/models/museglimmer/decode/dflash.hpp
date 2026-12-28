@@ -172,7 +172,7 @@ public:
     bool create_session(int64_t max_prompt_rows, std::string& err);
     bool encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err);
     bool draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor, int64_t pos0,
-                     std::vector<int32_t>& tokens, void* stream, std::string& err);
+                     int max_draft_tokens, std::vector<int32_t>& tokens, void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }
