@@ -458,13 +458,28 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                 std::vector<int32_t> block_tokens;
                 const int max_draft_tokens = std::max(
                     1, std::min(runtime_.S - 1, (int) runtime_.dflash->geometry().block_size - 1));
+                const bool sample_dflash = runtime_.o.dflash_probabilistic &&
+                                           !req_sp.greedy && req_sp.temperature > 0.0f;
+                const float draft_temperature = sample_dflash ? req_sp.temperature : 1.0f;
                 drafted = runtime_.dflash->draft_block(*session, runtime_.native_head, outv[(size_t) a],
-                                                       p + (int64_t) a + 1, max_draft_tokens,
+                                                       p + (int64_t) a + 1, max_draft_tokens, sample_dflash,
+                                                       draft_temperature, runtime_.o.dflash_p_min, req_sp.seed,
                                                        block_tokens, (void*) stream, runtime_.err);
                 if (drafted) {
                     n_chain = std::min((int) block_tokens.size(), std::max(runtime_.S - 1, 0));
                     std::copy_n(block_tokens.begin(), n_chain, drafts.begin());
                     std::fill(dprob.begin(), dprob.end(), 0.0f);
+
+                    basalt::kernels::SamplerParams draft_sp = req_sp;
+                    if (sample_dflash && n_chain > 0) {
+                        draft_sp.draw_drafts = true;
+                        draft_sp.drafts = session->draft_tokens();
+                        draft_sp.q_ids = session->selector_q_ids();
+                        draft_sp.q_p = session->selector_q_p();
+                        draft_sp.q_n = (int) runtime_.dflash->geometry().selector_top_k;
+                        draft_sp.n_drawn = n_chain;
+                    }
+                    cv->set_sampling(draft_sp);
                 }
             }
             const hipError_t stream_status = hipStreamSynchronize(stream);
