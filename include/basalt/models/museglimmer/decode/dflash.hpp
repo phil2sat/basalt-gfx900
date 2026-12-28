@@ -98,6 +98,8 @@ public:
     int32_t* positions() { return positions_; }
     int32_t* block_tokens() { return block_tokens_; }
     int32_t* draft_tokens() { return draft_tokens_; }
+    int32_t* selector_q_ids() { return selector_q_ids_; }
+    float* selector_q_p() { return selector_q_p_; }
 
     bool initialized() const { return arena_ != nullptr; }
     bool features_ready() const { return features_ready_; }
@@ -137,6 +139,8 @@ private:
     int32_t* positions_ = nullptr;
     int32_t* block_tokens_ = nullptr;
     int32_t* draft_tokens_ = nullptr;
+    int32_t* selector_q_ids_ = nullptr;
+    float* selector_q_p_ = nullptr;
     uint16_t* key_cache_[5] = {};
     uint16_t* value_cache_[5] = {};
     uint64_t bytes_ = 0;
@@ -172,7 +176,8 @@ public:
     bool create_session(int64_t max_prompt_rows, std::string& err);
     bool encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err);
     bool draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor, int64_t pos0,
-                     int max_draft_tokens, std::vector<int32_t>& tokens, void* stream, std::string& err);
+                     int max_draft_tokens, bool probabilistic, float temperature, float p_min, uint64_t seed,
+                     std::vector<int32_t>& tokens, void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }
