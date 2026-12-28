@@ -2,6 +2,7 @@
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_restore.cpp - what restoring a conversation does to kFlash's sessions.
+#include "basalt/models/museglimmer/decode/dflash.hpp"
 #include "basalt/models/museglimmer/shared_names.hpp"
 #include "mgm_request.hpp"
 
@@ -63,6 +64,21 @@ Flow QfnRequest::slot_bind() {
 }
 
 void QfnRequest::validate_incoming() {
+    const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
+    if (dflash_on) {
+        // The DFlash assistant has one live sequence state and no conversation snapshot/restore representation.
+        // Never mount another conversation's target snapshot over it: reset and rebuild the full prompt instead.
+        if (incoming) {
+            basalt::log::info("basalt dflash", "parked conversation restore skipped; rebuilding the assistant context from the prompt");
+            incoming.reset();
+        }
+        resume = 0;
+        from_live = false;
+        slot_source = -1;
+        slot_tokens = 0;
+        slot_ck = nullptr;
+        return;
+    }
     // Reject the entire image before parking/overwriting the outgoing
     // state. Invalid entries can safely fall back to its existing prefix.
     if (incoming && incoming->stage_images.size() != runtime_.stages.size()) {
@@ -216,6 +232,12 @@ bool QfnRequest::session_reset() {
     if (!basalt::models::museglimmer::core::session_zero(
             *runtime_.rsp, runtime_.g, nullptr, runtime_.main_cs, runtime_.err))
         return false;
+    if (runtime_.dflash != nullptr && runtime_.dflash->loaded()) {
+        const basalt::core::OnDevice on(runtime_.dflash->device());
+        basalt::models::museglimmer::core::DFlashSession* const session = runtime_.dflash->session();
+        if (session == nullptr || !session->reset((void*) runtime_.main_stream, runtime_.err))
+            return false;
+    }
     if (const hipError_t status = hipStreamSynchronize(runtime_.main_stream); status != hipSuccess) {
         runtime_.err = std::string("session reset: ") + hipGetErrorString(status);
         return false;
