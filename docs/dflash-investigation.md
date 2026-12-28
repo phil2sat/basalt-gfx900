@@ -79,3 +79,21 @@ The assistant's own `output_norm.weight` remains unchanged, and the target LM he
 3. If the distributions remain mismatched, inspect assistant decoder hidden-state RMS, final RMSNorm output, and output logits against the reference.
 
 Compilation and GPU execution of this commit have not yet been verified.
+
+## Root causes (settled, gfx900)
+
+1. **Conv coefficients** — `*_conv_proj` rows are `[side][tap][group]` (group fastest), not
+   `[group][tap][side]`; fixed in `dflash_conv2_kernel`.
+2. **Selector transform** — `logit_scale`/`final_logit_softcapping` come from the draft GGUF; the pack has
+   neither key, so no transform (llama.cpp does the same).
+3. **Windowed prompt read without taps** — `read_windows()` did not run `ingest_verify_taps` +
+   `encode_prefill_chunk`, leaving zero KV cells in the assistant rings for every window-read prompt
+   segment (found by dumping the assistant's layer-0 K cache: `kzero pos=169..174` for a 176-token prompt).
+4. **Lattice race** — `dflash_selector_lattice_kernel` read row `r-1`'s candidate ids from the lattice
+   written by another block of the same launch; split into two launches (top-k, then scores). Proven by
+   identical hidden/norm/gate/logits and differing lattice scores between two runs.
+5. **Block-attention sliding window** — per query row (`pos0 + row - window + 1`), not one window for the
+   whole block (`block_uniform` is DSpark-only in llama.cpp).
+
+After 3–5 the drafts match llama.cpp deterministically and acceptance is 55 % (n-max 3, probabilistic);
+see `docs/models/museglimmer-dflash2.md` for the measured table.

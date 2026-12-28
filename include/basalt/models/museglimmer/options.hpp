@@ -113,7 +113,7 @@ struct Options : CommonOptions {
     /// The MTP's own window cap (0 = --spec): with --spec 6 --mtp-max-t 4 the long windows come from suffix matches.
     int mtp_max_t = 0;
     /// Sample DFlash2 selector paths from their conditional top-k distributions and use target rejection sampling.
-    bool dflash_probabilistic = false;
+    bool dflash_probabilistic = true;   // --spec-draft-sampling probabilistic is the default (best measured rate)
     /// Stop DFlash2 drafting when its best conditional selector probability falls below this threshold (0 disables).
     float dflash_p_min = 0.0f;
     /// A control vector on the residual stream (basalt/kernels/cvec.hpp), with llama.cpp's flags: the

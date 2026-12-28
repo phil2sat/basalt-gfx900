@@ -4,7 +4,7 @@
 
 - Work branch: `museglimmer`, based on `triton` at `9cec8b13279d38a39fc0d72ead08bcb71a045e5c`.
 - Model: Muse Glimmer 1.5 30B, dense 52-layer target, hidden width 6656, FFN width 19968, 32 query heads, 2 target KV heads, head dimension 128, vocabulary 202048.
-- GPU target: AMD gfx900 (Radeon Pro WX 9100, 15.98 GiB VRAM). The local machine is not available for execution from this workspace; GPU validation must be run by the repository owner.
+- GPU target: AMD gfx900 (Radeon Pro WX 9100, 15.98 GiB VRAM). Validated locally on that card (see "Measured status").
 - Keep shared engine files under `src/core/**` and `src/model/**` unchanged. Muse-specific code belongs under `src/models/museglimmer/**`, `include/basalt/models/museglimmer/**`, and `tools/convert/**`.
 
 ## Correct drafter architecture
@@ -107,3 +107,41 @@ D encoder_ms block_ms candidate:drafted:head_p:head_top_token:head_top_p:q_selec
 ### Shared target-head transforms
 
 The DFlash2 selector uses the target model's shared LM head. Its logit scale and final softcap come from the DRAFT GGUF's `dflash.logit_scale` and `dflash.final_logit_softcapping`, as in llama.cpp; an absent key means no transform. The dynamic convolution coefficients (`*_conv_proj` outputs) are laid out `[token][side][tap][group]`, group fastest.
+
+### Measured status (WX 9100 / gfx900, pack 18.122 GiB with `dflash/gguf`)
+
+Speculation is on by default in the pack's `basalt_config.json` (`spec-draft-n-max 3`, probabilistic,
+`p-min 0`); without the extra flags the drafter is off (`--spec 0`).
+
+| config (171-token prompt, temp 0.7, seed 47, 200 tokens) | tok/s | drafts accepted |
+|---|---|---|
+| no speculation (`--spec 0`) | 6.0 | - |
+| **`--spec-draft-n-max 3`, probabilistic, p-min 0 (default)** | **7.6–8.0** | 124/225 (55 %) |
+| `--spec-draft-n-max 4` | 6.7 | 127/288 (44 %) |
+| `--spec-draft-n-max 5` | 6.6 | 137/325 (42 %) |
+| `--spec-draft-n-max 5 --spec-draft-p-min 0.5` | 7.3 | 63/116 (54 %) |
+| `--spec-draft-n-max 7 --spec-draft-p-min 0.5` | 5.9 | 115/295 (39 %) |
+
+llama.cpp (ROCm build, same drafter GGUF, same prompt): 8.2–8.7 tok/s with `n-max 5 p-min 0.5`
+(at `n-max 3`: 7.7–8.5). 2462-token prompt: llama.cpp 6.9 tok/s / 40 of 68 accepted, basalt 6.1 tok/s /
+40 of 85 accepted. The remaining gap is the verify/draft kernel cost (`native_mmvq` Q3_K at ~73 GB/s of
+the card's 484 GB/s, i.e. ALU-bound, and the draft block attention scanning its 2048-wide window serially).
+
+Draft parity with llama.cpp (same prompt token ids, greedily matched blocks):
+- `inp_noise_embd`, `result_norm`, `result_output` and the selector candidate lists are bit-identical.
+- Fixed bugs that broke the drafts before:
+  1. `read_windows` (the windowed prompt-tail read) never fed the target taps into the assistant KV, so
+     the positions of every window-read prompt segment stayed zero in the assistant rings; the gap grew
+     with the prompt length. It now runs `ingest_verify_taps` + `encode_prefill_chunk` after each commit.
+  2. `dflash_selector_lattice_kernel` read the candidate ids of row `r-1` from the lattice that another
+     block of the same launch had still to write (race, non-deterministic selector scores, drafts like
+     `392 392 392`). The lattice is now two launches: top-k per row, then the score edges.
+  3. The block attention used one sliding-window start for all 16 rows (`pos0 - window + 1`). llama.cpp
+     sets `block_uniform` only for DSpark; DFlash masks per query row: `pos0 + row - window + 1`.
+     The difference only shows from `pos0 > ~2033` (window 2048).
+- Known remaining difference: `--spec-draft-p-min` compares the selector's top probability against a
+  threshold; basalt and llama.cpp differ by ~1 % there (e.g. q_max 0.4847 vs 0.50), which flips a block's
+  length at the knife edge and with it the token stream after ~45 tokens.
+
+Measured volume split (basalt, 8-row block): 337 ms prompt read (28.5 tok/s), 7.4 tok/s generation,
+verify `170 ms + 40 ms per row`, draft block `57–103 ms`.
