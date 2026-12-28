@@ -1,4 +1,5 @@
 #include "basalt/models/museglimmer/shared_compat.hpp"
+#include <algorithm>
 #include <chrono>
 #include <hip/hip_runtime.h>
 // src/models/museglimmer/serve/mgm_decode.cpp - kFlash's side of the window loop: verify windows, drafts, adaptive rounds.
