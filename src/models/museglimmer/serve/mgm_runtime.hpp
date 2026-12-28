@@ -57,6 +57,7 @@ struct Context {
     void* const& main_cs;
     basalt::models::museglimmer::kernels::PleTable& ple_table;
     basalt::vision::HipEncoder& vis_enc;
+    basalt::models::museglimmer::core::NativeDense& native_dense;
     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
     engine_local::GpuStage* const& last_st;
     std::function<int(int64_t)> stage_of;

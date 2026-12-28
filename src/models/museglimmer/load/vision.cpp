@@ -140,9 +140,10 @@ int vision(Context& context) {
         ss.ple.scratch = ple_scratch;
     }
 
-    // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
-    // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
-    // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
+    // ---- Dynamic vision: stage the projector in pinned host memory, then use the native dense projection slab
+    // as the encoder's temporary device arena. The startup LoadPlan has not landed the target matrices yet; its
+    // later upload fills the same addresses before any inference graph is captured. At request time the same slab
+    // is borrowed again and its original GGUF matrices are restored in place.
     basalt::vision::HipEncoder vis_enc;
     const int vis_max_tokens = basalt::vision::Geometry{}.max_tokens;
     if (o.vision_in_engine && o.serve) {
@@ -150,17 +151,28 @@ int vision(Context& context) {
         std::string verr;
         basalt::vision::Mmproj mp;
         if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
-        if (!verr.empty() || !mp.open(context.srcs->vision, verr) || !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
-            basalt::log::error("basalt generate", "the image encoder: %s", verr.c_str());
+        if (!verr.empty() ||
+            !mp.open(context.srcs->vision, verr, "muse-glimmer-1.5") ||
+            !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
+            basalt::log::error("basalt generate", "the Muse Glimmer image encoder: %s", verr.c_str());
             return 1;
         }
         mp.release();
-        void* tmp = nullptr;
-        const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
-        if (hipMalloc(&tmp, tmp_bytes) != hipSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
-            basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
+
+        const size_t required = vis_enc.arena_bytes(vis_max_tokens);
+        auto* dense = context.native_dense;
+        if (dense == nullptr || !dense->borrowable() || required == 0 || required > dense->borrow_capacity()) {
+            basalt::log::error("basalt generate",
+                "dynamic vision needs a contiguous native-dense slab of %zu MiB; the available restorable slab is %llu MiB",
+                required >> 20, (unsigned long long) (dense ? dense->borrow_capacity() >> 20 : 0));
             return 1;
         }
+        if (!vis_enc.attach(dense->borrow_base(), (size_t) dense->borrow_capacity(), vis_max_tokens, verr)) {
+            basalt::log::error("basalt generate", "the image encoder warm-up could not borrow the dense slab: %s",
+                               verr.empty() ? "unknown error" : verr.c_str());
+            return 1;
+        }
+
         const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
         const basalt::vision::Geometry geo;
         const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
@@ -169,15 +181,14 @@ int vision(Context& context) {
         basalt::vision::patchify(planar, sz, geo, patches);
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
-        (void) hipFree(tmp);
         if (!warm) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
-                             "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
-                     (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
-                     std::chrono::duration<double>(Clock::now() - t0).count());
+        basalt::log::info("basalt serve",
+            "image encoder staged: %.0f MiB pinned weights; dynamic images borrow %.2f GiB from the restorable dense slab (%.1f s)",
+            (double) vis_enc.weights_bytes() / 1048576.0, (double) required / 1073741824.0,
+            std::chrono::duration<double>(Clock::now() - t0).count());
     }
 
     float* d_parts = nullptr;

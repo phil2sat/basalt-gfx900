@@ -50,6 +50,8 @@ struct DeviceFree { void operator()(void* p) const { if (p) hip_check_log(hipFre
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
+    const TensorInfo* source;
+    size_t shard;
     int type;
     uint64_t bytes;
     void* data;       // inside the slab, or the owned allocation below when the slab ran out
@@ -425,6 +427,58 @@ NativeDense::~NativeDense() {
     for (void* p : allocs_) hip_check_log(hipFree(p), "hipFree");
 }
 
+bool NativeDense::restore(void* stream, std::string& err) const {
+    if (!borrowable()) {
+        err = "native dense: there is no contiguous, restorable projection slab";
+        return false;
+    }
+
+    int previous = -1;
+    if (hipGetDevice(&previous) != hipSuccess) {
+        (void) hipGetLastError();
+        err = "native dense: cannot query the current HIP device before restoring weights";
+        return false;
+    }
+    const bool switched = previous != device_;
+    if (switched && hipSetDevice(device_) != hipSuccess) {
+        err = "native dense: cannot select the projection slab's HIP device";
+        (void) hipGetLastError();
+        return false;
+    }
+
+    const hipStream_t copy_stream = (hipStream_t) stream;
+    for (const RestoreEntry& entry : restore_) {
+        if (entry.tensor == nullptr || entry.destination == nullptr ||
+            entry.shard >= model_->size() || entry.bytes > (uint64_t) (std::numeric_limits<size_t>::max)()) {
+            err = "native dense: an invalid source entry prevents restoring the projection slab";
+            if (switched) (void) hipSetDevice(previous);
+            return false;
+        }
+        const GgufFile& source = model_->shard(entry.shard);
+        const void* src = source.tensor_data(*entry.tensor);
+        const hipError_t status = hipMemcpyAsync(entry.destination, src, (size_t) entry.bytes,
+                                                 hipMemcpyHostToDevice, copy_stream);
+        if (status != hipSuccess) {
+            err = "native dense: restoring " + entry.tensor->name + ": " + hipGetErrorString(status);
+            if (switched) (void) hipSetDevice(previous);
+            return false;
+        }
+    }
+
+    const hipError_t sync = hipStreamSynchronize(copy_stream);
+    if (sync != hipSuccess) {
+        err = std::string("native dense: synchronization after restoring projections: ") + hipGetErrorString(sync);
+        if (switched) (void) hipSetDevice(previous);
+        return false;
+    }
+    if (switched && hipSetDevice(previous) != hipSuccess) {
+        err = "native dense: cannot restore the previous HIP device";
+        (void) hipGetLastError();
+        return false;
+    }
+    return true;
+}
+
 namespace {
 constexpr uint64_t kSlabAlign = 256;   // matrices start at 256-byte offsets, as separate allocations do
 }
@@ -438,9 +492,12 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         const long l = std::strtol(name.c_str() + 4, nullptr, 10);
         return l < layer_lo || l >= layer_hi;
     };
-    if (scratch_ || !weights_.empty()) { err = "native dense: already loaded"; return false; }
+    if (scratch_ || !weights_.empty() || model_ != nullptr) { err = "native dense: already loaded"; return false; }
     if (shards.empty()) { err = "native dense: at least one GGUF shard is required"; return false; }
     try {
+        // Keep a mapped source view alive for the lifetime of the device slab. Dynamic vision borrows
+        // this slab in place and then restores the original native matrices from these exact GGUF spans.
+        auto source_model = std::make_unique<GgufModel>(shards);
         std::vector<Pending> pending;
         std::set<std::string> seen;
         // the bytes the uploads below will write (for the progress lines)
@@ -472,8 +529,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         uint64_t split_count = 0, split_tensors = 0;
         std::set<uint64_t> split_numbers;
         bool have_architecture = false;
-        for (const auto& path : shards) {
-            basalt::GgufFile gguf(path);
+        for (size_t shard_index = 0; shard_index < source_model->size(); ++shard_index) {
+            const basalt::GgufFile& gguf = source_model->shard(shard_index);
             const auto* count = gguf.get("split.count");
             const auto* number = gguf.get("split.no");
             const auto* tensors = gguf.get("split.tensors.count");
@@ -577,7 +634,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 file_plan.add(it);
                 max_in = (std::max)(max_in, (int) ref.ne0);
                 total += bytes;
-                pending.push_back(Pending{&ref, (int) tensor.type, bytes, where, std::move(own)});
+                pending.push_back(Pending{&ref, &tensor, shard_index, (int) tensor.type, bytes, where, std::move(own)});
             }
         }
         if (pending.empty()) { err = "native dense: no supported GDN/QSA matrices in supplied shards"; return false; }
@@ -592,14 +649,20 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         if (status != hipSuccess) { err = std::string("native dense scratch: ") + hipGetErrorString(status); return false; }
         // All checks and allocations finish before publishing any reference.
         weights_.reserve(pending.size());
+        restore_.reserve(pending.size());
         for (auto& item : pending) {
             item.ref->native_data = item.data;
             item.ref->native_type = item.type;
             item.ref->native_q8_1 = scratch.get();
             weights_.push_back(item.data);
+            restore_.push_back(RestoreEntry{item.source, item.shard, item.bytes, item.data});
             if (item.owned) allocs_.push_back(item.owned.release());
         }
         if (slab) allocs_.push_back(slab.release());
+        slab_base_ = slab_base;
+        slab_bytes_ = slab_base != nullptr ? (slab_at != nullptr ? slab_cap : slab_bytes) : 0;
+        device_ = load_dev;
+        model_ = std::move(source_model);
         scratch_ = scratch.release();
         bytes_ = total;
         return true;

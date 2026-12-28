@@ -333,6 +333,7 @@ int weights(Context& context) {
     context.rocm0_fixed_bytes = &rocm0_fixed_bytes;
     context.arena = &arena;
     context.wt = &wt;
+    context.native_dense = &native_dense;
     context.d_mrope = &d_mrope;
     context.mrope_host = &mrope_host;
     context.cvec_summary = &cvec_summary;

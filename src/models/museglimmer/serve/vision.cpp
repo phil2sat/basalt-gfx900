@@ -13,10 +13,9 @@
 namespace basalt::models::museglimmer::serve {
 
 // ---- ENC <image> <out> [<image> <out> ...] and ENCV <video> <out> [k=v ...] (--vision), between requests and
-// between batch windows.  The images (or the video's sampled frames) are decoded on the host first; then the
-// encoder borrows the last expert-cache slots (the prompt path's way: their rows are marked missing for the time),
-// uploads its weights from the pinned copy, encodes each picture (or each two-frame group) on its own stream, and
-// the slots get their experts back from RAM before anything else reads the cache.  One reply line per image,
+// between batch windows. Dense Muse Glimmer has no expert cache: the encoder borrows the NativeDense projection
+// slab in place, uploads its pinned vision weights, encodes the media, then restores every original GGUF projection
+// to the same device address before the next inference graph can read it. One reply line per image,
 // `ENC OK <n> <nx> <ny> <ms>`; for a video one line, `ENC OK <groups> <nx> <ny> <ms> <time,time,...>`, and its file
 // holds one record per group; or a single `ENC ERR <message>`.
 void QfnRuntime::enc_command(const std::string& cmd) {
@@ -27,8 +26,12 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     };
     if (!o.vision_in_engine) { reply_err("this engine was started without --vision"); return; }
     const bool video = cmd.rfind("ENCV ", 0) == 0;
-    if (pf_parts.size() != 1 || pf_parts[0].first < 0 || !stages.empty()) {
-        reply_err("the in-engine image encoder needs one GPU's expert cache with a prompt lend region");
+    if (multi_gpu || !stages.empty()) {
+        reply_err("dynamic Muse Glimmer vision currently requires the model and its native dense slab on one GPU");
+        return;
+    }
+    if (!native_dense.borrowable()) {
+        reply_err("the native dense projections do not have a contiguous, restorable device slab");
         return;
     }
     std::vector<std::string> words;
@@ -99,7 +102,8 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     }
     const int tokens = std::max(max_patches / 4, geo.min_tokens);
     const auto t_dec = Clock::now();
-    // the work that touches the cache starts from a quiet cache and device
+
+    // Drain every operation that can read or mutate the native projections before lending their slab.
     std::string e;
     if (ba_job) { ba_thr.join(); ba_job = false; }
     if (!ver.wait_commit(e)) { reply_err(e); return; }
@@ -110,109 +114,86 @@ void QfnRuntime::enc_command(const std::string& cmd) {
         reply_err(std::string("device: ") + hipGetErrorString(sync_status));
         return;
     }
-    PfPart& p = pf_parts[0];
-    if (!p.lent.empty()) { reply_err("a prompt's loan is still out"); return; }
-    const int64_t k = serve_loans::cache_slots_for(*p.cache, vis_enc.arena_bytes(tokens));
-    // the room: the cache is the loan's to borrow, from its tail down.  Every slot's expert is restored when the
-    // encode is over - from its RAM copy, or, one that lives only in the pack (no RAM copy, or a RAM home given up
-    // below the prompt path's loan), read unbuffered from it: the same refill the prompt path's own loan uses.  The
-    // image must not be refused over slots the refill can serve, and while slots decode the loan stays within
-    // kLendCapDecoding.
-    auto lendable = [&]() -> int64_t {
-        int64_t r = p.cache->slots();
-        if (batch_on()) r = std::min<int64_t>(r, kLendCapDecoding);
-        return r;
-    };
-    int64_t room = lendable();
-    // short of room: the elastic KV gives back the cells no session holds (idle slots first) so the cache maps that
-    // VRAM again - only when it can: a segmented cache grows back into it, one hipMalloc block cannot, and giving
-    // the cells back would cost the sessions their KV for nothing.  They take cells back on demand after the encode.
-    const bool kv_can_regrow = xcache.segmented();
-    int64_t kv_given = 0;
-    if (k > room && kv_floor > 0 && kv_can_regrow &&
-        !kv_give_back((int64_t) live.size(), nullptr, -1, [&] { room = lendable(); return k <= room; }, kv_given, e)) {
-        reply_err(e);
+
+    const size_t required = vis_enc.arena_bytes(tokens);
+    const uint64_t available = native_dense.borrow_capacity();
+    if (required == 0 || required > available) {
+        reply_err("the image needs " + std::to_string((unsigned long long) (required >> 20)) +
+                  " MiB of temporary device memory, but the restorable dense slab has " +
+                  std::to_string((unsigned long long) (available >> 20)) + " MiB");
         return;
     }
-    if (k <= 0 || k > room) {
-        basalt::log::warn("basalt serve", "image encoder: refused, %lld cache slots needed, %lld lendable "
-                             "(cache %lld slots, %lld KV cells given back, the rest held by the sessions)",
-                     (long long) k, (long long) room, (long long) p.cache->slots(), (long long) kv_given);
-        reply_err("the image needs " + std::to_string((long long) k) + " expert-cache slots and " +
-                  std::to_string((long long) room) + " can be lent" +
-                  (kv_floor > 0 && kv_can_regrow ? ", with every spare KV cell given back" : ""), true);
-        return;
-    }
-    if (kv_given > 0)
-        basalt::log::info("basalt serve", "image encoder: %lld KV cells given back for %lld cache slots",
-                     (long long) kv_given, (long long) k);
-    const int32_t first = (int32_t) (p.cache->slots() - k);
-    for (int64_t l = p.lb; l < p.le; ++l)
-        for (int64_t ex = 0; ex < g.n_expert; ++ex) {
-            const size_t i = (size_t) (l * g.n_expert + ex);
-            if (host_res[i] >= first) {
-                p.lent.emplace_back((int32_t) i, host_res[i]);
-                host_res[i] = basalt::core::kNotResident;
-            }
-        }
-    res_upload();
-    const auto t_lent = Clock::now();
-    std::vector<std::string> done;   // the reply lines
-    int groups = 0;
+
+    const auto t_lend = Clock::now();
     std::string eerr;
-    bool ok = vis_enc.attach(p.cache->device_slot(first), part_bytes(p, first), tokens, eerr);
-    if (!ok && eerr.empty()) eerr = "the encoder could not be placed";
+    bool attached = vis_enc.attach(native_dense.borrow_base(), (size_t) available, tokens, eerr);
+    if (!attached && eerr.empty()) eerr = "the encoder could not borrow the native dense slab";
     const auto t_up = Clock::now();
-    for (size_t i = 0; ok && i < jobs.size(); ++i) {
+
+    std::vector<std::string> done;
+    int groups = 0;
+    for (size_t i = 0; attached && i < jobs.size(); ++i) {
         const Job& j = jobs[i];
         const auto ti = Clock::now();
         const int nx = j.sz.w / 32, ny = j.sz.h / 32, n = nx * ny, n_embd = (int) g.n_embd;
         std::FILE* fo = std::fopen(j.out.c_str(), "wb");
-        if (!fo) { ok = false; eerr = "cannot write " + j.out; break; }
+        if (!fo) { attached = false; eerr = "cannot write " + j.out; break; }
         const size_t per = j.patches.size() / (size_t) j.groups;
-        for (int gi = 0; ok && gi < j.groups; ++gi) {
+        for (int gi = 0; attached && gi < j.groups; ++gi) {
             std::vector<float> out, part;
-            if (j.groups > 1) part.assign(j.patches.begin() + (ptrdiff_t) (gi * per), j.patches.begin() + (ptrdiff_t) ((gi + 1) * per));
-            if (!vis_enc.encode(j.groups > 1 ? part : j.patches, j.sz, out)) { ok = false; eerr = "the vision encoder failed: " + vis_enc.last_error(); break; }
+            if (j.groups > 1)
+                part.assign(j.patches.begin() + (ptrdiff_t) (gi * per),
+                            j.patches.begin() + (ptrdiff_t) ((gi + 1) * per));
+            if (!vis_enc.encode(j.groups > 1 ? part : j.patches, j.sz, out)) {
+                attached = false;
+                eerr = "the vision encoder failed: " + vis_enc.last_error();
+                break;
+            }
             const int32_t hdr[5] = {0x31455653, n, nx, ny, n_embd};
-            const bool wrote = (int) (out.size() / (size_t) n_embd) == n && std::fwrite(hdr, sizeof hdr, 1, fo) == 1 &&
+            const bool wrote = (int) (out.size() / (size_t) n_embd) == n &&
+                               std::fwrite(hdr, sizeof hdr, 1, fo) == 1 &&
                                std::fwrite(out.data(), sizeof(float) * (size_t) n_embd, (size_t) n, fo) == (size_t) n;
-            if (!wrote) { ok = false; eerr = "short write to " + j.out; }
+            if (!wrote) { attached = false; eerr = "short write to " + j.out; }
         }
         std::fclose(fo);
-        if (!ok) break;
+        if (!attached) break;
         groups += j.groups;
         char line[96];
         std::snprintf(line, sizeof line, "ENC OK %d %d %d %.0f", video ? j.groups : n, nx, ny,
                       std::chrono::duration<double, std::milli>(Clock::now() - ti).count());
         done.push_back(std::string(line) + (video ? " " + j.times : ""));
     }
+
+    // detach() synchronizes the encoder stream before the target's quantized projections are restored.
     vis_enc.detach();
     const auto t_enc = Clock::now();
-    // the slots get their experts back, in the same slots - from RAM, or unbuffered from the pack for an expert that
-    // has no RAM copy - then the table goes up again
-    if (!refill_lent(p, refill_vis_bounce, e) || !p.cache->sync_queued(e)) {
-        basalt::log::error("basalt serve", "image encoder: refilling the expert cache failed: %s", e.c_str());
-        reply_err("refilling the expert cache failed: " + e, true);
+    std::string restore_error;
+    if (!native_dense.restore((void*) main_stream, restore_error)) {
+        basalt::log::error("basalt serve", "restoring native dense projections after vision failed: %s", restore_error.c_str());
+        reply_err("restoring the model's dense weights failed: " + restore_error, true);
         return;
     }
-    const int64_t n_lent = (int64_t) p.lent.size();
-    p.lent.clear();
-    p.lent_chunk = 0;
-    p.first_now = -1;   // the prompt path lays its buffers out again at its next loan
-    res_upload();
-    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const hipError_t restored_sync = hipDeviceSynchronize();
+    if (restored_sync != hipSuccess) {
+        reply_err(std::string("device synchronization after restoring dense weights: ") +
+                  hipGetErrorString(restored_sync), true);
+        return;
+    }
+
+    const auto ms = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
     if (video)
-        basalt::log::info("basalt serve", "video encoder: %d groups of %d tokens in %lld cache slots (%.2f GiB), "
-                             "%lld expert rows lent; decode %.0f ms (ffmpeg, software), cache lend %.0f ms, weights %.0f ms, encode %.0f ms, refill %.0f ms",
-                     groups, tokens, (long long) k, (double) vis_enc.arena_bytes(tokens) / 1073741824.0, (long long) n_lent,
-                     ms(t0, t_dec), ms(t_dec, t_lent), ms(t_lent, t_up), ms(t_up, t_enc), ms(t_enc, Clock::now()));
+        basalt::log::info("basalt serve", "video encoder: %d groups of %d tokens, borrowed %.2f GiB from the native dense slab; "
+                             "decode %.0f ms (ffmpeg, software), slab lend %.0f ms, weights %.0f ms, encode %.0f ms, restore %.0f ms",
+                     groups, tokens, (double) required / 1073741824.0,
+                     ms(t0, t_dec), ms(t_dec, t_lend), ms(t_lend, t_up), ms(t_up, t_enc), ms(t_enc, Clock::now()));
     else
-        basalt::log::info("basalt serve", "image encoder: %zu image(s) up to %d tokens in %lld cache slots (%.2f GiB), "
-                             "%lld expert rows lent; decode %.0f ms, lend %.0f ms, weights %.0f ms, encode %.0f ms, refill %.0f ms",
-                     jobs.size(), tokens, (long long) k, (double) vis_enc.arena_bytes(tokens) / 1073741824.0, (long long) n_lent,
-                     ms(t0, t_dec), ms(t_dec, t_lent), ms(t_lent, t_up), ms(t_up, t_enc), ms(t_enc, Clock::now()));
-    if (!ok) { reply_err(eerr); return; }
+        basalt::log::info("basalt serve", "image encoder: %zu image(s) up to %d tokens, borrowed %.2f GiB from the native dense slab; "
+                             "decode %.0f ms, slab lend %.0f ms, weights %.0f ms, encode %.0f ms, restore %.0f ms",
+                     jobs.size(), tokens, (double) required / 1073741824.0,
+                     ms(t0, t_dec), ms(t_dec, t_lend), ms(t_lend, t_up), ms(t_up, t_enc), ms(t_enc, Clock::now()));
+    if (!attached) { reply_err(eerr); return; }
     for (const std::string& d : done) std::printf("%s\n", d.c_str());
     std::fflush(stdout);
 }
