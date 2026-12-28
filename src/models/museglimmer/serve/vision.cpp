@@ -170,12 +170,14 @@ void QfnRuntime::enc_command(const std::string& cmd) {
     std::string restore_error;
     if (!native_dense.restore((void*) main_stream, restore_error)) {
         basalt::log::error("basalt serve", "restoring native dense projections after vision failed: %s", restore_error.c_str());
-        reply_err("restoring the model's dense weights failed: " + restore_error, true);
+        stop_req.store(true);  // never let a later request read a partially restored model
+        reply_err("restoring the model's dense weights failed; the engine is stopping: " + restore_error, true);
         return;
     }
     const hipError_t restored_sync = hipDeviceSynchronize();
     if (restored_sync != hipSuccess) {
-        reply_err(std::string("device synchronization after restoring dense weights: ") +
+        stop_req.store(true);
+        reply_err(std::string("restoring dense weights could not be synchronized; the engine is stopping: ") +
                   hipGetErrorString(restored_sync), true);
         return;
     }

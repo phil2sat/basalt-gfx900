@@ -447,12 +447,13 @@ bool NativeDense::restore(void* stream, std::string& err) const {
     }
 
     const hipStream_t copy_stream = (hipStream_t) stream;
+    bool enqueue_ok = true;
     for (const RestoreEntry& entry : restore_) {
         if (entry.tensor == nullptr || entry.destination == nullptr ||
             entry.shard >= model_->size() || entry.bytes > (uint64_t) (std::numeric_limits<size_t>::max)()) {
             err = "native dense: an invalid source entry prevents restoring the projection slab";
-            if (switched) (void) hipSetDevice(previous);
-            return false;
+            enqueue_ok = false;
+            break;
         }
         const GgufFile& source = model_->shard(entry.shard);
         const void* src = source.tensor_data(*entry.tensor);
@@ -460,12 +461,20 @@ bool NativeDense::restore(void* stream, std::string& err) const {
                                                  hipMemcpyHostToDevice, copy_stream);
         if (status != hipSuccess) {
             err = "native dense: restoring " + entry.tensor->name + ": " + hipGetErrorString(status);
-            if (switched) (void) hipSetDevice(previous);
-            return false;
+            enqueue_ok = false;
+            break;
         }
     }
 
+    // Drain every transfer already queued, even if a later copy could not be enqueued.
+    // The caller must stop inference if any part of the restore failed.
     const hipError_t sync = hipStreamSynchronize(copy_stream);
+    if (!enqueue_ok) {
+        if (sync != hipSuccess)
+            err += std::string("; pending restore copies did not drain: ") + hipGetErrorString(sync);
+        if (switched) (void) hipSetDevice(previous);
+        return false;
+    }
     if (sync != hipSuccess) {
         err = std::string("native dense: synchronization after restoring projections: ") + hipGetErrorString(sync);
         if (switched) (void) hipSetDevice(previous);
