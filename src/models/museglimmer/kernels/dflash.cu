@@ -387,7 +387,7 @@ void dflash_block_attn(const float* q, const uint16_t* key_cache, const uint16_t
                        int64_t pos0, int64_t hi, int64_t window, int64_t cache_capacity,
                        float* out, void* stream) {
     if (!q || !key_cache || !value_cache || !out || !stream ||
-        rows != 16 || query_heads != 32 || kv_heads != 8 || head_dim != 128 ||
+        rows < 2 || rows > 16 || query_heads != 32 || kv_heads != 8 || head_dim != 128 ||
         pos0 < 0 || hi <= pos0 || hi - pos0 != rows || window <= 0 ||
         cache_capacity <= 0 || window > cache_capacity || cache_capacity - window < rows - 1) {
         std::fprintf(stderr, "DFlash block attention: invalid Muse Glimmer geometry or buffer\n");
