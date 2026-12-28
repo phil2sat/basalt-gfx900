@@ -123,7 +123,7 @@ bool project_bf16(const DFlashTensor& weights, const float* input, float* output
 bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor,
                               int64_t pos0, int max_draft_tokens, bool probabilistic, float temperature,
                               float p_min, uint64_t seed, std::vector<int32_t>& tokens,
-                              void* stream, std::string& err) {
+                              std::vector<DFlashDraftRow>* diagnostics, void* stream, std::string& err) {
     err.clear();
     if (!loaded() || !session.initialized() || !head.loaded() || anchor < 0 ||
         anchor >= 202048 || pos0 < 0 || stream == nullptr || !std::isfinite(temperature) ||
@@ -341,24 +341,99 @@ bool DFlashModel::draft_block(DFlashSession& session, const NativeHead& head, in
         session.block_tokens(), session.lattice(), rows, vocab, hidden,
         (int) geometry_.selector_top_k, (int) geometry_.selector_rank,
         logit_scale, softcap, geometry_.selector_softcap_after_correction, cs);
+    const bool collect_q = diagnostics != nullptr;
     basalt::models::museglimmer::kernels::dflash_selector_walk(
-        session.lattice(), rows, hidden, (int) geometry_.selector_top_k, probabilistic,
+        session.lattice(), rows, hidden, (int) geometry_.selector_top_k, probabilistic, collect_q,
         temperature, p_min, seed, pos0, session.draft_tokens(),
         session.selector_q_ids(), session.selector_q_p(), cs);
 
-    tokens.resize((size_t) rows - 1);
+    std::vector<int32_t> raw_tokens((size_t) rows - 1);
     if (hipStreamSynchronize(cs) != hipSuccess) {
         err = std::string("DFlash draft stream synchronization: ") + hipGetErrorString(hipGetLastError());
         return false;
     }
-    const hipError_t copied = hipMemcpy(tokens.data(), session.draft_tokens(),
-                                        tokens.size() * sizeof(int32_t), hipMemcpyDeviceToHost);
+    const hipError_t copied = hipMemcpy(raw_tokens.data(), session.draft_tokens(),
+                                        raw_tokens.size() * sizeof(int32_t), hipMemcpyDeviceToHost);
     if (copied != hipSuccess) {
         err = std::string("DFlash draft token download: ") + hipGetErrorString(copied);
         return false;
     }
+    tokens = raw_tokens;
     const auto first_missing = std::find(tokens.begin(), tokens.end(), -1);
     tokens.erase(first_missing, tokens.end());
+
+    if (diagnostics != nullptr) {
+        const int top_k = (int) geometry_.selector_top_k;
+        std::vector<int32_t> q_ids((size_t) (rows - 1) * (size_t) top_k);
+        std::vector<float> q_p((size_t) (rows - 1) * (size_t) top_k);
+        std::vector<float> head_logits((size_t) (rows - 1) * (size_t) vocab);
+        hipError_t status = hipMemcpy(q_ids.data(), session.selector_q_ids(),
+                                      q_ids.size() * sizeof(int32_t), hipMemcpyDeviceToHost);
+        if (status == hipSuccess)
+            status = hipMemcpy(q_p.data(), session.selector_q_p(),
+                               q_p.size() * sizeof(float), hipMemcpyDeviceToHost);
+        if (status == hipSuccess)
+            status = hipMemcpy(head_logits.data(), session.logits() + vocab,
+                               head_logits.size() * sizeof(float), hipMemcpyDeviceToHost);
+        if (status != hipSuccess) {
+            err = std::string("DFlash diagnostics download: ") + hipGetErrorString(status);
+            return false;
+        }
+
+        diagnostics->assign((size_t) rows - 1, DFlashDraftRow{});
+        for (int i = 0; i < rows - 1; ++i) {
+            DFlashDraftRow& diag = (*diagnostics)[(size_t) i];
+            const size_t q_base = (size_t) i * (size_t) top_k;
+            int max_index = -1;
+            for (int k = 0; k < top_k; ++k) {
+                const float probability = q_p[q_base + (size_t) k];
+                if (probability > diag.selector_max_probability) {
+                    diag.selector_max_probability = probability;
+                    max_index = k;
+                }
+            }
+            if (max_index >= 0)
+                diag.candidate = q_ids[q_base + (size_t) max_index];
+            diag.drafted = raw_tokens[(size_t) i];
+            if (diag.drafted >= 0) {
+                for (int k = 0; k < top_k; ++k) {
+                    if (q_ids[q_base + (size_t) k] == diag.drafted) {
+                        diag.selector_probability = q_p[q_base + (size_t) k];
+                        break;
+                    }
+                }
+            }
+
+            const int probe_token = diag.drafted >= 0 ? diag.drafted : diag.candidate;
+            if (probe_token < 0 || probe_token >= vocab) continue;
+            const float* row_logits = head_logits.data() + (size_t) i * (size_t) vocab;
+            float maximum = -INFINITY;
+            for (int token = 0; token < vocab; ++token) {
+                float value = row_logits[token] * logit_scale;
+                if (!geometry_.selector_softcap_after_correction && softcap > 0.0f)
+                    value = softcap * std::tanh(value / softcap);
+                if (std::isfinite(value) && value > maximum) maximum = value;
+            }
+            if (!std::isfinite(maximum)) continue;
+
+            double total = 0.0;
+            float selected_logit = 0.0f;
+            bool selected_finite = false;
+            for (int token = 0; token < vocab; ++token) {
+                float value = row_logits[token] * logit_scale;
+                if (!geometry_.selector_softcap_after_correction && softcap > 0.0f)
+                    value = softcap * std::tanh(value / softcap);
+                if (!std::isfinite(value)) continue;
+                total += std::exp((double) value - (double) maximum);
+                if (token == probe_token) {
+                    selected_logit = value;
+                    selected_finite = true;
+                }
+            }
+            if (total > 0.0 && selected_finite)
+                diag.head_probability = (float) (std::exp((double) selected_logit - (double) maximum) / total);
+        }
+    }
     return true;
 }
 

@@ -54,6 +54,14 @@ struct DFlashGeometry {
     std::vector<int64_t> target_layers;
 };
 
+// Proposal and head diagnostics for one DFlash selector row.
+struct DFlashDraftRow {
+    int32_t candidate = -1;
+    int32_t drafted = -1;
+    float head_probability = 0.0f;
+    float selector_probability = -1.0f;
+    float selector_max_probability = 0.0f;
+};
 
 /// Per-sequence DFlash state. The target feature buffer is row-major [prompt row][tap][hidden], and each
 /// assistant layer owns an independent fp16 sliding K/V ring [cell][kv head][head dim]. The model owns this
@@ -177,7 +185,8 @@ public:
     bool encode_prefill_chunk(DFlashSession& session, void* stream, std::string& err);
     bool draft_block(DFlashSession& session, const NativeHead& head, int32_t anchor, int64_t pos0,
                      int max_draft_tokens, bool probabilistic, float temperature, float p_min, uint64_t seed,
-                     std::vector<int32_t>& tokens, void* stream, std::string& err);
+                     std::vector<int32_t>& tokens, std::vector<DFlashDraftRow>* diagnostics,
+                     void* stream, std::string& err);
     DFlashSession* session() const { return session_.get(); }
 
     bool present() const { return (bool) gguf_; }

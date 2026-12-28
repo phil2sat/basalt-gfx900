@@ -105,6 +105,14 @@ private:
     FILE* tk_log{};
     float wprob[16]{};
     int wprob_n{};
+    double dflash_encode_ms{};
+    double dflash_block_ms{};
+    int dflash_diag_n{};
+    int32_t dflash_candidate[16]{};
+    int32_t dflash_token[16]{};
+    float dflash_head_p[16]{};
+    float dflash_q_selected[16]{};
+    float dflash_q_max[16]{};
     bool draft_failed{};
     using PfPart = QfnRuntime::PfPart;
     basalt::models::museglimmer::core::SessionState* rview{};

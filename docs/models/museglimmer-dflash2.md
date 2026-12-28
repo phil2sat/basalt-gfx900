@@ -91,3 +91,14 @@ basalt serve --spec-draft-n-max 2 --spec-draft-sampling probabilistic --spec-dra
 - `--spec-draft-p-min P` stops the proposal block at the first position whose maximum conditional selector probability is below `P`. Zero disables this cutoff.
 
 The DFlash assistant and proposal buffers are resident on the target GPU. CPU draft priority and draft-layer offload controls from llama.cpp do not apply to this embedded path. N-gram-map options are a separate drafter and are not combined with DFlash2.
+
+
+### DFlash draft diagnostics
+
+When `--draft-log` is enabled, each DFlash window also emits a `D` record after its `W` record:
+
+```text
+D encoder_ms draft_call_ms candidate:drafted:head_p:q_selected:q_max ...
+```
+
+`encoder_ms` measures accepted target-tap ingestion and assistant KV refresh. `draft_call_ms` measures the synchronized draft call and includes diagnostic downloads and probability calculations when logging is enabled. `head_p` is the candidate's probability under the transformed full-vocabulary assistant head distribution at temperature 1. `q_selected` is the conditional selector probability of the drafted token, or -1 when stopped; `q_max` is the maximum conditional selector probability among the 16 candidates. A drafted token of `-1` marks the first row stopped by `--spec-draft-p-min`; its candidate and `q_max` still describe that row. The `W` record's final time column remains the combined commit-plus-draft interval.

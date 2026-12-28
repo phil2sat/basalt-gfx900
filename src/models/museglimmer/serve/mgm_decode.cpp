@@ -412,6 +412,9 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
     if (!dflash_on) runtime_.mtp.set_cum_th(cum_adapt.th());
     bool drafted = true;
     draft_failed = false;
+    dflash_encode_ms = 0.0;
+    dflash_block_ms = 0.0;
+    dflash_diag_n = 0;
         if (hold) {
             // the tokens go out; the next window's last stage runs behind this window's commit while its first
             // stage finishes, and the drafter (on the first card) takes this window's rows once that card is
@@ -447,26 +450,46 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
             bool draft_block_synced = false;
             const int keep_rows = basalt::program::serve::reply_rows(
                 outv.data(), e0, a, produced_n, max_new, runtime_.o.eos_ids, ppl != nullptr).keep;
-            if (session == nullptr ||
-                !session->ingest_verify_taps(cv->target_taps(), cv->target_tap_stride(), 0, keep_rows,
-                                             p, (void*) stream, runtime_.err) ||
-                !runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err)) {
+            const auto encode_begin = Clock::now();
+            bool encoded = session != nullptr;
+            if (encoded) {
+                encoded = session->ingest_verify_taps(cv->target_taps(), cv->target_tap_stride(), 0, keep_rows,
+                                                      p, (void*) stream, runtime_.err) &&
+                          runtime_.dflash->encode_prefill_chunk(*session, (void*) stream, runtime_.err);
+            }
+            dflash_encode_ms = std::chrono::duration<double, std::milli>(Clock::now() - encode_begin).count();
+            if (!encoded) {
                 if (runtime_.err.empty()) runtime_.err = "DFlash: verifier taps or sequence state are unavailable";
                 drafted = false;
             } else if (will_draft) {
                 // Commit and emit this target window while the assistant computes its next diffusion block.
                 after_launch();
                 std::vector<int32_t> block_tokens;
+                std::vector<basalt::models::museglimmer::core::DFlashDraftRow> block_diagnostics;
                 const int max_draft_tokens = std::max(
                     1, std::min(runtime_.S - 1, (int) runtime_.dflash->geometry().block_size - 1));
                 const bool sample_dflash = runtime_.o.dflash_probabilistic &&
                                            !req_sp.greedy && req_sp.temperature > 0.0f;
                 const float draft_temperature = sample_dflash ? req_sp.temperature : 1.0f;
+                const auto block_begin = Clock::now();
                 drafted = runtime_.dflash->draft_block(*session, runtime_.native_head, outv[(size_t) a],
                                                        p + (int64_t) a + 1, max_draft_tokens, sample_dflash,
                                                        draft_temperature, runtime_.o.dflash_p_min, req_sp.seed,
-                                                       block_tokens, (void*) stream, runtime_.err);
+                                                       block_tokens, draft_log != nullptr ? &block_diagnostics : nullptr,
+                                                       (void*) stream, runtime_.err);
+                dflash_block_ms = std::chrono::duration<double, std::milli>(Clock::now() - block_begin).count();
                 draft_block_synced = drafted;   // draft_block synchronizes before copying its tokens to the host.
+                if (drafted && draft_log != nullptr) {
+                    dflash_diag_n = std::min((int) block_diagnostics.size(), 16);
+                    for (int i = 0; i < dflash_diag_n; ++i) {
+                        const auto& row = block_diagnostics[(size_t) i];
+                        dflash_candidate[i] = row.candidate;
+                        dflash_token[i] = row.drafted;
+                        dflash_head_p[i] = row.head_probability;
+                        dflash_q_selected[i] = row.selector_probability;
+                        dflash_q_max[i] = row.selector_max_probability;
+                    }
+                }
                 if (drafted) {
                     n_chain = std::min((int) block_tokens.size(), std::max(runtime_.S - 1, 0));
                     std::copy_n(block_tokens.begin(), n_chain, drafts.begin());
@@ -529,6 +552,15 @@ inline void QfnRequest::window_timing(int T, int a, bool from_sfx, Clock::time_p
                              msd(tw0, tw1), msd(tw1, tw3));
                 for (int i = 0; i < wprob_n; ++i) std::fprintf(draft_log, " %.4f", wprob[i]);
                 std::fputc('\n', draft_log);
+                if (dflash_diag_n > 0) {
+                    std::fprintf(draft_log, "D %.3f %.3f", dflash_encode_ms, dflash_block_ms);
+                    for (int i = 0; i < dflash_diag_n; ++i) {
+                        std::fprintf(draft_log, " %d:%d:%.6g:%.6g:%.6g",
+                                     dflash_candidate[i], dflash_token[i], dflash_head_p[i],
+                                     dflash_q_selected[i], dflash_q_max[i]);
+                    }
+                    std::fputc('\n', draft_log);
+                }
             }
         }
 }

@@ -38,7 +38,7 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
 /// Walk the DFlash2 selector lattice, optionally sampling each conditional top-k distribution.
 /// When sampling, q_ids and q_p receive rows-1 contiguous proposal distributions for target rejection sampling.
 void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
-                          bool sample, float temperature, float p_min, uint64_t seed, int64_t pos0,
+                          bool sample, bool collect_q, float temperature, float p_min, uint64_t seed, int64_t pos0,
                           int32_t* tokens, int32_t* q_ids, float* q_p, void* stream);
 
 
