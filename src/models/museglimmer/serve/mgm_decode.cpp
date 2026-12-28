@@ -402,7 +402,7 @@ inline bool QfnRequest::after_accept(int T, int& a, int e0, bool from_sfx, bool 
                 std::fprintf(draft_log, " %d:%d:%d:%.6g:%.6g", row, drafted, maximum_token,
                              top_probability, drafted_probability);
             }
-            std::fputc('\\n', draft_log);
+            std::fputc(10, draft_log);
             std::fflush(draft_log);
         }
 
