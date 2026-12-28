@@ -299,9 +299,21 @@ __global__ void dflash_selector_lattice_kernel(const float* __restrict__ logits,
     }
 }
 
+__device__ __forceinline__ uint64_t dflash_mix64(uint64_t value) {
+    value += 0x9e3779b97f4a7c15ull;
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+    return value ^ (value >> 31);
+}
+
 __global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, int rows,
-                                             int stride, int top_k, int32_t* __restrict__ tokens) {
+                                             int stride, int top_k, bool sample, float temperature,
+                                             float p_min, uint64_t seed, int64_t pos0,
+                                             int32_t* __restrict__ tokens, int32_t* __restrict__ q_ids,
+                                             float* __restrict__ q_p) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    for (int i = 0; i < rows - 1; ++i) tokens[i] = -1;
+
     int previous = 0;
     for (int row = 1; row < rows; ++row) {
         const float* current = lattice + (int64_t) row * stride;
@@ -314,8 +326,43 @@ __global__ void dflash_selector_walk_kernel(const float* __restrict__ lattice, i
                 best = k;
             }
         }
-        tokens[row - 1] = (int32_t) current[best];
-        previous = best;
+        if (!isfinite(best_score)) break;
+
+        int chosen = best;
+        if (sample || p_min > 0.0f) {
+            float weights[16];
+            const float inv_temperature = 1.0f / temperature;
+            float total = 0.0f;
+            for (int k = 0; k < top_k; ++k) {
+                const float weight = expf((scores[k] - best_score) * inv_temperature);
+                weights[k] = weight;
+                total += weight;
+            }
+            if (!(total > 0.0f) || !isfinite(total)) break;
+            if (p_min > 0.0f && weights[best] / total < p_min) break;
+
+            if (sample) {
+                const uint64_t counter = (uint64_t) (pos0 + row - 1);
+                const uint64_t bits = dflash_mix64(seed ^ (counter * 0xd6e8feb86659fd93ull) ^
+                                                   ((uint64_t) row * 0xa0761d6478bd642full));
+                const double uniform = ((double) (bits >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+                const double threshold = uniform * (double) total;
+                double cumulative = 0.0;
+                for (int k = 0; k < top_k; ++k) {
+                    const float probability = weights[k] / total;
+                    q_ids[(size_t) (row - 1) * (size_t) top_k + (size_t) k] = (int32_t) current[k];
+                    q_p[(size_t) (row - 1) * (size_t) top_k + (size_t) k] = probability;
+                    cumulative += (double) weights[k];
+                    if (threshold < cumulative) {
+                        chosen = k;
+                        break;
+                    }
+                }
+            }
+        }
+
+        tokens[row - 1] = (int32_t) current[chosen];
+        previous = chosen;
     }
 }
 
@@ -432,13 +479,16 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
 }
 
 void dflash_selector_walk(const float* lattice, int rows, int stride, int top_k,
-                          int32_t* tokens, void* stream) {
-    if (rows < 2 || stride < top_k + top_k * top_k || top_k != 16 || !lattice || !tokens || !stream) {
+                          bool sample, float temperature, float p_min, uint64_t seed, int64_t pos0,
+                          int32_t* tokens, int32_t* q_ids, float* q_p, void* stream) {
+    if (rows < 2 || stride < top_k + top_k * top_k || top_k != 16 || !lattice || !tokens || !stream ||
+        !std::isfinite(temperature) || temperature <= 0.0f || !std::isfinite(p_min) || p_min < 0.0f || p_min > 1.0f ||
+        (sample && (!q_ids || !q_p))) {
         std::fprintf(stderr, "DFlash selector walk: invalid arguments\n");
         std::abort();
     }
     hipLaunchKernelGGL(dflash_selector_walk_kernel, dim3(1), dim3(1), 0, (hipStream_t) stream,
-                       lattice, rows, stride, top_k, tokens);
+                       lattice, rows, stride, top_k, sample, temperature, p_min, seed, pos0, tokens, q_ids, q_p);
     check_launch("selector_walk");
 }
 
