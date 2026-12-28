@@ -206,7 +206,7 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
         g.query_heads != 32 || g.kv_heads != 8 || g.head_dim != 128 ||
         g.rope_dimension_count != 128 || g.sliding_window < 1 || g.block_size != 16 ||
         g.conv_kernel != 2 || g.conv_group < 1 || g.hidden % g.conv_group != 0 ||
-        g.target_layers.size() != 5) {
+        g.selector_top_k != 16 || g.target_layers.size() != 5) {
         err = "DFlash session: unsupported Muse Glimmer DFlash2 geometry";
         return false;
     }
@@ -236,8 +236,8 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
     enum Slot : size_t {
         TargetFeatures, Encoder, Quant, KeyScratch, ValueScratch, Hidden, Norm, Conv, Dynamic,
         Query, QueryRotated, AttentionOutput, Projection, Gate, Up, Logits, SelectorGate, Lattice,
-        Positions, BlockTokens, DraftTokens, Key0, Value0, Key1, Value1, Key2, Value2,
-        Key3, Value3, Key4, Value4, Count
+        Positions, BlockTokens, DraftTokens, SelectorQIds, SelectorQP, Key0, Value0, Key1, Value1,
+        Key2, Value2, Key3, Value3, Key4, Value4, Count
     };
     (void) sizeof(Slot);
     auto add = [&](size_t slot, uint64_t bytes_for_slot) {
@@ -274,7 +274,9 @@ bool dflash_session_layout(const DFlashGeometry& g, int64_t prompt_rows, uint64_
         !add(Lattice, block * hidden * sizeof(float)) ||
         !add(Positions, block * 3ull * sizeof(int32_t)) ||
         !add(BlockTokens, block * sizeof(int32_t)) ||
-        !add(DraftTokens, (block - 1ull) * sizeof(int32_t))) {
+        !add(DraftTokens, (block - 1ull) * sizeof(int32_t)) ||
+        !add(SelectorQIds, (block - 1ull) * (uint64_t) g.selector_top_k * sizeof(int32_t)) ||
+        !add(SelectorQP, (block - 1ull) * (uint64_t) g.selector_top_k * sizeof(float))) {
         err = "DFlash session: draft workspace allocation size overflow";
         return false;
     }
@@ -306,7 +308,7 @@ DFlashSession::~DFlashSession() {
 
 bool DFlashSession::plan_bytes(const DFlashGeometry& geometry, int64_t max_prompt_rows,
                                uint64_t& bytes, std::string& err) {
-    uint64_t offsets[34] = {};
+    uint64_t offsets[36] = {};
     int64_t cache_cells = 0;
     return dflash_session_layout(geometry, max_prompt_rows, bytes, offsets, cache_cells, err);
 }
@@ -316,7 +318,7 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         err = "DFlash session: already initialized";
         return false;
     }
-    uint64_t offsets[34] = {};
+    uint64_t offsets[36] = {};
     int64_t cache_cells = 0;
     uint64_t bytes = 0;
     if (!dflash_session_layout(geometry, max_prompt_rows, bytes, offsets, cache_cells, err))
@@ -371,10 +373,12 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
     positions_ = (int32_t*) at(18);
     block_tokens_ = (int32_t*) at(19);
     draft_tokens_ = (int32_t*) at(20);
+    selector_q_ids_ = (int32_t*) at(21);
+    selector_q_p_ = (float*) at(22);
     cache_cells_ = cache_cells;
     for (int layer = 0; layer < 5; ++layer) {
-        key_cache_[layer] = (uint16_t*) at(21 + layer * 2);
-        value_cache_[layer] = (uint16_t*) at(22 + layer * 2);
+        key_cache_[layer] = (uint16_t*) at(23 + layer * 2);
+        value_cache_[layer] = (uint16_t*) at(24 + layer * 2);
     }
     const hipError_t zeroed = hipMemset(arena_, 0, (size_t) bytes_);
     if (zeroed != hipSuccess) {
@@ -389,6 +393,8 @@ bool DFlashSession::init(const DFlashGeometry& geometry, int64_t max_prompt_rows
         hidden_ = norm_ = conv_ = dynamic_ = query_ = query_rotated_ = attention_output_ = projection_ = nullptr;
         gate_ = up_ = logits_ = selector_gate_ = lattice_ = nullptr;
         positions_ = block_tokens_ = draft_tokens_ = nullptr;
+        selector_q_ids_ = nullptr;
+        selector_q_p_ = nullptr;
         cache_cells_ = 0;
         for (int layer = 0; layer < 5; ++layer) key_cache_[layer] = value_cache_[layer] = nullptr;
         bytes_ = 0;
