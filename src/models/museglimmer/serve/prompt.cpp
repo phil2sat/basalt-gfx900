@@ -396,6 +396,9 @@ int QfnRuntime::init_prompt() {
                               verify_rows, (long long) dflash->geometry().block_size);
         o.spec = verify_rows;
         o.suffix_draft = 0;
+        basalt::log::info("basalt dflash", "proposal sampling: %s, selector p-min: %.3f, verify window: %d rows",
+                          o.dflash_probabilistic ? "probabilistic" : "greedy",
+                          (double) o.dflash_p_min, o.spec);
     }
 
     const bool spec_gate_failed =
