@@ -464,6 +464,12 @@ inline bool QfnRequest::draft_next(int T, int a, int e0, int TB, bool from_sfx, 
                     std::fill(dprob.begin(), dprob.end(), 0.0f);
                 }
             }
+            const hipError_t stream_status = hipStreamSynchronize(stream);
+            if (stream_status != hipSuccess) {
+                runtime_.err = std::string("DFlash verify refresh: ") + hipGetErrorString(stream_status);
+                (void) hipGetLastError();
+                drafted = false;
+            }
         } else if (will_draft && runtime_.mtp_on) {
             runtime_.mtp.set_launch_hook(after_launch);
             pair_hint = pair_req && full_ema >= kPairFull;
