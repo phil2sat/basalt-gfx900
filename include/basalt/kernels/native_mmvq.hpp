@@ -42,6 +42,15 @@ void native_mmvq_set_predecode_q4k(bool on);
 bool native_mmvq_predecode_q3k();
 bool native_mmvq_predecode_q4k();
 
+// Q3_K and Q4_K multi-column MMVQ with one K-block lookahead: the next weight block is loaded before the current
+// block is multiplied, so its global-load latency overlaps the current DP4A / fp32 work. Same k-block order and the
+// same per-column accumulation order, so the bits are the reference's. Switchable per format
+// (BASALT_MMVQ_KPIPE_Q3K / _Q4K in the environment, the setters override); off is the reference path.
+void native_mmvq_set_kpipeline_q3k(bool on);
+void native_mmvq_set_kpipeline_q4k(bool on);
+bool native_mmvq_kpipeline_q3k();
+bool native_mmvq_kpipeline_q4k();
+
 // BASALT_KQ_ROWS=1|2|4|8 (read at startup; the setter overrides it, for tests and sweeps): output rows one block of the
 // K-quant single-column (ncols == 1) kernels computes.  0: the pinned geometry (one row a block; WARPS rows on the
 // small-K path); the default is 4 (Muse Glimmer decode 188.2 -> 166.7 ms a token, bit-identical output).  A row's bits

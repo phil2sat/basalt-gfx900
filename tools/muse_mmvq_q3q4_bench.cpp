@@ -1,4 +1,4 @@
-// tools/muse_mmvq_q3q4_bench.cpp - Q3_K / Q4_K multi-column MMVQ: reference vs weight-predecode, bitwise and timed.
+// tools/muse_mmvq_q3q4_bench.cpp - Q3_K / Q4_K multi-column MMVQ: reference vs K-block pipeline, bitwise and timed.
 //
 //     build-gfx900/muse_mmvq_q3q4_bench
 //
@@ -6,8 +6,9 @@
 //   Q3_K 6656x4096 (attn_q / attn_gate), Q3_K 6656x19968 (ffn_gate / ffn_up),
 //   Q4_K 4096x6656 (attn_output),        Q4_K 19968x6656 (ffn_down)
 // For each shape the same weights and the same quantized Q8_1 activations run through the reference path and the
-// predecode path at ncols 2, 3 and 4 (bitwise compare, diff must be 0), and at ncols = 4 both are timed with HIP
-// events after a warm-up (median of 7 intervals).
+// K-block pipeline path at ncols 2, 3 and 4 (bitwise compare, diff must be 0), and at ncols = 4 both are timed with
+// HIP events after a warm-up: 7 intervals in ref-then-candidate order and 7 in candidate-then-ref order, median over
+// all 14 per variant (drift hits both variants).
 //
 // The data is reproducible (fixed seeds), finite and non-zero: weight blocks are random bytes with every fp16
 // scale (and min) rewritten to a normal fp16 in +-(2^-10 .. 2^-5), activations are random floats quantized by
@@ -143,11 +144,11 @@ int main() {
                 return 1;
             native_quantize_q8_1((const float*) d_x_f32, d_x_q8, sh.n_in, ncols, (void*) s);
 
-            native_mmvq_set_predecode_q3k(false);
-            native_mmvq_set_predecode_q4k(false);
+            native_mmvq_set_kpipeline_q3k(false);
+            native_mmvq_set_kpipeline_q4k(false);
             native_mmvq(sh.type, d_w, d_x_q8, d_y_ref, sh.n_in, sh.n_out, ncols, (void*) s);
-            native_mmvq_set_predecode_q3k(true);
-            native_mmvq_set_predecode_q4k(true);
+            native_mmvq_set_kpipeline_q3k(true);
+            native_mmvq_set_kpipeline_q4k(true);
             native_mmvq(sh.type, d_w, d_x_q8, d_y_cand, sh.n_in, sh.n_out, ncols, (void*) s);
             if (!ck(hipStreamSynchronize(s), "sync parity")) return 1;
 
@@ -163,22 +164,21 @@ int main() {
             if (diff != 0 || nonfinite != 0) all_ok = false;
 
             if (ncols == 4) {
-                auto bench = [&](bool predecode, std::vector<double>& out) {
-                    native_mmvq_set_predecode_q3k(predecode);
-                    native_mmvq_set_predecode_q4k(predecode);
+                auto bench = [&](bool pipe, std::vector<double>& out, int intervals) {
+                    native_mmvq_set_kpipeline_q3k(pipe);
+                    native_mmvq_set_kpipeline_q4k(pipe);
                     for (int i = 0; i < 3; ++i)   // warm-up
-                        native_mmvq(sh.type, d_w, d_x_q8, predecode ? d_y_cand : d_y_ref, sh.n_in, sh.n_out, 4,
+                        native_mmvq(sh.type, d_w, d_x_q8, pipe ? d_y_cand : d_y_ref, sh.n_in, sh.n_out, 4,
                                     (void*) s);
                     (void) hipStreamSynchronize(s);
-                    out.clear();
-                    const int intervals = 7, per = 3;
+                    const int per = 3;
                     for (int i = 0; i < intervals; ++i) {
                         hipEvent_t e0 = nullptr, e1 = nullptr;
                         (void) hipEventCreate(&e0);
                         (void) hipEventCreate(&e1);
                         (void) hipEventRecord(e0, s);
                         for (int k = 0; k < per; ++k)
-                            native_mmvq(sh.type, d_w, d_x_q8, predecode ? d_y_cand : d_y_ref, sh.n_in, sh.n_out, 4,
+                            native_mmvq(sh.type, d_w, d_x_q8, pipe ? d_y_cand : d_y_ref, sh.n_in, sh.n_out, 4,
                                         (void*) s);
                         (void) hipEventRecord(e1, s);
                         (void) hipEventSynchronize(e1);
@@ -189,10 +189,13 @@ int main() {
                         (void) hipEventDestroy(e1);
                     }
                 };
-                bench(false, t_ref);
-                bench(true, t_cand);
-                native_mmvq_set_predecode_q3k(false);
-                native_mmvq_set_predecode_q4k(false);
+                // pass A: reference then candidate; pass B: candidate then reference (drift hits both)
+                bench(false, t_ref, 7);
+                bench(true, t_cand, 7);
+                bench(true, t_cand, 7);
+                bench(false, t_ref, 7);
+                native_mmvq_set_kpipeline_q3k(false);
+                native_mmvq_set_kpipeline_q4k(false);
             }
             (void) hipFree(d_x_f32);
             (void) hipFree(d_x_q8);
@@ -201,7 +204,8 @@ int main() {
         }
         const double m_ref = median(t_ref), m_cand = median(t_cand);
         const double sp = m_ref / m_cand;
-        std::printf("  ncols=4 median: ref %.3f ms  predecode %.3f ms  speedup %.3fx\n", m_ref, m_cand, sp);
+        std::printf("  ncols=4 median (%zu intervals each): ref %.3f ms  pipeline %.3f ms  speedup %.3fx\n",
+                    t_ref.size(), m_ref, m_cand, sp);
         if (sp < 1.0 / 0.95) {   // slower by more than 5 %
             if (1.0 / sp > worst_slowdown) { worst_slowdown = 1.0 / sp; worst_shape = sh.name; }
         }
@@ -212,11 +216,11 @@ int main() {
 
     const double ref_all = agg_q3k.ref + agg_q4k.ref, cand_all = agg_q3k.cand + agg_q4k.cand;
     std::printf("\n=== totals (ncols=4, median sums) ===\n");
-    std::printf("Q3_K: ref %.3f ms  predecode %.3f ms  speedup %.3fx\n", agg_q3k.ref, agg_q3k.cand,
+    std::printf("Q3_K: ref %.3f ms  pipeline %.3f ms  speedup %.3fx\n", agg_q3k.ref, agg_q3k.cand,
                 agg_q3k.ref / agg_q3k.cand);
-    std::printf("Q4_K: ref %.3f ms  predecode %.3f ms  speedup %.3fx\n", agg_q4k.ref, agg_q4k.cand,
+    std::printf("Q4_K: ref %.3f ms  pipeline %.3f ms  speedup %.3fx\n", agg_q4k.ref, agg_q4k.cand,
                 agg_q4k.ref / agg_q4k.cand);
-    std::printf("Q3_K+Q4_K: ref %.3f ms  predecode %.3f ms  speedup %.3fx\n", ref_all, cand_all, ref_all / cand_all);
+    std::printf("Q3_K+Q4_K: ref %.3f ms  pipeline %.3f ms  speedup %.3fx\n", ref_all, cand_all, ref_all / cand_all);
     std::printf("parity: %s   (worst single-shape slowdown %.2fx%s%s)\n", all_ok ? "ALL BITWISE EQUAL" : "FAILED",
                 worst_slowdown, worst_slowdown > 0.0 ? " at " : "", worst_slowdown > 0.0 ? worst_shape : "");
     std::printf("speed gate (>= 1.20x combined, no shape > 5%% slower, parity identical): %s\n",

@@ -1271,12 +1271,21 @@ struct Q4KTraits {
     static constexpr int DIV = QK, T = QI / VDR, KBY = QK / Q8K, BPI = VDR * WARPS * WARP / QI;
     __device__ static int kqs(int tid) { return VDR * (tid % (QI / VDR)); }
     struct W { int v[2]; uint16_t aux[2]; half2 dm; int bq8_offset; };
+    // the raw weight words (two dwords) for a K-block lookahead: the only state a pipeline keeps in flight
+    struct Prefetch { int v0, v1; };
+    __device__ static Prefetch prefetch(const Block* __restrict__ bq4, int iqs) {
+        const int bq8_offset = 2 * ((iqs / 2) / 4);
+        const int* ql = reinterpret_cast<const int*>(bq4->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+        return Prefetch{ql[0], ql[4]};
+    }
     __device__ static W load(const Block* __restrict__ bq4, int iqs) {
+        return finish(bq4, iqs, prefetch(bq4, iqs));
+    }
+    __device__ static W finish(const Block* __restrict__ bq4, int iqs, const Prefetch& pf) {
         W r;
         r.bq8_offset = 2 * ((iqs / 2) / 4);
-        const int* ql = reinterpret_cast<const int*>(bq4->qs + 16 * r.bq8_offset + 4 * ((iqs / 2) % 4));
-        r.v[0] = ql[0];
-        r.v[1] = ql[4];
+        r.v[0] = pf.v0;
+        r.v[1] = pf.v1;
         const uint16_t* scales = reinterpret_cast<const uint16_t*>(bq4->scales);
         const int j = r.bq8_offset / 2;
         const int jm = j & 1;
@@ -1397,13 +1406,21 @@ struct Q3KTraits {
     static constexpr int DIV = 256, T = 16, KBY = 8, BPI = WARPS * WARP / 16;
     __device__ static int kqs(int tid) { return tid % 16; }
     struct W { int vl, vh; float d; const uint8_t* scales; int scale_offset, bq8_offset; };
+    // the raw weight words (qs and hmask dwords) for a K-block lookahead
+    struct Prefetch { int ql, hm; };
+    __device__ static Prefetch prefetch(const Block* __restrict__ w, int iqs) {
+        return Prefetch{load_int_b2(w->qs, iqs), load_int_b2(w->hmask, iqs % 8)};
+    }
     __device__ static W load(const Block* __restrict__ w, int iqs) {
+        return finish(w, iqs, prefetch(w, iqs));
+    }
+    __device__ static W finish(const Block* __restrict__ w, int iqs, const Prefetch& pf) {
         W r;
         r.bq8_offset = 4 * (iqs / 8);
         r.scale_offset = iqs - iqs % 8 + (iqs % 8) / 4;
         r.d = w->d;
-        r.vl = load_int_b2(w->qs, iqs);
-        r.vh = ~load_int_b2(w->hmask, iqs % 8) >> r.bq8_offset;
+        r.vl = pf.ql;
+        r.vh = ~pf.hm >> r.bq8_offset;
         r.scales = w->scales;
         return r;
     }
@@ -1558,6 +1575,9 @@ bool g_multi_exact = true;   // the upstream layout is not the default
 // Q3_K / Q4_K weight predecode in the multi-column path (Q3KPreTraits / Q4KPreTraits), switchable per type.
 // BASALT_MMVQ_PREDECODE_Q3K / _Q4K (read once, the setter overrides) for an A/B without a rebuild.
 bool g_predecode_q3k = false, g_predecode_q4k = false;
+// Q3_K / Q4_K one-block-lookahead K pipeline in the multi-column path (MMVQ_KPIPE), per type; env
+// BASALT_MMVQ_KPIPE_Q3K / _Q4K read once, the setter overrides. Independent of the predecode switches.
+bool g_kpipe_q3k = false, g_kpipe_q4k = false;
 
 template<typename F, int NCOLS, int NW, int ROWS>
 __device__ __forceinline__ void mmvq_multi_body(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -1610,6 +1630,68 @@ __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w
                                          const Q81Block* __restrict__ x,
                                          float* __restrict__ y, int n_in, int n_out) {
     mmvq_multi_body<F, NCOLS, NW, ROWS>(w, x, y, n_in, n_out, int(blockIdx.x));
+}
+
+// One K-block lookahead (MMVQ_KPIPE): the weight block of the thread's NEXT k-block is loaded before the current
+// block is multiplied, so its global-load latency overlaps the current block's DP4A / fp32 work. The k-block order
+// per thread is still strictly ascending and every column's fp32 accumulation order is the reference's, so the
+// output bits are unchanged. One row a block (the ncols > 1 layout for the real shapes).
+template<typename F, int NCOLS, int NW>
+__device__ __forceinline__ void mmvq_multi_body_pipe(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
+                                                     float* __restrict__ y, int n_in, int n_out, int bx) {
+    constexpr int BPI = F::BPI * NW / WARPS;
+    const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
+    const int row0 = bx;
+    const int blocks_per_row = n_in / F::DIV;
+    pdl_wait();
+    const int x_stride = n_in / Q8K;
+    const int kqs = F::kqs(tid);
+    float tmp[NCOLS] = {};
+    int kbx = tid / F::T;
+    if (row0 < n_out) {
+        const typename F::Block* row_w = w + std::size_t(row0) * blocks_per_row;
+        if (kbx < blocks_per_row) {
+            // only the next block's raw weight words stay in flight (two dwords), so the lookahead does not
+            // raise the register pressure of the current block's multiply
+            typename F::Prefetch pf = F::prefetch(row_w + kbx, kqs);
+            for (;;) {
+                const int kbx_next = kbx + BPI;
+                const bool more = kbx_next < blocks_per_row;
+                typename F::Prefetch pf_next;
+                if (more) pf_next = F::prefetch(row_w + kbx_next, kqs);
+                const int kby = kbx * F::KBY;
+                const typename F::W cur = F::finish(row_w + kbx, kqs, pf);
+#pragma unroll
+                for (int j = 0; j < NCOLS; ++j)
+                    tmp[j] += F::apply(cur, x + std::size_t(j) * x_stride + kby, kqs);
+                if (!more) break;
+                pf = pf_next;
+                kbx = kbx_next;
+            }
+        }
+    }
+    __shared__ float partial[NW - 1 > 0 ? NW - 1 : 1][NCOLS][1][WARP];
+    if (threadIdx.y > 0) {
+#pragma unroll
+        for (int j = 0; j < NCOLS; ++j) partial[threadIdx.y - 1][j][0][threadIdx.x] = tmp[j];
+    }
+    __syncthreads();
+    if (threadIdx.y > 0) return;
+#pragma unroll
+    for (int j = 0; j < NCOLS; ++j) {
+#pragma unroll
+        for (int l = 0; l < NW - 1; ++l) tmp[j] += partial[l][j][0][threadIdx.x];
+        tmp[j] = warp_sum(tmp[j]);
+        if (threadIdx.x == 0 && row0 < n_out) y[std::size_t(j) * n_out + row0] = tmp[j];
+    }
+}
+
+template<typename F, int NCOLS, int NW>
+__launch_bounds__(NW * WARP, 4)
+__global__ void native_mmvq_multi_pipe_kernel(const typename F::Block* __restrict__ w,
+                                              const Q81Block* __restrict__ x,
+                                              float* __restrict__ y, int n_in, int n_out) {
+    mmvq_multi_body_pipe<F, NCOLS, NW>(w, x, y, n_in, n_out, int(blockIdx.x));
 }
 
 template<typename F, int NCOLS>
@@ -1810,6 +1892,20 @@ bool predecode_q3k() {
     }();
     return g_predecode_q3k || env;
 }
+bool kpipe_q3k() {
+    static const bool env = [] {
+        const char* e = std::getenv("BASALT_MMVQ_KPIPE_Q3K");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return g_kpipe_q3k || env;
+}
+bool kpipe_q4k() {
+    static const bool env = [] {
+        const char* e = std::getenv("BASALT_MMVQ_KPIPE_Q4K");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return g_kpipe_q4k || env;
+}
 bool predecode_q4k() {
     static const bool env = [] {
         const char* e = std::getenv("BASALT_MMVQ_PREDECODE_Q4K");
@@ -1818,9 +1914,48 @@ bool predecode_q4k() {
     return g_predecode_q4k || env;
 }
 
+// The K pipeline at one row a block (the exact layout's geometry for the real shapes): the lookahead needs the
+// ascending k-block loop of a full row, i.e. n_in / DIV >= BPI.
+template<typename F, int NCOLS>
+bool launch_multi_pipe(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, hipStream_t s) {
+    if (n_in / F::DIV < F::BPI) return false;
+    const auto* w = static_cast<const typename F::Block*>(weights);
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const dim3 threads(WARP, WARPS);
+    launch_pdl(native_mmvq_multi_pipe_kernel<F, NCOLS, WARPS>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in,
+               n_out);
+    return true;
+}
+
+template<typename F>
+bool launch_multi_pipe_cols(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                            void* stream) {
+    const auto s = static_cast<hipStream_t>(stream);
+    switch (ncols) {
+        case 2: return launch_multi_pipe<F, 2>(weights, x_q8_1, y, n_in, n_out, s);
+        case 3: return launch_multi_pipe<F, 3>(weights, x_q8_1, y, n_in, n_out, s);
+        case 4: return launch_multi_pipe<F, 4>(weights, x_q8_1, y, n_in, n_out, s);
+        case 5: return launch_multi_pipe<F, 5>(weights, x_q8_1, y, n_in, n_out, s);
+        case 6: return launch_multi_pipe<F, 6>(weights, x_q8_1, y, n_in, n_out, s);
+        case 7: return launch_multi_pipe<F, 7>(weights, x_q8_1, y, n_in, n_out, s);
+        case 8: return launch_multi_pipe<F, 8>(weights, x_q8_1, y, n_in, n_out, s);
+        default: return false;
+    }
+}
+
 template<typename F>
 void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                   void* stream) {
+    if constexpr (std::is_same_v<F, Q3KTraits>) {
+        if (kpipe_q3k() && g_multi_exact &&
+            launch_multi_pipe_cols<Q3KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream))
+            return;
+    }
+    if constexpr (std::is_same_v<F, Q4KTraits>) {
+        if (kpipe_q4k() && g_multi_exact &&
+            launch_multi_pipe_cols<Q4KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream))
+            return;
+    }
     if constexpr (std::is_same_v<F, Q3KTraits>) {
         if (predecode_q3k()) return launch_multi_f<Q3KPreTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
     }
@@ -2721,6 +2856,10 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
 void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
 void native_mmvq_set_predecode_q3k(bool on) { g_predecode_q3k = on; }
 void native_mmvq_set_predecode_q4k(bool on) { g_predecode_q4k = on; }
+void native_mmvq_set_kpipeline_q3k(bool on) { g_kpipe_q3k = on; }
+void native_mmvq_set_kpipeline_q4k(bool on) { g_kpipe_q4k = on; }
+bool native_mmvq_kpipeline_q3k() { return kpipe_q3k(); }
+bool native_mmvq_kpipeline_q4k() { return kpipe_q4k(); }
 bool native_mmvq_predecode_q3k() { return predecode_q3k(); }
 bool native_mmvq_predecode_q4k() { return predecode_q4k(); }
 bool native_mmvq_multi_exact() { return g_multi_exact; }
