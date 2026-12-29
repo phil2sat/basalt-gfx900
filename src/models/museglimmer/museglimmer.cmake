@@ -216,3 +216,7 @@ target_link_libraries(model_museglimmer PUBLIC vision_hip)
 add_executable(muse_gemm_bench EXCLUDE_FROM_ALL tools/muse_gemm_bench.cpp)
 target_include_directories(muse_gemm_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
 target_link_libraries(muse_gemm_bench PRIVATE model_museglimmer_prefill ${_gpu_runtime_target})
+
+add_executable(muse_mmvq_bench EXCLUDE_FROM_ALL tools/muse_mmvq_bench.cpp)
+target_include_directories(muse_mmvq_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+target_link_libraries(muse_mmvq_bench PRIVATE kernels ${_gpu_runtime_target})

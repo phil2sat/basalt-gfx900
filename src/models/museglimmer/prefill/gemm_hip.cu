@@ -308,8 +308,11 @@ void Gemm::native_h(const float* X, int ggml_type, const void* W_blocks, float* 
     uint16_t* y16 = x16 + T * K;
     f32_to_f16_kernel<<<(unsigned) ((T * K + 255) / 256), 256, 0, st>>>(X, x16, T * K);
     const uint16_t one = 0x3C00, zero = 0;
-    for (int64_t n0 = 0; n0 < N; n0 += rows_max) {
-        const int64_t rows = std::min<int64_t>(rows_max, N - n0);
+    // equal slices in multiples of 64 rows: a ragged slice (5041 rows) lands in the GEMM library's leftover paths
+    const int64_t slices = (N + rows_max - 1) / rows_max;
+    const int64_t step = std::min<int64_t>(rows_max, ((N + slices - 1) / slices + 63) / 64 * 64);
+    for (int64_t n0 = 0; n0 < N; n0 += step) {
+        const int64_t rows = std::min<int64_t>(step, N - n0);
         basalt::kernels::dequant_f16(ggml_type, W_blocks, n0, rows, K, scratch_, stream_);
         ck(hipblasHgemm((hipblasHandle_t) handle_, HIPBLAS_OP_T, HIPBLAS_OP_N, (int) rows, (int) T, (int) K, &one,
                         scratch_, (int) K, x16, (int) K, &zero, y16, (int) rows),

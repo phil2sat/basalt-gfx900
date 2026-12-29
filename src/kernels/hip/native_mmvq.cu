@@ -1452,6 +1452,7 @@ struct SmallTraits<Q80Block, 8> {
 // llama.cpp's generic multi-column table (ncols 2-4: 4 warps; 5-8: 2 warps; always 2 rows per block): faster,
 // equal to ncols = 1 only to float rounding (the cross-warp reduction groups partial sums differently).
 bool g_multi_exact = true;   // the upstream layout is not the default
+int g_multi_rows = 1;        // exact layout, long rows: rows one block computes (1, 2 or 4)
 
 template<typename F, int NCOLS, int NW, int ROWS>
 __device__ __forceinline__ void mmvq_multi_body(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -1675,6 +1676,12 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
         constexpr int ROWS = 2;
         const unsigned blocks = unsigned((std::size_t(n_out) + ROWS - 1) / ROWS);
         launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
+    } else if (g_multi_rows == 4) {
+        launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 4>, dim3(unsigned((std::size_t(n_out) + 3) / 4)), threads,
+                   0, s, w, x, y, n_in, n_out);
+    } else if (g_multi_rows == 2) {
+        launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 2>, dim3(unsigned((std::size_t(n_out) + 1) / 2)), threads,
+                   0, s, w, x, y, n_in, n_out);
     } else {
         launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 1>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in,
                    n_out);
@@ -2586,6 +2593,7 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
 } // namespace
 
 void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
+void native_mmvq_set_multi_rows(int rows) { g_multi_rows = (rows == 2 || rows == 4) ? rows : 1; }
 bool native_mmvq_multi_exact() { return g_multi_exact; }
 
 void native_mmvq_set_mma(bool on) { g_mmvq_mma = on; g_mmvq_mma_min_t = 1; }   // tests: every column count
