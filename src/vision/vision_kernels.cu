@@ -872,32 +872,38 @@ __global__ void muse_rope_k(float* q, float* k, const int32_t* pos_w, const int3
     }
 }
 
-// Muse Glimmer ViT attention, tiled: one block per (8 query rows, head), one 64-lane wave. A row's key range is
-// its window (sparse layers) or the whole picture (global layers). Keys and values are staged in LDS in chunks of
-// 32 (float4 loads, stride 100); scores take one lane per (row, key) with four partial sums, values are
-// accumulated with one lane per output dim (lane and lane + 64) over four keys at a time. D must be 96.
-// Measured on the WX 9100 (4000 patch image): 11.2 s -> 4.7 s for the 50 layers' attention.
-__global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__ q, const float* __restrict__ k,
-                                                       const float* __restrict__ v, float* __restrict__ out,
-                                                       const int32_t* window_begin, const int32_t* window_end,
-                                                       int n, int E, int heads, int D, bool global, float scale) {
-    constexpr int TQ = 8, KC = 32, DD = 96, DPAD = 100;
-    __shared__ float qs[TQ * DPAD], ks[KC * DPAD], vs[KC * DPAD];
+// Muse Glimmer ViT attention, tiled: one block per (16 query rows, head), 128 threads (two waves). A row's key
+// range is its window (sparse layers) or the whole picture (global layers). One LDS buffer (kv, 32 rows x 100)
+// holds K for the score pass and then V for the value pass, so the 21 KB block fits three times a CU: six waves,
+// all four SIMDs busy. Scores take one lane per (row, key) with four partial sums; values take four keys a step.
+// D must be 96 (1536 / 16).
+__global__ void __launch_bounds__(128) muse_attention_k(const float* __restrict__ q, const float* __restrict__ k,
+                                                        const float* __restrict__ v, float* __restrict__ out,
+                                                        const int32_t* window_begin, const int32_t* window_end,
+                                                        int n, int E, int heads, int D, bool global, float scale) {
+    constexpr int TQ = 16, KC = 32, DD = 96, DPAD = 100;
+    __shared__ float qs[TQ * DPAD], kv[KC * DPAD];
     __shared__ float sc[TQ * KC];
     __shared__ float mx[TQ], ls[TQ], al[TQ];
     __shared__ int wb[TQ], we[TQ];
 
-    const int lane = (int) threadIdx.x;                  // one wave of 64
+    const int tid = (int) threadIdx.x;                   // 0..127 (two waves)
     const int head = (int) blockIdx.y;
     const int t0 = (int) blockIdx.x * TQ;
     (void) heads;
 
-    if (lane < TQ) {
-        const int row = min(t0 + lane, n - 1);
-        wb[lane] = global ? 0 : window_begin[row];
-        we[lane] = global ? n : window_end[row];
-        mx[lane] = -INFINITY;
-        ls[lane] = 0.0f;
+    if (tid < TQ) {
+        const int row = min(t0 + tid, n - 1);
+        wb[tid] = global ? 0 : window_begin[row];
+        we[tid] = global ? n : window_end[row];
+        mx[tid] = -INFINITY;
+        ls[tid] = 0.0f;
+    }
+    for (int i = tid; i < TQ * (DD / 4); i += 128) {
+        const int r = i / (DD / 4), c = (i % (DD / 4)) * 4, row = t0 + r;
+        float4 x = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (row < n) x = *reinterpret_cast<const float4*>(&q[(size_t) row * E + head * DD + c]);
+        *reinterpret_cast<float4*>(&qs[r * DPAD + c]) = x;
     }
     __syncthreads();
     int begin = n, end = 0;
@@ -905,48 +911,42 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
         begin = begin < wb[i] ? begin : wb[i];
         end = end > we[i] ? end : we[i];
     }
+    const int dg = tid >> 6;                 // the two waves take 8 rows each in the value pass
+    const int l64 = tid & 63;
+    const bool has1 = l64 < DD - 64;
     if (begin >= end) {
-        for (int r = 0; r < TQ; ++r) {
-            const int row = t0 + r;
+        for (int i = 0; i < 8; ++i) {
+            const int row = t0 + dg * 8 + i;
             if (row >= n) continue;
             float* orow = out + (size_t) row * E + head * DD;
-            orow[lane] = 0.0f;
-            if (lane < DD - 64) orow[lane + 64] = 0.0f;
+            orow[l64] = 0.0f;
+            if (has1) orow[l64 + 64] = 0.0f;
         }
         return;
     }
 
-    for (int i = lane; i < TQ * (DD / 4); i += 64) {
-        const int r = i / (DD / 4), c = (i % (DD / 4)) * 4, row = t0 + r;
-        float4 x = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        if (row < n) x = *reinterpret_cast<const float4*>(&q[(size_t) row * E + head * DD + c]);
-        *reinterpret_cast<float4*>(&qs[r * DPAD + c]) = x;
-    }
-    __syncthreads();
+    float acc[8][2];
+    for (int i = 0; i < 8; ++i) { acc[i][0] = 0.0f; acc[i][1] = 0.0f; }
 
-    float acc[TQ][2];
-    for (int r = 0; r < TQ; ++r) { acc[r][0] = 0.0f; acc[r][1] = 0.0f; }
-
-    const int hr = lane >> 5;             // the wave's two 32-lane groups take two rows at a time
-    const int key_off = lane & 31;
+    const int hr = tid >> 5;                 // four 32-lane groups: four rows at a time in the score pass
+    const int key_off = tid & 31;
 
     for (int k0 = begin; k0 < end; k0 += KC) {
         const int kc = min(KC, end - k0);
-        for (int i = lane; i < kc * (DD / 4); i += 64) {
+        for (int i = tid; i < kc * (DD / 4); i += 128) {
             const int r = i / (DD / 4), c = (i % (DD / 4)) * 4;
             const size_t off = (size_t) (k0 + r) * E + head * DD + c;
-            *reinterpret_cast<float4*>(&ks[r * DPAD + c]) = *reinterpret_cast<const float4*>(&k[off]);
-            *reinterpret_cast<float4*>(&vs[r * DPAD + c]) = *reinterpret_cast<const float4*>(&v[off]);
+            *reinterpret_cast<float4*>(&kv[r * DPAD + c]) = *reinterpret_cast<const float4*>(&k[off]);
         }
         __syncthreads();
-        for (int qp = 0; qp < TQ; qp += 2) {
+        for (int qp = 0; qp < TQ; qp += 4) {
             const int row = qp + hr, r = t0 + row;
             float s = -INFINITY;
             if (key_off < kc && r < n) {
                 const int key = k0 + key_off;
                 if (key >= wb[row] && key < we[row]) {
                     const float4* qrow = reinterpret_cast<const float4*>(&qs[row * DPAD]);
-                    const float4* krow = reinterpret_cast<const float4*>(&ks[key_off * DPAD]);
+                    const float4* krow = reinterpret_cast<const float4*>(&kv[key_off * DPAD]);
                     float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
 #pragma unroll
                     for (int t = 0; t < DD / 16; ++t) {
@@ -965,7 +965,7 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
             sc[row * KC + key_off] = s;
         }
         __syncthreads();
-        for (int qp = 0; qp < TQ; qp += 2) {
+        for (int qp = 0; qp < TQ; qp += 4) {
             const int row = qp + hr;
             const float s = key_off < kc ? sc[row * KC + key_off] : -INFINITY;
             float m = s;
@@ -984,11 +984,16 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
             }
         }
         __syncthreads();
-        const bool has1 = lane < DD - 64;
-        for (int row = 0; row < TQ; ++row) {
-            const float a = al[row];
-            acc[row][0] *= a;
-            acc[row][1] *= a;
+        for (int i = tid; i < kc * (DD / 4); i += 128) {      // V reuses kv now
+            const int r = i / (DD / 4), c = (i % (DD / 4)) * 4;
+            const size_t off = (size_t) (k0 + r) * E + head * DD + c;
+            *reinterpret_cast<float4*>(&kv[r * DPAD + c]) = *reinterpret_cast<const float4*>(&v[off]);
+        }
+        __syncthreads();
+        for (int i = 0; i < 8; ++i) {
+            const float a = al[dg * 8 + i];
+            acc[i][0] *= a;
+            acc[i][1] *= a;
         }
         for (int key = 0; key < kc; key += 4) {
             const int kn = min(4, kc - key);
@@ -996,16 +1001,16 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
 #pragma unroll
             for (int t = 0; t < 4; ++t) {
                 if (t < kn) {
-                    const float* vrow = vs + (key + t) * DPAD;
-                    v0[t] = vrow[lane];
-                    v1[t] = has1 ? vrow[lane + 64] : 0.0f;
+                    const float* vrow = kv + (key + t) * DPAD;
+                    v0[t] = vrow[l64];
+                    v1[t] = has1 ? vrow[l64 + 64] : 0.0f;
                 } else {
                     v0[t] = 0.0f;
                     v1[t] = 0.0f;
                 }
             }
-            for (int row = 0; row < TQ; ++row) {
-                const float* prow = sc + row * KC + key;
+            for (int i = 0; i < 8; ++i) {
+                const float* prow = sc + (dg * 8 + i) * KC + key;
                 float s0 = 0.0f, s1 = 0.0f;
 #pragma unroll
                 for (int t = 0; t < 4; ++t) {
@@ -1013,19 +1018,19 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
                     s0 = fmaf(p, v0[t], s0);
                     s1 = fmaf(p, v1[t], s1);
                 }
-                acc[row][0] += s0;
-                acc[row][1] += s1;
+                acc[i][0] += s0;
+                acc[i][1] += s1;
             }
         }
         __syncthreads();
     }
-    for (int r = 0; r < TQ; ++r) {
-        const int row = t0 + r;
+    for (int i = 0; i < 8; ++i) {
+        const int row = t0 + dg * 8 + i;
         if (row >= n) continue;
-        const float inv = ls[r] > 0.0f ? 1.0f / ls[r] : 0.0f;
+        const float inv = ls[dg * 8 + i] > 0.0f ? 1.0f / ls[dg * 8 + i] : 0.0f;
         float* orow = out + (size_t) row * E + head * DD;
-        orow[lane] = acc[r][0] * inv;
-        if (lane < DD - 64) orow[lane + 64] = acc[r][1] * inv;
+        orow[l64] = acc[i][0] * inv;
+        if (has1) orow[l64 + 64] = acc[i][1] * inv;
     }
 }
 
@@ -1187,8 +1192,8 @@ void launch_muse_attention(const float* q, const float* k, const float* v, float
                            const int32_t* window_begin, const int32_t* window_end,
                            int n, int embd, int heads, int head_dim, bool global, float scale, hipStream_t s) {
     if (n > 0 && heads > 0)
-        muse_attention_k<<<dim3((n + 7) / 8, heads), 64, 0, s>>>(q, k, v, out, window_begin, window_end,
-                                                                 n, embd, heads, head_dim, global, scale);
+        muse_attention_k<<<dim3((n + 15) / 16, heads), 128, 0, s>>>(q, k, v, out, window_begin, window_end,
+                                                                   n, embd, heads, head_dim, global, scale);
 }
 void launch_muse_residual(float* x, const float* y, const float* bias, int n, int cols, hipStream_t s) {
     if (n > 0 && cols > 0) muse_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, y, bias, (size_t) n * cols, cols);
