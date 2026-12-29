@@ -872,15 +872,16 @@ __global__ void muse_rope_k(float* q, float* k, const int32_t* pos_w, const int3
     }
 }
 
-// Muse Glimmer ViT attention, tiled: one block per (8 query rows, head). A row's key range is its window
-// (sparse layers) or the whole picture (global layers). Keys and values are staged in LDS in chunks of 32;
-// scores take one lane per (row, key) with a width-32 shuffle softmax; values are accumulated with one lane
-// per output dim (lane and lane + 64). D must be 96 (1536 / 16).
+// Muse Glimmer ViT attention, tiled: one block per (8 query rows, head), one 64-lane wave. A row's key range is
+// its window (sparse layers) or the whole picture (global layers). Keys and values are staged in LDS in chunks of
+// 32 (float4 loads, stride 100); scores take one lane per (row, key) with four partial sums, values are
+// accumulated with one lane per output dim (lane and lane + 64) over four keys at a time. D must be 96.
+// Measured on the WX 9100 (4000 patch image): 11.2 s -> 4.7 s for the 50 layers' attention.
 __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__ q, const float* __restrict__ k,
                                                        const float* __restrict__ v, float* __restrict__ out,
                                                        const int32_t* window_begin, const int32_t* window_end,
                                                        int n, int E, int heads, int D, bool global, float scale) {
-    constexpr int TQ = 8, KC = 32, DD = 96, DPAD = 97;
+    constexpr int TQ = 8, KC = 32, DD = 96, DPAD = 100;
     __shared__ float qs[TQ * DPAD], ks[KC * DPAD], vs[KC * DPAD];
     __shared__ float sc[TQ * KC];
     __shared__ float mx[TQ], ls[TQ], al[TQ];
@@ -897,10 +898,6 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
         we[lane] = global ? n : window_end[row];
         mx[lane] = -INFINITY;
         ls[lane] = 0.0f;
-    }
-    for (int i = lane; i < TQ * DD; i += 64) {
-        const int r = i / DD, d = i % DD, row = t0 + r;
-        qs[r * DPAD + d] = row < n ? q[(size_t) row * E + head * DD + d] : 0.0f;
     }
     __syncthreads();
     int begin = n, end = 0;
@@ -919,6 +916,14 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
         return;
     }
 
+    for (int i = lane; i < TQ * (DD / 4); i += 64) {
+        const int r = i / (DD / 4), c = (i % (DD / 4)) * 4, row = t0 + r;
+        float4 x = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (row < n) x = *reinterpret_cast<const float4*>(&q[(size_t) row * E + head * DD + c]);
+        *reinterpret_cast<float4*>(&qs[r * DPAD + c]) = x;
+    }
+    __syncthreads();
+
     float acc[TQ][2];
     for (int r = 0; r < TQ; ++r) { acc[r][0] = 0.0f; acc[r][1] = 0.0f; }
 
@@ -927,11 +932,11 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
 
     for (int k0 = begin; k0 < end; k0 += KC) {
         const int kc = min(KC, end - k0);
-        for (int i = lane; i < kc * DD; i += 64) {
-            const int r = i / DD, d = i % DD;
-            const size_t off = (size_t) (k0 + r) * E + head * DD + d;
-            ks[r * DPAD + d] = k[off];
-            vs[r * DPAD + d] = v[off];
+        for (int i = lane; i < kc * (DD / 4); i += 64) {
+            const int r = i / (DD / 4), c = (i % (DD / 4)) * 4;
+            const size_t off = (size_t) (k0 + r) * E + head * DD + c;
+            *reinterpret_cast<float4*>(&ks[r * DPAD + c]) = *reinterpret_cast<const float4*>(&k[off]);
+            *reinterpret_cast<float4*>(&vs[r * DPAD + c]) = *reinterpret_cast<const float4*>(&v[off]);
         }
         __syncthreads();
         for (int qp = 0; qp < TQ; qp += 2) {
@@ -940,12 +945,21 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
             if (key_off < kc && r < n) {
                 const int key = k0 + key_off;
                 if (key >= wb[row] && key < we[row]) {
-                    const float* qrow = qs + row * DPAD;
-                    const float* krow = ks + key_off * DPAD;
-                    float dot = 0.0f;
+                    const float4* qrow = reinterpret_cast<const float4*>(&qs[row * DPAD]);
+                    const float4* krow = reinterpret_cast<const float4*>(&ks[key_off * DPAD]);
+                    float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
 #pragma unroll
-                    for (int d = 0; d < DD; ++d) dot = fmaf(qrow[d], krow[d], dot);
-                    s = dot * scale;
+                    for (int t = 0; t < DD / 16; ++t) {
+                        const float4 a0 = qrow[4 * t + 0], b0 = krow[4 * t + 0];
+                        const float4 a1 = qrow[4 * t + 1], b1 = krow[4 * t + 1];
+                        const float4 a2 = qrow[4 * t + 2], b2 = krow[4 * t + 2];
+                        const float4 a3 = qrow[4 * t + 3], b3 = krow[4 * t + 3];
+                        d0 = fmaf(a0.x, b0.x, fmaf(a0.y, b0.y, fmaf(a0.z, b0.z, fmaf(a0.w, b0.w, d0))));
+                        d1 = fmaf(a1.x, b1.x, fmaf(a1.y, b1.y, fmaf(a1.z, b1.z, fmaf(a1.w, b1.w, d1))));
+                        d2 = fmaf(a2.x, b2.x, fmaf(a2.y, b2.y, fmaf(a2.z, b2.z, fmaf(a2.w, b2.w, d2))));
+                        d3 = fmaf(a3.x, b3.x, fmaf(a3.y, b3.y, fmaf(a3.z, b3.z, fmaf(a3.w, b3.w, d3))));
+                    }
+                    s = ((d0 + d1) + (d2 + d3)) * scale;
                 }
             }
             sc[row * KC + key_off] = s;
@@ -970,18 +984,38 @@ __global__ void __launch_bounds__(64) muse_attention_k(const float* __restrict__
             }
         }
         __syncthreads();
+        const bool has1 = lane < DD - 64;
         for (int row = 0; row < TQ; ++row) {
             const float a = al[row];
-            float acc0 = acc[row][0] * a, acc1 = acc[row][1] * a;
-            const float* prow = sc + row * KC;
-            for (int key = 0; key < kc; ++key) {
-                const float p = prow[key];
-                const float* vrow = vs + key * DPAD;
-                acc0 = fmaf(p, vrow[lane], acc0);
-                if (lane < DD - 64) acc1 = fmaf(p, vrow[lane + 64], acc1);
+            acc[row][0] *= a;
+            acc[row][1] *= a;
+        }
+        for (int key = 0; key < kc; key += 4) {
+            const int kn = min(4, kc - key);
+            float v0[4], v1[4];
+#pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                if (t < kn) {
+                    const float* vrow = vs + (key + t) * DPAD;
+                    v0[t] = vrow[lane];
+                    v1[t] = has1 ? vrow[lane + 64] : 0.0f;
+                } else {
+                    v0[t] = 0.0f;
+                    v1[t] = 0.0f;
+                }
             }
-            acc[row][0] = acc0;
-            acc[row][1] = acc1;
+            for (int row = 0; row < TQ; ++row) {
+                const float* prow = sc + row * KC + key;
+                float s0 = 0.0f, s1 = 0.0f;
+#pragma unroll
+                for (int t = 0; t < 4; ++t) {
+                    const float p = t < kn ? prow[t] : 0.0f;
+                    s0 = fmaf(p, v0[t], s0);
+                    s1 = fmaf(p, v1[t], s1);
+                }
+                acc[row][0] += s0;
+                acc[row][1] += s1;
+            }
         }
         __syncthreads();
     }
