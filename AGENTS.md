@@ -118,8 +118,8 @@ absolute path `/models/basalt-gfx900/bin/basalt`.
 - Run standalone HIP probes: `$ROCM/bin/amdclang++ -x hip --rocm-path=$ROCM --hip-device-lib-path=$ROCM/lib/llvm/amdgcn/bitcode
   -O3 -DNDEBUG --offload-arch=gfx900 -std=c++17 -I include X.cu -x none -o X <archives>.a -L$ROCM/lib` with
   `ROCM=~/therock/.venv/lib/python3.12/site-packages/_rocm_sdk_devel`; `-x none` before the `.a` files or clang parses
-  them as source. At run time `LD_LIBRARY_PATH=$ROCM/lib:$ROCM/../_rocm_sdk_core/lib`. No `hipcc` on PATH, **no
-  `rocprof`** (only `amd-smi` in `_rocm_sdk_core/bin`, `rocgdb`, `librocprofiler-register`).
+  them as source. At run time `LD_LIBRARY_PATH=$ROCM/lib:$ROCM/../_rocm_sdk_core/lib`. No `hipcc` on PATH. **`rocprofv3` 1.4.2 is available** as `~/therock/.venv/bin/rocprofv3`
+  (on PATH in `zsh -lic`), plus `amd-smi` in `_rocm_sdk_devel/bin`; `rocprof` itself does not exist.
 - Downloads: `zsh -lic 'hfget <url>'` (`hfget` is a zsh function in `~/.zshrc`: aria2c with `$HF_TOKEN`).
 
 **Files (all under `/models/museglimmer/`)**

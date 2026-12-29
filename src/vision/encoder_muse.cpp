@@ -409,8 +409,9 @@ bool CpuEncoder::encode_muse(const std::vector<float>& patches, Size canvas, std
         float* dst = shuffled.data() + (size_t) token * 4 * embd;
         for (int sub = 0; sub < 4; ++sub) {
             const int source = layout.ds_perm[(size_t) token * 4 + sub];
-            std::memcpy(dst + (size_t) sub * embd, pooled.data() + (size_t) source * embd,
-                        (size_t) embd * sizeof(float));
+            const float* src = pooled.data() + (size_t) source * embd;
+            // channel-outer: out[c * 4 + sub] = x[source(sub)][c]
+            for (int c = 0; c < embd; ++c) dst[(size_t) c * 4 + sub] = src[c];
         }
     }
     if (tap) tap("pixel_shuffle", shuffled.data(), shuffled.size());

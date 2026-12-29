@@ -940,8 +940,10 @@ __global__ void muse_shuffle_k(const float* x, const int32_t* ds_perm, float* y,
     const size_t count = (size_t) n_out * 4 * E;
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
-    const int channel = (int) (i % E);
-    const int sub = (int) ((i / E) % 4);
+    // pixel shuffle concatenates channel-outer: out[c * 4 + sub] = x[source(sub)][c] (llama.cpp ggml_permute(1,0,2,3))
+    const size_t within = i % ((size_t) E * 4);
+    const int channel = (int) (within / 4);
+    const int sub = (int) (within % 4);
     const int out_token = (int) (i / ((size_t) E * 4));
     const int source = ds_perm[out_token * 4 + sub];
     if (source < 0 || source >= n_pooled) return;
