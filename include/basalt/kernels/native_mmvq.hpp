@@ -33,9 +33,6 @@ std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
 void native_mmvq_set_multi_exact(bool exact);
 bool native_mmvq_multi_exact();
 
-// ncols > 1, exact layout, long rows: output rows one block computes (1 = default, 2, 4). Same bits per row.
-void native_mmvq_set_multi_rows(int rows);
-
 // BASALT_KQ_ROWS=1|2|4|8 (read at startup; the setter overrides it, for tests and sweeps): output rows one block of the
 // K-quant single-column (ncols == 1) kernels computes.  0: the pinned geometry (one row a block; WARPS rows on the
 // small-K path); the default is 4 (Muse Glimmer decode 188.2 -> 166.7 ms a token, bit-identical output).  A row's bits

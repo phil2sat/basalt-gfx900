@@ -170,7 +170,7 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
                     void* xq, int& qtype, float* y, int64_t rows) -> bool {
         const int type = w->native_type;
         if (!w->native_data) { err = "prefill: " + v.name(suffix) + " is not in its GGUF form"; return false; }
-        if (::basalt::core::exp_flag("muse-prefill-gemm", 0) != 0) {   // dequant + FP16 GEMM instead of int8 MMQ
+        if (::basalt::core::exp_flag("muse-prefill-gemm", 1) != 0) {   // dequant + FP16 GEMM; --exp muse-prefill-gemm=0: int8 MMQ
             m.gemm.native_h(x, type, w->native_data, y, T, rows, cols);
             return true;
         }

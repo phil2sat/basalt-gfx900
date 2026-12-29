@@ -620,7 +620,6 @@ set(_kernels_hip_sources
   src/kernels/hip/q80_screen.cu
   src/kernels/hip/native_bf16.cu
   src/kernels/hip/dequant_bf16.cu
-  src/kernels/hip/wide_mmvq.cu
   src/kernels/hip/wait_abort.cu
   src/kernels/hip/iq_kernels.cu
   src/kernels/hip/gdn_commit.cu

@@ -24,7 +24,6 @@
 // SOFTWARE.
 
 #include "basalt/kernels/native_mmvq.hpp"
-#include "basalt/kernels/wide_mmvq.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -1453,7 +1452,6 @@ struct SmallTraits<Q80Block, 8> {
 // llama.cpp's generic multi-column table (ncols 2-4: 4 warps; 5-8: 2 warps; always 2 rows per block): faster,
 // equal to ncols = 1 only to float rounding (the cross-warp reduction groups partial sums differently).
 bool g_multi_exact = true;   // the upstream layout is not the default
-int g_multi_rows = 1;        // exact layout, long rows: rows one block computes (1, 2 or 4)
 
 template<typename F, int NCOLS, int NW, int ROWS>
 __device__ __forceinline__ void mmvq_multi_body(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -1677,12 +1675,6 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
         constexpr int ROWS = 2;
         const unsigned blocks = unsigned((std::size_t(n_out) + ROWS - 1) / ROWS);
         launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
-    } else if (g_multi_rows == 4) {
-        launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 4>, dim3(unsigned((std::size_t(n_out) + 3) / 4)), threads,
-                   0, s, w, x, y, n_in, n_out);
-    } else if (g_multi_rows == 2) {
-        launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 2>, dim3(unsigned((std::size_t(n_out) + 1) / 2)), threads,
-                   0, s, w, x, y, n_in, n_out);
     } else {
         launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 1>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in,
                    n_out);
@@ -2594,7 +2586,6 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
 } // namespace
 
 void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
-void native_mmvq_set_multi_rows(int rows) { g_multi_rows = (rows == 2 || rows == 4) ? rows : 1; }
 bool native_mmvq_multi_exact() { return g_multi_exact; }
 
 void native_mmvq_set_mma(bool on) { g_mmvq_mma = on; g_mmvq_mma_min_t = 1; }   // tests: every column count
@@ -3591,9 +3582,6 @@ void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void*
 
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
-    // BASALT_WIDE_MMVQ=1: 2-4 columns of Q3_K/Q4_K/Q6_K through wide_mmvq (fp32, one unpack per weight)
-    static const bool wide = [] { const char* e = std::getenv("BASALT_WIDE_MMVQ"); return e && std::atoi(e) != 0; }();
-    if (wide && wide_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;
     switch (ggml_type) {
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
