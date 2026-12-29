@@ -64,7 +64,11 @@ bool load_muse_f32(const Mmproj& mp, const std::string& name, size_t count,
 bool load_muse_matrix(const Mmproj& mp, const std::string& name, int64_t in, int64_t out,
                       std::vector<uint16_t>& weights, std::string& err) {
     const TensorRef* tensor = mp.find(name);
-    if (tensor == nullptr || tensor->ne.size() != 2 || tensor->ne[0] != in || tensor->ne[1] != out) {
+    // a matrix is [in, out]; a conv kernel states its inner dims separately ([kw, kh, ch, out])
+    int64_t inner = 1;
+    const bool rank_ok = tensor != nullptr && !tensor->ne.empty() && tensor->ne.back() == out;
+    if (rank_ok) for (size_t d = 0; d + 1 < tensor->ne.size(); ++d) inner *= tensor->ne[d];
+    if (!rank_ok || inner != in) {
         err = "Muse Glimmer matrix " + name + " must have shape [" + std::to_string((long long) in) +
               ", " + std::to_string((long long) out) + "]";
         return false;
