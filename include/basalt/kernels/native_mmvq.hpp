@@ -33,6 +33,15 @@ std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
 void native_mmvq_set_multi_exact(bool exact);
 bool native_mmvq_multi_exact();
 
+// Q3_K and Q4_K multi-column MMVQ: the column-independent weight decode (signed weight words and sub-block scales
+// for Q3_K; nibbles and the packed scale/min pair for Q4_K) runs once per (row, K block) instead of once per column.
+// The dots and the fp32 accumulation are the reference's, so every column keeps the same bits. Switchable per format
+// (BASALT_MMVQ_PREDECODE_Q3K / _Q4K in the environment, the setters override); off is the reference path.
+void native_mmvq_set_predecode_q3k(bool on);
+void native_mmvq_set_predecode_q4k(bool on);
+bool native_mmvq_predecode_q3k();
+bool native_mmvq_predecode_q4k();
+
 // BASALT_KQ_ROWS=1|2|4|8 (read at startup; the setter overrides it, for tests and sweeps): output rows one block of the
 // K-quant single-column (ncols == 1) kernels computes.  0: the pinned geometry (one row a block; WARPS rows on the
 // small-K path); the default is 4 (Muse Glimmer decode 188.2 -> 166.7 ms a token, bit-identical output).  A row's bits

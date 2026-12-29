@@ -1303,6 +1303,63 @@ struct Q4KTraits {
         return q4_q8_dot_impl(r.v, u, pack_scale_min(r.aux), r.dm, d8);
     }
 };
+// Q4_K with the column-independent weight decode hoisted into load(): the nibbles of both 32-element halves and
+// the packed scale/min pair are the same for every activation column. The dots, the scale/min products and the
+// fp32 accumulation run in q4_q8_dot_impl's exact order, so every column keeps the reference's bits.
+struct Q4KPreTraits {
+    using Block = Q4KBlock;
+    static constexpr int DIV = QK, T = QI / VDR, KBY = QK / Q8K, BPI = VDR * WARPS * WARP / QI;
+    __device__ static int kqs(int tid) { return VDR * (tid % (QI / VDR)); }
+    struct W { int v0i[2], v1i[2]; uint32_t scm; half2 dm; int bq8_offset; };
+    __device__ static W load(const Block* __restrict__ bq4, int iqs) {
+        W r;
+        r.bq8_offset = 2 * ((iqs / 2) / 4);
+        const int* ql = reinterpret_cast<const int*>(bq4->qs + 16 * r.bq8_offset + 4 * ((iqs / 2) % 4));
+        const int v0 = ql[0];
+        const int v1 = ql[4];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            r.v0i[i] = (v0 >> (4 * i)) & 0x0f0f0f0f;
+            r.v1i[i] = (v1 >> (4 * i)) & 0x0f0f0f0f;
+        }
+        const uint16_t* scales = reinterpret_cast<const uint16_t*>(bq4->scales);
+        const int j = r.bq8_offset / 2;
+        const int jm = j & 1;
+        const uint32_t s0 = scales[jm];
+        const uint32_t s2 = scales[jm + 2];
+        const uint32_t s4 = scales[jm + 4];
+        const uint32_t hi = uint32_t(-int32_t(j >= 2));
+        uint16_t aux[2];
+        aux[0] = uint16_t(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+        aux[1] = uint16_t(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+        r.scm = pack_scale_min(aux);
+        r.dm = bq4->dm;
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ bq8, int iqs) {
+        int u[4];
+        float d8[2];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const Q81Block* bq8i = bq8 + r.bq8_offset + i;
+            d8[i] = __low2float(bq8i->ds);
+            const int* q8 = reinterpret_cast<const int*>(bq8i->qs) + ((iqs / 2) % 4);
+            u[2 * i] = q8[0];
+            u[2 * i + 1] = q8[4];
+        }
+        float sumf_d = 0.0f;
+        float sumf_m = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int dot1 = DP4A(r.v1i[i], u[2 * i + 1], DP4A(r.v0i[i], u[2 * i], 0));
+            const int dot2 = DP4A(0x01010101, u[2 * i + 1], DP4A(0x01010101, u[2 * i], 0));
+            sumf_d += d8[i] * (dot1 * (int) packed_byte(r.scm, i));
+            sumf_m += d8[i] * (dot2 * (int) packed_byte(r.scm, 2 + i));
+        }
+        const float2 dm4f = __half22float2(r.dm);
+        return dm4f.x * sumf_d - dm4f.y * sumf_m;
+    }
+};
 struct Q20Traits {
     using Block = Q20Block;
     static constexpr int DIV = 64, T = 2, KBY = 2, BPI = WARPS * WARP / 2;
@@ -1359,6 +1416,52 @@ struct Q3KTraits {
             d8[i] = __low2float(x[r.bq8_offset + i].ds);
         }
         return q3_q8_dot_impl(r.vl, r.vh, u, r.scales, r.scale_offset, r.d, d8);
+    }
+};
+// Q3_K with the column-independent weight decode hoisted into load(): the four signed weight words and the four
+// signed sub-block scales depend only on the weight block and iqs. apply keeps q3_q8_dot_impl's DP4A and fp32 order.
+struct Q3KPreTraits {
+    using Block = Q3KBlock;
+    static constexpr int DIV = 256, T = 16, KBY = 8, BPI = WARPS * WARP / 16;
+    __device__ static int kqs(int tid) { return tid % 16; }
+    struct W { int vi[4]; int sc[4]; float d; int bq8_offset; };
+    __device__ static W load(const Block* __restrict__ w, int iqs) {
+        W r;
+        r.bq8_offset = 4 * (iqs / 8);
+        const int scale_offset = iqs - iqs % 8 + (iqs % 8) / 4;
+        r.d = w->d;
+        const int vl = load_int_b2(w->qs, iqs);
+        const int vh = ~load_int_b2(w->hmask, iqs % 8) >> r.bq8_offset;
+        const uint8_t* scales = w->scales;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int isc = scale_offset + 2 * i;
+            const int isc_low = isc % 8;
+            const int sc_shift_low = 4 * (isc / 8);
+            const int sc_low = (scales[isc_low] >> sc_shift_low) & 0xf;
+            const int isc_high = isc % 4;
+            const int sc_shift_high = 2 * (isc / 4);
+            const int sc_high = ((scales[8 + isc_high] >> sc_shift_high) & 3) << 4;
+            r.sc[i] = (sc_low | sc_high) - 32;
+            const int vil = (vl >> (2 * i)) & 0x03030303;
+            const int vih = ((vh >> i) << 2) & 0x04040404;
+            r.vi[i] = sub_s8x4_sat(vil, vih);
+        }
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ x, int iqs) {
+        int u[4];
+        float d8[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            u[i] = reinterpret_cast<const int*>(x[r.bq8_offset + i].qs)[iqs % 8];
+            d8[i] = __low2float(x[r.bq8_offset + i].ds);
+        }
+        float sumf = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            sumf += d8[i] * (DP4A(r.vi[i], u[i], 0) * r.sc[i]);
+        return r.d * sumf;
     }
 };
 struct Q6KTraits {
@@ -1452,6 +1555,9 @@ struct SmallTraits<Q80Block, 8> {
 // llama.cpp's generic multi-column table (ncols 2-4: 4 warps; 5-8: 2 warps; always 2 rows per block): faster,
 // equal to ncols = 1 only to float rounding (the cross-warp reduction groups partial sums differently).
 bool g_multi_exact = true;   // the upstream layout is not the default
+// Q3_K / Q4_K weight predecode in the multi-column path (Q3KPreTraits / Q4KPreTraits), switchable per type.
+// BASALT_MMVQ_PREDECODE_Q3K / _Q4K (read once, the setter overrides) for an A/B without a rebuild.
+bool g_predecode_q3k = false, g_predecode_q4k = false;
 
 template<typename F, int NCOLS, int NW, int ROWS>
 __device__ __forceinline__ void mmvq_multi_body(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -1682,8 +1788,8 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
 }
 
 template<typename F>
-void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
-                  void* stream) {
+void launch_multi_f(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                    void* stream) {
     const auto s = static_cast<hipStream_t>(stream);
     switch (ncols) {
         case 2: launch_multi_n<F, 2>(weights, x_q8_1, y, n_in, n_out, s); break;
@@ -1695,6 +1801,33 @@ void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, i
         case 8: launch_multi_n<F, 8>(weights, x_q8_1, y, n_in, n_out, s); break;
         default: throw std::invalid_argument("native MMVQ multi-column launch requires 2 <= ncols <= 8");
     }
+}
+
+bool predecode_q3k() {
+    static const bool env = [] {
+        const char* e = std::getenv("BASALT_MMVQ_PREDECODE_Q3K");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return g_predecode_q3k || env;
+}
+bool predecode_q4k() {
+    static const bool env = [] {
+        const char* e = std::getenv("BASALT_MMVQ_PREDECODE_Q4K");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return g_predecode_q4k || env;
+}
+
+template<typename F>
+void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                  void* stream) {
+    if constexpr (std::is_same_v<F, Q3KTraits>) {
+        if (predecode_q3k()) return launch_multi_f<Q3KPreTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+    }
+    if constexpr (std::is_same_v<F, Q4KTraits>) {
+        if (predecode_q4k()) return launch_multi_f<Q4KPreTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+    }
+    launch_multi_f<F>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
 // ---------------------------------------------------------------- IQ4_XS columns on int8 tensor cores (MMVQ_MMA)
@@ -2586,6 +2719,10 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
 } // namespace
 
 void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
+void native_mmvq_set_predecode_q3k(bool on) { g_predecode_q3k = on; }
+void native_mmvq_set_predecode_q4k(bool on) { g_predecode_q4k = on; }
+bool native_mmvq_predecode_q3k() { return predecode_q3k(); }
+bool native_mmvq_predecode_q4k() { return predecode_q4k(); }
 bool native_mmvq_multi_exact() { return g_multi_exact; }
 
 void native_mmvq_set_mma(bool on) { g_mmvq_mma = on; g_mmvq_mma_min_t = 1; }   // tests: every column count
