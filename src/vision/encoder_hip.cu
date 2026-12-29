@@ -271,11 +271,11 @@ struct HipEncoder::Impl {
     bool stage_muse(const Mmproj& m, bool pinned, std::string& e) {
         const Hparams& h = m.hp();
         if (!h.muse_glimmer || h.patch != 14 || h.merge != 2 || h.embd <= 0 || h.ffn <= 0 ||
-            h.heads <= 0 || h.embd % h.heads != 0 || h.embd / h.heads > 256 ||
+            h.heads <= 0 || h.embd % h.heads != 0 || h.embd / h.heads != 96 ||
             (h.embd / h.heads) % 4 != 0 || h.layers <= 0 ||
             h.window_side <= 0 || h.sparse_factor <= 0 || h.proj <= 0 ||
             (h.video_pool_factor != 1 && h.video_pool_factor != 2)) {
-            e = "invalid Muse Glimmer HIP geometry; head dimensions must be divisible by 4 and no larger than 256";
+            e = "invalid Muse Glimmer HIP geometry; the tiled attention needs head dimension 96";
             return false;
         }
 
