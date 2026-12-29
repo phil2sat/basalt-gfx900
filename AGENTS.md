@@ -30,6 +30,13 @@ Do not start the Mistral5 port or add further model adapters until this foundati
 - Keep translation units and headers focused. Split files when responsibilities are independent; avoid oversized implementation files and broad umbrella headers.
 - Read existing implementations, callers, build definitions, and tests before moving code. Do not duplicate a working implementation merely to create a cleaner-looking directory.
 
+## HIP runtime status handling
+
+- Never discard a `hipError_t` return value. Every HIP runtime call must be checked through the existing error path (`ck`, an explicit status branch, or `hip_check_log` for best-effort cleanup).
+- Device-scope guards must check both `hipGetDevice` and `hipSetDevice`. The constructor reports failures; the destructor logs restoration failures without throwing.
+- Do not simplify checked device switching into bare `hipSetDevice(...)` calls. Before committing shared HIP changes, inspect the diff for unchecked HIP calls and compare with existing fixes.
+- Treat `-Wunused-result` and related `nodiscard` diagnostics as defects to eliminate, not harmless build noise.
+
 ## Validation
 
 - Agents do not build or run tests. The user builds and tests locally on the GFX900 machine. This overrides the build and test rules in CONTRIBUTING.md for agents.
