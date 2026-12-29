@@ -181,10 +181,8 @@ std::optional<int> finish_flags(Options& o) {
     }
     // `--spec > 1` runs the pack's DFlash-2 assistant (the `dflash/gguf` section); a pack without that section is
     // refused by the loader, which is where the model file is known
-    if (o.vision) {
-        basalt::log::error("basalt museglimmer", "the vision tower is not packed yet: this build reads text only");
-        return 2;
-    }
+    // --vision runs the pack's `vision/mmproj` section (Muse Glimmer 1.5 encoder, dynamically staged into the dense
+    // slab); a pack without that section is refused by the loader, which is where the model file is known
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check
     if (o.resident_budget_given) {   // the resident mode with a RAM budget
         o.mmap_experts = o.resident_cpu_experts = o.resident_pin = true;

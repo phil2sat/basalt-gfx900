@@ -198,6 +198,7 @@ class MuseGlimmer(Dialect):
     # a thinking channel the server has to close itself opens the answer channel
     reasoning_close = EOM + "<|start|>assistant to=user<|message|>"
     image_pad = "<|patch|>"
+    image_start = ""        # the template writes the pad alone (no <|vision_start|>): every <|patch|> is an image row
     # a call is its own message and ends the turn with <|eot|>: a named tool_choice's reply is that one call
     forced_call_ends_reply = True
     # chat_template.jinja: tools, one call per message, reasoning effort low/medium/high/xhigh, a system turn
