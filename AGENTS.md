@@ -102,6 +102,12 @@ Qwen4-35B-A3B, `kA3b` in `include/basalt/models/qwen4exp/shape.hpp`:
   `~/therock/apps/axolotl/.venv`). `~/.zshenv` activates it only in an interactive shell (`zsh -lic '…'`); plain `bash -c`,
   `zsh -l -c` and background jobs do not get it. Under the overlay `hipcc` is not on `PATH`: call `$ROCM_PATH/bin/hipcc`.
 
+**`bin/basalt` und `bin/basalt-vision` sind zwei getrennte Ziele.** Aenderungen unter `src/vision/` landen in
+`basalt-vision` (Tool, `tools/vision`), der Serve-Pfad laeuft aber im `basalt`-Target. Wer nur `--target
+basalt-vision` baut, misst im Tool die neuen Kernels und im Serve/Engine-Pfad die alten (hier: 7,8 s gegen 70 s
+fuer dasselbe Bild). Nach jeder Aenderung an `src/vision/`, geteilten Kernels oder `src/models/*/decode`: **beide
+Ziele bauen** (`--target basalt basalt-vision`) oder gleich den ganzen Baum.
+
 ## Local machine (phawk-pc): paths, shell, what trips you up
 
 **The repo is `/models/basalt-gfx900` and nothing else.** `/home/phil2sat/basalt-gfx900` is a symlink to it (a
