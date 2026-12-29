@@ -18,6 +18,7 @@
 #include "basalt/vision/preprocess.hpp"
 #include "hy4_weights.hpp"
 #include "vision_kernels.cuh"
+#include <hipblas/hipblas.h>
 
 namespace basalt::vision {
 
@@ -81,7 +82,7 @@ struct HipEncoder::Impl {
     };
     struct MuseWork {
         size_t patches = 0, x = 0, tmp = 0, norm = 0, sparse = 0, q = 0, k = 0, v = 0, attn = 0;
-        size_t raster = 0, pooled = 0, shuffle = 0, mm0 = 0, mm1 = 0, out = 0;
+        size_t raster = 0, pooled = 0, shuffle = 0, mm0 = 0, mm1 = 0, out = 0, w32 = 0;
         size_t perm = 0, inv_perm = 0, pos_w = 0, pos_h = 0, window_begin = 0, window_end = 0, ds_perm = 0;
         size_t bytes = 0;
         size_t total() const { return bytes; }
@@ -106,6 +107,7 @@ struct HipEncoder::Impl {
     Geometry geo{};
     PixelNorm norm{};
     hipStream_t stream = nullptr;
+    void* blas_ = nullptr;   ///< hipblas handle for the Muse Glimmer GEMMs (null: the hand-written kernel)
     int device = -1;
     int image_device = -1;
     std::string err;
@@ -131,6 +133,8 @@ struct HipEncoder::Impl {
     float* clsrow = nullptr;
     __hip_bfloat16 *wm0 = nullptr, *wm2 = nullptr, *wpatch16 = nullptr;
     __half *muse_patch0 = nullptr, *muse_patch1 = nullptr, *muse_mm0w = nullptr, *muse_mm1w = nullptr, *muse_mm2w = nullptr;
+    float* muse_w32 = nullptr;    ///< one weight matrix, widened to f32 for the hipBLAS GEMM
+    size_t muse_w32_elems = 0;
     float *muse_patch_bias = nullptr, *muse_position = nullptr;
     float *muse_pre_ln_w = nullptr, *muse_pre_ln_b = nullptr, *muse_post_ln_w = nullptr, *muse_post_ln_b = nullptr;
     std::vector<MuseLayer> muse_L;
@@ -167,6 +171,7 @@ struct HipEncoder::Impl {
         }
         release_image();
         if (stream) (void) hipStreamDestroy(stream);
+        if (blas_) { (void) hipblasDestroy((hipblasHandle_t) blas_); blas_ = nullptr; }
     }
     void release_image() {
         if (!image) return;
@@ -219,6 +224,9 @@ struct HipEncoder::Impl {
         w.raster = take(n * (size_t) E * sizeof(float));
         w.pooled = take(n * (size_t) E * sizeof(float));
         w.shuffle = take(n * (size_t) E * sizeof(float));
+        w.w32 = take(std::max({(size_t) F * (size_t) E, (size_t) 4 * E * (size_t) muse_mm0_hidden,
+                               (size_t) muse_mm0_hidden * (size_t) muse_mm1_hidden,
+                               (size_t) muse_mm1_hidden * (size_t) proj}) * sizeof(float));
         w.mm0 = take((n / 4) * (size_t) muse_mm0_hidden * sizeof(float));
         w.mm1 = take((n / 4) * (size_t) muse_mm1_hidden * sizeof(float));
         w.out = take((n / 4) * (size_t) proj * sizeof(float));
@@ -263,6 +271,18 @@ struct HipEncoder::Impl {
             (void) hipGetLastError();
             e = std::string("cannot create the encoder's HIP stream: ") + hipGetErrorString(status);
             return false;
+        }
+        // the Muse Glimmer GEMMs run through hipBLAS when a handle is available; the hand-written kernel is the
+        // fallback (a handle that cannot be created leaves blas_ null and changes nothing else)
+        if (blas_ == nullptr) {
+            hipblasHandle_t handle = nullptr;
+            if (hipblasCreate(&handle) == HIPBLAS_STATUS_SUCCESS &&
+                hipblasSetStream(handle, stream) == HIPBLAS_STATUS_SUCCESS) {
+                blas_ = (void*) handle;
+            } else {
+                (void) hipGetLastError();
+                if (handle) (void) hipblasDestroy(handle);
+            }
         }
         device = dev;
         return true;
@@ -816,6 +836,8 @@ struct HipEncoder::Impl {
         muse_window_begin = (int32_t*) work_at(w.window_begin);
         muse_window_end = (int32_t*) work_at(w.window_end);
         muse_ds_perm = (int32_t*) work_at(w.ds_perm);
+        muse_w32 = (float*) work_at(w.w32);
+        muse_w32_elems = w.w32 / sizeof(float);
 
         CK(hipMemcpyAsync(arena, image, wbytes, hipMemcpyHostToDevice, stream));
         CK(hipStreamSynchronize(stream));
@@ -965,6 +987,47 @@ struct HipEncoder::Impl {
 
         const basalt::core::OnDevice od(device);
         StreamSyncOnFail guard{stream};
+        // BASALT_VISION_PHASES=1: wall time per phase group (hip events, no per-call sync), printed once at the end
+        const bool phases = std::getenv("BASALT_VISION_PHASES") != nullptr;
+        struct PMark { hipEvent_t e; int tag; };
+        std::vector<PMark> marks;
+        auto pm = [&](int tag) {
+            if (!phases) return;
+            hipEvent_t e = nullptr;
+            if (hipEventCreate(&e) == hipSuccess && hipEventRecord(e, stream) == hipSuccess) marks.push_back({e, tag});
+        };
+        auto pm_report = [&](int n, int layers) {
+            if (!phases || marks.size() < 2) return;
+            (void) hipStreamSynchronize(stream);
+            const char* names[8] = {"embed", "norm", "gemm", "attn", "bias+rope", "post+shuffle", "adapter", "copy"};
+            double sum[8] = {0};
+            for (size_t i = 1; i < marks.size(); ++i) {
+                float ms = 0;
+                if (hipEventElapsedTime(&ms, marks[i - 1].e, marks[i].e) == hipSuccess) sum[marks[i].tag] += ms;
+            }
+            std::fprintf(stderr, "vision phases: n=%d layers=%d", n, layers);
+            for (int t = 0; t < 8; ++t) std::fprintf(stderr, " %s=%.0f", names[t], sum[t]);
+            std::fprintf(stderr, " ms\n");
+            std::fflush(stderr);
+            for (auto& m : marks) (void) hipEventDestroy(m.e);
+            marks.clear();
+        };
+        // Y[M][N] = X[M][K] . W[N][K]^T through hipBLAS in f32 when the handle and the widened weight buffer
+        // exist (measured 4.6-5.9 TFLOP/s against 1.5-2.5 TFLOP/s for the hand-written kernel); the f16 weight
+        // matrix is widened into muse_w32 per call, so no second weight image is held. X must be contiguous in K.
+        const bool use_blas = muse_w32 != nullptr && blas_ != nullptr;
+        auto muse_gemm = [&](const float* X, const __half* W, float* Y, int M, int N, int K, int ldx, int x_offset) {
+            if (use_blas && x_offset == 0 && ldx == K && (size_t) N * (size_t) K <= muse_w32_elems) {
+                launch_muse_to_f32(W, muse_w32, (size_t) N * (size_t) K, stream);
+                pm(7);
+                float alpha = 1.0f, beta = 0.0f;
+                const hipblasStatus_t bs = hipblasSgemm((hipblasHandle_t) blas_, HIPBLAS_OP_T, HIPBLAS_OP_N,
+                                                        N, M, K, &alpha, muse_w32, K, X, K, &beta, Y, N);
+                if (bs == HIPBLAS_STATUS_SUCCESS) { pm(2); return; }
+                (void) hipGetLastError();
+            }
+            launch_muse_gemm_f16(X, W, Y, M, N, K, ldx, x_offset, stream);
+        };
         auto host_tap = [&](const std::string& name, const float* dev, size_t count) -> bool {
             if (!tap) return true;
             CK(hipStreamSynchronize(stream));
@@ -993,14 +1056,15 @@ struct HipEncoder::Impl {
                           hipMemcpyHostToDevice, stream));
         if (!copy_indices(muse_ds_perm, layout.ds_perm)) return false;
 
-        launch_muse_gemm_f16(muse_patches, muse_patch0, muse_x, n, E, PV,
-                             video ? 2 * PV : PV, 0, stream);
+        muse_gemm(muse_patches, muse_patch0, muse_x, n, E, PV,
+                             video ? 2 * PV : PV, 0);
         CK(hipGetLastError());
-        launch_muse_gemm_f16(muse_patches, muse_patch1, muse_tmp, n, E, PV,
-                             video ? 2 * PV : PV, video ? PV : 0, stream);
+        muse_gemm(muse_patches, muse_patch1, muse_tmp, n, E, PV,
+                             video ? 2 * PV : PV, video ? PV : 0);
         CK(hipGetLastError());
         launch_muse_embed(muse_x, muse_tmp, muse_patch_bias, muse_position, n, gx, gy, muse_edge, E, stream);
         CK(hipGetLastError());
+        pm(0);
         if (!host_tap("embed", muse_x, (size_t) n * E)) return false;
 
         if (muse_pre_ln) {
@@ -1012,6 +1076,7 @@ struct HipEncoder::Impl {
         }
         launch_muse_gather(muse_norm, muse_perm, muse_sparse, n, E, stream);
         CK(hipGetLastError());
+        pm(1);
         float* current = muse_sparse;
         if (!host_tap("after_sp_perm", current, (size_t) n * E)) return false;
 
@@ -1020,13 +1085,14 @@ struct HipEncoder::Impl {
             launch_muse_layer_norm(current, weights.ln1w, weights.ln1b, muse_norm, n, E, eps, stream);
             CK(hipGetLastError());
 
-            launch_muse_gemm_f16(muse_norm, weights.wq, muse_q, n, E, E, E, 0, stream);
+            muse_gemm(muse_norm, weights.wq, muse_q, n, E, E, E, 0);
             CK(hipGetLastError());
-            launch_muse_gemm_f16(muse_norm, weights.wk, muse_k, n, E, E, E, 0, stream);
+            muse_gemm(muse_norm, weights.wk, muse_k, n, E, E, E, 0);
             CK(hipGetLastError());
-            launch_muse_gemm_f16(muse_norm, weights.wv, muse_v, n, E, E, E, 0, stream);
+            muse_gemm(muse_norm, weights.wv, muse_v, n, E, E, E, 0);
             CK(hipGetLastError());
 
+            pm(2);
             launch_muse_add_bias(muse_q, weights.bq, n, E, stream);
             launch_muse_add_bias(muse_k, weights.bk, n, E, stream);
             launch_muse_add_bias(muse_v, weights.bv, n, E, stream);
@@ -1034,27 +1100,33 @@ struct HipEncoder::Impl {
             launch_muse_rope(muse_q, muse_k, muse_pos_w, muse_pos_h, n, E, muse_heads,
                              muse_head_dim, muse_rope_theta, stream);
             CK(hipGetLastError());
+            pm(4);
 
             const bool global = ((layer + 1) % muse_sparse_factor) == 0 || layer == layers - 1;
             launch_muse_attention(muse_q, muse_k, muse_v, muse_attn, muse_window_begin, muse_window_end,
                                   n, E, muse_heads, muse_head_dim, global, 1.0f / sqrtf((float) muse_head_dim), stream);
             CK(hipGetLastError());
-            launch_muse_gemm_f16(muse_attn, weights.wo, muse_tmp, n, E, E, E, 0, stream);
+            pm(3);
+            muse_gemm(muse_attn, weights.wo, muse_tmp, n, E, E, E, 0);
             CK(hipGetLastError());
+            pm(2);
             launch_muse_residual(current, muse_tmp, weights.bo, n, E, stream);
             CK(hipGetLastError());
             if (!host_tap("ffn_inp." + std::to_string(layer), current, (size_t) n * E)) return false;
 
             launch_muse_layer_norm(current, weights.ln2w, weights.ln2b, muse_norm, n, E, eps, stream);
             CK(hipGetLastError());
-            launch_muse_gemm_f16(muse_norm, weights.wup, muse_tmp, n, F, E, E, 0, stream);
+            muse_gemm(muse_norm, weights.wup, muse_tmp, n, F, E, E, 0);
             CK(hipGetLastError());
+            pm(2);
             launch_muse_gelu_bias(muse_tmp, weights.bup, (size_t) n * F, F, stream);
             CK(hipGetLastError());
-            launch_muse_gemm_f16(muse_tmp, weights.wdown, muse_attn, n, E, F, F, 0, stream);
+            muse_gemm(muse_tmp, weights.wdown, muse_attn, n, E, F, F, 0);
             CK(hipGetLastError());
+            pm(2);
             launch_muse_residual(current, muse_attn, weights.bdown, n, E, stream);
             CK(hipGetLastError());
+            pm(1);
             if (!host_tap("layer_out." + std::to_string(layer), current, (size_t) n * E)) return false;
         }
 
@@ -1076,21 +1148,24 @@ struct HipEncoder::Impl {
         const int output_tokens = layout.output_tokens();
         launch_muse_shuffle(muse_pooled, muse_ds_perm, muse_shuffle, pooled_tokens, output_tokens, E, stream);
         CK(hipGetLastError());
+        pm(5);
         if (!host_tap("pixel_shuffle", muse_shuffle, (size_t) output_tokens * 4 * E)) return false;
 
-        launch_muse_gemm_f16(muse_shuffle, muse_mm0w, muse_mm0, output_tokens, muse_mm0_hidden, 4 * E, 4 * E, 0, stream);
+        muse_gemm(muse_shuffle, muse_mm0w, muse_mm0, output_tokens, muse_mm0_hidden, 4 * E, 4 * E, 0);
         CK(hipGetLastError());
         launch_muse_gelu_bias(muse_mm0, nullptr, (size_t) output_tokens * muse_mm0_hidden, muse_mm0_hidden, stream);
         CK(hipGetLastError());
-        launch_muse_gemm_f16(muse_mm0, muse_mm1w, muse_mm1, output_tokens, muse_mm1_hidden,
-                             muse_mm0_hidden, muse_mm0_hidden, 0, stream);
+        muse_gemm(muse_mm0, muse_mm1w, muse_mm1, output_tokens, muse_mm1_hidden,
+                             muse_mm0_hidden, muse_mm0_hidden, 0);
         CK(hipGetLastError());
         launch_muse_gelu_bias(muse_mm1, nullptr, (size_t) output_tokens * muse_mm1_hidden, muse_mm1_hidden, stream);
         CK(hipGetLastError());
-        launch_muse_gemm_f16(muse_mm1, muse_mm2w, muse_out, output_tokens, proj,
-                             muse_mm1_hidden, muse_mm1_hidden, 0, stream);
+        muse_gemm(muse_mm1, muse_mm2w, muse_out, output_tokens, proj,
+                             muse_mm1_hidden, muse_mm1_hidden, 0);
         CK(hipGetLastError());
+        pm(6);
 
+        pm_report(n, layers);
         out.resize((size_t) output_tokens * proj);
         CK(hipMemcpyAsync(out.data(), muse_out, out.size() * sizeof(float), hipMemcpyDeviceToHost, stream));
         CK(hipStreamSynchronize(stream));

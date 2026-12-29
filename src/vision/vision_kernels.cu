@@ -715,6 +715,11 @@ inline unsigned blocks(size_t total, int per) { return (unsigned) ((total + per 
 
 #if defined(BASALT_HIP_GFX900) || defined(__gfx900__)
 
+__global__ void muse_to_f32_k(const __half* __restrict__ W, float* __restrict__ Y, size_t count) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) Y[i] = __half2float(W[i]);
+}
+
 __global__ void __launch_bounds__(256) muse_gemm_f16_k(const float* __restrict__ X, const __half* __restrict__ W,
                                                        float* __restrict__ Y, int M, int N, int K,
                                                        int ldx, int x_offset) {
@@ -1160,6 +1165,9 @@ void launch_to_bf16(const float* x, __hip_bfloat16* y, size_t count, hipStream_t
 
 #if defined(BASALT_HIP)
 
+void launch_muse_to_f32(const __half* W, float* Y, size_t count, hipStream_t s) {
+    if (count > 0) muse_to_f32_k<<<blocks(count, 256), 256, 0, s>>>(W, Y, count);
+}
 void launch_muse_gemm_f16(const float* X, const __half* W, float* Y, int M, int N, int K,
                           int ldx, int x_offset, hipStream_t s) {
     if (M <= 0 || N <= 0 || K <= 0) return;

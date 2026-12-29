@@ -84,6 +84,7 @@ void launch_to_bf16(const float* x, __hip_bfloat16* y, size_t count, hipStream_t
 #if defined(BASALT_HIP)
 /// Muse Glimmer 1.5: Y[M][N] = X[M][ldx] . W[N][K]^T, with F16 weights and F32 input/output.
 /// The input row begins at x_offset; ldx may be 2*K for interleaved video frame pairs.
+void launch_muse_to_f32(const __half* W, float* Y, size_t count, hipStream_t s);
 void launch_muse_gemm_f16(const float* X, const __half* W, float* Y, int M, int N, int K,
                           int ldx, int x_offset, hipStream_t s);
 void launch_muse_embed(float* x, const float* second, const float* bias, const float* pos,
