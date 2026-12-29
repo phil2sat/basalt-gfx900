@@ -987,7 +987,7 @@ struct HipEncoder::Impl {
                           hipMemcpyHostToDevice, stream));
         CK(hipMemcpyAsync(muse_window_end, layout.window_end.data(), (size_t) n * sizeof(int32_t),
                           hipMemcpyHostToDevice, stream));
-        CK(copy_indices(muse_ds_perm, layout.ds_perm));
+        if (!copy_indices(muse_ds_perm, layout.ds_perm)) return false;
 
         launch_muse_gemm_f16(muse_patches, muse_patch0, muse_x, n, E, PV,
                              video ? 2 * PV : PV, 0, stream);

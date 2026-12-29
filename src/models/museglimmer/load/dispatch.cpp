@@ -147,6 +147,7 @@ int dispatch(Context& context) {
         // the serve context below shadows this function's `context`: read the load-side fields out first,
         // or `.dflash = context.dflash` would read the new (still default) member instead of the loaded model
         basalt::models::museglimmer::core::DFlashModel* const dflash_model = context.dflash;
+        basalt::models::museglimmer::core::NativeDense& native_dense_ref = *context.native_dense;
         basalt::models::museglimmer::serve::Context context{
             .o = o,
             .ppl_base = ppl_base,
@@ -175,7 +176,7 @@ int dispatch(Context& context) {
             .main_cs = main_cs,
             .ple_table = ple_table,
             .vis_enc = vis_enc,
-            .native_dense = *context.native_dense,
+            .native_dense = native_dense_ref,
             .stages = stages,
             .last_st = last_st,
             .stage_of = stage_of,
