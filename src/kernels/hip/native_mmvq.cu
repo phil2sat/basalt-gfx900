@@ -24,6 +24,7 @@
 // SOFTWARE.
 
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/wide_mmvq.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -3590,6 +3591,9 @@ void native_mmvq_pair(int ggml_type, const void* w0, const void* w1, const void*
 
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
+    // BASALT_WIDE_MMVQ=1: 2-4 columns of Q3_K/Q4_K/Q6_K through wide_mmvq (fp32, one unpack per weight)
+    static const bool wide = [] { const char* e = std::getenv("BASALT_WIDE_MMVQ"); return e && std::atoi(e) != 0; }();
+    if (wide && wide_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;
     switch (ggml_type) {
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;

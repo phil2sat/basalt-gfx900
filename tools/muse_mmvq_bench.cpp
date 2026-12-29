@@ -1,5 +1,5 @@
 // tools/muse_mmvq_bench.cpp - the multi-column matvec of Muse Glimmer's verify window on random data, without a model:
-// the exact layout with 1 (current), 2 and 4 rows per block, and llama.cpp's "upstream" layout.
+// native_mmvq (current) against wide_mmvq.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/wide_mmvq.hpp"
 
 namespace {
 
@@ -64,14 +65,8 @@ int main() {
     ok(hipEventCreate(&b), "event");
     std::mt19937 rng(47);
     std::normal_distribution<float> nd(0.0f, 1.0f);
-    const char* var[4] = {"rows1", "rows2", "rows4", "upstream"};
-    auto select = [](int v) {
-        basalt::kernels::native_mmvq_set_multi_exact(v != 3);
-        basalt::kernels::native_mmvq_set_multi_rows(v == 1 ? 2 : v == 2 ? 4 : 1);
-    };
-
-    std::printf("ms (median of 7); diff: max |y - rows1| / rms(rows1)\n%-14s %2s %9s %9s %9s %9s %10s %10s %10s\n",
-                "case", "T", var[0], var[1], var[2], var[3], "diff_r2", "diff_r4", "diff_up");
+    std::printf("ms (median of 7); diff: max |wide - native| / rms(native)\n%-14s %2s %9s %9s %7s %10s\n", "case", "T",
+                "native", "wide", "x", "diff");
     for (const Case& c : kCase) {
         void* W = random_blocks(c.type, basalt::kernels::native_mmvq_weight_bytes(c.type, c.n_in, c.n_out), rng);
         for (const int T : {2, 4}) {
@@ -86,30 +81,32 @@ int main() {
             ok(hipMalloc(&y, ny * 4), "y");
             ok(hipMemcpy(xf, hx.data(), hx.size() * 4, hipMemcpyHostToDevice), "upload x");
             basalt::kernels::native_quantize_q8_1(xf, xq, c.n_in, T, s);
-
-            std::vector<float> ref(ny), got(ny);
-            double diff[4] = {0, 0, 0, 0};
-            std::vector<float> t[4];
-            for (int v = 0; v < 4; ++v) {   // warm-up and correctness
-                select(v);
-                ok(hipMemset(y, 0xff, ny * 4), "poison");
-                basalt::kernels::native_mmvq(c.type, W, xq, y, c.n_in, c.n_out, T, s);
-                ok(hipStreamSynchronize(s), "sync");
-                ok(hipMemcpy(got.data(), y, ny * 4, hipMemcpyDeviceToHost), "read y");
-                if (v == 0) { ref = got; continue; }
-                double sr = 0, mx = 0;
-                for (size_t i = 0; i < ny; ++i) {
-                    sr += (double) ref[i] * ref[i];
-                    const double d = std::fabs((double) got[i] - ref[i]);
-                    if (!(d <= mx)) mx = d;   // keeps a NaN
+            auto run = [&](int v) {
+                if (v == 0) basalt::kernels::native_mmvq(c.type, W, xq, y, c.n_in, c.n_out, T, s);
+                else if (!basalt::kernels::wide_mmvq(c.type, W, xq, y, c.n_in, c.n_out, T, s)) {
+                    std::fprintf(stderr, "wide_mmvq refused %s\n", c.name);
+                    std::exit(1);
                 }
-                diff[v] = mx / std::sqrt(sr / (double) ny);
+            };
+            std::vector<float> ref(ny), got(ny);
+            for (int v = 0; v < 2; ++v) {   // warm-up and correctness
+                ok(hipMemset(y, 0xff, ny * 4), "poison");
+                run(v);
+                ok(hipGetLastError(), "launch");
+                ok(hipStreamSynchronize(s), "sync");
+                ok(hipMemcpy((v ? got : ref).data(), y, ny * 4, hipMemcpyDeviceToHost), "read y");
             }
+            double sr = 0, mx = 0;
+            for (size_t i = 0; i < ny; ++i) {
+                sr += (double) ref[i] * ref[i];
+                const double d = std::fabs((double) got[i] - ref[i]);
+                if (!(d <= mx)) mx = d;   // keeps a NaN
+            }
+            std::vector<float> t[2];
             for (int r = 0; r < 7; ++r) {   // interleaved: the clock moves under the 110 W cap
-                for (int v = 0; v < 4; ++v) {
-                    select(v);
+                for (int v = 0; v < 2; ++v) {
                     ok(hipEventRecord(a, s), "event");
-                    basalt::kernels::native_mmvq(c.type, W, xq, y, c.n_in, c.n_out, T, s);
+                    run(v);
                     ok(hipEventRecord(b, s), "event");
                     ok(hipEventSynchronize(b), "sync");
                     float ms = 0;
@@ -117,8 +114,8 @@ int main() {
                     t[v].push_back(ms);
                 }
             }
-            std::printf("%-14s %2d %9.3f %9.3f %9.3f %9.3f %10.2e %10.2e %10.2e\n", c.name, T, median(t[0]),
-                        median(t[1]), median(t[2]), median(t[3]), diff[1], diff[2], diff[3]);
+            std::printf("%-14s %2d %9.3f %9.3f %7.2f %10.2e\n", c.name, T, median(t[0]), median(t[1]),
+                        median(t[0]) / median(t[1]), mx / std::sqrt(sr / (double) ny));
             ok(hipFree(xf), "free"); ok(hipFree(xq), "free"); ok(hipFree(y), "free");
         }
         ok(hipFree(W), "free");
