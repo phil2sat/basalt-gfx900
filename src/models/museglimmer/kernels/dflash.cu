@@ -8,8 +8,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
-#include <mutex>
 
 namespace basalt::models::museglimmer::kernels {
 namespace {
@@ -276,89 +274,6 @@ __global__ void dflash_lattice_topk_kernel(const float* __restrict__ logits,
     if (tid < top_k) lattice_row[tid] = (float) best_ids[tid];
 }
 
-// Phase 1, parallel over the vocabulary: kTopkChunks blocks per row keep their slice's 16 best, one more block per row
-// merges them.  Same order as dflash_lattice_topk_kernel (higher score, then lower id), so the same ids.
-constexpr int kTopkChunks = 64;
-
-struct TopkPair { float score; int32_t id; };
-
-__device__ __forceinline__ bool topk_before(float s, int32_t i, float bs, int32_t bi) {
-    return s > bs || (s == bs && i < bi);
-}
-
-__device__ __forceinline__ void topk_insert(TopkPair (&best)[16], float score, int32_t id) {
-    if (!topk_before(score, id, best[15].score, best[15].id)) return;
-    int k = 15;
-    while (k > 0 && topk_before(score, id, best[k - 1].score, best[k - 1].id)) {
-        best[k] = best[k - 1];
-        --k;
-    }
-    best[k].score = score;
-    best[k].id = id;
-}
-
-// The block's `count` best of its threads' sorted lists: one reduction over the list heads per place.
-__device__ __forceinline__ void topk_reduce(const TopkPair (&best)[16], TopkPair* __restrict__ out, int count) {
-    __shared__ TopkPair head[kThreads];
-    const int tid = (int) threadIdx.x;
-    int next = 0;
-    for (int k = 0; k < count; ++k) {
-        head[tid] = next < 16 ? best[next] : TopkPair{-INFINITY, 0x7fffffff};
-        for (int off = kThreads / 2; off > 0; off >>= 1) {
-            __syncthreads();
-            if (tid < off && topk_before(head[tid + off].score, head[tid + off].id, head[tid].score, head[tid].id))
-                head[tid] = head[tid + off];
-        }
-        __syncthreads();
-        const TopkPair win = head[0];
-        if (tid == 0) out[k] = win;
-        if (next < 16 && best[next].id == win.id) ++next;
-        __syncthreads();
-    }
-}
-
-__global__ void dflash_topk_slice_kernel(const float* __restrict__ logits, TopkPair* __restrict__ slices, int vocab,
-                                         float logit_scale, float softcap, bool softcap_after_correction) {
-    const int chunk = (int) blockIdx.x, row = (int) blockIdx.y + 1;
-    const float* row_logits = logits + (int64_t) row * vocab;
-    TopkPair best[16];
-#pragma unroll
-    for (int k = 0; k < 16; ++k) best[k] = TopkPair{-INFINITY, 0x7fffffff};
-    for (int token = chunk * kThreads + (int) threadIdx.x; token < vocab; token += kTopkChunks * kThreads) {
-        const float scaled = row_logits[token] * logit_scale;
-        const float score = !softcap_after_correction && softcap > 0.0f ? softcap * tanhf(scaled / softcap) : scaled;
-        topk_insert(best, score, token);
-    }
-    topk_reduce(best, slices + (int64_t) ((row - 1) * kTopkChunks + chunk) * 16, 16);
-}
-
-__global__ void dflash_topk_merge_kernel(const TopkPair* __restrict__ slices, float* __restrict__ lattice, int stride,
-                                         int top_k) {
-    const int row = (int) blockIdx.x + 1, tid = (int) threadIdx.x;
-    const TopkPair* in = slices + (int64_t) (row - 1) * kTopkChunks * 16;
-    TopkPair best[16];
-#pragma unroll
-    for (int k = 0; k < 16; ++k) best[k] = TopkPair{-INFINITY, 0x7fffffff};
-    for (int i = tid; i < kTopkChunks * 16; i += kThreads) topk_insert(best, in[i].score, in[i].id);
-    __shared__ TopkPair merged[16];
-    topk_reduce(best, merged, top_k);
-    __syncthreads();
-    if (tid < top_k) lattice[(int64_t) row * stride + tid] = (float) merged[tid].id;
-}
-
-// The slices' buffer of a stream (kept for the process): rows - 1 <= 15.
-TopkPair* topk_slices(void* stream) {
-    static std::mutex mu;
-    static std::map<void*, TopkPair*> buffers;
-    const std::lock_guard<std::mutex> lock(mu);
-    TopkPair*& p = buffers[stream];
-    if (p == nullptr && hipMalloc(&p, sizeof(TopkPair) * 15 * kTopkChunks * 16) != hipSuccess) {
-        std::fprintf(stderr, "DFlash selector: no memory for the top-k slices\n");
-        std::abort();
-    }
-    return p;
-}
-
 // Phase 2: one thread per (previous candidate, current candidate) edge.  It reads the candidate ids of rows
 // row and row-1 from the lattice, which phase 1 of the launch has already written (the same kernel could not
 // do that: rows run in different blocks, so a block read row-1 before its block had written it).
@@ -578,28 +493,6 @@ void dflash_conv2(const float* x, const float* dynamic, const float* base, float
     check_launch("conv2");
 }
 
-void dflash_selector_topk(const float* logits, float* lattice, int rows, int vocab, int stride, int top_k,
-                          float logit_scale, float softcap, bool softcap_after_correction, bool reference,
-                          void* stream) {
-    if (rows < 2 || rows > 16 || vocab <= 0 || top_k <= 0 || top_k > 16 || stride < top_k || !logits || !lattice ||
-        !stream) {
-        std::fprintf(stderr, "DFlash selector top-k: invalid arguments\n");
-        std::abort();
-    }
-    if (reference) {
-        hipLaunchKernelGGL(dflash_lattice_topk_kernel, dim3((unsigned) (rows - 1)), dim3(kThreads), 0,
-                           (hipStream_t) stream, logits, lattice, rows, vocab, stride, top_k, logit_scale, softcap,
-                           softcap_after_correction);
-    } else {
-        TopkPair* slices = topk_slices(stream);
-        hipLaunchKernelGGL(dflash_topk_slice_kernel, dim3(kTopkChunks, (unsigned) (rows - 1)), dim3(kThreads), 0,
-                           (hipStream_t) stream, logits, slices, vocab, logit_scale, softcap, softcap_after_correction);
-        hipLaunchKernelGGL(dflash_topk_merge_kernel, dim3((unsigned) (rows - 1)), dim3(kThreads), 0,
-                           (hipStream_t) stream, slices, lattice, stride, top_k);
-    }
-    check_launch("lattice_topk");
-}
-
 void dflash_selector_lattice(const float* logits, const float* selector_gate,
                              const uint16_t* predecessor, const uint16_t* successor,
                              const int32_t* anchor, float* lattice,
@@ -611,8 +504,11 @@ void dflash_selector_lattice(const float* logits, const float* selector_gate,
         std::fprintf(stderr, "DFlash selector: invalid arguments\n");
         std::abort();
     }
-    dflash_selector_topk(logits, lattice, rows, vocab, stride, top_k, logit_scale, softcap, softcap_after_correction,
-                         false, stream);
+    hipLaunchKernelGGL(dflash_lattice_topk_kernel, dim3((unsigned) (rows - 1)),
+                       dim3(kThreads), 0, (hipStream_t) stream,
+                       logits, lattice, rows, vocab, stride, top_k,
+                       logit_scale, softcap, softcap_after_correction);
+    check_launch("lattice_topk");
     hipLaunchKernelGGL(dflash_lattice_scores_kernel, dim3((unsigned) (rows - 1)),
                        dim3(kThreads), 0, (hipStream_t) stream,
                        logits, selector_gate, predecessor, successor, anchor, lattice,

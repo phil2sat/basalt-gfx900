@@ -29,11 +29,6 @@ void dflash_conv2(const float* x, const float* dynamic, const float* base, float
 /// Build the DFlash-2 selector lattice for block positions [1, rows).
 /// Each lattice row contains top-k token IDs (as exact float integers), followed by the
 /// top-k x top-k transition scores. The stride must be at least top_k + top_k * top_k.
-// The lattice's first phase alone: lattice[row * stride + k], k < top_k, rows 1..rows-1.  `reference`: the previous
-// one-block-per-row kernel (for the bench).
-void dflash_selector_topk(const float* logits, float* lattice, int rows, int vocab, int stride, int top_k,
-                          float logit_scale, float softcap, bool softcap_after_correction, bool reference, void* stream);
-
 void dflash_selector_lattice(const float* logits, const float* selector_gate,
                              const uint16_t* predecessor, const uint16_t* successor,
                              const int32_t* anchor, float* lattice,
