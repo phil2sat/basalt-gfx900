@@ -39,6 +39,18 @@ __global__ void f16_to_f32_kernel(const uint16_t* src, float* dst, int64_t n) {
     if (i < n) dst[i] = __half2float(reinterpret_cast<const __half*>(src)[i]);
 }
 
+__global__ void f32_to_f16_kernel(const float* src, uint16_t* dst, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) reinterpret_cast<__half*>(dst)[i] = __float2half(src[i]);
+}
+
+// src: [T, rows] FP16 (one row slice of N); dst: [T, N] FP32, written from column n0 on
+__global__ void f16_slice_to_f32_kernel(const uint16_t* src, float* dst, int64_t T, int64_t rows, int64_t N,
+                                        int64_t n0) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < T * rows) dst[(i / rows) * N + n0 + i % rows] = __half2float(reinterpret_cast<const __half*>(src)[i]);
+}
+
 void convert_to_f32(const uint16_t* src, float* dst, int64_t n, bool bf16, hipStream_t stream) {
     if (n <= 0) return;
     const unsigned blocks = (unsigned) ((n + 255) / 256);
@@ -280,6 +292,34 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     }
     basalt::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, scratch_, stream_);
     f16(X, scratch_, Y, T, N, K, ldy, beta);
+}
+
+void Gemm::native_h(const float* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K) {
+    if (T <= 0 || N <= 0 || K <= 0) return;
+    const int64_t rows_max = std::min<int64_t>(N, scratch_elems_ / K);
+    // convert_ holds 2 x convert_elems_ FP32 = 4 x convert_elems_ FP16
+    if (handle_ == nullptr || convert_ == nullptr || rows_max <= 0 || T * K + T * rows_max > 4 * convert_elems_) {
+        basalt::log::error("basalt", "prefill gemm: native_h: no buffers for T=%lld N=%lld K=%lld", (long long) T,
+                           (long long) N, (long long) K);
+        std::exit(1);
+    }
+    const hipStream_t st = static_cast<hipStream_t>(stream_);
+    uint16_t* x16 = static_cast<uint16_t*>(convert_);
+    uint16_t* y16 = x16 + T * K;
+    f32_to_f16_kernel<<<(unsigned) ((T * K + 255) / 256), 256, 0, st>>>(X, x16, T * K);
+    const uint16_t one = 0x3C00, zero = 0;
+    for (int64_t n0 = 0; n0 < N; n0 += rows_max) {
+        const int64_t rows = std::min<int64_t>(rows_max, N - n0);
+        basalt::kernels::dequant_f16(ggml_type, W_blocks, n0, rows, K, scratch_, stream_);
+        ck(hipblasHgemm((hipblasHandle_t) handle_, HIPBLAS_OP_T, HIPBLAS_OP_N, (int) rows, (int) T, (int) K, &one,
+                        scratch_, (int) K, x16, (int) K, &zero, y16, (int) rows),
+           "hipblasHgemm");
+        f16_slice_to_f32_kernel<<<(unsigned) ((T * rows + 255) / 256), 256, 0, st>>>(y16, Y, T, rows, N, n0);
+    }
+    if (const hipError_t e = hipGetLastError(); e != hipSuccess) {
+        basalt::log::error("basalt", "prefill gemm: native_h: %s", hipGetErrorString(e));
+        std::exit(1);
+    }
 }
 
 }  // namespace basalt::models::museglimmer::prefill

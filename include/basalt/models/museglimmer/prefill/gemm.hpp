@@ -59,6 +59,11 @@ public:
     void native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                 int64_t ldy = 0, float beta = 0.0f);
 
+    /// Y[T, N] = X[T, K] (fp32) . W[N, K]^T (native GGUF blocks) through a real FP16 GEMM (`hipblasHgemm`): X is rounded
+    /// to FP16, W is dequantized row slice by row slice into the scratch, the FP16 result is widened into Y.  Uses the
+    /// FP32 conversion buffers as FP16 staging.
+    void native_h(const float* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K);
+
     /// Caller-owned buffers only: the scratch and workspace moved (the prompt path laid its buffers out again).
     void rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes);
 

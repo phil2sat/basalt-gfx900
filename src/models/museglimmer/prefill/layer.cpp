@@ -6,6 +6,7 @@
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/models/museglimmer/decode/native_dense.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/models/museglimmer/kernels/cvec.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
@@ -169,6 +170,10 @@ bool Prefill::Run::Chunk::muse_layer(int64_t l) {
                     void* xq, int& qtype, float* y, int64_t rows) -> bool {
         const int type = w->native_type;
         if (!w->native_data) { err = "prefill: " + v.name(suffix) + " is not in its GGUF form"; return false; }
+        if (::basalt::core::exp_flag("muse-prefill-gemm", 0) != 0) {   // dequant + FP16 GEMM instead of int8 MMQ
+            m.gemm.native_h(x, type, w->native_data, y, T, rows, cols);
+            return true;
+        }
         const bool known = std::any_of(m.mg_loaded.begin(), m.mg_loaded.end(),
                                        [&](const auto& p) { return p.first == type && p.second == (int) rows; });
         if (!known) {

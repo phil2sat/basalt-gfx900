@@ -211,3 +211,8 @@ target_link_libraries(model_museglimmer PUBLIC model tokenizer serve_shared mode
 # the vision encoder sidecar (bin/basalt-vision) is built with this project: the pack carries the projector in its
 # `vision/mmproj` section later; the library is linked the way qwen4exp's is
 target_link_libraries(model_museglimmer PUBLIC vision_hip)
+
+# Kernel bench of the dense prompt projections on random data, no model needed (build it by name).
+add_executable(muse_gemm_bench EXCLUDE_FROM_ALL tools/muse_gemm_bench.cpp)
+target_include_directories(muse_gemm_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+target_link_libraries(muse_gemm_bench PRIVATE model_museglimmer_prefill ${_gpu_runtime_target})
