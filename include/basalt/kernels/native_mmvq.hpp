@@ -72,6 +72,11 @@ long native_mmvq_mma_launches();
 // not reconstruct that sum from the quantized integers.
 void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols,
                           void* stream);
+// The same Q8_1 bytes and ds (bitwise), plus the four 8-value group sums of every block as int16:
+// sums[column][q8_block][group], group = sum(qs[j*4..j*4+3]) + sum(qs[(j+4)*4..(j+4)*4+3]). Used by
+// native_q4_k_mmvq_with_group_sums.
+void native_quantize_q8_1_with_group_sums(const float* x, void* x_q8_1, int16_t* sums, int n_in, int ncols,
+                                          void* stream);
 
 void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_1,
                                  int n_in, int ncols, void* stream);
@@ -123,6 +128,11 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
 
 void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream);
+// Q4_K multi-column MMVQ with the min correction's activation sum read from the group sums of
+// native_quantize_q8_1_with_group_sums (bitwise equal to native_q4_k_mmvq); ncols == 1 and the upstream layout
+// fall back to native_q4_k_mmvq.
+void native_q4_k_mmvq_with_group_sums(const void* weights, const void* x_q8_1, const int16_t* sums, float* y,
+                                      int n_in, int n_out, int ncols, void* stream);
 
 void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream);

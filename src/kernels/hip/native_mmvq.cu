@@ -186,6 +186,34 @@ __global__ void native_quantize_q8_1_kernel(const float* __restrict__ x,
     if (i % Q8K == 0) y[i / Q8K].ds = q8_1_ds(d, sum);
 }
 
+// The Q8_1 quantizer with the four 8-value group sums per block (Q4_K's min correction): the same Q8_1 bytes
+// and ds as native_quantize_q8_1_kernel, plus sums[block][j] = sum(qs[j*4..j*4+3]) + sum(qs[(j+4)*4..+3]) as the
+// exact int16. The block's 32 lanes are one warp: lanes 4j..4j+3 and 16+4j..16+4j+3 form group j.
+__launch_bounds__(QUANT_THREADS, 1)
+__global__ void native_quantize_q8_1_sums_kernel(const float* __restrict__ x, Q81Block* __restrict__ y,
+                                                 int16_t* __restrict__ sums, int n_in) {
+    pdl_wait();
+    const int i = int(blockIdx.x) * QUANT_THREADS + int(threadIdx.x);
+    if (i >= n_in) return;
+    const float xi = x[i];
+    const float amax = warp_max(fabsf(xi));
+    const float sum = warp_sum(xi);
+    const float d = q8_1_finite(amax / 127.0f);
+    const int8_t q = q8_1_quant(xi, d, amax);
+    y[i / Q8K].qs[i % Q8K] = q;
+    if (i % Q8K == 0) y[i / Q8K].ds = q8_1_ds(d, sum);
+    // the four-lane partial of this lane's group, then the partner lane 16 away (the other 4-byte word)
+    int v = (int) q;
+    v += __shfl_xor(v, 1, WARP);
+    v += __shfl_xor(v, 2, WARP);
+    const int other = __shfl_xor(v, 16, WARP);
+    const int lane = i % Q8K;
+    if (lane < 16 && (lane & 3) == 0) {
+        const int block = i / Q8K;
+        sums[(std::size_t) block * 4 + lane / 4] = (int16_t) (v + other);
+    }
+}
+
 __launch_bounds__(QUANT_THREADS, 1)
 __global__ void native_swiglu_quantize_q8_1_kernel(const float* __restrict__ gate,
                                                    const float* __restrict__ up,
@@ -1369,6 +1397,63 @@ struct Q4KPreTraits {
         return dm4f.x * sumf_d - dm4f.y * sumf_m;
     }
 };
+// Q4_K's multi-column path with the min correction's activation sum taken from the precomputed group sums
+// (native_quantize_q8_1_with_group_sums): dot1 (weight x activation) is the reference's two DP4A calls, dot2 is read
+// as a column sum. The integer values and the fp32 accumulation order are the reference's, so the bits are equal.
+struct Q4KSumTraits {
+    using Block = Q4KBlock;
+    static constexpr int DIV = QK, T = QI / VDR, KBY = QK / Q8K, BPI = VDR * WARPS * WARP / QI;
+    __device__ static int kqs(int tid) { return VDR * (tid % (QI / VDR)); }
+    struct W { int v[2]; uint16_t aux[2]; half2 dm; int bq8_offset; };
+    __device__ static W load(const Block* __restrict__ bq4, int iqs) {
+        W r;
+        r.bq8_offset = 2 * ((iqs / 2) / 4);
+        const int* ql = reinterpret_cast<const int*>(bq4->qs + 16 * r.bq8_offset + 4 * ((iqs / 2) % 4));
+        r.v[0] = ql[0];
+        r.v[1] = ql[4];
+        const uint16_t* scales = reinterpret_cast<const uint16_t*>(bq4->scales);
+        const int j = r.bq8_offset / 2;
+        const int jm = j & 1;
+        const uint32_t s0 = scales[jm];
+        const uint32_t s2 = scales[jm + 2];
+        const uint32_t s4 = scales[jm + 4];
+        const uint32_t hi = uint32_t(-int32_t(j >= 2));
+        r.aux[0] = uint16_t(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+        r.aux[1] = uint16_t(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+        r.dm = bq4->dm;
+        return r;
+    }
+    // col_sums: the sums of this activation column at the two Q8 blocks of the current k-block
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ bq8, const int16_t* __restrict__ col_sums,
+                                  int iqs) {
+        int u[4];
+        float d8[2];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const Q81Block* bq8i = bq8 + r.bq8_offset + i;
+            d8[i] = __low2float(bq8i->ds);
+            const int* q8 = reinterpret_cast<const int*>(bq8i->qs) + ((iqs / 2) % 4);
+            u[2 * i] = q8[0];
+            u[2 * i + 1] = q8[4];
+        }
+        const uint32_t scm = pack_scale_min(r.aux);
+        const int jg = (iqs / 2) % 4;
+        const int dot2[2] = {(int) col_sums[(std::size_t(r.bq8_offset) + 0) * 4 + jg],
+                             (int) col_sums[(std::size_t(r.bq8_offset) + 1) * 4 + jg]};
+        float sumf_d = 0.0f;
+        float sumf_m = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int v0i = (r.v[0] >> (4 * i)) & 0x0f0f0f0f;
+            const int v1i = (r.v[1] >> (4 * i)) & 0x0f0f0f0f;
+            const int dot1 = DP4A(v1i, u[2 * i + 1], DP4A(v0i, u[2 * i], 0));
+            sumf_d += d8[i] * (dot1 * (int) packed_byte(scm, i));
+            sumf_m += d8[i] * (dot2[i] * (int) packed_byte(scm, 2 + i));
+        }
+        const float2 dm4f = __half22float2(r.dm);
+        return dm4f.x * sumf_d - dm4f.y * sumf_m;
+    }
+};
 struct Q20Traits {
     using Block = Q20Block;
     static constexpr int DIV = 64, T = 2, KBY = 2, BPI = WARPS * WARP / 2;
@@ -1692,6 +1777,64 @@ __global__ void native_mmvq_multi_pipe_kernel(const typename F::Block* __restric
                                               const Q81Block* __restrict__ x,
                                               float* __restrict__ y, int n_in, int n_out) {
     mmvq_multi_body_pipe<F, NCOLS, NW>(w, x, y, n_in, n_out, int(blockIdx.x));
+}
+
+// Q4_K multi-column with the activation group sums: mmvq_multi_body's loop and reduction, with Q4KSumTraits::apply
+// reading the min correction's dot from the sums buffer instead of computing it per row.
+template<int NCOLS, int NW, int ROWS>
+__device__ __forceinline__ void mmvq_multi_body_q4sum(const Q4KBlock* __restrict__ w, const Q81Block* __restrict__ x,
+                                                      const int16_t* __restrict__ sums, float* __restrict__ y, int n_in,
+                                                      int n_out, int bx) {
+    using F = Q4KSumTraits;
+    constexpr int BPI = F::BPI * NW / WARPS;
+    const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
+    const int row0 = ROWS * bx;
+    const int blocks_per_row = n_in / F::DIV;
+    pdl_wait();
+    const int x_stride = n_in / Q8K;
+    float tmp[NCOLS][ROWS] = {};
+    for (int kbx = tid / F::T; kbx < blocks_per_row; kbx += BPI) {
+        const int kby = kbx * F::KBY;
+        const int kqs = F::kqs(tid);
+#pragma unroll
+        for (int i = 0; i < ROWS; ++i) {
+            if (row0 + i < n_out) {
+                const std::size_t block = std::size_t(row0 + i) * blocks_per_row + kbx;
+                const Q4KSumTraits::W wv = F::load(w + block, kqs);
+#pragma unroll
+                for (int j = 0; j < NCOLS; ++j)
+                    tmp[j][i] += F::apply(wv, x + std::size_t(j) * x_stride + kby,
+                                          sums + (std::size_t(j) * x_stride + kby) * 4, kqs);
+            }
+        }
+    }
+    __shared__ float partial[NW - 1 > 0 ? NW - 1 : 1][NCOLS][ROWS][WARP];
+    if (threadIdx.y > 0) {
+#pragma unroll
+        for (int j = 0; j < NCOLS; ++j)
+#pragma unroll
+            for (int i = 0; i < ROWS; ++i) partial[threadIdx.y - 1][j][i][threadIdx.x] = tmp[j][i];
+    }
+    __syncthreads();
+    if (threadIdx.y > 0) return;
+#pragma unroll
+    for (int j = 0; j < NCOLS; ++j) {
+#pragma unroll
+        for (int i = 0; i < ROWS; ++i) {
+#pragma unroll
+            for (int l = 0; l < NW - 1; ++l) tmp[j][i] += partial[l][j][i][threadIdx.x];
+            tmp[j][i] = warp_sum(tmp[j][i]);
+            if (threadIdx.x == i && row0 + i < n_out) y[std::size_t(j) * n_out + row0 + i] = tmp[j][i];
+        }
+    }
+}
+
+template<int NCOLS, int NW, int ROWS>
+__launch_bounds__(NW * WARP, (ROWS <= 2 ? 4 : 1))
+__global__ void native_q4_k_mmvq_sum_kernel(const Q4KBlock* __restrict__ w, const Q81Block* __restrict__ x,
+                                            const int16_t* __restrict__ sums, float* __restrict__ y, int n_in,
+                                            int n_out) {
+    mmvq_multi_body_q4sum<NCOLS, NW, ROWS>(w, x, sums, y, n_in, n_out, int(blockIdx.x));
 }
 
 template<typename F, int NCOLS>
@@ -2888,6 +3031,20 @@ void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols, voi
     launch_check();
 }
 
+void native_quantize_q8_1_with_group_sums(const float* x, void* x_q8_1, int16_t* sums, int n_in, int ncols,
+                                          void* stream) {
+    validate_quant_shape(n_in, ncols);
+    validate_pointer(x);
+    validate_pointer(x_q8_1);
+    validate_pointer(sums);
+    validate_stream(stream);
+    const int n_total = n_in * ncols;
+    const unsigned blocks = unsigned((std::size_t(n_total) + QUANT_THREADS - 1) / QUANT_THREADS);
+    launch_pdl(native_quantize_q8_1_sums_kernel, dim3(blocks), dim3(QUANT_THREADS), 0, static_cast<hipStream_t>(stream),
+               x, static_cast<Q81Block*>(x_q8_1), sums, n_total);
+    launch_check();
+}
+
 void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_1,
                                  int n_in, int ncols, void* stream) {
     validate_quant_shape(n_in, ncols);
@@ -3062,6 +3219,7 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
         launch_check();
         return;
     }
+
     const auto* w = static_cast<const Q4KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<hipStream_t>(stream);
@@ -3080,6 +3238,50 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
         native_q4_k_mmvq_kernel<WARPS><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
     } else {
         native_q4_k_mmvq_kernel<1><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+    }
+    launch_check();
+}
+
+void native_q4_k_mmvq_with_group_sums(const void* weights, const void* x_q8_1, const int16_t* sums, float* y,
+                                      int n_in, int n_out, int ncols, void* stream) {
+    validate_quant_shape(n_in, ncols);
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(sums);
+    validate_pointer(y);
+    validate_stream(stream);
+    if (ncols == 1) {   // the ncols == 1 path has no multi-column rows and computes its own sum
+        native_q4_k_mmvq(weights, x_q8_1, y, n_in, n_out, 1, stream);
+        return;
+    }
+    if (!g_multi_exact) {
+        native_q4_k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+        return;
+    }
+    const auto s = static_cast<hipStream_t>(stream);
+    const auto* w = static_cast<const Q4KBlock*>(weights);
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const dim3 threads(WARP, WARPS);
+    const bool tall = n_in / Q4KSumTraits::DIV >= Q4KSumTraits::BPI;
+    switch (ncols) {
+#define BASALT_Q4SUM_CASE(NC)                                                                                     \
+    case NC:                                                                                                      \
+        if (tall)                                                                                                 \
+            launch_pdl(native_q4_k_mmvq_sum_kernel<NC, WARPS, 1>, dim3(unsigned(n_out)), threads, 0, s, w, x, \
+                       sums, y, n_in, n_out);                                                                     \
+        else                                                                                                      \
+            launch_pdl(native_q4_k_mmvq_sum_kernel<NC, WARPS, 2>, dim3(unsigned((std::size_t(n_out) + 1) / 2)), \
+                       threads, 0, s, w, x, sums, y, n_in, n_out);                                                \
+        break;
+        BASALT_Q4SUM_CASE(2)
+        BASALT_Q4SUM_CASE(3)
+        BASALT_Q4SUM_CASE(4)
+        BASALT_Q4SUM_CASE(5)
+        BASALT_Q4SUM_CASE(6)
+        BASALT_Q4SUM_CASE(7)
+        BASALT_Q4SUM_CASE(8)
+#undef BASALT_Q4SUM_CASE
+        default: throw std::invalid_argument("native MMVQ multi-column launch requires 2 <= ncols <= 8");
     }
     launch_check();
 }
