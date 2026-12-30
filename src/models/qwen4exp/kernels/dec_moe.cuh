@@ -794,8 +794,12 @@ template<int TG> int dm_glue1_blocks() {
     return b[dev];
 }
 
+// The K = 40 down formats use four 8-lane rows per warp; Q2_0 uses two 16-lane rows.
+template<int TD> __host__ __device__ constexpr bool dm_down40_format() { return TD == 20 || TD == 7 || TD == 6; }
+__host__ __device__ constexpr bool dm_down40_format_type(int type) { return type == 20 || type == 7 || type == 6; }
+
 // rows per down work item: native_down_multi_kernel's block rows at n_ff == 640
-template<int TD> __host__ __device__ constexpr int dm_down_rows() { return TD == 42 ? 16 : 8; }
+template<int TD> __host__ __device__ constexpr int dm_down_rows() { return dm_down40_format<TD>() ? 32 : TD == 42 ? 16 : 8; }
 
 // The SwiGLU product and its q8_1 blocks for entries [e0, e1) into shared memory (swiglu_q8_1_entries_kernel's values).
 __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up, int e0,
@@ -819,7 +823,34 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
     const int nb = (int) (L.n_ff / Fmt<TD>::qk);
     (void) nb;
     const int hb = (int) (L.n_ff / 32);   // q8_1 blocks a row: the stride of the group's entries in s_hq
-    if constexpr (TD == 42) {
+    if constexpr (dm_down40_format<TD>()) {
+        const int rl = tid >> 3, r = rb * 32 + rl, t = tid & 7;
+        if (r >= L.n_embd) return;
+        const uint8_t* wr = rows + (size_t) rl * L.d_row;
+        for (int e = e0; e < e1; e += GRP_NC) {
+            const int n = min(GRP_NC, e1 - e), b = (e - e0) * hb;
+            if (n == 1) {
+                const int off1[1] = { b };
+                float s1[1];
+                row_dot_40_sub8<TD, 1, true>(wr, s_hq, off1, 1, t, s1);
+                if (t == 0) s_out[(e - e0) * ROWS + rl] = s1[0];
+            } else if (n == 2) {
+                const int off2[2] = { b, b + hb };
+                float s2[2];
+                row_dot_40_sub8<TD, 2, true>(wr, s_hq, off2, 2, t, s2);
+                if (t < 2) s_out[(e - e0 + t) * ROWS + rl] = s2[t];
+            } else {
+                int off[GRP_NC];
+#pragma unroll
+                for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
+                float s[GRP_NC];
+                row_dot_40_sub8<TD, GRP_NC>(wr, s_hq, off, n, t, s);
+#pragma unroll
+                for (int c = 0; c < GRP_NC; ++c)
+                    if (c < n && t == c) s_out[(e - e0 + c) * ROWS + rl] = s[c];
+            }
+        }
+    } else if constexpr (TD == 42) {
         const int rl = tid >> 4, r = rb * 16 + rl, t = tid & 15;
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) rl * L.d_row;
