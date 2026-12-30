@@ -143,14 +143,13 @@ add_library(model_museglimmer_prefill STATIC ${_museglimmer_prefill_device_sourc
   src/models/museglimmer/prefill/experts.cpp
   src/models/museglimmer/prefill/expert_fused.cpp
   src/models/museglimmer/prefill/expert_mmq.cpp
-  src/models/museglimmer/prefill/expert_fp4.cpp
   src/models/museglimmer/prefill/expert_fp16.cpp
   src/models/museglimmer/prefill/peer_experts.cpp
   src/models/museglimmer/prefill/expert_stream.cpp
   src/models/museglimmer/prefill/combine.cpp
   src/models/museglimmer/prefill/handoff.cpp)
 target_include_directories(model_museglimmer_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
-target_link_libraries(model_museglimmer_prefill PUBLIC model_museglimmer_engine ${_gpu_blas_target} ${_gpu_runtime_target})
+target_link_libraries(model_museglimmer_prefill PUBLIC model_museglimmer_engine mmq ${_gpu_blas_target} ${_gpu_runtime_target})
 
 # The host library: the adapter, the loader, the serve layer and the CLI of the qwen4exp frame, for Muse Glimmer.
 add_library(model_museglimmer STATIC src/models/museglimmer/adapter.cpp src/models/museglimmer/flags.cpp
