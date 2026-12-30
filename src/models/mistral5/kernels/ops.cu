@@ -311,7 +311,7 @@ __device__ __forceinline__ uint32_t warp_scan_incl(uint32_t v, int lane, uint32_
         const uint32_t u = __shfl_up_sync(kMask, v, o, 32);
         if (lane >= o) v += u;
     }
-    total = __shfl_sync(0xffffffffu, v, 31, 32);
+    total = __shfl_sync(kMask, v, 31, 32);
     return v;
 }
 
