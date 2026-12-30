@@ -1026,8 +1026,6 @@ static void mul_mat_q_load_J(const size_t smpbo) {
         if (nbytes_shared > 0 && (size_t) nbytes_shared <= smpbo) {
 
             mul_mat_q_raise_smem<type, J, fallback>(nbytes_shared);
-            if (ggml_hip_mmq_get_stream_k(type, J, fallback))
-
         }
         mul_mat_q_load_J<type, fallback, J + 8>(smpbo);
     }

@@ -2201,6 +2201,8 @@ void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, in
 
 }  // namespace
 
+}  // namespace
+
 void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                            void* stream, float softcap) {
     validate_planes_shape(n_in, ncols, 32);
