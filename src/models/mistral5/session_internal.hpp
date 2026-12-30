@@ -181,6 +181,7 @@ private:
     bool stale_ = false;
     float* d_bias_ = nullptr;
     float* d_bias_tmp_ = nullptr;
+    bool d_bias_active_ = false;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;
     int history_len_ = 0;
