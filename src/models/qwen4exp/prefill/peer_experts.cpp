@@ -48,7 +48,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     // a group's blobs out of the peer's slots into the MMQ layout of a group buffer (peer_down_at)
     const size_t gub = mmq_gub, gb = mmq_gb, ub = mmq_ub, db = mmq_db, down_at = peer_down_at(mmq_plan());
     const bool native = lay.native;
-    const size_t up_off = f.up_off, down_off = f.down_off, tail = f.tail, bytes = f.bytes;
+    const size_t up_off = f.up_off, down_off = f.down_off;
     L.gu_stride = gub;
     L.down_off = down_at;
     L.d_stride = db;
@@ -57,17 +57,16 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         for (size_t q = 0; q < blobs.size(); ++q) {
             const uint8_t* bd = blobs[q].first;
             if (native)
-                mmq::gather_native(bd, bd + up_off, gb, bd + down_off, db, grp + q * gub, grp_d + q * db, stream,
-                                   tail ? bd + bytes - tail : nullptr, grp_scales(grp_d) + 4 * q, ub);
+                mmq::gather_native(bd, bd + up_off, gb, bd + down_off, db, grp + q * gub, grp_d + q * db,
+                                   stream, ub);
             else
                 mmq::gather_q2(bd, grp + q * gub, grp_d + q * db, stream);
         }
         hip_check_log(hipMemsetAsync(grp + blobs.size() * gub, 0, MMQ_TAIL, (hipStream_t) stream), "hipMemsetAsync");
         hip_check_log(hipMemsetAsync(grp_d + blobs.size() * db, 0, MMQ_TAIL, (hipStream_t) stream), "hipMemsetAsync");
     };
-    L.act = [native, tail, down_at](const float* gu, float* h, const PeerShare::Launch& lv, void* stream) {
-        const float* sc = native && tail ? grp_scales((uint8_t*) lv.stage + down_at) + 4 * lv.q0 : nullptr;
-        mmq::swiglu(gu, h, lv.rows, (int) FF, !native, stream, sc, lv.bounds, lv.n);
+    L.act = [native](const float* gu, float* h, const PeerShare::Launch& lv, void* stream) {
+        mmq::swiglu(gu, h, lv.rows, (int) FF, !native, stream);
     };
     return P.share->run(L, m.mixed, (int) T, ex, m.Dm + (size_t) rows_local * N, m.cs, err);
 }

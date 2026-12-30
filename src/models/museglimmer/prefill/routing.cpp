@@ -6,7 +6,6 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/models/museglimmer/decode/layout.hpp"
 #include "basalt/models/museglimmer/prefill/moe_fused.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
 #include "basalt/log.hpp"
