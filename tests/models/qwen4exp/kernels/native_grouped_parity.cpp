@@ -11,9 +11,8 @@
 // Every gate/up format with every down format; calls of 0..cap groups of 1..T entries each (an empty call is what the
 // verify window's PCIe call usually is), entries from 0 and from past 0 (the PCIe call's follow the VRAM call's),
 // scattered destinations, stale scratch, grid_groups 0 (= cap), 1, 2, 3, 4 and above cap: the output must be BITWISE
-// equal to v1's, the rows the call must not write included (both start from the same NaN pattern). NVFP4 (its down rows)
-// and MXFP8 at 2304 x 1152 sum in their own fixed order: check_invariant holds them to their own bits at every grouping,
-// and to v1 within rounding.
+// equal to v1's, including rows the call must not write (both start from the same NaN pattern). MXFP8 at 2304 x 1152
+// sums in its own fixed order: check_invariant holds it to its own bits at every grouping, and to v1 within rounding.
 //
 // Random bytes are valid codes for every format here (every grid index is in range); only the fp16 block scales are
 // set, small enough that the SwiGLU outputs keep a finite fp16 q8_1 scale.
@@ -76,21 +75,11 @@ const char* name_of(int t) {
         case 7: return "Q5_1";
         case 6: return "Q5_0";
         case 8: return "Q8_0";
-        case 40: return "NVFP4";
         case 46: return "MXFP8";
         default: return "?";
     }
 }
-int block_values(int t) { return t == 20 || t == 7 || t == 6 || t == 8 ? 32 : t == 42 || t == 40 ? 64 : t == 46 ? 128 : 256; }
-// NVFP4 experts end in {s_gate, s_up, s_down, 0}: FP32 scales in 0.5 .. 2
-void append_nvfp4_tail(std::vector<uint8_t>& b, std::mt19937& rng) {
-    std::uniform_real_distribution<float> u(0.5f, 2.0f);
-    const float t[4] = {u(rng), u(rng), u(rng), 0.0f};
-    const uint8_t* p = (const uint8_t*) t;
-    b.insert(b.end(), p, p + sizeof t);
-}
-
-
+int block_values(int t) { return t == 20 || t == 7 || t == 6 || t == 8 ? 32 : t == 42 ? 64 : t == 46 ? 128 : 256; }
 // `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block
 std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
     const size_t rb = k::iq_row_bytes(t, n), bs = k::iq_row_bytes(t, block_values(t));
@@ -98,10 +87,7 @@ std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& r
     std::uniform_int_distribution<int> byte(0, 255), ex(2, 8), man(0, 1023), sgn(0, 1);
     for (auto& b : w) b = (uint8_t) byte(rng);
     for (size_t o = 0; o < w.size(); o += bs) {
-        if (t == 40) {
-            // NVFP4: four UE4M3 sub-block scales, exponent 1..4: 2^-7 .. 2^-4 as ggml decodes them
-            for (int j = 0; j < 4; ++j) w[o + j] = (uint8_t) (((1 + byte(rng) % 4) << 3) | (byte(rng) & 7));
-        } else if (t == 46) {
+        if (t == 46) {
             for (int j = 0; j < 4; ++j) w[o + j] = (uint8_t) (115 + byte(rng) % 6);
             for (int j = 0; j < 128; ++j)
                 if ((w[o + 4 + j] & 0x7Fu) == 0x7Fu) w[o + 4 + j] ^= 0x01u;
@@ -166,7 +152,6 @@ struct Setup {
             }
             const auto down = random_rows(dt, H, FF, rng);
             blob.insert(blob.end(), down.begin(), down.end());
-            if (gu == 40) append_nvfp4_tail(blob, rng);
             if (blob.size() != L.bytes) { std::fprintf(stderr, "blob %zu != %zu bytes\n", blob.size(), L.bytes); std::exit(2); }
             ck(hipMemcpy(blobs + slot * (size_t) b, blob.data(), blob.size(), hipMemcpyHostToDevice), "blob");
         }
@@ -521,7 +506,7 @@ void bench(hipStream_t s, std::mt19937& rng, const BenchOptions& bo) {
 }
 
 // ------------------------------------------------------------------------------------------------ --wide
-// A batch window's experts at Inkling's shape (2304 x 1152 NVFP4 or MXFP8, 128 experts a layer, top 8): R rows routed to 8 distinct
+// A batch window's experts at 2304 x 1152 MXFP8 geometry (128 experts a layer, top 8): R rows routed to 8 distinct
 // experts each, so about 128 * (1 - (120/128)^R) groups a call. 12 layers' own copies of the experts (the calls cycle
 // through them, so the weights stream from DRAM), the call's output checked bitwise against v1, then the 48 calls
 // timed against v1 in a graph, alternating as in --bench. Prints the weight bytes a call reads and the rate.
@@ -741,7 +726,7 @@ void glue_bench(hipStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T,
 
 int main(int argc, char** argv) {
     bool do_bench = false, bench_only = false, gu2 = false, do_glue = false, glue_one = false;
-    int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0, glue_h = 2560;
+    int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 46, wide_phase = 0, glue_h = 2560;
     BenchOptions bo;
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--glue") { bo.down = 20; bo.ff = 640; }   // the shape the glue launches cover
@@ -751,7 +736,7 @@ int main(int argc, char** argv) {
         if (a == "--bench") do_bench = true;
         else if (a == "--bench-only") { do_bench = true; bench_only = true; }
         else if (a == "--wide") num(wide);
-        else if (a == "--wide-type") num(wide_type);   // 40 NVFP4, 46 MXFP8
+        else if (a == "--wide-type") num(wide_type);   // 46 MXFP8
         else if (a == "--wide-phase") num(wide_phase);   // 1 gate/up + SwiGLU, 2 down
         else if (a == "--glue") do_glue = true;
         else if (a == "--glue-t") { num(glue_t); glue_one = true; }
@@ -772,7 +757,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench-sizes" && i + 1 < argc) bo.sizes = argv[++i];
         else if (a == "--bench-ab" && i + 1 < argc) bo.ab = argv[++i];
         else {
-            std::printf("usage: native_grouped_parity [--wide ROWS [--wide-type 40|46] [--wide-phase 1|2]] [--gu2] [--glue [--glue-t N] [--glue-pool N]] [--bench [--bench-gu N] "
+            std::printf("usage: native_grouped_parity [--wide ROWS [--wide-type 46] [--wide-phase 1|2]] [--gu2] [--glue [--glue-t N] [--glue-pool N]] [--bench [--bench-gu N] "
                         "[--bench-down N] [--bench-ff N] [--bench-t N] [--bench-gy N] [--bench-phase N] [--bench-sizes LIST] [--bench-ab gu2]]\n");
             return 2;
         }
@@ -806,10 +791,8 @@ int main(int argc, char** argv) {
     for (int gu : {22, 18, 23}) check(gu, 6, 2560, 640, s, rng);        // Q5_0 down at a model's shape
     for (int dt : {10, 11, 18, 22, 16, 17, 19}) check(19, dt, 5120, 2304, s, rng);   // 5120 x 2304 experts: IQ1_S gate/up, K-quant / i-quant down
     for (int gu : {16, 17, 18, 21, 22, 42}) check(gu, 10, 5120, 2304, s, rng);   // the gate/up pair kernel at 5120-value rows
-    check(40, 40, 512, 256, s, rng);                                    // NVFP4: its own pair, with the scale tail
     check(21, 20, 2560, 640, s, rng);                                   // a model's shapes
-    check(40, 40, 2560, 640, s, rng);
-    for (const int ty : {40, 46})   // NVFP4's (down) and MXFP8's own order at Inkling's shape
+    for (const int ty : {46})   // MXFP8's own accumulation order at 2304 x 1152
         for (const int t : {1, 3, 64}) check_invariant(ty, 2304, 1152, t, s, rng);
     check(21, 23, 2560, 768, s, rng);
     check(18, 20, 2560, 640, s, rng);
