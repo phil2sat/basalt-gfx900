@@ -1,29 +1,26 @@
-# src/models/mistral5/mistral5.cmake - the Mistral 5 model: its kernels, its library and its tests.
+# Mistral 5 Nano: preserve the original GGUF tensor contract and the IQ2 expert path.
+
 set(_mistral5_kernel_sources
   src/models/mistral5/kernels/ops.cu
-  src/models/mistral5/kernels/sdsa.cu
-  src/models/mistral5/kernels/vision.cu)
+  src/models/mistral5/kernels/prefill_ops.cu)
 set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
 add_library(mistral5_kernels STATIC ${_mistral5_kernel_sources})
-target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(mistral5_kernels PUBLIC ${_gpu_runtime_target})
+target_include_directories(mistral5_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
+
 add_library(model_mistral5 STATIC
   src/models/mistral5/adapter.cpp
-  src/models/mistral5/pack.cpp
   src/models/mistral5/model.cpp
-  src/models/mistral5/prompt.cpp
-  src/models/mistral5/experts.cpp
-  src/models/mistral5/session.cpp
-  src/models/mistral5/session_decode.cpp
-  src/models/mistral5/session_forward.cpp
-  src/models/mistral5/session_mtp.cpp
-  src/models/mistral5/session_prompt.cpp
-  src/models/mistral5/vision.cpp)
+  src/models/mistral5/pack.cpp
+  src/models/mistral5/tensor.cpp
+  src/models/mistral5/cpu/mat.cpp
+  src/models/mistral5/engine.cpp
+  src/models/mistral5/prefill.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-  PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
 target_link_libraries(model_mistral5 PUBLIC
-  model tokenizer engine_session mistral5_kernels expert_tier tiers kernels kernels_cpu mmq
-  core vision_core ${_gpu_blas_target} ${_gpu_runtime_target})
+  model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
+  model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   add_executable(mistral5_fp8_e4m3_test tests/models/mistral5/fp8_e4m3_test.cpp)
