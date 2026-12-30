@@ -1120,23 +1120,37 @@ class Service:
         return history, gen
 
     def _continue_lead(self, messages, tools, kwargs):
-        """(cont, thinking_open): the text of a final assistant message this request continues, and whether that text
-        itself opens the thinking (the client wrote the tag it prefills).  A prefill without it - a client's own
-        "start reply with" such as '<THINK> Denk Prozess: 1. ' - continues as content: the model writes its answer
-        there, not inside a thinking the prompt forced open.  None: no continuation."""
+        """(cont, thinking_open): the continued text and whether it opens the model's reasoning block."""
         cont = self.continue_text(messages)
         if cont is None:
             return None
+        head = messages[:-1]
+        history = self._render(head, tools, kwargs, False)
+        with_gen = self._render(head, tools, kwargs, True)
+        gen = with_gen[len(history):] if with_gen.startswith(history) else ""
+        if not gen:
+            # A template without a generation prompt lets the model write its own thinking opener.
+            return "", False
         mark = self.literals.get("<think>")
-        opens = any(cont.startswith(t) for t in
-                    [x for x in ("<think>\n", "<think>", mark + "\n" if mark else None, mark) if x])
+        opens = gen.endswith("<think>") or gen.endswith("<think>\n")
+        if opens:
+            sep = "\n" if gen.endswith("<think>\n") else ""
+            for tag in [t for t in ((mark + sep if mark else None), mark, "<think>" + sep, "<think>") if t]:
+                if cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    break
+        elif self.dialect.think_open:
+            # Some models write their own opening token instead of receiving it from the template.
+            for tag in [t for t in (self.dialect.think_open, self.dialect.think_open + "\n", mark,
+                                    mark + "\n" if mark else None, "<think>\n", "<think>") if t]:
+                if cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    opens = True
+                    break
         return cont, opens
 
     def prefill_lead(self, messages, tools, kwargs):
-        """(text, channel) of the continuation this request's final assistant message is: the text as it belongs to the
-        *reply* and the channel it opens.  llama.cpp's continue_final_message returns the continued text in the reply,
-        so a client's "start reply with" is the beginning of the answer (or of its thinking: channel "reasoning" when
-        the generation prompt opened the thinking, else "content").  None: no continuation."""
+        """(text, channel) of the continuation this request's final assistant message is."""
         kwargs = self.minimal_off(self.thinking_kwargs(kwargs))
         if kwargs.get("reasoning_effort") not in (None, ""):
             kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
@@ -1145,11 +1159,8 @@ class Service:
         if lead is None or not lead[0]:
             return None
         text, opens = lead
-        if opens:
-            for tag in ("<think>\n", "<think>"):
-                if text.startswith(tag):
-                    text = text[len(tag):]
-                    break
+        if opens and text.startswith("\n"):
+            text = text[1:]
         return text, ("reasoning" if opens else "content")
 
     def render_prompt(self, messages, tools, kwargs, add_generation_prompt=True, continue_final=True) -> str:
@@ -1166,7 +1177,9 @@ class Service:
         if lead is None:
             return self._render(messages, tools, kwargs, add_generation_prompt)
         history, gen = self._lead_gen(messages[:-1], tools, kwargs)
-        return history + gen + lead[0]
+        opened = gen.endswith("<think>") or gen.endswith("<think>\n")
+        tag = self.dialect.think_open if (lead[1] and not opened) else ""
+        return history + gen + tag + lead[0]
 
     def _render(self, messages, tools, kwargs, add_generation_prompt=True) -> str:
         """The template rendered as asked; with `effort_end`, the effort turn is split off (`render_prompt`)."""
