@@ -62,19 +62,10 @@ struct MmqPlan {
     size_t gu_max = 0, d_max = 0;
 };
 
-// A chunk shorter than this leaves most expert tiles nearly empty and the per-expert launches dominate: MMQ is faster.
-constexpr int64_t FP4_MIN_TOKENS = 1024;
 // The peer card takes the rows of routed-only chunks up to this size, no more: past it a slower peer's share binds the
 // chunk.
 constexpr int64_t kPeerSlowRows = 2559;
 constexpr size_t al256(size_t v) { return (v + 255) & ~(size_t) 255; }
-
-struct Fp4Ptrs {
-    uint8_t *a4x, *a4h;
-    float *gsx, *gsh;
-    int32_t *toh, *rel;
-};
-// Where the FP4 path's tables sit in Xq (the layer's token planes) and Hq (a group's H), as moe_bufs sized them.
 
 const MmqPlan& mmq_plan();
 float* grp_scales(uint8_t* grp_d);
@@ -88,11 +79,5 @@ uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_ba
                        const basalt::models::museglimmer::kernels::QsaShapes& s);
 uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused);
 bool fused_layout(size_t T, bool src);
-bool fp4_pack();
-size_t fp4_x_bytes(size_t rows, int64_t ne);
-size_t fp4_h_bytes(size_t rows);
-bool fp4_every_layer();
-size_t group_rows_cap(size_t T);
-Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t n_expert);
 
 }  // namespace basalt::models::museglimmer::prefill::detail
