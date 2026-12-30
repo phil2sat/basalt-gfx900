@@ -1,6 +1,6 @@
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
-// src/prefill/moe_mmq.cu - see include/basalt/prefill/moe_mmq.hpp.  llama.cpp's MMQ (ggml-cuda, MIT) lives in
+// src/prefill/moe_mmq.cu - see include/basalt/prefill/moe_mmq.hpp.  llama.cpp's MMQ (GFX900 HIP, MIT) lives in
 // src/prefill/mmq/; mmq_host.cu supplies the host symbols it references.
 #include "basalt/prefill/moe_mmq.hpp"
 
@@ -155,11 +155,7 @@ void with_type(ggml_type t, F&& f) {
 }  // namespace
 
 bool built() {
-#if defined(__HIP_PLATFORM_AMD__)
     return true;
-#else
-    return false;
-#endif
 }
 
 bool supported(int t) {
@@ -184,12 +180,12 @@ bool fits(int t, int64_t w_rows) {
     // mul_mat_q_case's choice: the "fallback" configs when the rows are not a multiple of 128; then
     // mul_mat_q_switch_J's loop - a tile size whose config exists for this card and fits its shared memory
     const bool fallback = w_rows % 128 != 0;
-    const ggml_cuda_device_info& info = ggml_cuda_info();
+    const ggml_hip_device_info& info = ggml_hip_info();
     for (int id = 0; id < info.device_count; ++id) {
         const size_t smpbo = info.devices[id].smpbo;
         bool any = false;
         for (int J = 8; J <= 128 && !any; J += 8) {
-            const ggml_cuda_mmq_config c = ggml_cuda_mmq_get_config((ggml_type) t, J, fallback);
+            const ggml_hip_mmq_config c = ggml_hip_mmq_get_config((ggml_type) t, J, fallback);
             any = c.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(c) <= smpbo;
         }
         if (!any) {
@@ -233,7 +229,7 @@ int64_t q8_blocks(int64_t cols) { return pad512(cols) / (4 * QK8_1); }
 
 void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols, int64_t ld, int64_t rows, void* stream) {
     if (rows <= 0) return;
-    quantize_mmq_q8_1_cuda(x, ids, xq, (ggml_type) t, cols, ld, rows * ld, rows * ld, pad512(cols), rows, 1, 1,
+    quantize_mmq_q8_1_hip(x, ids, xq, (ggml_type) t, cols, ld, rows * ld, rows * ld, pad512(cols), rows, 1, 1,
                            (hipStream_t) stream);
     ck(hipGetLastError(), "quantize");
 }
@@ -241,9 +237,9 @@ void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols,
 Context::Context() {
     int dev = 0;
     hip_check_log(hipGetDevice(&dev), "hipGetDevice");
-    ctx_ = new ggml_backend_cuda_context(dev);
+    ctx_ = new ggml_backend_hip_context(dev);
 }
-Context::~Context() { delete (ggml_backend_cuda_context*) ctx_; }
+Context::~Context() { delete (ggml_backend_hip_context*) ctx_; }
 
 void Context::run(const Product& p, void* stream) {
     if (p.n <= 0 || p.max_rows <= 0) return;
@@ -256,7 +252,7 @@ void Context::run(const Product& p, void* stream) {
                         p.n, p.n, (int64_t) (p.expert_bytes / ggml_type_size(t)), 0, 0,
                         1, 1, 0, 0, 0,
                         p.max_rows, opt};
-    auto& ctx = *(ggml_backend_cuda_context*) ctx_;
+    auto& ctx = *(ggml_backend_hip_context*) ctx_;
     const hipStream_t s = (hipStream_t) stream;
     with_type(t, [&](auto c) { mul_mat_q_case<decltype(c)::value>(ctx, a, s); });
     ck(hipGetLastError(), "mul_mat_q");
