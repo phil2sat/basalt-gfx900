@@ -59,6 +59,10 @@ class Arch:
         """Layers of the source that are the drafter's: written to mtp/* sections instead of the main ones."""
         return []
 
+    def pack_kv(self, kv: dict) -> dict:
+        """Metadata stored in meta.gguf_kv; architecture-specific implementations may rename their keys."""
+        return kv
+
     def hf_meta(self, hf_dir) -> dict:
         """Meta keys read from the Hugging Face directory (--hf-dir): the license text and the config."""
         return {}

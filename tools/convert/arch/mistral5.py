@@ -64,6 +64,18 @@ class Mistral5(Arch):
         if int(kv.get(P + "expert_count", 0) or 0) != 512:
             raise ConvertError(f"mistral5 has 512 experts a layer; the GGUF says {kv.get(P + 'expert_count')}")
 
+    def pack_kv(self, kv):
+        """Store Mistral's architecture metadata under the model's canonical name."""
+        out = {}
+        for key, value in kv.items():
+            if key.startswith(P):
+                out[self.name + "." + key[len(P):]] = value
+            elif key == "general.architecture" and value == self.gguf_architecture:
+                out[key] = self.name
+            else:
+                out[key] = value
+        return out
+
     def meta_extra(self, kv, tensors, own):
         return {
             "arch": self.name,

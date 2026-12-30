@@ -54,16 +54,20 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     std::string missing;
+    auto find_key = [&](const std::string& s) {
+        const Json* j = kv->get("mistral5." + s);
+        return j ? j : kv->get("nemochonk." + s);
+    };
     auto k = [&](const std::string& s) {
-        const Json* j = kv->get("nemochonk." + s);
-        if (!j && missing.empty()) missing = "nemochonk." + s;
+        const Json* j = find_key(s);
+        if (!j && missing.empty()) missing = "mistral5." + s + " / nemochonk." + s;
         return j;
     };
     auto num = [&](const std::string& s) {
         const Json* j = k(s);
         return j && j->is_number() ? j->num() : 0.0;
     };
-    auto opt = [&](const std::string& s, double d) { return num_or(kv->get("nemochonk." + s), d); };
+    auto opt = [&](const std::string& s, double d) { return num_or(find_key(s), d); };
     Geometry& g = p.geo;
     if (const Json* j = k("layer_pattern"); j && j->is_string()) g.pattern = j->s;
     g.n_embd = (int) num("embedding_length");
