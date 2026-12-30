@@ -22,6 +22,10 @@ Do not start the Mistral5 port or add further model adapters until this foundati
 
 ## Non-negotiable invariants
 
+- NVIDIA formats are forbidden: do not add NVFP4, NVFP8, or any NVFP* type, metadata, converter, test, decoder, CPU path, or HIP path. Do not retain them as generic GGML formats.
+- GFX900 has no WMMA. Do not add WMMA intrinsics, tensor-core code, SM120/Blackwell kernels, RDNA/GFX12 specializations, or architecture compatibility paths.
+- The only supported platform is Linux x86-64 on AMD GFX900 through native HIP/ROCm. Windows, ARM, CUDA, NVIDIA, and other GPU targets are out of scope.
+
 - Qwen4Exp already runs. Treat its current output, weight layouts, quantization behavior, launch geometry, state layout, and memory behavior as the regression reference.
 - Refactoring must not intentionally change Qwen4Exp mathematics or numerical ordering. A required numerical change needs an explicit parity result and a separate explanation.
 - GFX900 is physically wave64. Any existing logical wave32 behavior must be retained deliberately and tested; replacing CUDA-style shuffle names with similarly named HIP operations is not sufficient by itself.
