@@ -2,6 +2,7 @@
 // indexer's scores and top-k, and the attention over the chosen keys. A row's work is split by its own key count only, so
 // its bits do not depend on the rows beside it.
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/kernels/wave32.hpp"
 
 #include "basalt/models/mistral5/kernels/fp8_e4m3.hpp"
 #include <hip/hip_runtime.h>
@@ -20,12 +21,12 @@ void check(const char* what) {
 
 __device__ __forceinline__ float warp_max(float v) {
 #pragma unroll
-    for (int o = 16; o; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
+    for (int o = 16; o; o >>= 1) v = fmaxf(v, basalt::kernels::__shfl_xor_w32(v, o, 32));
     return v;
 }
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o; o >>= 1) v += basalt::kernels::__shfl_xor_w32(v, o, 32);
     return v;
 }
 
@@ -229,7 +230,7 @@ __global__ void __launch_bounds__(kTopThreads) idx_topk_kernel(const float* __re
         const uint32_t k = i < n ? order_key(s[i]) : 0u;
         const bool above = i < n && k > thr, tie = i < n && k == thr;
         // the ties before this one in the chunk
-        const unsigned tb = __ballot_sync(0xffffffffu, tie);
+        const unsigned tb = basalt::kernels::wave32_ballot(tie);
         const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
         __shared__ int wt[kTopThreads / 32];
         if (lane == 0) wt[w] = __popc(tb);
@@ -242,7 +243,7 @@ __global__ void __launch_bounds__(kTopThreads) idx_topk_kernel(const float* __re
         const unsigned lt = (1u << lane) - 1u;
         const int my_t = ties_taken + before_t + __popc(tb & lt);
         const bool take = above || (tie && my_t < (int) want);
-        const unsigned kb = __ballot_sync(0xffffffffu, take);
+        const unsigned kb = basalt::kernels::wave32_ballot(take);
         __syncthreads();
         if (lane == 0) warp_cnt[w] = __popc(kb);
         __syncthreads();
@@ -323,18 +324,18 @@ __global__ void __launch_bounds__(kAttnThreads) attend_kernel(const float* __res
                     const int i = half * (kSdsaHeadDim / 2) + ((j + 4 * kk) & (kSdsaHeadDim / 2 - 1));
                     d += sq[h][i] * sk[kk][i];
                 }
-            d += __shfl_xor_sync(0xffffffffu, d, 1);
+            d += basalt::kernels::__shfl_xor_w32(d, 1, 32);
             const float s = h < heads && kk < nt ? d * scale : -INFINITY;
             // the tile's max per head over its keys (the 16 lanes of the head)
             float m = s;
 #pragma unroll
-            for (int o = 8; o > 1; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+            for (int o = 8; o > 1; o >>= 1) m = fmaxf(m, basalt::kernels::__shfl_xor_w32(m, o, 32));
             const float mo = h < heads ? sm[h] : 0.f;
             const float mn = fmaxf(mo, m);
             const float p = kk < nt && h < heads ? expf(s - mn) : 0.f;
             float ps = half == 0 ? p : 0.f;
 #pragma unroll
-            for (int o = 8; o; o >>= 1) ps += __shfl_xor_sync(0xffffffffu, ps, o);
+            for (int o = 8; o; o >>= 1) ps += basalt::kernels::__shfl_xor_w32(ps, o, 32);
             if (h < heads && half == 0) sp[h][kk] = p;
             __syncthreads();
             if (kk == 0 && half == 0 && h < heads) {
