@@ -12,12 +12,13 @@ namespace basalt::models::mistral5 {
 namespace {
 
 constexpr int kMaxStreams = 8;
+constexpr unsigned long long kMask = 0xffffffffffffffffull;
 
 // width 32: gfx900 is wave64 and HIP's default shuffle width is warpSize = 64 (see kernels/ops.cu for what the
 // missing width did to the top-k selector and the router)
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(kMask, v, o, 32);
     return v;
 }
 
@@ -180,7 +181,7 @@ __global__ void k_gdp_out_norm_rows(const float* o, const float* z, const float*
         const float gv = orow[j] * (zrow[j] / (1.f + expf(-zrow[j])));
         s += gv * gv;
     }
-    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off, 32);
+    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(kMask, s, off, 32);
     if ((c & 31) == 0) red[c >> 5] = s;
     __syncthreads();
     if (c == 0) {
@@ -209,8 +210,8 @@ __global__ void k_layernorm_rows(const float* x, const float* w, const float* b,
         q += v * v;
     }
     for (int off = 16; off > 0; off >>= 1) {
-        s += __shfl_xor_sync(0xffffffffu, s, off, 32);
-        q += __shfl_xor_sync(0xffffffffu, q, off, 32);
+        s += __shfl_xor_sync(kMask, s, off, 32);
+        q += __shfl_xor_sync(kMask, q, off, 32);
     }
     if ((c & 31) == 0) {
         red_s[c >> 5] = s;
@@ -323,7 +324,7 @@ __global__ void k_indexer_scores_rows(const float* q_idx, const float* w, const 
         const float* qh = q_idx + (t * n_head + h) * dim;
         float p = 0.f;
         for (int i = tid; i < dim; i += blockDim.x) p += qh[i] * kj[i];
-        for (int off = 16; off > 0; off >>= 1) p += __shfl_xor_sync(0xffffffffu, p, off, 32);
+        for (int off = 16; off > 0; off >>= 1) p += __shfl_xor_sync(kMask, p, off, 32);
         if ((tid & 31) == 0) red[tid >> 5] = p;
         __syncthreads();
         float dsum = 0.f;

@@ -11,6 +11,7 @@ namespace basalt::models::mistral5 {
 namespace {
 
 constexpr int kMaxStreams = 8;
+constexpr unsigned long long kMask = 0xffffffffffffffffull;
 
 // Every warp primitive in this file names its width in lanes.  gfx900 is a wave64 card and HIP's default width is
 // warpSize = 64: without the 32 a `__shfl_up`/`__shfl_sync` makes lane >= 16 of a 32-lane group read the OTHER group's
@@ -20,7 +21,7 @@ constexpr int kMaxStreams = 8;
 // decode router (k_router below) picked wrong / duplicated experts in its top-10.
 __device__ __forceinline__ float warp_sum_f32(float v) {
 #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(kMask, v, o, 32);
     return v;
 }
 
@@ -90,8 +91,8 @@ __global__ void k_router(const float* logits, const float* bias, int32_t* ids, f
         // width 32: a wave64 shuffle with the default width would reduce across the two 32-lane groups of a wave,
         // so the first half reported the second half's expert (duplicates and wrong experts in the top-10)
         for (int o = 16; o > 0; o >>= 1) {
-            const float ov = __shfl_down_sync(0xffffffffu, bv, o, 32);
-            const int oi = __shfl_down_sync(0xffffffffu, bi, o, 32);
+            const float ov = __shfl_down_sync(kMask, bv, o, 32);
+            const int oi = __shfl_down_sync(kMask, bi, o, 32);
             if (ov > bv || (ov == bv && oi < bi)) {
                 bv = ov;
                 bi = oi;
@@ -138,7 +139,7 @@ __global__ void k_gdp_out_norm(const float* o, const float* z, const float* ssm_
         const float gv = oh[j] * (zh[j] / (1.f + expf(-zh[j])));
         s += gv * gv;
     }
-    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off, 32);
+    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(kMask, s, off, 32);
     if ((c & 31) == 0) red[c >> 5] = s;
     __syncthreads();
     if (c == 0) {
@@ -170,8 +171,8 @@ __global__ void k_layernorm(const float* x, const float* w, const float* b, floa
         q += v * v;
     }
     for (int off = 16; off > 0; off >>= 1) {
-        s += __shfl_xor_sync(0xffffffffu, s, off, 32);
-        q += __shfl_xor_sync(0xffffffffu, q, off, 32);
+        s += __shfl_xor_sync(kMask, s, off, 32);
+        q += __shfl_xor_sync(kMask, q, off, 32);
     }
     if ((c & 31) == 0) {
         red_s[c >> 5] = s;
@@ -307,7 +308,7 @@ __device__ __forceinline__ uint32_t f32_order_key(float v) {
 __device__ __forceinline__ uint32_t warp_scan_incl(uint32_t v, int lane, uint32_t& total) {
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
-        const uint32_t u = __shfl_up_sync(0xffffffffu, v, o, 32);
+        const uint32_t u = __shfl_up_sync(kMask, v, o, 32);
         if (lane >= o) v += u;
     }
     total = __shfl_sync(0xffffffffu, v, 31, 32);
