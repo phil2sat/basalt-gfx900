@@ -301,7 +301,6 @@ add_library(inkling2_kernels STATIC src/models/inkling2/kernels/ops.cu src/model
   src/models/inkling2/kernels/attn_prompt.cu src/models/inkling2/kernels/prompt_ops.cu)
 if(BASALT_BACKEND STREQUAL "HIP")
   target_sources(inkling2_kernels PRIVATE src/models/inkling2/kernels/tp2_comm.cu
-    src/models/inkling2/kernels/inkling2_nvfp4_hip.cu
     src/models/inkling2/kernels/inkling2_fp8_decode_hip.cu
     src/models/inkling2/kernels/inkling2_q8_soa_decode_hip.cu)
   set_source_files_properties(
@@ -310,7 +309,6 @@ if(BASALT_BACKEND STREQUAL "HIP")
     src/models/inkling2/kernels/dflash2.cu
     src/models/inkling2/kernels/attn_prompt.cu src/models/inkling2/kernels/prompt_ops.cu
     src/models/inkling2/kernels/tp2_comm.cu
-    src/models/inkling2/kernels/inkling2_nvfp4_hip.cu
     src/models/inkling2/kernels/inkling2_fp8_decode_hip.cu
     src/models/inkling2/kernels/inkling2_q8_soa_decode_hip.cu
     PROPERTIES LANGUAGE HIP)
@@ -626,7 +624,6 @@ set(_kernels_hip_sources
   src/kernels/hip/gdn_commit.cu
   src/kernels/hip/dense_ops.cu
   src/kernels/hip/gqa_attn.cu
-  src/kernels/hip/nvfp4_planes.cu
   src/kernels/hip/mhc.cu
   src/kernels/hip/mhc_plain.cu
   src/kernels/hip/router.cu
@@ -994,10 +991,6 @@ target_include_directories(route_tail_skip_parity PRIVATE ${_gpu_include_directo
 target_link_libraries(route_tail_skip_parity PRIVATE kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME route_tail_skip_parity COMMAND route_tail_skip_parity)
 set_tests_properties(route_tail_skip_parity PROPERTIES SKIP_RETURN_CODE 77)
-add_executable(nvfp4_planes_test tests/kernels/nvfp4_planes_test.cpp)
-target_link_libraries(nvfp4_planes_test PRIVATE kernels ${_gpu_runtime_target})
-basalt_gpu_test(NAME nvfp4_planes_test COMMAND nvfp4_planes_test)
-set_tests_properties(nvfp4_planes_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # the FP8 and FP4 codes as bf16x2 (narrow_bf16.cuh): the native HIP FP8 conversion and the f16 route, every input
 if(BASALT_BACKEND STREQUAL "HIP")
   set_source_files_properties(tests/kernels/narrow_bf16_parity.cu PROPERTIES LANGUAGE HIP)
@@ -1026,7 +1019,7 @@ if(Python3_Interpreter_FOUND)
   basalt_gpu_test(NAME generate_prompt_test
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/generate_prompt_test.py
                           --engine $<TARGET_FILE:basalt>
-                          --model ${CMAKE_CURRENT_SOURCE_DIR}/models/Qwen3.8-FN-NVFP4.basalt)
+                          --model ${CMAKE_CURRENT_SOURCE_DIR}/models/Qwen3.8-FN.basalt)
   set_tests_properties(generate_prompt_test PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
   endif()
   if(BASALT_MODEL_HY4FLASH)
@@ -1034,7 +1027,7 @@ if(Python3_Interpreter_FOUND)
   basalt_gpu_test(NAME hy4flash_prompt_steps_test
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/hy4flash/prompt_steps_test.py
                           --engine $<TARGET_FILE:basalt>
-                          --model ${CMAKE_CURRENT_SOURCE_DIR}/models/Hy4-flash-NVFP4.basalt)
+                          --model ${CMAKE_CURRENT_SOURCE_DIR}/models/Hy4-flash.basalt)
   set_tests_properties(hy4flash_prompt_steps_test PROPERTIES TIMEOUT 1800 SKIP_RETURN_CODE 77)
   endif()
   basalt_cpu_test(NAME community_row_fix_test
@@ -1792,7 +1785,7 @@ if(BUILD_TESTING)
 endif()
 # MMQ (ggml HIP path) for the prompt path's experts: the kernel, one instance per format the packs use, and the
 # activation quantizer; mmq_host.cu holds its few host symbols
-set(_mmq_types q2_0 iq1_s iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs mxfp4 q8_0 q5_0 q5_1 q2_k q3_k q4_k q5_k q6_k nvfp4)
+set(_mmq_types q2_0 iq1_s iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs mxfp4 q8_0 q5_0 q5_1 q2_k q3_k q4_k q5_k q6_k)
 set(_mmq_sources src/prefill/moe_mmq.cu src/prefill/mmq/mmq_host.cu src/prefill/mmq/quantize.cu)
 # the Q2_0 pack's prompt experts on the engine's own int8 kernels (moe_fused.cu)
 # q8_0: the drafter's matrices
@@ -1831,7 +1824,7 @@ if(BUILD_TESTING)
   # the prompt path's buffer layout against its sizing (no device memory), once per expert layout
   add_executable(prefill_layout_test tests/models/qwen4exp/prefill/prefill_layout_test.cpp)
   target_link_libraries(prefill_layout_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
-  foreach(_mode nvfp4 mixed kquant q2)
+  foreach(_mode mixed kquant q2)
     basalt_gpu_test(NAME prefill_layout_${_mode} COMMAND prefill_layout_test ${_mode})
     set_tests_properties(prefill_layout_${_mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endforeach()
@@ -1847,12 +1840,6 @@ if(BUILD_TESTING)
   endif()
 endif()
 if(BUILD_TESTING)
-  # NVFP4 block decode against the E2M1/UE4M3 spec (exhaustive) and ggml's row dequantizer; with an experts.bin,
-  # a real NVFP4 expert's blocks and scale tail
-  add_executable(nvfp4_format_test tests/core/nvfp4_format_test.cpp)
-  target_link_libraries(nvfp4_format_test PRIVATE artifact ggml_quants)
-  basalt_cpu_test(NAME nvfp4_format_test COMMAND nvfp4_format_test)
-  set_tests_properties(nvfp4_format_test PROPERTIES TIMEOUT 60)
 endif()
 if(BASALT_MODEL_QWEN4EXP)
 if(BUILD_TESTING)
@@ -1894,7 +1881,6 @@ if(BUILD_TESTING)
   add_executable(dec_moe_parity tests/models/qwen4exp/kernels/dec_moe_parity.cpp)
   target_include_directories(dec_moe_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(dec_moe_parity PRIVATE model_qwen4exp_kernels model_file artifact ggml_quants ${_gpu_runtime_target})
-  basalt_gpu_test(NAME dec_moe_parity_nvfp4 COMMAND dec_moe_parity --nvfp4)   # synthetic experts: no GGUF needed
   basalt_gpu_test(NAME dec_moe_parity_kq COMMAND dec_moe_parity --kq)   # synthetic K-quant and i-quant experts at the real geometry
   endif()
   # native expert pairs on synthetic ggml-quantized weights at 2560/640: GPU and CPU experts against the float
@@ -1919,9 +1905,6 @@ if(BUILD_TESTING)
   basalt_gpu_test(NAME native_expert_parity_q6k_embd COMMAND native_expert_parity --q6k-embd)
   # the Q8_0 token embedding with its hot rows in VRAM, bit for bit against the mapped-only gather and ggml's reference
   basalt_gpu_test(NAME native_expert_parity_q8_embd_hot COMMAND native_expert_parity --q8-embd-hot)
-  # NVFP4 on the CPU tier: AVX2/AVX-512 dots vs plain C, the expert with its tail scales vs a double reference
-  basalt_gpu_test(NAME native_expert_parity_nvfp4 COMMAND native_expert_parity --synthetic nvfp4/nvfp4 nvfp4/nvfp4)
-  set_tests_properties(native_expert_parity_nvfp4 PROPERTIES TIMEOUT 120)
 endif()
 # real-weight checks: test programs, not part of a release
 if(BUILD_TESTING)
@@ -1967,10 +1950,6 @@ if(BUILD_TESTING)
 
   # needs the AVX-512 VNNI and VBMI instruction sets, which not every host has
 
-  add_executable(nvfp4_cpu_rows_test tests/kernels/cpu/nvfp4_cpu_rows_test.cpp)
-  target_link_libraries(nvfp4_cpu_rows_test PRIVATE kernels_cpu)
-  basalt_cpu_test(NAME nvfp4_cpu_rows_test COMMAND nvfp4_cpu_rows_test)
-  set_tests_properties(nvfp4_cpu_rows_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
 
   # the MXFP8 CPU dot on each instruction set, bit for bit against the scalar row (the AVX-512 rows run where the host has them)
   add_executable(mxfp8_cpu_rows_test tests/kernels/cpu/mxfp8_cpu_rows_test.cpp)
