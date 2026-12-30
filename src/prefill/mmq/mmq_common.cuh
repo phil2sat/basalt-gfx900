@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// What the MMQ kernels need from ggml-cuda's common.cuh (llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d,
+// What the MMQ kernels need from GFX900 HIP's common.cuh (llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d,
 // https://github.com/ggml-org/llama.cpp): the error and shared-memory helpers, fast integer division, vector copy,
 // the dp4a wrapper, programmatic dependent launch and the device and pool state.  Copyright (c) 2023-2026 The ggml
 // authors.  MIT licence: see THIRD_PARTY_LICENSES.
@@ -29,11 +29,7 @@
 #define GGML_COMMON_IMPL_HIP
 #include "basalt/ggml/ggml_common.h"
 
-#if defined(__HIP_PLATFORM_AMD__)
 #define WARP_SIZE 64
-#else
-#define WARP_SIZE 32
-#endif
 #define MATRIX_ROW_PADDING 512  // last row of quant. matrices is a multiple of this to avoid out-of-bounds memory accesses
 #define GGML_HIP_MAX_DEVICES 16
 
@@ -43,47 +39,40 @@
 #define GGML_ABORT(...) do { basalt::log::error("basalt", __VA_ARGS__); std::abort(); } while (0)
 #define GGML_ASSERT(x) if (!(x)) GGML_ABORT("GGML_ASSERT(%s) failed", #x)
 
-[[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg);
+[[noreturn]] void ggml_hip_error(const char * stmt, const char * func, const char * file, int line, const char * msg);
 
 #define HIP_CHECK(err)                                                                   \
     do {                                                                                  \
         auto err_ = (err);                                                                \
         if (err_ != hipSuccess) {                                                        \
-            ggml_cuda_error(#err, __func__, __FILE__, __LINE__, hipGetErrorString(err_)); \
+            ggml_hip_error(#err, __func__, __FILE__, __LINE__, hipGetErrorString(err_)); \
         }                                                                                 \
     } while (0)
 
-int ggml_cuda_get_device();
-// Loads kernel `symbol` into the current context now (the driver's cuFuncLoad).
-void ggml_cuda_func_load(const void * symbol);
+int ggml_hip_get_device();
 
 #define HIP_SET_SHARED_MEMORY_LIMIT(kernel, nbytes)                                                       \
     do {                                                                                                   \
         static bool shared_memory_limit_raised[GGML_HIP_MAX_DEVICES] = { false };                         \
-        const int   id                                                = ggml_cuda_get_device();            \
+        const int   id                                                = ggml_hip_get_device();            \
         if (!shared_memory_limit_raised[id]) {                                                             \
             HIP_CHECK(hipFuncSetAttribute((const void*) kernel, hipFuncAttributeMaxDynamicSharedMemorySize, nbytes)); \
             shared_memory_limit_raised[id] = true;                                                         \
         }                                                                                                  \
     } while (0)
 
-static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
-#if defined(__HIP_PLATFORM_AMD__)
+static constexpr __device__ int ggml_hip_get_physical_warp_size() {
     return 64;
-#else
-    return 32;
-#endif
 }
 
 // Maximum number of bytes that can be copied in a single instruction.
-static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
+static constexpr __device__ int ggml_hip_get_max_cpy_bytes() {
     return 16;
 }
 
 // GCN5 has no native dot4 instruction. This matches llama.cpp's gfx900 lane-packed
 // multiply/add sequence and accumulates four signed int8 products per call.
-static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, int c) {
-#if defined(__HIP_PLATFORM_AMD__)
+static __device__ __forceinline__ int ggml_hip_dp4a(const int a, const int b, int c) {
     int tmp1;
     int tmp2;
     asm volatile(
@@ -96,42 +85,12 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
         : "+v"(c), "=&v"(tmp1), "=&v"(tmp2)
         : "v"(a), "v"(b));
     return c;
-#else
-    return basalt::kernels::dp4a(a, b, c);
-#endif
 }
 
-static __device__ __forceinline__ float ggml_cuda_e8m0_to_fp32(uint8_t x) {
+static __device__ __forceinline__ float ggml_hip_e8m0_to_fp32(uint8_t x) {
     return mxfp4_scale(x) * 2.0f;
 }
 
-// NVFP4's unsigned E4M3 sub-block scale, returned with the factor of one half
-// used by the quantized MMQ representation.
-static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
-    const uint32_t v = x & 0x7Fu;
-    if (v == 0 || v == 0x7Fu) return 0.0f;
-    const uint32_t e = v >> 3;
-    const uint32_t m = v & 7u;
-    if (e == 0) return static_cast<float>(m) * (1.0f / 1024.0f);
-    return __uint_as_float(((e + 119u) << 23) | (m << 20));
-}
-
-// Programmatic dependent launch: a kernel waits for its predecessor, or signals that the next may start.
-// Below sm_90 (an Ada peer tier) the intrinsics lower to griddepcontrol, which does not exist there: both
-// become no-ops and the host side launches these kernels the plain way.
-static __device__ __forceinline__ void ggml_cuda_pdl_sync() {
-#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__HIP_ARCH__) || __HIP_ARCH__ >= 900)
-    hipGridDependencySynchronize();
-#endif
-}
-
-static __device__ __forceinline__ void ggml_cuda_pdl_lc() {
-#if !defined(__HIP_PLATFORM_AMD__) && (!defined(__HIP_ARCH__) || __HIP_ARCH__ >= 900)
-    hipTriggerProgrammaticLaunchCompletion();
-#endif
-}
-
-// Kernels that use programmatic dependent launch take no __restrict__ pointers.
 #define GGML_HIP_RESTRICT
 
 // See https://gmplib.org/~tege/divcnst-pldi94.pdf figure 4.1.
@@ -185,13 +144,13 @@ static __device__ __forceinline__ uint2 fast_div_modulo(uint32_t n, const uint3 
 //     The function is intended for copies between registers and SRAM/VRAM to make the compiler emit the right instructions.
 //     If dst and src point at different address spaces then they are guaranteed to not be aliased.
 template <int nbytes, int alignment = 0>
-static __device__ __forceinline__ void ggml_cuda_memcpy_1(void * __restrict__ dst, const void * __restrict__ src) {
+static __device__ __forceinline__ void ggml_hip_memcpy_1(void * __restrict__ dst, const void * __restrict__ src) {
     static_assert(
-        nbytes <= ggml_cuda_get_max_cpy_bytes() || alignment == 0,
-        "You are misusing the alignment parameter for ggml_cuda_memcpy_1. "
+        nbytes <= ggml_hip_get_max_cpy_bytes() || alignment == 0,
+        "You are misusing the alignment parameter for ggml_hip_memcpy_1. "
         "The intent is for the parameter is only as a workaround if either one of the pointers is not properly aligned. "
-        "If you use it to do more bytes per copy than ggml_cuda_max_cpy_bytes() the reads and writes may not be coalesced. "
-        "Call ggml_cuda_memcpy_1 in a loop instead.");
+        "If you use it to do more bytes per copy than ggml_hip_max_cpy_bytes() the reads and writes may not be coalesced. "
+        "Call ggml_hip_memcpy_1 in a loop instead.");
     if constexpr (alignment != 0) {
         static_assert(nbytes % alignment == 0, "bad alignment");
     }
@@ -216,11 +175,11 @@ static __device__ __forceinline__ void ggml_cuda_memcpy_1(void * __restrict__ ds
 }
 
 template <ggml_type type>
-struct ggml_cuda_type_traits;
+struct ggml_hip_type_traits;
 
 #define MMQ_TYPE_TRAITS(T, QK, QR, QI, BLOCK)       \
     template <>                                     \
-    struct ggml_cuda_type_traits<T> {               \
+    struct ggml_hip_type_traits<T> {               \
         static constexpr int qk = QK;               \
         static constexpr int qr = QR;               \
         static constexpr int qi = QI;               \
@@ -252,48 +211,47 @@ MMQ_TYPE_TRAITS(GGML_TYPE_IQ3_S, QK_K, QR3_S, QI3_S, block_iq3_s);
 MMQ_TYPE_TRAITS(GGML_TYPE_IQ4_NL, QK4_NL, QR4_NL, QI4_NL, block_iq4_nl);
 MMQ_TYPE_TRAITS(GGML_TYPE_MXFP4, QK_MXFP4, QR_MXFP4, QI_MXFP4, block_mxfp4);
 MMQ_TYPE_TRAITS(GGML_TYPE_IQ4_XS, QK_K, QR4_XS, QI4_XS, block_iq4_xs);
-MMQ_TYPE_TRAITS(GGML_TYPE_NVFP4, QK_NVFP4, QR_NVFP4, QI_NVFP4, block_nvfp4);
 
 #undef MMQ_TYPE_TRAITS
 
 // The device properties the MMQ launch code reads.
-struct ggml_cuda_device_info {
+struct ggml_hip_device_info {
     int device_count;
 
-    struct cuda_device_info {
+    struct hip_device_info {
         int    nsm;        // number of streaming multiprocessors
         size_t smpbo;      // max. shared memory per block (with opt-in)
         int    warp_size;
     };
 
-    cuda_device_info devices[GGML_HIP_MAX_DEVICES] = {};
+    hip_device_info devices[GGML_HIP_MAX_DEVICES] = {};
 };
 
-const ggml_cuda_device_info & ggml_cuda_info();
+const ggml_hip_device_info & ggml_hip_info();
 
-struct ggml_cuda_pool {
-    virtual ~ggml_cuda_pool() = default;
+struct ggml_hip_pool {
+    virtual ~ggml_hip_pool() = default;
 
     virtual void * alloc(size_t size, size_t * actual_size) = 0;
     virtual void free(void * ptr, size_t size) = 0;
 };
 
 template<typename T>
-struct ggml_cuda_pool_alloc {
-    ggml_cuda_pool * pool = nullptr;
+struct ggml_hip_pool_alloc {
+    ggml_hip_pool * pool = nullptr;
     T * ptr = nullptr;
     size_t actual_size = 0;
 
-    ggml_cuda_pool_alloc() = default;
+    ggml_hip_pool_alloc() = default;
 
-    explicit ggml_cuda_pool_alloc(ggml_cuda_pool & pool) : pool(&pool) {
+    explicit ggml_hip_pool_alloc(ggml_hip_pool & pool) : pool(&pool) {
     }
 
-    ggml_cuda_pool_alloc(ggml_cuda_pool & pool, size_t size) : pool(&pool) {
+    ggml_hip_pool_alloc(ggml_hip_pool & pool, size_t size) : pool(&pool) {
         alloc(size);
     }
 
-    ~ggml_cuda_pool_alloc() {
+    ~ggml_hip_pool_alloc() {
         if (ptr != nullptr) {
             pool->free(ptr, actual_size);
         }
@@ -307,7 +265,7 @@ struct ggml_cuda_pool_alloc {
         return ptr;
     }
 
-    T * alloc(ggml_cuda_pool & pool, size_t size) {
+    T * alloc(ggml_hip_pool & pool, size_t size) {
         this->pool = &pool;
         return alloc(size);
     }
@@ -316,27 +274,27 @@ struct ggml_cuda_pool_alloc {
         return ptr;
     }
 
-    ggml_cuda_pool_alloc(const ggml_cuda_pool_alloc &) = delete;
-    ggml_cuda_pool_alloc(ggml_cuda_pool_alloc &&) = delete;
-    ggml_cuda_pool_alloc& operator=(const ggml_cuda_pool_alloc &) = delete;
-    ggml_cuda_pool_alloc& operator=(ggml_cuda_pool_alloc &&) = delete;
+    ggml_hip_pool_alloc(const ggml_hip_pool_alloc &) = delete;
+    ggml_hip_pool_alloc(ggml_hip_pool_alloc &&) = delete;
+    ggml_hip_pool_alloc& operator=(const ggml_hip_pool_alloc &) = delete;
+    ggml_hip_pool_alloc& operator=(ggml_hip_pool_alloc &&) = delete;
 };
 
 // Scratch memory for the launches of one device.
-struct ggml_backend_cuda_context {
+struct ggml_backend_hip_context {
     int device;
-    std::unique_ptr<ggml_cuda_pool> pools[GGML_HIP_MAX_DEVICES];
+    std::unique_ptr<ggml_hip_pool> pools[GGML_HIP_MAX_DEVICES];
 
-    explicit ggml_backend_cuda_context(int device) : device(device) {}
-    ~ggml_backend_cuda_context();
+    explicit ggml_backend_hip_context(int device) : device(device) {}
+    ~ggml_backend_hip_context();
 
-    static std::unique_ptr<ggml_cuda_pool> new_pool_for_device(int device);
+    static std::unique_ptr<ggml_hip_pool> new_pool_for_device(int device);
 
-    ggml_cuda_pool & pool(int device) {
+    ggml_hip_pool & pool(int device) {
         if (pools[device] == nullptr) {
             pools[device] = new_pool_for_device(device);
         }
         return *pools[device];
     }
-    ggml_cuda_pool & pool() { return pool(device); }
+    ggml_hip_pool & pool() { return pool(device); }
 };
