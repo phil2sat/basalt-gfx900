@@ -6,7 +6,6 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/museglimmer/decode/native_head.hpp"
 #include "basalt/models/museglimmer/prefill/gemm.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/models/museglimmer/prefill/kernels.hpp"
 
 namespace basalt::models::museglimmer::prefill {
