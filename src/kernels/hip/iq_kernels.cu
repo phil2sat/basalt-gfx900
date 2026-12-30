@@ -2362,33 +2362,26 @@ void launch_gu(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, cons
     } else native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
 }
 
-// The generic down kernel covers every active D_FMTS format on GFX900.
-template<int TD, bool DEP = false>
+// Native per-entry down path, matching the pinned row_dot accumulation order.
+template<int TD>
 __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                           const int32_t* __restrict__ grp_start,
                                                           const int32_t* __restrict__ n_groups,
                                                           const int32_t* __restrict__ ent_dst,
                                                           const block_q8_1* __restrict__ hq, NativeExpertLayout L,
                                                           float* __restrict__ out) {
-    if constexpr (DEP) pdl_wait();
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int r = blockIdx.x * 8 + warp;
+    if (r >= L.n_embd) return;
+    const size_t off = L.down_off + (size_t) r * L.d_row;
+    const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
     const int ng = *n_groups;
-    if constexpr (DEP) {
-        if (ng <= int(gridDim.y)) pdl_launch_dependents();
-    }
-    if (blockIdx.y >= ng) return;
-    const int warp = int(threadIdx.x) >> 5;
-    const int lane = int(threadIdx.x) & 31;
-    const int row = int(blockIdx.x) * 8 + warp;
-    if (row >= L.n_embd) return;
-    const size_t w_off = L.down_off + (size_t) row * L.d_row;
-    const int nb = int(L.n_ff / Fmt<TD>::qk);
-    const int hb = int(L.n_ff / 32);
-    for (int g = int(blockIdx.y); g < ng; g += int(gridDim.y)) {
-        const uint8_t* wr = as_global_u8(grp_ptr[g], w_off);
+    for (int g = blockIdx.y; g < ng; g += gridDim.y) {
+        const uint8_t* wr = as_global_u8(grp_ptr[g], off);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         for (int e = e0; e < e1; ++e) {
             const float value = row_dot<TD>(wr, hq + (size_t) e * hb, nb, lane);
-            if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + row] = value;
+            if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + r] = value;
         }
     }
 }
@@ -2396,14 +2389,9 @@ __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long lo
 template<int TD>
 void launch_down(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
-                 float* out, bool dep = false, [[maybe_unused]] int64_t cap_groups = 0,
+                 float* out, [[maybe_unused]] bool dep = false, [[maybe_unused]] int64_t cap_groups = 0,
                  [[maybe_unused]] int64_t cap_entries = 0) {
-    const dim3 down_grid((unsigned) ((L.n_embd + 7) / 8), grid.y);
-    if (dep) {
-        launch_pdl(native_down_kernel<TD, true>, down_grid, dim3(256), 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    } else {
-        native_down_kernel<TD, false><<<down_grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    }
+    native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
 
 }  // namespace
@@ -2747,7 +2735,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
-    const dim3 gd(1, (unsigned) gy);
+    const dim3 gd((unsigned) ((L.n_embd + 7) / 8), (unsigned) gy);
 
     switch (L.d_type) {
 #define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain, cap_groups, cap_entries); break;

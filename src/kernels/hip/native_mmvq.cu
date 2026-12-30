@@ -70,29 +70,40 @@ void native_mmvq_set_kq_rows(int rows) {
 }
 constexpr int QUANT_THREADS = 256;
 
-void validate_shape(int n_in, int ncols, int block_elems) {
-    if (n_in <= 0 || ncols < 1 || ncols > 8 || block_elems <= 0 || n_in % block_elems != 0) {
-        throw std::invalid_argument("native MMVQ received an invalid shape");
+constexpr int MAX_PLANES_NCOLS = 320;
+
+void validate_shape(int n_in, int ncols, int block_elems = Q8K) {
+    if (n_in <= 0 || block_elems <= 0 || n_in % block_elems != 0) {
+        throw std::invalid_argument("native MMVQ requires n_in > 0 and divisible by its block element count");
+    }
+    if (ncols < 1 || ncols > 8) {
+        throw std::invalid_argument("native MMVQ requires 1 <= ncols <= 8");
     }
 }
-void validate_planes_shape(int n_in, int ncols, int block_elems) {
-    validate_shape(n_in, ncols, block_elems);
+
+void validate_planes_shape(int n_in, int ncols, int block_elems = Q8K) {
+    if (n_in <= 0 || block_elems <= 0 || n_in % block_elems != 0) {
+        throw std::invalid_argument("native planes MMVQ requires n_in > 0 and divisible by its block element count");
+    }
+    if (ncols < 1 || ncols > MAX_PLANES_NCOLS) {
+        throw std::invalid_argument("native planes MMVQ requires 1 <= ncols <= 320");
+    }
 }
+
 void validate_pointer(const void* pointer) {
-    if (pointer == nullptr) throw std::invalid_argument("native MMVQ received a null device pointer");
-}
-void validate_stream(void* stream) {
-    if (stream == nullptr) throw std::invalid_argument("native MMVQ requires an explicit HIP stream");
-    unsigned int flags = 0;
-    const hipError_t error = hipStreamGetFlags(static_cast<hipStream_t>(stream), &flags);
-    if (error != hipSuccess) {
-        throw std::invalid_argument(std::string("native MMVQ received an invalid HIP stream: ") + hipGetErrorString(error));
+    if (pointer == nullptr || reinterpret_cast<std::uintptr_t>(pointer) % 4 != 0) {
+        throw std::invalid_argument("native MMVQ requires non-null 4-byte aligned device pointers");
     }
 }
+
+void validate_stream(void* stream) {
+    if (stream == nullptr) throw std::invalid_argument("native MMVQ requires an explicit non-null HIP stream");
+}
+
 void launch_check() {
     const hipError_t error = hipGetLastError();
     if (error != hipSuccess) {
-        throw std::runtime_error(std::string("native MMVQ launch failed: ") + hipGetErrorString(error));
+        throw std::runtime_error(std::string("native MMVQ launch: ") + hipGetErrorString(error));
     }
 }
 __device__ __forceinline__ uint32_t hip_byte_perm(uint32_t a, uint32_t b, uint32_t selector) {
@@ -2192,7 +2203,7 @@ void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, in
 
 void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                            void* stream, float softcap) {
-    validate_planes_shape(n_in, ncols, 128);
+    validate_planes_shape(n_in, ncols, 32);
     if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
     validate_pointer(planes);
     validate_pointer(x_q8_1);
@@ -2208,7 +2219,7 @@ void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int
 void native_q8_planes_mmvq_segments(const void* planes, int total_rows, const Q80Segments& seg, int n_in, int ncols,
                                     void* stream) {
     if (seg.n < 1 || seg.n > 3) throw std::invalid_argument("native_q8_planes_mmvq_segments takes 1 to 3 segments");
-    validate_planes_shape(n_in, ncols, 128);
+    validate_planes_shape(n_in, ncols, 32);
     validate_pointer(planes);
     validate_stream(stream);
     const auto* codes = static_cast<const int8_t*>(planes);
