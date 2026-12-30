@@ -3106,18 +3106,6 @@ __device__ void dq_bf16(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     for (int j = 0; j < 8; ++j) yy[tid * 8 + j] = cvt<dst_t>(__uint_as_float((uint32_t) x[j] << 16));
 }
 
-// NVFP4: superblock ibs is four 64-value blocks; thread tid writes 8 values of block tid/8, sub-block (tid%8)/2, the
-// low (even tid) or high nibbles.  `s` is the matrix's FP32 scale (1 leaves ggml's to_float values unchanged).
-template<typename dst_t>
-__device__ void dq_nvfp4(const void* vx, int64_t ibs, dst_t* yy, int tid, float s) {
-    const block_nvfp4* x = (const block_nvfp4*) vx + 4 * ibs + tid / 8;
-    const int sb = (tid % 8) / 2, sh = 4 * (tid & 1);
-    const float d = nvfp4_scale_dev(x->d[sb]);
-    const uint8_t* q = x->qs + 8 * sb;
-    dst_t* y = yy + 64 * (tid / 8) + 16 * sb + 2 * sh;
-    for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>((float) kvalues_fp4[(q[j] >> sh) & 0xf] * d * s);
-}
-
 // MXFP8: superblock ibs is two 128-value blocks; thread tid writes 8 values of block tid/16, sub-block (tid%16)/4.
 template<typename dst_t>
 __device__ void dq_mxfp8(const void* vx, int64_t ibs, dst_t* yy, int tid) {
@@ -3138,9 +3126,8 @@ __device__ void dq_mxfp8(const void* vx, int64_t ibs, dst_t* yy, int tid) {
 // Every type below must also be in is_iq() (BF16 and Q6_K: embed_type_supported): the host entry points refuse the others,
 // so the default is unreachable.
 template<typename dst_t>
-__device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs, dst_t* y, int tid, float s = 1.0f) {
+__device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs, dst_t* y, int tid) {
     switch (ty) {
-        case 40: dq_nvfp4(vx, ibs, y, tid, s); break;
         case 46: dq_mxfp8(vx, ibs, y, tid); break;
         case 16: dq_iq2_xxs(vx, ibs, y, tid); break;
         case 17: dq_iq2_xs(vx, ibs, y, tid); break;
@@ -3168,26 +3155,24 @@ __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs,
 
 // flat: superblock i -> y + 256 i
 template<typename dst_t>
-__global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t* __restrict__ y,
-                                    const float* __restrict__ scale = nullptr) {
+__global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t* __restrict__ y) {
     const int64_t i = blockIdx.x;
-    dq_dispatch<dst_t>(ty, vx, i, y + i * QK_K, threadIdx.x, scale ? *scale : 1.0f);
+    dq_dispatch<dst_t>(ty, vx, i, y + i * QK_K, threadIdx.x);
 }
 // gate/up: superblock i of a role matrix (n_embd/256 per row) -> interleaved row 2r + parity
 __global__ void dequant_gu_kernel(int ty, int ty_u, const void* __restrict__ gate, const void* __restrict__ up,
-                                  int64_t per_row, __half* __restrict__ y, const float* __restrict__ scale) {
+                                  int64_t per_row, __half* __restrict__ y) {
     const int64_t i = blockIdx.x;
     const int parity = blockIdx.y;
     const int64_t r = i / per_row, c = i % per_row;
-    dq_dispatch<__half>(parity ? ty_u : ty, parity ? up : gate, i, y + ((2 * r + parity) * per_row + c) * QK_K, threadIdx.x,
-                        scale ? scale[parity] : 1.0f);
+    dq_dispatch<__half>(parity ? ty_u : ty, parity ? up : gate, i, y + ((2 * r + parity) * per_row + c) * QK_K, threadIdx.x);
 }
 
 // the types dq_dispatch dequantizes; every host entry point accepts them for every role, and a down-only format
 // (e.g. IQ4_NL, Q5_1) is refused as gate/up by native_expert_supported's gu_qk, not here
 bool is_iq(int t) {
     return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
-           t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 8 || t == 39 || t == 40 || t == 46;
+           t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 8 || t == 39 || t == 46;
 }
 // values per block of the types the grouped expert kernels take (0 = none)
 int gu_qk(int t) {
@@ -3775,7 +3760,6 @@ size_t iq_row_bytes(int t, int64_t n) noexcept {
         case 6: return (size_t) (n / 32) * sizeof(block_q5_0);
         case 8: return (size_t) (n / 32) * sizeof(block_q8_0);
         case 39: return (size_t) (n / 32) * sizeof(block_mxfp4);
-        case 40: return (size_t) (n / 64) * sizeof(block_nvfp4);
         case 46: return (size_t) (n / 128) * sizeof(block_mxfp8);
         case 30: return (size_t) n * 2;   // BF16: the token embedding only (iq_embed_rows, iq_dequant_f32)
         default: return 0;
@@ -3813,9 +3797,9 @@ void iq_mmvq(int t, const void* w, const void* x_q8_1, float* y, int n_in, int n
     check("iq_mmvq");
 }
 
-void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream, const float* scale) {
+void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream) {
     if (n % 256 != 0 || !is_iq(t)) { basalt::log::error("basalt", "iq_dequant_f16: bad arguments"); std::exit(1); }
-    dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (hipStream_t) stream>>>(t, src, (__half*) dst, scale);
+    dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (hipStream_t) stream>>>(t, src, (__half*) dst);
     check("iq_dequant_f16");
 }
 
@@ -3848,13 +3832,13 @@ void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream)
 }
 
 void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* dst, void* stream,
-                       const float* scale, int up_type) {
+                       int up_type) {
     if (up_type < 0) up_type = t;
     // checked like the other entry points: an unknown type would leave `dst` unwritten, a wrong prompt and no error
     if (n_embd % 256 != 0 || !is_iq(t) || !is_iq(up_type)) { basalt::log::error("basalt", "iq_dequant_gu_f16: type %d / %d / %lld", t, up_type, (long long) n_embd); std::exit(1); }
     const int64_t per_row = n_embd / 256;
     dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (hipStream_t) stream>>>(t, up_type, gate, up, per_row,
-                                                                                           (__half*) dst, scale);
+                                                                                           (__half*) dst);
     check("iq_dequant_gu_f16");
 }
 
@@ -3885,7 +3869,7 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     L.d_row = iq_row_bytes(d_type, n_ff);
     L.up_off = (size_t) n_ff * L.gu_row;
     L.down_off = L.up_off + (size_t) n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) n_embd * L.d_row + (gu_type == 40 ? kNvfp4Tail : 0);   // NVFP4's scale tail
+    L.bytes = L.down_off + (size_t) n_embd * L.d_row;
     return L;
 }
 
@@ -3893,7 +3877,7 @@ void native_expert_gateless(NativeExpertLayout& L, float cap) {
     L.relu2_cap = cap;
     L.up_off = 0;
     L.down_off = (size_t) L.n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row + (L.gu_type == 40 ? kNvfp4Tail : 0);
+    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row;
 }
 
 size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
