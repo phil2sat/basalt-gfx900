@@ -9,13 +9,9 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
-#include "basalt/core/mapped_table.hpp"
-#include "basalt/core/start_refusal.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
-#include "basalt/models/vram_reserve.hpp"
 #include "basalt/platform/file.hpp"
-#include "basalt/program/flag_rules.hpp"
 
 #include <chrono>
 #include <hip/hip_runtime.h>
@@ -206,12 +202,31 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         it.file = file;
         it.off = t->offset;
         it.bytes = t->bytes;
-        core::MappedTable embd;
-        if (!core::alloc_mapped_or_vram(t->bytes, it, "basalt mistral5", "the token embedding",
-                                        [&](uint64_t b) { return device_buf(b); }, embd, err))
-            return fail(err);
-        embd_host_ = static_cast<uint16_t*>(embd.host);
-        embd_dev_ = static_cast<uint16_t*>(embd.dev);
+        // Prefer mapped, page-locked host memory; fall back to VRAM when the driver cannot map it.
+        void* host = nullptr;
+        hipError_t host_status =
+            hipHostAlloc(&host, (size_t) t->bytes, hipHostMallocMapped | hipHostMallocPortable);
+        if (host_status == hipSuccess) {
+            void* device = nullptr;
+            const hipError_t map_status = hipHostGetDevicePointer(&device, host, 0);
+            if (map_status == hipSuccess) {
+                embd_host_ = static_cast<uint16_t*>(host);
+                embd_dev_ = static_cast<uint16_t*>(device);
+                it.host = static_cast<uint8_t*>(host);
+            } else {
+                runtime::best_effort(hipHostFree(host), "freeing an unmappable embedding buffer");
+                runtime::best_effort(map_status, "mapping the host embedding buffer");
+            }
+        } else {
+            runtime::best_effort(host_status, "allocating mapped embedding memory");
+        }
+        if (!embd_dev_) {
+            void* device = device_buf(t->bytes);
+            if (!device) return fail("out of device memory for the token embedding");
+            embd_dev_ = static_cast<uint16_t*>(device);
+            it.dev = device;
+            it.device = device_;
+        }
         reads.add(it);
     }
     if (!mx8("output", V, E, reads, file, head_, err) || !(output_norm_ = small("output_norm", (uint64_t) E, reads, file, err)) ||
@@ -287,16 +302,16 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (const hipError_t status = basalt::core::gpu_mem_info(&free_b, &total_b); status != hipSuccess) {
         return fail(std::string("hipMemGetInfo: ") + hipGetErrorString(status));
     }
-    const program::VramReserve reserve =
-        program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
-    program::log_vram_reserve("basalt mistral5", reserve);
-    // the reserve is the tier's floor: free beside the tier and the session's bytes for good
+    // LoadRequest already contains the resolved reserve; this branch has no model-specific reserve policy helper.
+    reserve_mib_ = std::max(req.vram_reserve_mib, 0);
+    basalt::log::info("basalt mistral5", "VRAM reserve: %d MiB", reserve_mib_);
+    // The reserve is the tier's floor: free beside the tier and the session's bytes for good.
     const uint64_t need = session_bytes(g, want, kv_, mtp_) + vision_room;
-    reserve_mib_ = reserve.mib;
-    if (need + (uint64_t) reserve.mib * kMiB > free_b)
-        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +
-                                                            " MiB, " + std::to_string(free_b >> 20) +
-                                                            " MiB available; lower --max-context (the GFX900 cache uses BF16)")};
+    const uint64_t reserve_bytes = (uint64_t) reserve_mib_ * kMiB;
+    if (need > free_b || reserve_bytes > free_b - need)
+        return fail("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +
+                    " MiB plus a " + std::to_string(reserve_mib_) + " MiB VRAM reserve, but only " +
+                    std::to_string(free_b >> 20) + " MiB are available; lower --max-context or --vram-reserve-mib");
     ctx_ = want;
     if (!open_tier(req, need, free_b, reads, err)) return fail(err);
     uint64_t on_card = 0;
