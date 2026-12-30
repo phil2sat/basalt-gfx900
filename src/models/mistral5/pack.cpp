@@ -1,8 +1,8 @@
 // src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
 #include "models/mistral5/pack.hpp"
 
-
 #include <sstream>
+#include <utility>
 
 namespace basalt::models::mistral5 {
 namespace {
