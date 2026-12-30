@@ -5,6 +5,7 @@
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/log.hpp"
@@ -282,7 +283,7 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     up.dst = h_;
     up.ld_dst = F;
     mmq_->run(up, st);
-    relu2(h_, h_, (int64_t) P * F, g.clamp, st);
+    bk::softcap_relu2(h_, h_, (int64_t) P * F, g.clamp, st);
     mmq::quantize(h_, nullptr, xq_h_, kTypeMxfp4, F, F, P, st);
     mmq::Product dn = up;
     dn.w_rows = LT;
