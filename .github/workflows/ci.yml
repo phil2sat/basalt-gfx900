@@ -78,7 +78,7 @@ jobs:
             -DWERROR=ON \
             -DBASALT_BACKEND=HIP \
             -DBASALT_HIP_ARCH=gfx900 \
-            -DBASALT_MODELS="qwen4exp;mistral5" \
+            -DBASALT_MODELS="qwen4exp;mistral5;museglimmer" \
             -DBUILD_TESTING=ON \
             -DBASALT_ROCM_PATH="$ROCM_PATH"
       - name: Build HIP kernels and engine

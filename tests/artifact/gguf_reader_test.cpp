@@ -3,6 +3,7 @@
 //
 //   1. two tensors with distinct names: the file opens and find() sees both;
 //   2. the same name twice: refused at open, and the error names the tensor and the file - GGUF has no
+//   3. MXFP4 type 39 keeps its block geometry; NVIDIA-only types 40 and 45 stay unsupported.
 //      index to say which of the two a name means, and find() is first-match, so the alternative is a
 //      lookup that silently picks by position.
 //
@@ -58,6 +59,19 @@ std::filesystem::path write_gguf(const std::vector<std::string>& names) {
 
 int main() {
     std::printf("gguf_reader_test\n");
+    {
+        int elems = 0, bytes = 0;
+        check(std::string(basalt::ggml_type_name(39)) == "MXFP4", "GGML type 39 remains MXFP4");
+        check(basalt::block_geometry(39, elems, bytes) && elems == 32 && bytes == 17,
+              "MXFP4 block geometry is 32 elements / 17 bytes");
+        check(std::string(basalt::ggml_type_name(40)) == "?", "NVIDIA NVFP4 type 40 is unknown");
+        check(!basalt::block_geometry(40, elems, bytes), "NVIDIA NVFP4 type 40 has no block geometry");
+        check(std::string(basalt::ggml_type_name(45)) == "?", "NVIDIA NVFP4_PLANES type 45 is unknown");
+        check(!basalt::block_geometry(45, elems, bytes), "NVIDIA NVFP4_PLANES type 45 has no block geometry");
+        check(std::string(basalt::ggml_type_name(41)) == "Q1_0", "GGML type 41 is Q1_0");
+        check(basalt::block_geometry(41, elems, bytes) && elems == 128 && bytes == 18,
+              "Q1_0 block geometry is 128 elements / 18 bytes");
+    }
     {
         const auto path = write_gguf({"blk.0.attn_q.weight", "blk.0.attn_k.weight"});
         std::string err;
