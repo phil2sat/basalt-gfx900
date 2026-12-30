@@ -61,7 +61,7 @@ model::Result Session::set_logit_bias(const float* bias) {
         runtime::best_effort(hipGetLastError(), "reading HIP error after logit-bias allocation failure");
         return {model::Status::Error, "mistral5: out of device memory for logit bias"};
     }
-    const hipError_t status = hipMemcpy(d_bias_, bias, (size_t) g_.n_vocab * sizeof(float), hipMemcpyDeviceToDevice);
+    const hipError_t status = hipMemcpy(d_bias_, bias, (size_t) g_.n_vocab * sizeof(float), hipMemcpyHostToDevice);
     if (status != hipSuccess)
         return {model::Status::Error, std::string("mistral5: copying logit bias failed: ") + hipGetErrorString(status)};
     return {};
@@ -72,17 +72,22 @@ model::Result Session::resample_row(int row, const float* bias, int32_t& token) 
         return {model::Status::Error, "mistral5: the row is not in the last window"};
 
     const float* effective_bias = d_bias_;
-    if (bias && d_bias_) {
+    if (bias) {
         bool ok = true;
         if (!d_bias_tmp_) d_bias_tmp_ = static_cast<float*>(alloc((size_t) g_.n_vocab * sizeof(float), ok));
         if (!ok) {
             runtime::best_effort(hipGetLastError(), "reading HIP error after temporary logit-bias allocation failure");
-            return {model::Status::Error, "mistral5: out of device memory for combined logit bias"};
+            return {model::Status::Error, "mistral5: out of device memory for temporary logit bias"};
         }
-        bk::add_values(d_bias_, bias, d_bias_tmp_, g_.n_vocab, stream_);
+        std::string err;
+        if (!runtime::check(hipMemcpyAsync(d_bias_tmp_, bias, (size_t) g_.n_vocab * sizeof(float),
+                                           hipMemcpyHostToDevice, stream_),
+                            "copying the grammar logit bias", err))
+            return {model::Status::Error, "mistral5: " + err};
+        if (d_bias_) {
+            bk::add_values(d_bias_, d_bias_tmp_, d_bias_tmp_, g_.n_vocab, stream_);
+        }
         effective_bias = d_bias_tmp_;
-    } else if (bias) {
-        effective_bias = bias;
     }
 
     bk::SamplerParams params = sampling_;
