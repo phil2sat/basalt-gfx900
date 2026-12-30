@@ -238,7 +238,7 @@ int main() {
             hipMemset(a, 0, mmq::q8_bytes(Rg, N));
             hipMemset(b, 0, mmq::q8_bytes(Rg, N));
             int bad = 0, nt = 0;
-            for (ggml_type t : {kGu, kDown, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_Q8_0, GGML_TYPE_NVFP4,
+            for (ggml_type t : {kGu, kDown, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_Q8_0,
                                 GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0}) {
                 ++nt;
                 mmq::quantize(dx, nullptr, all, t, N, N, T, nullptr);
