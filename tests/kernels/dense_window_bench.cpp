@@ -1,5 +1,5 @@
 // tests/kernels/dense_window_bench.cpp - a decode window's products at a dense model's widths: MMVQ (iq_mmvq) at 1 and
-// 8 columns against MMQ with an 8-row tile, for Q8_0 and NVFP4.  Prints us per call and GB/s of weights, and whether
+// 8 columns against MMQ with an 8-row tile, for Q8_0.  Prints us per call and GB/s of weights, and whether
 // MMQ's rows are bitwise the same whatever the rows given (1..8).  Exit 77 without a GPU.
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -21,8 +21,8 @@ int main() {
     if (hipGetDeviceCount(&n) != hipSuccess || n == 0) return 77;
     std::mt19937 rng(3);
     struct Shape { int type; int rows, cols; const char* name; };
-    const Shape shapes[] = {{40, 17408, 5120, "NVFP4 gate/up 17408x5120"}, {40, 5120, 17408, "NVFP4 down 5120x17408"},
-                            {8, 10240, 5120, "Q8_0 GDN qkv 10240x5120"}, {8, 5120, 6144, "Q8_0 out 5120x6144"}};
+    const Shape shapes[] = {{8, 10240, 5120, "Q8_0 GDN qkv 10240x5120"},
+                            {8, 5120, 6144, "Q8_0 out 5120x6144"}};
     mmq::Context ctx;
     hipStream_t st;
     hipStreamCreate(&st);
@@ -30,10 +30,8 @@ int main() {
         const size_t wb = mmq::matrix_bytes(sh.type, sh.rows, sh.cols);
         std::vector<uint8_t> w(wb);
         for (auto& b : w) b = (uint8_t) rng();
-        if (sh.type == 8)   // sane fp16 block scales
-            for (size_t i = 0; i < wb; i += 34) { w[i] = 0x00; w[i + 1] = 0x20; }
-        else   // UE4M3 scales without the sign bit or NaN
-            for (size_t i = 0; i < wb; i += 36) for (int k = 0; k < 4; ++k) w[i + k] = (uint8_t) (0x30 + (rng() & 15));
+        // Q8_0: sane FP16 block scales.
+        for (size_t i = 0; i < wb; i += 34) { w[i] = 0x00; w[i + 1] = 0x20; }
         void *d_w, *d_xq, *d_xm;
         float *d_x, *d_y, *d_y2;
         int32_t *d_ids, *d_b;

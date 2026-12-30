@@ -5,7 +5,6 @@
 #include "basalt/kernels/packed_byte.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
 #include "basalt/models/museglimmer/kernels/qsa_seg.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
 
 #include "basalt/kernels/f16_bits.hpp"
 #include <hip/hip_fp16.h>

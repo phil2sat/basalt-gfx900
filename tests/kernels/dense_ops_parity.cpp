@@ -92,20 +92,6 @@ int main() {
         }
         report("rms_norm_rows", got, want, 1e-4);
     }
-    {   // swiglu_scaled with NVFP4 tensor scales
-        auto g = randn((size_t) T * FF, 3.f), u = randn((size_t) T * FF, 3.f);
-        std::vector<float> sg = {0.37f}, su = {1.9f};
-        float *dg = up(g), *du = up(u), *dsg = up(sg), *dsu = up(su), *dh = nullptr;
-        hipMalloc(&dh, (size_t) T * FF * 4);
-        basalt::kernels::swiglu_scaled(dg, du, dsg, dsu, dh, T, FF, FF, S);
-        auto h = down(dh, (size_t) T * FF);
-        std::vector<double> want(h.size());
-        for (size_t i = 0; i < h.size(); ++i) {
-            const double a = (double) g[i] * sg[0], b = (double) u[i] * su[0];
-            want[i] = a / (1 + std::exp(-a)) * b;
-        }
-        report("swiglu_scaled", h, want, 1e-4);
-    }
     {   // bf16_rows_dot (the GDN gates' and the selector's projections)
         const int N = 96;
         auto x = randn((size_t) T * H);

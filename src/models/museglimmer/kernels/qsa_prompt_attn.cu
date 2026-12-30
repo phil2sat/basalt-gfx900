@@ -5,10 +5,6 @@
 #include "basalt/models/museglimmer/kernels/kv_q8.hpp"
 #include "basalt/models/museglimmer/kernels/kv_q4.hpp"
 #include "basalt/models/museglimmer/kernels/kv_k8v5.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
-#include "kernels/hip/fp4_cvt.cuh"   // e2m1x8_f16x2 for the body's NVFP4 decode
-#include "fwht256.cuh"   // fwht256_regs, which the body's gated NVFP4 kernel rotates q and its output with (the body
-                          // is included inside a namespace, so the header comes in here)
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>

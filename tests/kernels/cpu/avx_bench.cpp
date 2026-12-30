@@ -4,8 +4,7 @@
 //
 // Each line is one kernel on one instruction set: weight bytes read per second with the worker threads each taking
 // a slice of the rows of every expert in a working set far larger than the caches (DRAM-bound), and with one
-// thread on one cache-resident expert (compute ceiling).  The last line is one NVFP4 expert through the expert pool
-// (the decode CPU tier's path): cold, the pool's idle read of it, and the expert computed after that read.  Calls go straight to each set's kernels, so the CPU can
+// thread on one cache-resident expert (compute ceiling).  Calls go straight to each set's kernels, so the CPU can
 // time the set it does not dispatch to.  Weights are random bytes with a valid scale field.
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/expert.hpp"
@@ -14,8 +13,6 @@
 #include "basalt/kernels/cpu/iq_avx512.hpp"
 #include "basalt/kernels/cpu/kq_avx2.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx2.hpp"
-#include "basalt/kernels/cpu/nvfp4_avx512.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 
 #include <algorithm>
@@ -47,13 +44,17 @@ struct Op {
     size_t stride;       // distance between experts in memory
 };
 
-// Random weight bytes; the scale field at the start of each block is a small valid half (or NVFP4 exponent).
+// Random weight bytes; the scale field at the start of each block is a small valid half.
 void fill(std::vector<uint8_t>& v, int type, size_t blk, uint64_t seed) {
     std::mt19937_64 rng(seed);
     for (size_t i = 0; i + 8 <= v.size(); i += 8) { uint64_t r = rng(); std::memcpy(v.data() + i, &r, 8); }
     for (size_t b = 0; b + blk <= v.size(); b += blk) {
-        if (type == 40) { for (int k = 0; k < 4; ++k) v[b + k] = 0x30 + (v[b + k] & 7); }
-        else { const uint16_t d = 0x2800 + (v[b] & 0xff); std::memcpy(&v[b], &d, 2); if (type == 12) { const uint16_t dm = 0x2400 + (v[b + 3] & 0xff); std::memcpy(&v[b + 2], &dm, 2); } }
+        const uint16_t d = 0x2800 + (v[b] & 0xff);
+        std::memcpy(&v[b], &d, 2);
+        if (type == 12) {
+            const uint16_t dm = 0x2400 + (v[b + 3] & 0xff);
+            std::memcpy(&v[b + 2], &dm, 2);
+        }
     }
 }
 
@@ -152,31 +153,6 @@ int main(int argc, char** argv) {
         ops.push_back({"Q4_K gate/up", "avx512", bytes, NFF, tr(ggml_get_type_traits_cpu_avx512(GGML_TYPE_Q4_K)), bytes});
         ops.push_back({"Q4_K gate/up", "avx2", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::kq256_gu_rows(12, b, row, up, NH, pk, NT, ff, r0, r1); }, bytes});
     }
-    {   // NVFP4 gate/up and down
-        const size_t row = gu_row(40), up = row * NFF, bytes = 2 * up, drow = d_row(40), dbytes = drow * NH;
-        auto tr = [&](const ggml_type_traits_cpu* t) {
-            return [=](const uint8_t* b, int r0, int r1, int) {
-                for (int r = r0; r < r1; ++r) for (int k = 0; k < NT; ++k) { float g, u; t->vec_dot(NH, &g, 0, b + r * row, 0, p0[k], 0, 1); t->vec_dot(NH, &u, 0, b + up + r * row, 0, p0[k], 0, 1); ff[k][r] = g * u; } };
-        };
-        auto trd = [&](const ggml_type_traits_cpu* t) {
-            return [=](const uint8_t* b, int r0, int r1, int) {
-                for (int r = r0; r < r1; ++r) for (int k = 0; k < NT; ++k) t->vec_dot(NFF, &out[k][r], 0, b + r * drow, 0, ph0[k], 0, 1); };
-        };
-        ops.push_back({"NVFP4 gate/up", "avx512", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_512_gu_rows(b, row, up, NH, 1.f, 1.f, {}, p0, NT, ff, r0, r1); }, bytes});
-        ops.push_back({"NVFP4 gate/up", "avx2", bytes, NFF, tr(ggml_get_type_traits_cpu_avx2(GGML_TYPE_NVFP4)), bytes});
-        ops.push_back({"NVFP4 gate/up", "avx2 mt", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_gu_rows_base(b, row, up, NH, 1.f, 1.f, {}, p0, NT, ff, r0, r1); }, bytes});
-        if (cpu::cpu_avxvnni_ok())
-            ops.push_back({"NVFP4 gate/up", "vnni mt", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_gu_rows_dpbusd(b, row, up, NH, 1.f, 1.f, {}, p0, NT, ff, r0, r1); }, bytes});
-        if (cpu::cpu_avxvnni_int8_ok())
-            ops.push_back({"NVFP4 gate/up", "vnni8 mt", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_gu_rows_vnni(b, row, up, NH, 1.f, 1.f, {}, p0, NT, ff, r0, r1); }, bytes});
-        ops.push_back({"NVFP4 down", "avx2 mt", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_down_rows_base(b, drow, NFF, 1.f, ph0, NT, out, r0, r1); }, dbytes});
-        if (cpu::cpu_avxvnni_ok())
-            ops.push_back({"NVFP4 down", "vnni mt", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_down_rows_dpbusd(b, drow, NFF, 1.f, ph0, NT, out, r0, r1); }, dbytes});
-        if (cpu::cpu_avxvnni_int8_ok())
-            ops.push_back({"NVFP4 down", "vnni8 mt", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_256_down_rows_vnni(b, drow, NFF, 1.f, ph0, NT, out, r0, r1); }, dbytes});
-        ops.push_back({"NVFP4 down", "avx512", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::nvfp4_512_down_rows(b, drow, NFF, 1.f, ph0, NT, out, r0, r1); }, dbytes});
-        ops.push_back({"NVFP4 down", "avx2", dbytes, NH, trd(ggml_get_type_traits_cpu_avx2(GGML_TYPE_NVFP4)), dbytes});
-    }
     {   // IQ4_NL down: ggml's dot per token on AVX-512 CPUs, the multi-token kernel on AVX2 CPUs
         const size_t drow = d_row(20), dbytes = drow * NH;
         const auto* t = ggml_get_type_traits_cpu_avx512(GGML_TYPE_IQ4_NL);
@@ -229,7 +205,7 @@ int main(int argc, char** argv) {
         size_t blk = 0;
         if (n.rfind("IQ3_XXS", 0) == 0) type = 18; else if (n.rfind("IQ3_S", 0) == 0) type = 21; else if (n.rfind("IQ2_XXS", 0) == 0) type = 16;
         else if (n.rfind("IQ2_XS", 0) == 0) type = 17; else if (n.rfind("IQ2_S", 0) == 0) type = 22; else if (n.rfind("Q4_K", 0) == 0) type = 12;
-        else if (n.rfind("NVFP4", 0) == 0) type = 40; else if (n.rfind("IQ4_NL", 0) == 0) type = 20; else if (n.rfind("Q2_0", 0) == 0) type = 42;
+else if (n.rfind("IQ4_NL", 0) == 0) type = 20; else if (n.rfind("Q2_0", 0) == 0) type = 42;
         blk = ggml_type_size((ggml_type) type);
         const size_t stride = (op.bytes + 63) & ~size_t(63);
         std::vector<uint8_t> mem(stride * E + 64);
@@ -249,86 +225,6 @@ int main(int argc, char** argv) {
                     op.name, op.isa, bw, mt_us, threads, c1, c1_us);
     }
 
-    {   // one NVFP4 expert through the expert pool: cold, its idle read (the warm-up's), and computed after the read
-        cpu::NativeFmt f;
-        std::string ferr;
-        if (!cpu::native_fmt(40, 40, NH, NFF, f, ferr)) { std::printf("NVFP4 expert via the pool: %s\n", ferr.c_str()); return 0; }
-        const size_t stride = (f.bytes + 4095) & ~size_t(4095);
-        const int NB = 192;   // each pick is a different expert, far past the caches
-        std::vector<uint8_t> mem(stride * NB + 4096);
-        uint8_t* base = (uint8_t*) (((uintptr_t) mem.data() + 4095) & ~uintptr_t(4095));
-        std::vector<uint8_t> one(f.bytes);
-        fill(one, 40, ggml_type_size(GGML_TYPE_NVFP4), 99);
-        const float tail[4] = {1.f, 1.f, 1.f, 0.f};
-        std::memcpy(one.data() + f.bytes - sizeof tail, tail, sizeof tail);
-        for (int e = 0; e < NB; ++e) std::memcpy(base + stride * e, one.data(), f.bytes);
-        std::vector<std::vector<uint8_t>> nact(NT, std::vector<uint8_t>(cpu::kNativeActBytes));
-        cpu::ExpertJobMulti job;
-        job.nt = NT;
-        for (int t = 0; t < NT; ++t) {
-            cpu::native_quant_act(f, xs[t].data(), nact[t].data());
-            job.nact[t] = nact[t].data();
-            job.out[t] = out[t];
-        }
-        struct Read {
-            const uint8_t* blob = nullptr;
-            size_t bytes = 0, down_off = 0;
-            std::atomic<int> done{0};
-            std::atomic<uint64_t> sink{0};
-        } rd;
-        rd.bytes = f.bytes;
-        rd.down_off = f.down_off;
-        auto read_fn = [](void* ctx, int w, int W, const std::atomic<bool>& stop) {   // gate/up rows first, then down
-            Read& r = *(Read*) ctx;
-            uint64_t x = 0;
-            for (int part = 0; part < 2 && !stop.load(); ++part) {
-                const size_t r0 = part == 0 ? 0 : r.down_off, r1 = part == 0 ? r.down_off : r.bytes;
-                const size_t per = ((r1 - r0 + (size_t) W - 1) / (size_t) W + 63) & ~(size_t) 63;
-                const size_t b0 = std::min(r1, r0 + per * (size_t) w), b1 = std::min(r1, b0 + per);
-                for (size_t o = b0; o + 8 <= b1; o += 64) x += *(const volatile uint64_t*) (r.blob + o);
-            }
-            r.sink.fetch_add(x);
-            r.done.fetch_add(1);
-        };
-        cpu::ExpertPool pool((std::max)(1, (int) cpu::physical_cores(true).size()));
-        std::vector<double> cold, readus, warm;
-        int pick = 0;
-        for (int it = 0; it < 40; ++it) {
-            job.blob = base + stride * (size_t) (pick++ % NB);
-            auto t0 = std::chrono::steady_clock::now();
-            pool.run_split_multi_native(f, &job, 1);
-            cold.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
-            rd.blob = job.blob = base + stride * (size_t) (pick++ % NB);
-            rd.done.store(0);
-            t0 = std::chrono::steady_clock::now();
-            pool.idle_start(read_fn, &rd);
-            while (rd.done.load() < pool.active_workers()) {}
-            readus.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
-            t0 = std::chrono::steady_clock::now();
-            pool.run_split_multi_native(f, &job, 1);
-            warm.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
-        }
-        auto med = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
-        std::printf("NVFP4 expert via the pool (%d workers + host, %.2f MB): cold %.1f us (%.1f GB/s)   idle read %.1f us   "
-                    "after the read %.1f us\n", pool.workers(), f.bytes / 1e6, med(cold), f.bytes / (med(cold) * 1e3),
-                    med(readus), med(warm));
-        // the same cold expert at each active worker count
-        std::vector<int> cs;
-        for (int k = 1; k < pool.workers(); k *= 2) cs.push_back(k);
-        cs.push_back(pool.workers());
-        for (int k : cs) {
-            pool.set_active_workers(k);
-            std::vector<double> us;
-            for (int it = 0; it < 40; ++it) {
-                job.blob = base + stride * (size_t) (pick++ % NB);
-                const auto t0 = std::chrono::steady_clock::now();
-                pool.run_split_multi_native(f, &job, 1);
-                us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
-            }
-            std::printf("NVFP4 expert, %3d active workers + host: cold %.1f us (%.1f GB/s)\n", k, med(us),
-                        f.bytes / (med(us) * 1e3));
-        }
-        pool.set_active_workers(pool.workers());
-    }
+    return 0;
     return 0;
 }
