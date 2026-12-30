@@ -114,8 +114,8 @@ model::Result Session::row_logprobs(int row0, int n, const int32_t* picks, int t
                         "copying log-probability picks", err))
         return {model::Status::Error, "mistral5: " + err};
     float* d_out = lp_ + bk::row_logprobs_scratch_floats(n, g_.n_vocab);
-    bk::row_logprobs(logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, pick_ + 16, top, lp_, d_out, stream_);
-    if (!runtime::check(hipMemcpyAsync(out, lp_, (size_t) n * bk::kLogprobStride * sizeof(float),
+    bk::row_logprobs(logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, pick_ + 16, top, d_out, lp_, stream_);
+    if (!runtime::check(hipMemcpyAsync(out, d_out, (size_t) n * bk::kLogprobStride * sizeof(float),
                                        hipMemcpyDeviceToHost, stream_),
                         "copying log probabilities", err) ||
         !runtime::check(hipStreamSynchronize(stream_), "waiting for log probabilities", err))
