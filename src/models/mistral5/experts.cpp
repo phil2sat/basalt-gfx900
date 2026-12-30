@@ -8,6 +8,7 @@
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
 #include "models/mistral5/model.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -73,12 +74,12 @@ struct TierExperts::Impl {
             server.join();
         }
         for (hipEvent_t e : done_ev)
-            if (e) (void) hipEventDestroy(e);
-        if (seq) (void) hipFree(seq);
-        if (d_tab) (void) hipFree(d_tab);
-        if (d_log) (void) hipFree(d_log);
+            if (e) runtime::best_effort(hipEventDestroy(e), "destroying expert hand-off event");
+        if (seq) runtime::best_effort(hipFree(seq), "freeing expert hand-off sequence");
+        if (d_tab) runtime::best_effort(hipFree(d_tab), "freeing expert device table");
+        if (d_log) runtime::best_effort(hipFree(d_log), "freeing expert choice log");
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
-            if (p) (void) hipHostFree(p);
+            if (p) runtime::best_effort(hipHostFree(p), "freeing expert host staging");
         if (acts) platform::free_aligned(acts);
     }
 
@@ -266,7 +267,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         mapped_pointer(&p.ids_dev, p.ids_m) != hipSuccess || !(p.out_m = rows) ||
         mapped_pointer(&p.out_dev, p.out_m) != hipSuccess ||
         device_alloc(&p.seq, sizeof(uint32_t)) != hipSuccess || hipMemset(p.seq, 0, sizeof(uint32_t)) != hipSuccess) {
-        (void) hipGetLastError();
+        runtime::best_effort(hipGetLastError(), "reading HIP error after expert setup failure");
         err = "mistral5: cannot set up the experts' tables and hand-off";
         return nullptr;
     }

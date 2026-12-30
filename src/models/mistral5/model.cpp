@@ -4,6 +4,7 @@
 #include "models/mistral5/model.hpp"
 
 #include "models/mistral5/experts.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -40,9 +41,9 @@ Mistral5Model::Mistral5Model() = default;
 Mistral5Model::~Mistral5Model() {
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
-    if (tier_rows_) (void) hipHostFree(tier_rows_);
-    for (void* p : dev_) (void) hipFree(p);
-    if (embd_host_) (void) hipHostFree(embd_host_);
+    if (tier_rows_) runtime::best_effort(hipHostFree(tier_rows_), "freeing expert host rows");
+    for (void* p : dev_) runtime::best_effort(hipFree(p), "freeing model device buffer");
+    if (embd_host_) runtime::best_effort(hipHostFree(embd_host_), "freeing mapped embedding memory");
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -52,8 +53,10 @@ bool Mistral5Model::experts_off() const { return experts_ && experts_->off_card(
 
 void* Mistral5Model::device_buf(uint64_t bytes) {
     void* p = nullptr;
-    if (hipMalloc(&p, bytes) != hipSuccess) {
-        (void) hipGetLastError();
+    const hipError_t status = hipMalloc(&p, bytes);
+    if (status != hipSuccess) {
+        basalt::log::error("basalt mistral5", "hipMalloc of %llu bytes failed: %s",
+                           (unsigned long long) bytes, hipGetErrorString(status));
         return nullptr;
     }
     dev_.push_back(p);
@@ -352,11 +355,12 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.pool_affinity_given = req.pool_affinity_given;
     s.expert_profile = req.expert_profile;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
-    if (hipHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
-                     hipHostMallocMapped | hipHostMallocPortable) != hipSuccess) {
-        (void) hipGetLastError();
+    const hipError_t pin_status =
+        hipHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
+                     hipHostMallocMapped | hipHostMallocPortable);
+    if (pin_status != hipSuccess) {
         tier_rows_ = nullptr;
-        err = "cannot pin the experts' host rows";
+        err = std::string("cannot pin the experts' host rows: ") + hipGetErrorString(pin_status);
         return false;
     }
     tier_ = std::make_unique<core::ExpertTier>(std::move(s));

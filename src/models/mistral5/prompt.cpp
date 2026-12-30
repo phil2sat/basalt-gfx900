@@ -32,12 +32,12 @@ constexpr uint64_t kMargin = 256 * kMiB;   // beside the path's own bytes: the p
 PromptPath::PromptPath(Mistral5Model& m, Session& s) : m_(m), s_(s), w_(std::make_unique<Work>()) {}
 
 PromptPath::~PromptPath() {
-    if (copy_) (void) hipStreamSynchronize(copy_);
+    if (copy_) runtime::best_effort(hipStreamSynchronize(copy_), "synchronizing prompt copy stream before cleanup");
     free_all();
     for (hipEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
-        if (e) (void) hipEventDestroy(e);
-    if (io_h_) (void) hipHostFree(io_h_);
-    if (copy_) (void) hipStreamDestroy(copy_);
+        if (e) runtime::best_effort(hipEventDestroy(e), "destroying prompt event");
+    if (io_h_) runtime::best_effort(hipHostFree(io_h_), "freeing prompt pinned staging");
+    if (copy_) runtime::best_effort(hipStreamDestroy(copy_), "destroying prompt copy stream");
 }
 
 bool PromptPath::init(std::string& err) {
@@ -91,7 +91,7 @@ bool PromptPath::alloc_all(std::string& err) {
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     if (!ok) {
-        (void) hipGetLastError();
+        runtime::best_effort(hipGetLastError(), "reading HIP error after prompt allocation failure");
         free_all();
         err = "out of device memory for the prompt path's buffers";
         return false;
@@ -107,9 +107,9 @@ bool PromptPath::alloc_all(std::string& err) {
 }
 
 void PromptPath::free_all() {
-    for (void* p : bufs_) (void) hipFree(p);
+    for (void* p : bufs_) runtime::best_effort(hipFree(p), "freeing prompt device buffer");
     bufs_.clear();
-    if (staging_) (void) hipFree(staging_);
+    if (staging_) runtime::best_effort(hipFree(staging_), "freeing prompt expert staging");
     staging_ = nullptr;
     stage_n_ = 0;
     *w_ = Work{};
@@ -167,7 +167,7 @@ bool PromptPath::begin(hipStream_t st, std::string& err) {
     if (most > 0) {
         const size_t bytes = 2 * (size_t) most * slot + 4096;   // zeroed past the last blob: the products read past it
         if (hipMalloc((void**) &staging_, bytes) != hipSuccess || hipMemset(staging_, 0, bytes) != hipSuccess) {
-            (void) hipGetLastError();
+            runtime::best_effort(hipGetLastError(), "reading HIP error after prompt allocation failure");
             free_all();
             err = "no device memory for the prompt's staging of the experts off the card (" + std::to_string(bytes >> 20) + " MiB)";
             return false;
@@ -193,7 +193,7 @@ bool PromptPath::begin(hipStream_t st, std::string& err) {
                         "uploading prompt expert up pointers", err) ||
         !runtime::check(hipMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), hipMemcpyHostToDevice, st),
                         "uploading prompt expert down pointers", err)) {
-        (void) hipStreamSynchronize(st);
+        runtime::best_effort(hipStreamSynchronize(st), "synchronizing prompt stream after upload failure");
         free_all();
         return false;
     }

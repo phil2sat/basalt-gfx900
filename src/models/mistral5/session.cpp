@@ -123,7 +123,7 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
         return core::device_take(*bufs, b, ok);
     });
     if (bytes) *bytes = sum;
-    if (!ok) (void) hipGetLastError();
+    if (!ok) runtime::best_effort(hipGetLastError(), "reading HIP error after session allocation failure");
     return ok;
 }
 
@@ -146,16 +146,16 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
 }
 
 Session::~Session() {
-    if (stream_) (void) hipStreamSynchronize(stream_);
+    if (stream_) runtime::best_effort(hipStreamSynchronize(stream_), "synchronizing session before cleanup");
     delete prompt_;
     m_.set_prompt(nullptr);
     for (hipEvent_t& e : stage_ev_)
-        if (e) (void) hipEventDestroy(e);
+        if (e) runtime::best_effort(hipEventDestroy(e), "destroying session staging event");
     graphs_.clear();
     ds_.graphs.clear();
-    for (void* p : bufs_) (void) hipFree(p);
-    for (void* p : pinned_) (void) hipHostFree(p);
-    if (stream_) (void) hipStreamDestroy(stream_);
+    for (void* p : bufs_) runtime::best_effort(hipFree(p), "freeing session device buffer");
+    for (void* p : pinned_) runtime::best_effort(hipHostFree(p), "freeing session pinned buffer");
+    if (stream_) runtime::best_effort(hipStreamDestroy(stream_), "destroying session stream");
 }
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
@@ -164,7 +164,7 @@ bool Session::work_init(Work& w, int R, std::string& err) {
     bool ok = true;
     lay_work(w, g_, R, m_.context(), [&](size_t b) { return alloc(b, ok); });
     if (!ok) {
-        (void) hipGetLastError();
+        runtime::best_effort(hipGetLastError(), "reading HIP error after session allocation failure");
         err = "out of device memory for the forward's scratch";
     }
     return ok;
@@ -183,7 +183,7 @@ bool Session::init(std::string& err) {
     lay_own(o, g_, m_.context(), m_.kv_fmt(), m_.mtp() != nullptr, a);
     if (m_.mtp()) lay_drafts(ds_, g_, m_.context(), a);
     if (!ok) {
-        (void) hipGetLastError();
+        runtime::best_effort(hipGetLastError(), "reading HIP error after session allocation failure");
         err = "out of device memory for the session's caches";
         return false;
     }

@@ -7,6 +7,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/platform/file.hpp"
 #include "models/mistral5/pack.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include <hipblas/hipblas.h>
 #include <chrono>
@@ -137,7 +138,7 @@ struct ImageEncoder::Impl {
     uint64_t host_bytes = 0;
 
     ~Impl() {
-        if (host) (void) hipFreeHost(host);
+        if (host) runtime::best_effort(hipFreeHost(host), "freeing vision encoder host weights");
     }
     int max_patches() const {
         const int side = (image - 1) / kCell + 1;

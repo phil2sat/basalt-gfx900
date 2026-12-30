@@ -250,7 +250,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
             bool ok = true;
             d_hist_ = (int32_t*) alloc(n * 4, ok);
             if (!ok) {
-                (void) hipGetLastError();
+                runtime::best_effort(hipGetLastError(), "reading HIP error after forward allocation failure");
                 err = "out of device memory for the sampling history";
                 return nullptr;
             }
