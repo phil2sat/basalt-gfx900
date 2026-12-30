@@ -1,7 +1,6 @@
 // src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
 #include "models/mistral5/pack.hpp"
 
-#include "basalt/model/pack_json.hpp"
 
 #include <sstream>
 
@@ -9,7 +8,10 @@ namespace basalt::models::mistral5 {
 namespace {
 
 using core::Json;
-using namespace basalt::model::pack_json;
+
+double num_or(const Json* value, double fallback) {
+    return value && value->is_number() ? value->num() : fallback;
+}
 
 constexpr int kTypeMxfp4 = 39;
 
