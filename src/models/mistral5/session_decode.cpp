@@ -52,7 +52,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
 
 model::Result Session::set_logit_bias(const float* bias) {
     if (!bias) {
-        d_bias_ = nullptr;
+        d_bias_active_ = false;
         return {};
     }
     bool ok = true;
@@ -64,6 +64,7 @@ model::Result Session::set_logit_bias(const float* bias) {
     const hipError_t status = hipMemcpy(d_bias_, bias, (size_t) g_.n_vocab * sizeof(float), hipMemcpyHostToDevice);
     if (status != hipSuccess)
         return {model::Status::Error, std::string("mistral5: copying logit bias failed: ") + hipGetErrorString(status)};
+    d_bias_active_ = true;
     return {};
 }
 
@@ -71,7 +72,7 @@ model::Result Session::resample_row(int row, const float* bias, int32_t& token) 
     if (row < 0 || row >= head_rows_)
         return {model::Status::Error, "mistral5: the row is not in the last window"};
 
-    const float* effective_bias = d_bias_;
+    const float* effective_bias = d_bias_active_ ? d_bias_ : nullptr;
     if (bias) {
         bool ok = true;
         if (!d_bias_tmp_) d_bias_tmp_ = static_cast<float*>(alloc((size_t) g_.n_vocab * sizeof(float), ok));
@@ -84,7 +85,7 @@ model::Result Session::resample_row(int row, const float* bias, int32_t& token) 
                                            hipMemcpyHostToDevice, stream_),
                             "copying the grammar logit bias", err))
             return {model::Status::Error, "mistral5: " + err};
-        if (d_bias_) {
+        if (d_bias_active_) {
             bk::add_values(d_bias_, d_bias_tmp_, d_bias_tmp_, g_.n_vocab, stream_);
         }
         effective_bias = d_bias_tmp_;
