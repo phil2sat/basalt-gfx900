@@ -3,9 +3,6 @@
 #include "models/mistral5/session_internal.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
-#include "basalt/core/alloc_granule.hpp"
-#include "basalt/core/device_take.hpp"
-#include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -117,10 +114,10 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
     alignas(16) static uint8_t mark[16];
     lay_work(w, g, R, context, [&](size_t b) -> void* {
         if (!bufs) {
-            sum += core::cuda_malloc_bytes(std::max<size_t>(b, 16));
+            sum += device_allocation_bytes(b);
             return mark;
         }
-        return core::device_take(*bufs, b, ok);
+        return device_take(*bufs, b, ok);
     });
     if (bytes) *bytes = sum;
     if (!ok) runtime::best_effort(hipGetLastError(), "reading HIP error after session allocation failure");
@@ -131,7 +128,7 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+        sum += device_allocation_bytes(bytes);
         return mark;
     };
     Work w;
@@ -158,7 +155,7 @@ Session::~Session() {
     if (stream_) runtime::best_effort(hipStreamDestroy(stream_), "destroying session stream");
 }
 
-void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
+void* Session::alloc(size_t bytes, bool& ok) { return device_take(bufs_, bytes, ok); }
 
 bool Session::work_init(Work& w, int R, std::string& err) {
     bool ok = true;
@@ -221,10 +218,6 @@ bool Session::init(std::string& err) {
         ds_.io_h = (int32_t*) h;
         ds_.lp_h = (float*) h + 64;
     }
-    draws_.init(g_.n_vocab, [this](size_t bytes) {
-        bool k = true;
-        return alloc(bytes, k);
-    });
     prompt_ = new PromptPath(m_, *this);
     if (!prompt_->init(err)) return false;
     m_.set_prompt(prompt_);
