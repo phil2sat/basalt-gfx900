@@ -24,7 +24,7 @@ void check(const char* what) {
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
-    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    for (int o = 16; o; o >>= 1) v += basalt::kernels::__shfl_xor_w32(v, o, 32);
     return v;
 }
 
@@ -316,7 +316,7 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
     __syncthreads();
     if (!taken) return;
     float* o = out + (size_t) p * width;
-    for (int c = threadIdx.x; c < width; c += kRingThreads) o[c] = __ldcv(host_rows + (size_t) p * width + c);
+    for (int c = threadIdx.x; c < width; c += kRingThreads) o[c] = bk::load_cv(host_rows + (size_t) p * width + c);
 }
 
 }  // namespace
