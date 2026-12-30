@@ -123,7 +123,6 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     if (shared) sum += sh_gate ? sh_mul(shared[tk * n_embd + col], sh_gate[tk]) : shared[tk * n_embd + col];
     output[tk * n_embd + col] = sum;
 }
-constexpr bool dm_combine4_on() { return false; }
 }  // namespace
 
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
