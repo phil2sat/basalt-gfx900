@@ -7,6 +7,11 @@
 
 namespace basalt::kernels {
 
+/// out[t][i] = (x[t][i] - mean(x[t])) / sqrt(var(x[t]) + eps) * scale[i] + bias[i].
+/// Uses population variance over the row; n must be a positive multiple of 4 and at most 8192.
+void layernorm_affine_rows(const float* x, const float* scale, const float* bias, int n_tokens, int n, float eps,
+                           float* out, void* stream);
+
 /// out[t][i] = x[t][i] * rsqrt(mean(x[t]^2) + eps) * w[i], one fp32 row of n (multiple of 4, at most 8192) per token.
 void rms_norm_rows(const float* x, const float* w, int n_tokens, int n, float eps, float* out, void* stream);
 
