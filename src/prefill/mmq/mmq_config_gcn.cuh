@@ -2,10 +2,10 @@
 #include "basalt/kernels/hip_ops.hpp"
 // SPDX-License-Identifier: MIT
 // GCN5/Wave64 tile configuration ported from llama.cpp.
-// Source: ggml-org/llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d, ggml/src/ggml-cuda/mmq-config-gcn.cuh.
+// Source: ggml-org/llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d, the upstream GCN5 MMQ tile parameters.
 #pragma once
 
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_gcn(ggml_type type, int J, bool fallback) {
+static constexpr __host__ __device__ ggml_hip_mmq_config ggml_hip_mmq_get_config_gcn(ggml_type type, int J, bool fallback) {
 
     CASE(GGML_TYPE_Q2_0, 256, 2,  64,   8, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
     CASE(GGML_TYPE_Q2_0, 256, 2, 128,  16, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
@@ -239,17 +239,6 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
     CASE(GGML_TYPE_MXFP4, 256, 2,  64,  48, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, false);
     CASE(GGML_TYPE_MXFP4, 512, 2, 128,  64, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, false);
 
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,   8, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, true);
-    CASE(GGML_TYPE_NVFP4, 256, 2, 128,  16, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, true);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  32, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, true);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  64, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, true);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,   8, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2, 128,  16, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  24, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  32, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2, 128,  40, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  48, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
-    CASE(GGML_TYPE_NVFP4, 256, 2,  64,  64, GGML_HIP_MMQ_SRAM_LAYOUT_NVFP4, MMQ_ITER_K, false, false);
 
-    return ggml_cuda_mmq_config(GGML_TYPE_COUNT, 256, 2, 64, 64, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0, 256, false, true);
+    return ggml_hip_mmq_config(GGML_TYPE_COUNT, 256, 2, 64, 64, GGML_HIP_MMQ_SRAM_LAYOUT_Q8_0, 256, false, true);
 }

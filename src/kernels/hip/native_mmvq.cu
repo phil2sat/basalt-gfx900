@@ -70,6 +70,43 @@ void native_mmvq_set_kq_rows(int rows) {
 }
 constexpr int QUANT_THREADS = 256;
 
+void validate_shape(int n_in, int ncols, int block_elems) {
+    if (n_in <= 0 || ncols < 1 || ncols > 8 || block_elems <= 0 || n_in % block_elems != 0) {
+        throw std::invalid_argument("native MMVQ received an invalid shape");
+    }
+}
+void validate_planes_shape(int n_in, int ncols, int block_elems) {
+    validate_shape(n_in, ncols, block_elems);
+}
+void validate_pointer(const void* pointer) {
+    if (pointer == nullptr) throw std::invalid_argument("native MMVQ received a null device pointer");
+}
+void validate_stream(void* stream) {
+    if (stream == nullptr) throw std::invalid_argument("native MMVQ requires an explicit HIP stream");
+    unsigned int flags = 0;
+    const hipError_t error = hipStreamGetFlags(static_cast<hipStream_t>(stream), &flags);
+    if (error != hipSuccess) {
+        throw std::invalid_argument(std::string("native MMVQ received an invalid HIP stream: ") + hipGetErrorString(error));
+    }
+}
+void launch_check() {
+    const hipError_t error = hipGetLastError();
+    if (error != hipSuccess) {
+        throw std::runtime_error(std::string("native MMVQ launch failed: ") + hipGetErrorString(error));
+    }
+}
+__device__ __forceinline__ uint32_t hip_byte_perm(uint32_t a, uint32_t b, uint32_t selector) {
+    const uint64_t source = (static_cast<uint64_t>(b) << 32) | a;
+    uint32_t result = 0;
+#pragma unroll
+    for (int byte = 0; byte < 4; ++byte) {
+        const uint32_t index = (selector >> (4 * byte)) & 0x0fu;
+        const uint32_t value = index < 8 ? static_cast<uint32_t>((source >> (8 * index)) & 0xffu) : 0u;
+        result |= value << (8 * byte);
+    }
+    return result;
+}
+
 struct Q5KBlock {
     half2 dm;
     uint8_t scales[12];
@@ -393,21 +430,7 @@ __global__ void native_q2_0_mmvq_kernel(const Q20Block* __restrict__ w,
     }
 }
 
-// Q3_K's 110-byte stride gives alternate blocks only two-byte alignment.
-// Preserve the pinned helper's pair of 16-bit loads and little-endian combine on HIP;
-// use native unaligned 32/64-bit loads on HIP (gfx1201).
-__device__ __forceinline__ uint32_t hip_byte_perm(uint32_t a, uint32_t b, uint32_t selector) {
-    const uint64_t source = (static_cast<uint64_t>(b) << 32) | a;
-    uint32_t result = 0;
-#pragma unroll
-    for (int byte = 0; byte < 4; ++byte) {
-        const uint32_t index = (selector >> (4 * byte)) & 0x0fu;
-        const uint32_t value = index < 8 ? static_cast<uint32_t>((source >> (8 * index)) & 0xffu) : 0u;
-        result |= value << (8 * byte);
-    }
-    return result;
-}
-
+// HIP implementation of the pinned Q2_0 byte-selection sequence.
 __device__ __forceinline__ int load_int_b2(const void* ptr, int i32) {
     int value;
     __builtin_memcpy(&value, static_cast<const uint8_t*>(ptr) + 4 * i32, sizeof(int));
@@ -2169,7 +2192,7 @@ void launch_q8p(Q8Planes w, const Q81Block* x, float* y, int n_in, int n_out, in
 
 void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                            void* stream, float softcap) {
-    validate_planes_shape(n_in, ncols, 32);
+    validate_planes_shape(n_in, ncols, 128);
     if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
     validate_pointer(planes);
     validate_pointer(x_q8_1);
@@ -2185,7 +2208,7 @@ void native_q8_planes_mmvq(const void* planes, const void* x_q8_1, float* y, int
 void native_q8_planes_mmvq_segments(const void* planes, int total_rows, const Q80Segments& seg, int n_in, int ncols,
                                     void* stream) {
     if (seg.n < 1 || seg.n > 3) throw std::invalid_argument("native_q8_planes_mmvq_segments takes 1 to 3 segments");
-    validate_planes_shape(n_in, ncols, 32);
+    validate_planes_shape(n_in, ncols, 128);
     validate_pointer(planes);
     validate_stream(stream);
     const auto* codes = static_cast<const int8_t*>(planes);

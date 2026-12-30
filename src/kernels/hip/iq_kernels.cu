@@ -744,8 +744,8 @@ template<> struct Fmt<46> { static constexpr int qk = 128, ipb = 16, step = 1;
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
 #define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(46)
-#define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
-#define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
+#define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(46)
+#define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(46)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -1434,11 +1434,6 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
     }
 };
 
-// Down formats whose row is K = 40 calls (n_ff 640): IQ4_NL, Q5_1 and Q5_0 use 32-value blocks and two calls.
-// MXFP4 takes the generic down path.
-template<int TD> inline constexpr bool kDown40 = TD == 20 || TD == 7 || TD == 6;
-__host__ __device__ constexpr bool kDown40Type(int t) { return t == 20 || t == 7 || t == 6; }
-
 // One row against the n <= NC activations x + off[0..n) (n >= 1, warp-uniform; offsets in q8_1 blocks, 32-bit to
 // spare registers), the whole warp.  Per activation this is row_dot: the same calls k, lane-strided the same way,
 // summed in the same order, then the same warp_sum.  Only the weight side moves out of the per-activation loop.
@@ -1841,6 +1836,14 @@ __global__ void quantize_q8_1_copy_kernel(const float* __restrict__ x, block_q8_
 // kernels': the SwiGLU product is rounded on its own - it must not contract into the first add of q8_1_store's block
 // sum, as it could not when it went through memory (__fmul_rn) - then q8_1_store unchanged: the same blocks, bit
 // for bit.
+__global__ void swiglu_entries_kernel(const float* __restrict__ gate, const float* __restrict__ up,
+                                      float* __restrict__ h, long long n) {
+    const long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float g = gate[i];
+    h[i] = (g / (1.0f + __expf(-g))) * up[i];
+}
+
 __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* __restrict__ gate,
                                                                   const float* __restrict__ up,
                                                                   const int32_t* __restrict__ grp_start,
@@ -2257,8 +2260,7 @@ int d_qk(int t) {
 
 // The per-column kernels instead of the ones that decode a weight part once for every column (the same bits; tests)
 bool g_old_kernels = false;
-// native_expert_grouped's launches before the group stride and the fused SwiGLU (native_grouped_set_v1; tests): also
-// the warp-a-row down kernel instead of native_down_sub8_kernel (the same bits)
+// Legacy grouped gate/up and SwiGLU dispatch, retained for reference comparisons.
 bool g_grouped_v1 = false;
 // 64-bit i-quant codebook tables staged into shared memory
 constexpr bool g_stage_grid = true;
@@ -2266,8 +2268,7 @@ constexpr bool g_stage_grid = true;
 constexpr bool g_nc6 = true;
 // the grouped gate/up kernel reads the group's activations from global memory (the same bits as staging them)
 constexpr bool g_gu_stage = false;
-// the grid formats' gate/up rows two a warp (native_gu2_kernel), and the SwiGLU pass inside the down kernel
-// (native_down2_kernel); native_grouped_set_gu2 sets it for tests.  The same bits.
+// The grid formats' gate/up rows two a warp (native_gu2_kernel); native_grouped_set_gu2 controls this path.
 int g_gu2 = 2;
 // the most block rows a grouped call launches when its caller leaves grid_groups to it (more groups take the stride;
 // the same bits)
@@ -2361,13 +2362,35 @@ void launch_gu(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, cons
     } else native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
 }
 
-// The rows native_down_sub8_kernel takes kDownSub8Calls calls of a split format.
-// The 2304 x 1152 Q8_0 and MXFP8 cases use their 144-call specialization.
-template<int TD>
-bool down_sub8(const NativeExpertLayout& L) {
-    if constexpr (TD == 8 || TD == 46) return L.n_ff == 1152 && L.n_embd == 2304;
-    else if constexpr (kDown40<TD> || TD == 42) return false;
-    else return L.n_ff % Fmt<TD>::qk == 0 && (L.n_ff / Fmt<TD>::qk) * Fmt<TD>::ipb == kDownSub8Calls;
+// The generic down kernel covers every active D_FMTS format on GFX900.
+template<int TD, bool DEP = false>
+__global__ void __launch_bounds__(256) native_down_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                          const int32_t* __restrict__ grp_start,
+                                                          const int32_t* __restrict__ n_groups,
+                                                          const int32_t* __restrict__ ent_dst,
+                                                          const block_q8_1* __restrict__ hq, NativeExpertLayout L,
+                                                          float* __restrict__ out) {
+    if constexpr (DEP) pdl_wait();
+    const int ng = *n_groups;
+    if constexpr (DEP) {
+        if (ng <= int(gridDim.y)) pdl_launch_dependents();
+    }
+    if (blockIdx.y >= ng) return;
+    const int warp = int(threadIdx.x) >> 5;
+    const int lane = int(threadIdx.x) & 31;
+    const int row = int(blockIdx.x) * 8 + warp;
+    if (row >= L.n_embd) return;
+    const size_t w_off = L.down_off + (size_t) row * L.d_row;
+    const int nb = int(L.n_ff / Fmt<TD>::qk);
+    const int hb = int(L.n_ff / 32);
+    for (int g = int(blockIdx.y); g < ng; g += int(gridDim.y)) {
+        const uint8_t* wr = as_global_u8(grp_ptr[g], w_off);
+        const int e0 = grp_start[g], e1 = grp_start[g + 1];
+        for (int e = e0; e < e1; ++e) {
+            const float value = row_dot<TD>(wr, hq + (size_t) e * hb, nb, lane);
+            if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + row] = value;
+        }
+    }
 }
 
 template<int TD>
@@ -2375,32 +2398,12 @@ void launch_down(dim3 grid, hipStream_t s, const unsigned long long* grp_ptr, co
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
                  float* out, bool dep = false, [[maybe_unused]] int64_t cap_groups = 0,
                  [[maybe_unused]] int64_t cap_entries = 0) {
-
-    if constexpr (!kSplit<TD>) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    else if (!g_grouped_v1 && down_sub8<TD>(L)) {
-        if constexpr (TD == 8) {
-            const bool use16 = (cap_groups > 0 && cap_groups <= 12);
-            const dim3 g16((unsigned) ((L.n_embd + 15) / 16), grid.y);
-            const dim3 g32((unsigned) ((L.n_embd + 31) / 32), grid.y);
-            if (cap_entries > 0 && cap_entries <= 8) {
-                if (use16) native_down_sub8_kernel<8, false, false, 1, 16, true><<<g16, 128, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-                else native_down_sub8_kernel<8, false, false, 1, 32, true><<<g32, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-            } else if (cap_entries > 0 && cap_entries <= 32) {
-                if (use16) native_down_sub8_kernel<8, false, false, 4, 16, true><<<g16, 128, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-                else native_down_sub8_kernel<8, false, false, 4, 32, true><<<g32, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-            } else {
-                if (use16) native_down_sub8_kernel<8, false, false, 8, 16, true><<<g16, 128, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-                else native_down_sub8_kernel<8, false, false, 8, 32, true><<<g32, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-            }
-            return;
-        }
-        const dim3 g8((unsigned) ((L.n_embd + kDownSub8Rows - 1) / kDownSub8Rows), grid.y);
-        if (dep) launch_dependent(native_down_sub8_kernel<TD, true>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-        else native_down_sub8_kernel<TD><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    const dim3 down_grid((unsigned) ((L.n_embd + 7) / 8), grid.y);
+    if (dep) {
+        launch_pdl(native_down_kernel<TD, true>, down_grid, dim3(256), 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    } else {
+        native_down_kernel<TD, false><<<down_grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     }
-    else if (dep) launch_dependent(native_down_multi_kernel<TD, true>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    else native_down_multi_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
 
 }  // namespace
@@ -2744,8 +2747,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
-    const int d_rows = (!g_old_kernels && L.n_ff == 640) ? (kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8)) : 8;
-    const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
+    const dim3 gd(1, (unsigned) gy);
 
     switch (L.d_type) {
 #define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain, cap_groups, cap_entries); break;

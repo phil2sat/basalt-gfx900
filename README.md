@@ -92,7 +92,7 @@ How a request names a video, and the limits: [video](docs/running.md#video).
 ## Documentation
 
 - **Run:** [running](docs/running.md), [configuration](docs/configuration/index.md), [diagnostics](docs/configuration/diagnostics.md), [basalt-probe](docs/probe.md).
-- **Supported model:** [Qwen4Exp / Flash-Next](docs/models/qwen38-flash-next.md), [conversion](docs/rocm-gfx900.md#2-packs-converting-a-gguf-for-gfx900).
+- **Models:** [Qwen4Exp / Flash-Next](docs/models/qwen38-flash-next.md), [Mistral5 architecture](src/models/mistral5/ARCHITECTURE.md), [Muse Glimmer 1.5 30B](docs/models/museglimmer.md), [conversion](docs/rocm-gfx900.md#2-packs-converting-a-gguf-for-gfx900).
 - **Build:** [GFX900 ROCm/HIP guide](docs/rocm-gfx900.md), [building](docs/building.md), [contributing](CONTRIBUTING.md).
 
 ## Credits
@@ -101,8 +101,7 @@ How a request names a video, and the limits: [video](docs/running.md#video).
   (Ian Ranson and contributors, Apache-2.0), whose kernels are adapted; [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
   (MIT); and ideas from [NInfer](https://github.com/Neroued/ninfer). Licences: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 - **Models:** [Qwen](https://huggingface.co/Qwen), [DeepSeek](https://huggingface.co/deepseek-ai), [Tencent](https://huggingface.co/tencent) (Hy4-flash), Thinking Machines Lab (Inkling 2 Mini) and [Baidu](https://huggingface.co/baidu) (ERNIE-5.5-Flash), under the licences on their cards;
-  [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [NVIDIA](https://huggingface.co/nvidia)'s NVFP4 checkpoints;
-  [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 27B (Apache-2.0); [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
+  [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
 
 Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) or
 [sponsored](https://github.com/sponsors/jesdga95) the project.

@@ -176,10 +176,6 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 }
 
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
-    if constexpr (false) {   // every activation format through the NEON build's quantizer
-        traits(f.gu_act)->from_float(x, dst, f.n_embd);
-        return;
-    }
     static const bool avx512 = cpu_avx512_ok();
     if (f.gu_act == GGML_TYPE_Q8_K) {   // ggml's reference quantizer is scalar
         if (avx512) {
@@ -217,7 +213,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
                 return;
             }
         }
-        gu_rows_ggml(f, blob, act, nt, ff, r0, r1, 1.f, 1.f);
+        gu_rows_ggml(f, blob, act, nt, ff, r0, r1);
         return;
     }
     // the multi-token kernels have the plain SwiGLU built in: a limited layer takes the ggml dot below
