@@ -1,6 +1,4 @@
-// Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
-// ggml/src/ggml-cuda/{quantize.cu,vecdotq.cuh,mmvq.cu,common.cuh}
-// and ggml/src/ggml-common.h.
+// Arithmetic adapted from the MIT-licensed llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d quantized dot kernels.
 //
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
@@ -932,9 +930,6 @@ template<bool SmallK, bool Stream, int NCOLS, bool Scatter = false, int ROWS_T =
 __device__ __forceinline__ void small_q80_body(const Q80Block* __restrict__ w, const Q81Block* __restrict__ x,
                                                float* __restrict__ y, int n_in, int n_out, int bx,
                                                float softcap = 0.0f, int dst_stride = 0, int dst_off = 0) {
-#if !defined(__HIP_PLATFORM_AMD__)
-    static_assert(NCOLS == 1 || !SmallK, "columns take the one-row layout");
-#endif
     constexpr int Qi = 8;
     static_assert(ROWS_T == 0 || (!Scatter && ROWS_T <= WARPS), "a row override needs the plain write path");
     constexpr int ROWS = ROWS_T > 0 ? ROWS_T : (SmallK ? (NCOLS <= 6 ? WARPS : 2) : 1);
