@@ -53,6 +53,23 @@ void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* ac
     }
 }
 
+// The single-token GGML fallback for a gateless expert: one up projection followed by capped ReLU squared.
+void gateless_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* out,
+                        int r0, int r1) {
+    const ggml_vec_dot_t dot = traits(f.up_type)->vec_dot;
+    const int n = (int) f.n_embd;
+    for (int r = r0; r < r1; ++r) {
+        const uint8_t* row = blob + f.up_off + (size_t) r * f.up_row;
+        for (int t = 0; t < nt; ++t) {
+            float value = 0.f;
+            dot(n, &value, 0, row, 0, act[t], 0, 1);
+            const float capped = f.relu_cap * std::tanh(value / f.relu_cap);
+            const float positive = capped > 0.f ? capped : 0.f;
+            out[t][r] = positive * positive;
+        }
+    }
+}
+
 // A layer whose gate and up types differ: each half through a multi-token row kernel (`rows`: iq512_rows or
 // iq256_rows), then native_gu_rows' SwiGLU expression.  A token's dots are the uniform layers' bits for each type.
 template<typename Rows>
@@ -175,6 +192,51 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
+bool native_fmt_gateless(int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu_cap) {
+    const ggml_type_traits_cpu* tu = traits(up_type);
+    const ggml_type_traits_cpu* td = traits(d_type);
+    if (tu == nullptr || tu->vec_dot == nullptr || td == nullptr || td->vec_dot == nullptr) {
+        err = "native experts: no CPU dot product for a gateless expert's types " + std::to_string(up_type) + "/" +
+              std::to_string(d_type);
+        return false;
+    }
+    if (tu->vec_dot_type != td->vec_dot_type || n_embd % ggml_blck_size((ggml_type) up_type) ||
+        n_ff % ggml_blck_size((ggml_type) d_type) || n_embd % ggml_blck_size(tu->vec_dot_type) ||
+        n_ff % ggml_blck_size(td->vec_dot_type) || !(relu_cap > 0.f) || !std::isfinite(relu_cap)) {
+        err = "native experts: a gateless expert's geometry or ReLU cap is invalid";
+        return false;
+    }
+    const ggml_type_traits_cpu* activation = traits(tu->vec_dot_type);
+    if (activation == nullptr || activation->from_float == nullptr) {
+        err = "native experts: cannot quantize a gateless expert activation";
+        return false;
+    }
+
+    f = NativeFmt{};
+    f.gateless = true;
+    f.relu_cap = relu_cap;
+    f.gu_type = up_type;
+    f.up_type = up_type;
+    f.d_type = d_type;
+    f.gu_act = f.d_act = (int) tu->vec_dot_type;
+    f.n_embd = n_embd;
+    f.n_ff = n_ff;
+    f.up_row = ggml_row_size((ggml_type) up_type, n_embd);
+    f.gu_row = f.up_row;
+    f.d_row = ggml_row_size((ggml_type) d_type, n_ff);
+    f.up_off = 0;
+    f.down_off = f.up_row * (size_t) n_ff;
+    f.bytes = f.down_off + f.d_row * (size_t) n_embd;
+    f.act_bytes = ggml_row_size(tu->vec_dot_type, n_embd);
+    f.h_bytes = ggml_row_size(td->vec_dot_type, n_ff);
+    if (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes) {
+        err = "native experts: activation larger than the pool's buffers";
+        return false;
+    }
+    return true;
+}
+
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
     static const bool avx512 = cpu_avx512_ok();
     if (f.gu_act == GGML_TYPE_Q8_K) {   // ggml's reference quantizer is scalar
@@ -201,6 +263,20 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     static const bool avx512 = cpu_avx512_ok();
     static const bool avx2 = cpu_avx2_ok();
     static const bool cpu512 = avx512;
+    if (f.gateless) {
+        if (!avx512 && avx2 && iq256_supported(f.up_type)) {
+            iq256_rows(f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1);
+            for (int t = 0; t < nt; ++t)
+                for (int r = r0; r < r1; ++r) {
+                    const float capped = f.relu_cap * std::tanh(ff[t][r] / f.relu_cap);
+                    const float positive = capped > 0.f ? capped : 0.f;
+                    ff[t][r] = positive * positive;
+                }
+            return;
+        }
+        gateless_rows_ggml(f, blob, act, nt, ff, r0, r1);
+        return;
+    }
     const bool soft = f.gate_softcap > 0.f;
     if (f.up_type != f.gu_type) {   // gate and up of two types: each half on its type's row kernel
         if (f.swiglu_limit <= 0.f && !soft) {

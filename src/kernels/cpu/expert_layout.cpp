@@ -181,7 +181,22 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
             return false;
         }
         NativeFmt f;
-        if (!native_fmt((int) gt, (int) dt, n_embd, n_ff, f, err, swiglu_limit, (int) ut)) return false;
+        std::string format_err;
+        bool ok = native_fmt((int) gt, (int) dt, n_embd, n_ff, f, format_err, swiglu_limit, (int) ut);
+        if (!ok || f.bytes != blob) {
+            NativeFmt gateless;
+            std::string gateless_err;
+            if (native_fmt_gateless((int) gt, (int) dt, n_embd, n_ff, gateless, gateless_err) &&
+                gateless.bytes == blob) {
+                f = gateless;
+                ok = true;
+            }
+        }
+        if (!ok) {
+            err = format_err.empty() ? "expert layout: layer " + std::to_string(l) + " has no CPU expert format"
+                                     : format_err;
+            return false;
+        }
         if (f.bytes != blob) {
             err = "expert layout: layer " + std::to_string(l) + " blob is " + std::to_string(blob) +
                   " B but its formats make " + std::to_string(f.bytes);
@@ -194,6 +209,7 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
     }
     uint64_t at = 0;
     for (int64_t l = 0; l < n_layers; ++l) {
+        if (L.bytes[(size_t) l] == 0) continue;
         if (L.offset[(size_t) l] != at) {
             err = "expert layout: layer " + std::to_string(l) + " is missing or not contiguous";
             return false;

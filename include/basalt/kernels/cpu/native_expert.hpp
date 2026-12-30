@@ -16,10 +16,10 @@ namespace basalt::kernels::cpu {
 /// Bytes of the largest activation any native layer uses: 5120 values as Q8_K (20 x 292 = 5840), or the F32
 /// activation the F8_E4M3 gate needs (2560 x 4 = 10240).  Every pool is sized with this constant.
 inline constexpr size_t kNativeActBytes = 10240;
-/// The widest expert intermediate a native layer may have (the float buffers between gate/up and down).
-inline constexpr int kNativeMaxFF = 2304;
-/// Bytes of the largest quantized down activation (2304 values as Q8_K: 9 x 292, or Q8_0 72 x 34).
-inline constexpr size_t kNativeHBytes = 3072;
+/// The widest expert intermediate, including Mistral 5 Nano's 4096-value latent expert output.
+inline constexpr int kNativeMaxFF = 4096;
+/// Bytes of the largest quantized down activation (4096 values as Q8_K: 16 x 292).
+inline constexpr size_t kNativeHBytes = 4672;
 
 /// One layer's native expert geometry.  Gate and up usually share a type; a layer whose up rows have their own type
 /// (Unsloth's UD-IQ1_S mixes IQ2_S gate with IQ2_XXS up on one layer) keeps it in `up_type` / `up_row`.
@@ -35,12 +35,18 @@ struct NativeFmt {
     size_t act_bytes = 0, h_bytes = 0;  ///< quantized activation sizes (n_embd of gu_act, n_ff of d_act)
     float swiglu_limit = 0.f;           ///< > 0: gate capped at it and up clamped to +-it before the product
     float gate_softcap = 0.f, up_softcap = 0.f;   ///< > 0: the softcapped SwiGLU (swiglu.hpp); the caller sets them
+    bool gateless = false;              ///< [up | down] expert with a capped ReLU-squared intermediate
+    float relu_cap = 16.f;
 };
 
 /// Fills `f` for a layer (`swiglu_limit`: the model's SwiGLU limit, 0 for none; `up_type`: the up rows' type, -1 for
 /// gu_type's); false (with a reason) when there is no dot product for a type or gate and up need different activations.
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
                 float swiglu_limit = 0.f, int up_type = -1);
+
+/// Fills a gateless [up | down] expert format with a capped ReLU-squared intermediate.
+bool native_fmt_gateless(int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                         float relu_cap = 16.f);
 
 /// x (n_embd floats) -> the gate/up activation (act_bytes).
 void native_quant_act(const NativeFmt& f, const float* x, void* dst);

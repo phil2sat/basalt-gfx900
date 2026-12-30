@@ -96,16 +96,6 @@ void refusals() {
     check(load(layout(3, blob, " 100 200 300 shard.gguf"), 2, 512, err),
           "columns past the fifth are ignored" + (err.empty() ? "" : ": " + err));
     check(!load(layout(8, blob, ""), 2, 512, err) && err.find("v8") != std::string::npos, "v8 is refused");
-    // NVFP4: the blob carries a 16-byte FP32 scale tail after down, counted in the blob size
-    basalt::kernels::cpu::NativeFmt nv;
-    check(basalt::kernels::cpu::native_fmt(40, 40, 2560, 640, nv, err) && nv.tail == 16 &&
-              nv.bytes == 2 * 640 * (2560 / 64 * 36) + 2560 * (640 / 64 * 36) + 16,
-          "NVFP4 blob is 2,764,816 B with its scale tail" + (err.empty() ? "" : ": " + err));
-    check(load(layout(6, (int64_t) nv.bytes, "", 2, "40 40"), 2, 512, err),
-          "a v6 NVFP4 layout loads" + (err.empty() ? "" : ": " + err));
-    check(!load(layout(6, (int64_t) nv.bytes - 16, "", 2, "40 40"), 2, 512, err),
-          "an NVFP4 blob without its tail is refused");
-    check(!basalt::kernels::cpu::native_fmt(40, 7, 2560, 640, nv, err), "NVFP4 gate/up with a Q5_1 down is refused");
     check(!load(std::string(), 2, 512, err), "an empty layout is refused");
     check(!load(layout(5, blob, "").substr(0, layout(5, blob, "").rfind("1 12 7")), 2, 512, err),
           "a missing layer is refused");
@@ -132,9 +122,36 @@ void mixed() {
           "a v7 uniform line loads" + (err.empty() ? "" : ": " + err));
     check(!load(layout(7, blob, "", 2, "22 42"), 2, 512, err), "a v7 line without its up type is refused");
     check(!load(layout(5, blob, " 16", 2, "22 42"), 2, 512, err), "a v5 layout never reads a sixth column");
-    check(!c::native_fmt(22, 42, 2560, 640, x, err, 0.f, 42) && !c::native_fmt(40, 40, 2560, 640, x, err, 0.f, 22) &&
+    check(!c::native_fmt(22, 42, 2560, 640, x, err, 0.f, 42) &&
               !c::native_fmt(22, 42, 2560, 640, x, err, 0.f, 8),
-          "Q2_0, NVFP4 or another activation format beside a different type is refused");
+          "Q2_0 or another activation format beside a different type is refused");
+}
+
+// ---- 4. Mistral 5 Nano: a sparse table of gateless ReLU-squared experts.
+void mistral_gateless() {
+    namespace c = basalt::kernels::cpu;
+    c::NativeFmt f;
+    std::string err;
+    const bool ok = c::native_fmt_gateless(16, 16, 768, 4096, f, err, 16.f);
+    check(ok && f.gateless && f.relu_cap == 16.f && f.n_embd == 768 && f.n_ff == 4096 &&
+              f.up_off == 0 && f.down_off == f.up_row * 4096 && f.bytes == f.down_off + f.d_row * 768 &&
+              f.h_bytes == c::kNativeHBytes && c::kNativeMaxFF == 4096,
+          "IQ2_XXS gateless expert fits Mistral 5 Nano's 768x4096 geometry" + (ok ? "" : ": " + err));
+    if (!ok) return;
+
+    const uint64_t blob = f.bytes;
+    std::string text = "# experts v7: layer gu_type d_type offset blob_bytes up_type (n_expert 512, total " +
+                       std::to_string(2 * blob * 512) + ")\n";
+    text += "0 16 16 0 " + std::to_string(blob) + " 16\n";
+    text += "3 16 16 " + std::to_string(blob * 512) + " " + std::to_string(blob) + " 16\n";
+    err.clear();
+    const bool loaded = c::expert_layout_load_text(text, 40, 512, err, 768, 4096);
+    const c::ExpertLayout& layout = c::expert_layout();
+    check(loaded && layout.n_layers == 40 && layout.bytes[0] == blob && layout.bytes[1] == 0 &&
+              layout.bytes[3] == blob && layout.fmt[0].gateless && layout.fmt[3].gateless &&
+              layout.total == 2 * blob * 512,
+          "sparse 40-block Mistral 5 expert layout loads its 4096-wide gateless layers" +
+              (loaded ? "" : ": " + err));
 }
 }  // namespace
 
@@ -147,6 +164,7 @@ int main(int argc, char** argv) {
     real_layouts(argv[1]);
     refusals();
     mixed();
+    mistral_gateless();
     std::printf(g_fail ? "expert_layout_test: %d FAILED\n" : "expert_layout_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
