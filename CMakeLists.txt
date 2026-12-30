@@ -616,6 +616,7 @@ set(_kernels_hip_sources
   src/kernels/hip/elementwise.cu
   src/kernels/hip/bf16_gemv.cu
   src/kernels/hip/native_mmvq.cu
+  src/kernels/hip/native_mxfp8_mmvq_hip.cu
   src/kernels/hip/expert_plan.cu
   src/kernels/hip/q80_screen.cu
   src/kernels/hip/native_bf16.cu
