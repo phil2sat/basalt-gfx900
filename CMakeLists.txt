@@ -1806,9 +1806,10 @@ add_library(mmq STATIC ${_mmq_sources})
 target_include_directories(mmq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(mmq PUBLIC ggml_quants core ${_gpu_runtime_target})
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # GFX900 first-pass mode is single-device; keep the API linkable but disable peer work explicitly.
-  add_library(peer_share STATIC src/kernels/hip_stubs/peer_share_stub.cpp)
+  # GFX900 uses the complete HIP peer-sharing implementation and its native MMQ products.
+  add_library(peer_share STATIC src/prefill/peer_share.cpp)
   target_include_directories(peer_share PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(peer_share PUBLIC mmq kernels core Threads::Threads ${_gpu_runtime_target})
 endif()
 if(BASALT_MODEL_QWEN4EXP)
 target_link_libraries(model_qwen4exp_prefill PUBLIC mmq)
