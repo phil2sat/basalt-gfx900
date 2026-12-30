@@ -5,7 +5,6 @@
 #include "basalt/models/museglimmer/decode/mtp.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/museglimmer/geometry.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
