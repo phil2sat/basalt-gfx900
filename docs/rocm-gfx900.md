@@ -1,7 +1,7 @@
 # ROCm / HIP on `gfx900` (Vega 10: MI25, Radeon Pro WX 9100)
 
-This fork runs Basalt's **Qwen4 (`qwen4exp`) architecture** — Qwen4-35B-A3B and the Flash-Next family — on an
-**AMD `gfx900` / Vega 10** card through AMD's HIP (TheRock SDK), with no NVIDIA runtime at all.
+This branch runs the **Qwen4Exp (`qwen4exp`)**, **Mistral 5 (`mistral5`)** and **Muse Glimmer (`museglimmer`)** adapters on an
+**AMD `gfx900` / Vega 10** card through the native HIP/ROCm runtime and the TheRock SDK.
 
 The reference machine these numbers come from:
 
@@ -34,7 +34,7 @@ What it does today, measured on that machine (both packs in this document):
 - **hipBLAS** (`hipblasCreate`, `hipblasSgemm`) — used by the prompt path's BF16/FP16 products
   ([GEMM](#43-prompt-gemm-dense-projections)).
 - CMake 3.24+, Python 3.10+ with `requirements.txt` in `.venv` (the converter and the Python server).
-- **No CUDA** is required or used. Everything NVIDIA-only is either absent from a `gfx900` build or refuses at load
+- The GFX900 backend uses native HIP/ROCm; unsupported operations and model formats are rejected by the build or runtime (see [§7](#7-what-is-refused-and-why)).
   with a message (see [§7](#7-what-is-refused-and-why)).
 
 ### 1.2 Configure and build (preset)
@@ -54,11 +54,11 @@ configure.
 
 Notes:
 
-- `BASALT_HIP_ARCH=gfx900` supports only **`BASALT_MODELS=qwen4exp;mistral5`**. Both are enabled by the preset; any other model id is rejected during configure.
-- The `gfx900` target executes GCN5 Wave64. The 32-lane logical warp the sources are written in is mapped onto the two halves of the wave (`include/basalt/kernels/wave32.hpp`: width-32 shuffles, half-wave ballot/match) - the same mapping main's `hip_shim/cuda_runtime.h` used. RDNA and NVIDIA variants are not built.
+- `BASALT_HIP_ARCH=gfx900` supports only `BASALT_MODELS=qwen4exp;mistral5;museglimmer`. All three adapters are enabled by the preset; any other model id is rejected during configure.
+- The `gfx900` target executes GCN5 Wave64. The 32-lane logical warp is mapped onto the two halves of the wave by the explicit operations in `include/basalt/kernels/wave32.hpp`.
 - The kernels use HIP's synchronized cross-lane builtins (`__shfl_*_sync`, `__ballot_sync`); CMake enables `HIP_ENABLE_WARP_SYNC_BUILTINS=1` for HIP headers where those builtins are opt-in (introduced in ROCm 6.2).
 - With `-DBUILD_TESTING=ON` the parity tests build: `gdn_parity`, `gr_parity`, `ple_parity`, `qsa_parity`,
-  `hip_gfx900_compat`, `moe_mxfp8_test` (the CUDA-only prompt-attention parity tests are skipped by CMake on HIP).
+  `hip_gfx900_compat`, `moe_mxfp8_test` and the other parity targets registered for the GFX900 build.
 
 ```sh
 cmake -S . -B build-gfx900 -DBUILD_TESTING=ON
@@ -73,9 +73,9 @@ cmake --build build-gfx900 -j8 --target gdn_parity gr_parity ple_parity qsa_pari
 | `tools/make_profile.py` | builds an expert profile (flat layer-major, or from a pack's routing) for packs that ship none; `data/profiles/qwen4exp-40x256.prof` is the Qwen4-35B-A3B one |
 | `data/profiles/qwen4exp-40x256.prof` | 40 layers × 256 experts, so a Q8_0/IQ pack of Qwen4-35B-A3B starts with `--expert-cache auto` without an explicit profile |
 | `src/models/qwen4exp/kernels/gdn_hip_fallbacks.cu` | GDN prompt kernels for HIP (gates, conv, the recurrence, output norm) |
-| `src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp` | refusals / fallbacks for the NVIDIA-only pieces |
+| `src/models/qwen4exp/kernels/qwen4exp_hip_fallbacks.cpp` | GFX900-specific refusals and fallbacks |
 | `src/kernels/hip_stubs/` | stubs that keep the API linkable and refuse what gfx900 cannot run (the vision encoder's stub `src/vision/encoder_hip_stub.cpp` is no longer linked: the encoder is built for HIP, see §3.3) |
-| `include/basalt/hip_shim/`, `include/basalt/core/hip_arch.hpp` | the CUDA→HIP shim and `kHipTargetArch` |
+| `include/basalt/core/hip_arch.hpp` | GFX900 architecture constants |
 
 ---
 
@@ -127,7 +127,7 @@ What each argument does here:
   `--no-vision` to skip it explicitly).
 - **`--compat-bf16`** — writes BF16 copies of the dense tensors whose source is quantized (the hyper-connection
   matrices are Q8_0 in the Q8_0 pack) into `dense`. The engine's hyper-connection kernels on `gfx900` read BF16, and
-  the `hc8` int8 copies (used on NVIDIA) are packed exactly from the Q8_0 blocks regardless of this flag.
+  the `hc8` int8 copies are retained as pack metadata; the GFX900 kernels read the BF16 `dense` matrices instead.
   `meta.conversions` records every conversion and its error (`max_abs_err`).
 - **The drafter** comes from the GGUF itself. Qwen4 GGUFs from llama.cpp conversions carry the next-n draft layer as
   their last block (`blk.40`, `qwen4exp.nextn_predict_layers = 1`); the converter writes it to the `mtp/*` sections in
@@ -191,8 +191,8 @@ Check a finished pack against its source:
 
 | key | value | why on `gfx900` |
 |---|---|---|
-| `kv` | **`bf16`** | 16-bit KV is stored as **BF16** on HIP. fp16 saturates at 65 504 (`70000 -> inf`) and one bad V row poisons every later attention page on this card; BF16 is native and has fp32's range. `--kv bf16` is accepted as an alias of the engine flag. The other usable formats are `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl`. `fp16`/`int8`/`k8v4`/`fp8`/`nvfp4` are not usable here (`int8` requires the NVIDIA-only i8 path). |
-| `vision` | `dynamic` | the encoder runs **inside the engine and borrows VRAM only while it encodes**: its 864 MiB of weights stay in pinned host RAM, an image lends 284 expert-cache slots (0.88 GiB) for ~1 s (weights 74 ms, encode 407 ms, refill 619 ms) and gives them back — the expert cache keeps all 3 406 slots between images. It needs the prompt path's loan region to be at least that large, i.e. **`prefill` ≥ 2048** (the loan region is 177 slots at 512, 258 at 1024, 420 at 2048; an image needs 284 → the engine refuses with `the image needs 284 expert-cache slots and N can be lent`). `0` runs a `basalt-vision` sidecar on the card instead (421 ms/image, 1.4 s load, 43 s warm-up, but it holds ~1.7 GiB of VRAM for the whole run: `placed cuda0` 14.1 → 12.4 GiB, ~180 experts spill to the SSD). `cpu` runs the encoder on the host (6.8 s/image, 248 s load, no VRAM). `off` turns images off. |
+| `kv` | **`bf16`** | 16-bit KV is stored as **BF16** on HIP. fp16 saturates at 65 504 (`70000 -> inf`) and one bad V row poisons every later attention page on this card; BF16 is native and has fp32's range. `--kv bf16` is accepted as an alias of the engine flag. The other usable formats are `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl`. `fp16`, `int8`, `k8v4` and `fp8` are not usable in this path. |
+| `vision` | `dynamic` | the encoder runs **inside the engine and borrows VRAM only while it encodes**: its 864 MiB of weights stay in pinned host RAM, an image lends 284 expert-cache slots (0.88 GiB) for ~1 s (weights 74 ms, encode 407 ms, refill 619 ms) and gives them back — the expert cache keeps all 3 406 slots between images. It needs the prompt path's loan region to be at least that large, i.e. **`prefill` ≥ 2048** (the loan region is 177 slots at 512, 258 at 1024, 420 at 2048; an image needs 284 → the engine refuses with `the image needs 284 expert-cache slots and N can be lent`). `0` runs a `basalt-vision` sidecar on the card instead (421 ms/image, 1.4 s load, 43 s warm-up, and ~1.7 GiB VRAM use for the whole run: 14.1 → 12.4 GiB; ~180 experts spill to the SSD). `cpu` runs the encoder on the host (6.8 s/image, 248 s load, no VRAM). `off` turns images off. |
 | `expert-cache` | `auto` | sizes the VRAM expert slots from what is free after weights, the session and the 700 MiB reserve. On the 16 GB card with the Q8_0 pack that is **3 406 slots (10.6 GiB, 33 % of the 10 240 experts)**; with the IQ3_XXS pack all 10 240 fit. |
 | `expert-profile` | `qwen4exp-40x256.prof` | the server is not started from the repository root, so the profile path is absolute. `auto` places the profile's hottest experts first (a flat profile without one leaves the GPU with 40 % hits on a long prompt). |
 | `prefill` | `2048` | the prompt chunk size, and with it the prompt path's loan region (`--vision dynamic` borrows from it). `256` is slower; `512`/`1024` measure ~234 tok/s, `2048` ~268 tok/s (1 623-token prompt). With image input the chunk must be large enough for the encoder's arena (see `vision`). |
@@ -277,19 +277,18 @@ printf 'ENC assets/basalt-lockup-dark.png /tmp/enc.bin\n' | bin/basalt-vision --
                  decode 8 ms, lend 1 ms, weights 74 ms, encode 407 ms, refill 619 ms
   ```
 
-  Per request that is ~1 s of borrowed VRAM; between images the cache keeps all 3 406 slots (`placed cuda0
-  14.1 GiB`). The borrowable room is the prompt path's loan region: it is sized by `--prefill` (177 slots at 512,
+  Per request that is ~1 s of borrowed VRAM; between images the cache keeps all 3 406 slots (14.1 GiB on GPU 0).
+  The borrowable room is the prompt path's loan region: it is sized by `--prefill` (177 slots at 512,
   258 at 1024, 420 at 2048) and an image needs 284 (the weights plus work buffers for a 232-token image), so
   **`prefill` has to be 2048** for images on the Q8_0 pack (with 512 the engine answers `the image needs 284
   expert-cache slots and 177 can be lent`). The engine's start takes ~45 s longer in this mode: the one-time warm-up
   encode (a 2048×2048 grey image at 4096 tokens) runs before the expert cache is sized.
 - `"vision": "0"` starts a `basalt-vision --gpu` **sidecar** on the card instead: it answers in ~0.4 s per image and
-  does not need the loan region, but it holds ~1.7 GiB of VRAM for the whole run: on the 16 GB card `placed cuda0`
+  does not need the loan region, but it holds ~1.7 GiB of VRAM for the whole run: on the 16 GB card GPU use
   drops from 14.1 to 12.4 GiB (3 406 → ~2 900 slots) and ~180 experts go to the SSD
   (`warning: 181 experts on SSD (0.6 GiB)`). `"vision": "cpu"` runs the encoder on the host (6.8 s per image, no VRAM,
   248 s load). `"off"` turns images off.
-- On a HIP build the server checks a numbered sidecar card against the cards the engine's `--gpu-plan` reports (there
-  is no `nvidia-smi`).
+- Sidecar device selection is checked against the device inventory reported by the engine's `--gpu-plan`.
 
 ### 3.4 MTP drafting
 
@@ -400,8 +399,7 @@ basalt prefill 959 tokens in 2 chunks, 4101.6 ms (233.8 tok/s); experts streamed
 
 ### 4.1 Backend selection and the wave64 paths
 
-- `BASALT_BACKEND=HIP` + `BASALT_HIP_ARCH=gfx900` defines `__HIP_PLATFORM_AMD__`, `BASALT_HIP`, enables
-  `HIP_ENABLE_WARP_SYNC_BUILTINS`, and adds the source-compatibility layer under `include/basalt/hip_shim/`. Its CUDA-shaped names are wrappers mapped to HIP APIs; they do not include or link an NVIDIA CUDA toolkit or runtime.
+- `BASALT_BACKEND=HIP` + `BASALT_HIP_ARCH=gfx900` enables the native HIP platform and `HIP_ENABLE_WARP_SYNC_BUILTINS`. All active device sources are compiled as HIP.
 - `gfx900` is **Wave64** (GCN5) with no matrix cores: every active HIP reduction and shuffle uses 64 lanes and an
   explicit Wave64 width; 32-element quantization blocks are storage-format units, not execution waves. Every kernel uses
   the generic/portable form (no
@@ -438,7 +436,7 @@ hipBLAS path stays.
 
 ### 4.4 16-bit KV is BF16 on HIP
 
-`include/basalt/kernels/f16_bits.hpp` provides `kv16_from_f32` / `kv16_to_f32` / `kv16x2_to_f32x2`: fp16 on CUDA,
+`include/basalt/kernels/f16_bits.hpp` provides `kv16_from_f32` / `kv16_to_f32` / `kv16x2_to_f32x2`; on this target, 16-bit KV storage uses **BF16** (`bf16_bits.hpp`). Every 16-bit KV store/load goes through these conversions (QSA append, q8/q4 scratch rows,
 **BF16 on HIP** (`bf16_bits.hpp`). Every 16-bit KV store/load goes through them (QSA append, q8/q4 scratch rows,
 attention kernels, the prompt path). Reason: fp16 on this card saturates at 65 504 and produces `inf`/NaN for large
 values; with BF16 the pool has fp32's range at the same 2 bytes per value. `--kv bf16` is accepted as an alias and the
@@ -461,17 +459,17 @@ shapes.
 
 ### 4.6 What the engine refuses on `gfx900`
 
-Everything that is NVIDIA-only is either absent from a `gfx900` build, or refuses with a message instead of running
+Operations without a native GFX900 implementation are rejected or stubbed rather than being dispatched to unsupported hardware:
 half-implemented:
 
 | Feature | On `gfx900` |
 |---|---|
-| int8 tensor-core GEMM plane, FP8 hyper-connection chain, K8V5 KV rotation, NVFP4/FP4 experts and prefill, MXFP8 prefill | **refused / stubbed**: `NVFP4 WMMA prefill is unavailable on GFX900`, `peer prompt sharing is disabled in the GFX900 baseline`; `hc8` int8 copies are not used by the kernels (`hc8_enabled()` false), the BF16 `dense` matrices are read instead |
-| GPU image encoder | **supported**: the encoder's CUDA/WMMA kernels have plain wave64 SIMT forms (`attention_simt_k`, `gemm_bf16_simt_k` in `src/vision/vision_kernels.cu`); the CPU encoder stays as the fallback |
+| int8 tensor-core GEMM plane, FP8 hyper-connection chain, K8V5 KV rotation and MXFP8 prefill | **refused / stubbed**: peer prompt sharing is disabled in the GFX900 baseline; `hc8` int8 copies are not used by the kernels (`hc8_enabled()` false), and the BF16 `dense` matrices are read instead |
+| GPU image encoder | **supported**: attention and BF16 GEMM use GFX900 wave64 SIMT kernels (`attention_simt_k`, `gemm_bf16_simt_k` in `src/vision/vision_kernels.cu`); the CPU encoder stays as the fallback |
 | Multi-GPU (peer card, layer split, GDN mixer split by key head, vocabulary head split) | **in the tree** (peer tier, `gdn_split` / `head_split`, `prefill::PeerShare`); one card is the default |
 | Video frame decoding on the GPU | CPU (FFmpeg) |
-| `--kv int8`, `k8v4`, `fp8`, `nvfp4` | refused by the pack/engine; use `bf16`, `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl` |
-| Expert formats | native GGUF blocks of the **I-quants and K-quants** the grouped kernels cover (Q2_0, Q4_0, Q5_0, Q8_0, Q3_K..Q6_K, IQ1..IQ4, NVFP4); a layer with another format stops with `format not supported for decode` |
+| `--kv int8`, `k8v4`, `fp8` | refused by the pack/engine; use `bf16`, `q8_0`, `q4_0`, `q5_0`, `q5_1`, `q4_1`, `iq4_nl` |
+| Expert formats | native GGUF blocks of the **I-quants and K-quants** covered by the grouped kernels (Q2_0, Q4_0, Q5_0, Q8_0, Q3_K..Q6_K, IQ1..IQ4); a layer with another format stops with `format not supported for decode` |
 
 Known lines that are **not** errors: the warning `the device-planned MoE tail is off: an expert format the kernels do
 not cover` (Q8_0 experts, see §8: the tail's 640 gate) and the info line `CPU expert kernels: AVX-2 fallback active`
@@ -537,9 +535,9 @@ Long prompt: 5 555 tokens read in 41.1 s (135 token/s) — linear in tokens, so 
 
 ---
 
-## 6. Differences from the NVIDIA build worth knowing
+## 6. GFX900-specific runtime behavior
 
-- **KV format**: the NVIDIA docs say `fp16`; here 16-bit KV is **BF16** (`"kv": "bf16"`).
+- **KV format**: this target uses **BF16** (`"kv": "bf16"`) for 16-bit KV storage.
 - **`--compat-bf16` is effectively required** for a quantized GGUF (the hyper-connection matrices are Q8_0 in the
   source; the engine reads BF16). Without it the converter stops with
   `blk.0.hc_attn_down.weight is Q8_0, but the engine requires BF16; use --compat-bf16`.
@@ -558,7 +556,7 @@ Long prompt: 5 555 tokens read in 41.1 s (135 token/s) — linear in tokens, so 
 
 | Message | Meaning |
 |---|---|
-| `NVFP4 WMMA prefill is unavailable on GFX900` | an FP4/NVFP4 pack or flag; `gfx900` has no such kernels |
+| Unsupported prefill operation | the requested pack/runtime combination has no GFX900 implementation |
 | `format not supported for decode` | a layer's expert format has no grouped kernels (see [§4.6](#46-what-the-engine-refuses-on-gfx900)) |
 | `mtp: … is missing or shorter than the draft layer's experts` | the pack has `mtp/*` of another geometry than the model (a Flash-Next 512-expert drafter beside a 256-expert model); use a pack whose drafter came from its own next-n block |
 | `prefill: geometry differs from the artifact's` / `verify: geometry differs from the artifact's` | the pack was built for another shape than the built kernels (`kFlash`/`kMoe`/`kA3b`); rebuild with the shape's model id or use the matching pack |
@@ -592,9 +590,9 @@ they showed up.
 | prefill 159 tok/s where llama.cpp gets 330 | the GDN prompt recurrence walked the 2 MB state per layer through global memory per token with 32 blocks | `gdn_recurrence_lds_kernel`: 64 state columns in shared memory per block, 64 blocks (GDN 2.8 s → 0.9 s, prefill 159 → 234 tok/s) |
 | `GPU vision encoding is not implemented for GFX900` | the gfx900 build linked `encoder_hip_stub.cpp`: the encoder's `vision_kernels.cu` leans on WMMA (`mma16816`, `ldsm`, the RDNA4 `wmma_bf16` intrinsic) | SIMT forms for gfx900 (`attention_simt_k`, `gemm_bf16_simt_k`), the encoder built for HIP for both `basalt-vision` and the engine; `basalt-vision --gpu`: 421 ms/image (CPU 6.8 s), sidecar load 1.4 s (CPU 248 s), rel L2 5.0e-3 |
 | `the image needs 284 expert-cache slots and N can be lent` with `vision: dynamic` | the borrowable room is the prompt loan region, sized by `--prefill` (177 at 512, 258 at 1024, 420 at 2048) | `prefill: 2048` (also the fastest chunk here: 268 tok/s on a 1 623-token prompt) |
-| `vision: GPU 0 is not found by nvidia-smi` | the server checked the sidecar's card with nvidia-smi only | the check also accepts the cards the engine's `--gpu-plan` reports (a HIP build has no nvidia-smi) |
+| `vision: GPU 0 is not available` | sidecar device discovery failed | compare with the device list reported by `--gpu-plan` |
 | a 75 GiB conversion over a CIFS mount took 2 h | a numpy memmap over a network file page-faults a page at a time | `SourceModel.bytes_len` reads a tensor with one big read (`f.read(n)`) |
-| at 42k context a request died with `mtp: prefill (device inputs) capture: no error` | `finish_capture` printed `cudaGetErrorString(EndCapture)` — `cudaSuccess`, "no error" — while `cudaGraphInstantiate` was what failed (no device memory: the elastic KV had taken the cache's tail slots) | the failing step and its own CUDA status are named; an instantiation out of memory marks that `T` graphless and runs `record_forward` directly (`prefill_dev_graphless_`, one `basalt mtp` warning) — the request completes |
+| at 42k context a request died with `mtp: prefill (device inputs) capture: no error` | graph capture reported success, but graph instantiation failed because the elastic KV had taken the cache's tail slots | on out-of-memory the `T` graph is skipped and `record_forward` runs directly (`prefill_dev_graphless_`, one `basalt mtp` warning) — the request completes |
 | the same session's requests at 41–42k context ran at 1–7 tok/s for minutes | the box was out of RAM (engine `VmRSS` 29.7 GiB of 31.2 GiB; dmesg: 1644 × `amdgpu: SVM mapping failed, exceeds resident system memory limit`, `task sync … waiting for writeback for more than 287 seconds`) — swap and page-cache thrash, one printk per refused mapping | nothing in the engine to fix: `ram-reserve-mib` cannot grow without pushing experts to the SSD (the 4 GiB file-cache floor then triggers), so free RAM elsewhere (a desktop on the same box, a second engine's leftovers — check `fuser -v /dev/dri/renderD128`) |
 | `warning: the device-planned MoE tail is off …` | the tail's gate is still `n_ff == 640`; lifting it to the pack's 512 (`dm_width_ok`) makes the tail run and the verify window hang at the first layer with CPU-tier entries (`ring published, host flag raised, GPU spinning`) — the glue kernels themselves are bitwise right at 2048/512 (`native_grouped_parity --glue --bench-gu 8 --bench-down 8 --bench-ff 512 --bench-h 2048`) | gate left at 640; `dm_down_item` takes the q8_1 stride from the layout (`hb = n_ff / 32`) so the kernel side is ready |
 

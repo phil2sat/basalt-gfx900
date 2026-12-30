@@ -48,7 +48,7 @@ cmake -S . -B build-gfx900 -G Ninja \
 cmake --build build-gfx900 --parallel "$(nproc)"
 ```
 
-Requirements: Linux x86-64, an AVX2-capable host CPU, one AMD GFX900 GPU, the AMDGPU kernel driver, and the activated TheRock ROCm 10.2 environment. CUDA, Windows, Arm64 and other GPU targets are not supported.
+Requirements: Linux x86-64, an AVX2-capable host CPU, one AMD GFX900 GPU, the AMDGPU kernel driver, and the activated TheRock ROCm 10.2 environment.
 
 Parity tests for this target (`-DBUILD_TESTING=ON`):
 

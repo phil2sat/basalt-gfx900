@@ -1,6 +1,6 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
-Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch supports only the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. NVIDIA GPUs, CUDA toolkits and RDNA targets are not supported. Multi-GPU stays in the tree: a second GFX900 card can take the peer expert tier, a layer split (incl. the GDN mixer split by key head) or a vocabulary head split.
+Basalt is a local inference engine for AMD **GFX900 / Vega 10** GPUs. This branch targets the `gfx900` accelerator through **native HIP/ROCm 10.2**. The build, runtime, kernel dispatch and release pipeline are restricted to one AMD GPU architecture. Multi-GPU remains supported: a second GFX900 card can take the peer expert tier, a layer split (including the GDN mixer split by key head) or a vocabulary head split.
 
 The supported model adapters in this branch are **Qwen4Exp** (`qwen4exp`), **Mistral 5** (`mistral5`) and **Muse Glimmer 1.5 30B** (`museglimmer`, from a llama.cpp `muse-glimmer` GGUF). Muse text inference is supported; its converter can package the optional vision projector, but Muse-specific image inference is not ready yet. See [Muse Glimmer](docs/models/museglimmer.md). The server exposes the OpenAI and Anthropic APIs. Details: [ROCm / GFX900](docs/rocm-gfx900.md).
 
@@ -22,7 +22,7 @@ Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakY
 - One AMD GFX900 / Vega 10 GPU (MI25 or Radeon Pro WX 9100), with the AMDGPU kernel driver and `/dev/kfd` access.
 - TheRock ROCm/HIP 10.2 SDK installed by [phil2sat/triton-gfx900](https://github.com/phil2sat/triton-gfx900) under `~/therock`.
 - CMake 3.24+, Ninja, GCC, Python 3.12 and enough system RAM for the experts that do not fit in VRAM.
-- **No CUDA toolkit, NVIDIA runtime or non-GFX900 GPU is used or supported.**
+
 
 ## Quick start
 
@@ -36,7 +36,7 @@ cmake --preset gfx900
 cmake --build --preset gfx900 --parallel "$(nproc)"
 ```
 
-The preset builds the `qwen4exp` and `museglimmer` adapters and `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH`; no CUDA installation or other GPU architecture is queried.
+The preset builds the `qwen4exp`, `mistral5` and `museglimmer` adapters together with `basalt-vision`. It obtains the HIP compiler and SDK from the activated `ROCM_PATH` and targets only GFX900.
 
 
 
@@ -86,7 +86,7 @@ What works, what is refused, the expert tiers on a 16 GB card, MTP drafting, the
 
 ## Video
 
-Qwen4Exp accepts video input when `--vision` is enabled. On GFX900, FFmpeg decodes frames on the CPU and the HIP vision encoder processes the sampled frames on the GPU. No CUDA/NVDEC path is used.
+Qwen4Exp accepts video input when `--vision` is enabled. On GFX900, FFmpeg decodes frames on the CPU and the HIP vision encoder processes the sampled frames on the GPU.
 How a request names a video, and the limits: [video](docs/running.md#video).
 
 ## Documentation

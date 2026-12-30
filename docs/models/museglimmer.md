@@ -1,6 +1,6 @@
 # Muse Glimmer 1.5 30B (`museglimmer`, GGUF architecture `muse-glimmer`)
 
-A dense 30B transformer from Meta, packed from a llama.cpp GGUF as it is (no NVIDIA format). Text inference runs with the
+A dense 30B transformer from Meta, packed from a llama.cpp GGUF in its standard layout. Text inference runs with the
 same command as any model: `basalt serve PACK` (or through llama-swap). The converter can also package the Muse Glimmer
 1.5 vision projector with `--mmproj`; the model-specific runtime image encoder is not complete yet. The optional DFlash 2
 assistant is added separately with `--dflash`.
@@ -158,7 +158,7 @@ video spatial pooling and the adapter / projection layers. Until those kernels a
    the original quantized matrices to their stable addresses afterwards. The actual vision forward is still missing:
    patch-14 preprocessing, temporal patch-pair merge, 2D RoPE, sparse window attention and the 1.5 video pooling / projector
    path must match upstream `conversion/muse_glimmer.py` and `tools/mtmd/models/muse-glimmer.cpp`.
-4. **KV formats** `fp8`, `int8`, `nvfp4` (upstream's `--kv`): only fp16 here.
+4. **KV formats** `fp8` and `int8` (upstream's `--kv`): only fp16 here.
 5. **Prefill/prompt-cache grid**: upstream checks `--prompt-cache-every` against a 16-row grid (a cut inside a chunk's
    first window can switch rows from prompt to decode arithmetic); this build's rows do not depend on the cut (both paths
    give the same bits on the 148-token prompt: `BASALT_MG_NOMMQ=1` A/B).

@@ -216,7 +216,7 @@ images a request may name: [image sources](configuration/image-sources.md). An i
 
 ## Video
 
-With `--vision` enabled, Qwen4Exp reads video. On GFX900, FFmpeg decodes video frames in software on the CPU; the HIP vision encoder processes the sampled frames on the GPU. No CUDA/NVDEC runtime or NVIDIA GPU is used. A user message names a video as it names an image, from the same [sources](configuration/image-sources.md):
+With `--vision` enabled, Qwen4Exp reads video. On GFX900, FFmpeg decodes video frames in software on the CPU; the HIP vision encoder processes the sampled frames on the GPU. A user message names a video as it names an image, from the same [sources](configuration/image-sources.md):
 
 | API | Part |
 | --- | --- |
