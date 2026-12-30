@@ -58,6 +58,65 @@ __device__ __forceinline__ void rms_scale_store(float4 (&v)[kMaxVec], int n, con
 }
 
 __global__ void __launch_bounds__(kThreads)
+layernorm_affine_rows_kernel(const float* __restrict__ x, const float* __restrict__ scale,
+                             const float* __restrict__ bias, int n, float eps, float* __restrict__ out) {
+    __shared__ float red[kThreads / kWaveSize];
+    __shared__ float mean;
+    __shared__ float inv_std;
+    const int n4 = n >> 2;
+    const float4* xr = reinterpret_cast<const float4*>(x + (size_t) blockIdx.x * n);
+    float4 v[kMaxVec];
+    float sum = 0.f;
+#pragma unroll
+    for (int c = 0; c < kMaxVec; ++c) {
+        const int i = threadIdx.x + c * kThreads;
+        if (i < n4) {
+            v[c] = xr[i];
+            sum += v[c].x + v[c].y + v[c].z + v[c].w;
+        }
+    }
+    sum = warp_sum(sum);
+    if ((threadIdx.x % kWaveSize) == 0) red[threadIdx.x / kWaveSize] = sum;
+    __syncthreads();
+    if (threadIdx.x == 0) mean = (red[0] + red[1] + red[2] + red[3]) / (float) n;
+    __syncthreads();
+
+    float variance = 0.f;
+#pragma unroll
+    for (int c = 0; c < kMaxVec; ++c) {
+        if (threadIdx.x + c * kThreads < n4) {
+            const float4 q = v[c];
+            const float dx = q.x - mean, dy = q.y - mean, dz = q.z - mean, dw = q.w - mean;
+            variance = fmaf(dx, dx, variance);
+            variance = fmaf(dy, dy, variance);
+            variance = fmaf(dz, dz, variance);
+            variance = fmaf(dw, dw, variance);
+        }
+    }
+    variance = warp_sum(variance);
+    if ((threadIdx.x % kWaveSize) == 0) red[threadIdx.x / kWaveSize] = variance;
+    __syncthreads();
+    if (threadIdx.x == 0) inv_std = rsqrtf((red[0] + red[1] + red[2] + red[3]) / (float) n + eps);
+    __syncthreads();
+
+#pragma unroll
+    for (int c = 0; c < kMaxVec; ++c) {
+        const int i = threadIdx.x + c * kThreads;
+        if (i < n4) {
+            // Load affine parameters scalarly because their rows are not guaranteed to be 16-byte aligned.
+            const float4 sw = make_float4(scale[4 * i], scale[4 * i + 1], scale[4 * i + 2], scale[4 * i + 3]);
+            const float4 bs = make_float4(bias[4 * i], bias[4 * i + 1], bias[4 * i + 2], bias[4 * i + 3]);
+            const float4 q = v[c];
+            reinterpret_cast<float4*>(out + (size_t) blockIdx.x * n)[i] =
+                make_float4((q.x - mean) * inv_std * sw.x + bs.x,
+                            (q.y - mean) * inv_std * sw.y + bs.y,
+                            (q.z - mean) * inv_std * sw.z + bs.z,
+                            (q.w - mean) * inv_std * sw.w + bs.w);
+        }
+    }
+}
+
+__global__ void __launch_bounds__(kThreads)
 rms_norm_rows_kernel(const float* __restrict__ x, const float* __restrict__ w, int n, float eps,
                      float* __restrict__ out) {
     __shared__ float red[kThreads / kWaveSize];
@@ -105,7 +164,8 @@ hc_pre_rms_norm_kernel(const float* __restrict__ x, const float* __restrict__ pr
 }
 
 void check_geometry(int n) {
-    if (n % 4 || n > 4 * kMaxVec * kThreads) throw std::invalid_argument("row norm: unsupported width");
+    if (n <= 0 || n % 4 || n > 4 * kMaxVec * kThreads)
+        throw std::invalid_argument("row norm: unsupported width");
 }
 
 void check_default_stream_sync(const char* operation) {
@@ -116,6 +176,16 @@ void check_default_stream_sync(const char* operation) {
 }
 
 }  // namespace
+
+void layernorm_affine_rows(const float* x, const float* scale, const float* bias, int n_tokens, int n, float eps,
+                           float* out, void* stream) {
+    if (n_tokens <= 0) return;
+    if (!x || !scale || !bias || !out) throw std::invalid_argument("row norm: null LayerNorm buffer");
+    check_geometry(n);
+    layernorm_affine_rows_kernel<<<n_tokens, kThreads, 0, reinterpret_cast<hipStream_t>(stream)>>>(
+        x, scale, bias, n, eps, out);
+    if (!stream) check_default_stream_sync("row_norm default-stream synchronization");
+}
 
 void rms_norm_rows(const float* x, const float* w, int n_tokens, int n, float eps, float* out, void* stream) {
     check_geometry(n);
