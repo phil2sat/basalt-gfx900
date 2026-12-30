@@ -2,9 +2,8 @@
 // IQ4_NL) and Q2_0 on the GPU for the IQ2_XS / IQ3_XXS model files, and Q4_K / Q5_K / Q5_1 / Q8_0 for Unsloth's
 // UD-Q4_K_XL (gate/up Q4_K or Q5_K, down Q5_1 or Q8_0, a Q8_0 embedding).
 //
-// The block layouts, codebook grids and dot products are llama.cpp's (ggml-common.h, ggml-cuda/vecdotq.cuh,
-// ggml-cuda/dequantize.cuh; MIT, llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d, see THIRD_PARTY_LICENSES), so a weight means exactly what it
-// means in llama.cpp.  Activations are q8_1 (32 values, fp16 scale and fp16 sum), the llama.cpp HIP contract.
+// The block layouts, codebook grids and dot products follow the MIT-licensed llama.cpp reference at commit
+// 3cf03257f219afbe7334045ff7c6a06ac68c627d (see THIRD_PARTY_LICENSES). Activations use its q8_1 HIP contract.
 #pragma once
 
 #include <cstddef>
@@ -96,17 +95,13 @@ void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_lim
 size_t gated_mlp_scratch_bytes(int64_t cap_tok, int64_t n_ff);
 void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const void* blob, int n_tok, int64_t cap_tok,
                        const void* x_q8_1, void* scratch, float* out, void* stream);
-/// true: `native_expert_grouped`'s launches before the group stride (GROUPED_V1=1 at startup) - a block row
-/// per possible group, SwiGLU and the q8_1 quantization as two kernels over all cap_entries, and gate/up on the dp4a
-/// kernels even with GU_MMA=1.  Bitwise the same results (native_grouped_parity checks it); kept for A/B
-/// timing.  Set before graph capture; captured graphs keep theirs.
+/// true: use the original per-group launch layout, with separate SwiGLU and q8_1 quantization kernels.
+/// It is bitwise identical to the grouped layout and remains available for A/B timing.
 void native_grouped_set_v1(bool v1);
 /// What those switches say now, for kernels built on this file's device code elsewhere.
 int native_grouped_gu2();
 bool native_grouped_v1();
 int native_expert_phase();
-/// GU_MMA=2: this thread's next grouped calls take the tensor-core gate/up (where it applies) when on
-void native_grouped_set_mma_hint(bool on);
 /// DEC_GU2: 1 the grid formats' gate/up rows on native_gu2_kernel, 2 also the SwiGLU pass inside the down
 /// kernel (bitwise the same; not with v1).  Set before graph capture.
 void native_grouped_set_gu2(int mode);
