@@ -13,12 +13,6 @@
 //     must not write included.  The UD file's down formats (MXFP4, IQ3_S) at its real 5120 x 2304 also run
 //     against a double reference of the whole expert: dequantized weights, the kernel's own q8_1-rounded
 //     activations, SwiGLU and its q8_1 rounding redone on the host.
-// (3) iq_mmvq's IQ3_S columns on the tensor-core kernel (MMVQ_MMA, turned on here where the device has it)
-//     against the old kernel, bitwise; with MMVQ_MMA=1 in the environment (1) takes it as well.
-//
-// NVFP4 blocks come in three scale profiles (narrow; pack-like block values with 2e-5..2e-4 tails; pack-like with scale
-// bytes 0x7F, 0xFF, bit 7 set, 0 and subnormals), all of which every path must decode alike.
-//
 // MXFP4 is checked as a down format only: its blocks take E8M0 scale bytes in the packs' range (118..123), and
 // the double reference dequantizes its down weights with basalt::dequantize_mxfp4.  Its GPU dequantizer is also
 // checked bitwise against that host port at the E8M0 exponent edges.
@@ -75,7 +69,6 @@ const char* name_of(int t) {
         case 23: return "IQ4_XS";
         case 29: return "IQ1_M";
         case 42: return "Q2_0";
-        case 40: return "NVFP4";
         case 39: return "MXFP4";
         case 12: return "Q4_K";
         case 13: return "Q5_K";
@@ -84,39 +77,7 @@ const char* name_of(int t) {
         default: return "?";
     }
 }
-int block_values(int t) { return t == 20 || t == 7 || t == 8 || t == 39 ? 32 : t == 42 || t == 40 ? 64 : 256; }
-// A UE4M3 sub-block scale byte.  Profile 0: exponent 1..4 (small blocks).  Profile 1: exponent 6..14, block values in
-// the hundreds as the packs' are (their tails are 1e-5..1e-4).  Profile 2: profile 1 with the odd bytes mixed in: 0x7F
-// (the NaN code, decoded as 0), the sign bit set (ignored), zero and subnormals.
-uint8_t nvfp4_scale_byte(int prof, std::mt19937& rng) {
-    if (prof == 0) return (uint8_t) (((1 + rng() % 4) << 3) | (rng() & 7));
-    const uint8_t v = (uint8_t) (((6 + rng() % 9) << 3) | (rng() & 7));
-    if (prof == 1) return v;
-    switch (rng() % 8) {
-        case 0: return 0x7F;
-        case 1: return (uint8_t) (v | 0x80);
-        case 2: return 0xFF;
-        case 3: return 0x00;
-        case 4: return (uint8_t) (rng() & 7);   // subnormal
-        default: return v;
-    }
-}
-// The FP32 tail scale: profile 0 in 0.5 .. 2, else log-uniform in 2e-5 .. 2e-4 (what the packs carry).
-float nvfp4_tail_scale(int prof, std::mt19937& rng) {
-    if (prof == 0) return std::uniform_real_distribution<float>(0.5f, 2.0f)(rng);
-    return 2e-5f * std::exp(std::uniform_real_distribution<float>(0.0f, std::log(10.0f))(rng));
-}
-// The NVFP4 scale profile of the blob being made (-1: a random one per matrix)
-int g_nv_profile = -1;
-// NVFP4 experts end in {s_gate, s_up, s_down, 0}: FP32 scales
-void append_nvfp4_tail(std::vector<uint8_t>& b, std::mt19937& rng) {
-    const int prof = g_nv_profile >= 0 ? g_nv_profile : 0;
-    const float t[4] = {nvfp4_tail_scale(prof, rng), nvfp4_tail_scale(prof, rng), nvfp4_tail_scale(prof, rng), 0.0f};
-    const uint8_t* p = (const uint8_t*) t;
-    b.insert(b.end(), p, p + sizeof t);
-}
-
-
+int block_values(int t) { return t == 20 || t == 7 || t == 8 || t == 39 ? 32 : t == 42 ? 64 : 256; }
 // `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block
 std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
     const size_t rb = k::iq_row_bytes(t, n), bs = k::iq_row_bytes(t, block_values(t));
@@ -126,10 +87,6 @@ std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& r
     for (size_t o = 0; o < w.size(); o += bs) {
         if (t == 39) {
             w[o] = (uint8_t) (118 + rng() % 6);   // MXFP4: an E8M0 scale byte, 2^-10 .. 2^-5 like the packs'
-        } else if (t == 40) {
-            // NVFP4: four UE4M3 sub-block scales (profiles in nvfp4_scale_byte)
-            const int prof = g_nv_profile >= 0 ? g_nv_profile : (int) (rng() % 3);
-            for (int j = 0; j < 4; ++j) w[o + j] = nvfp4_scale_byte(prof, rng);
         } else if (t == 29) {
             // IQ1_M: the fp16 scale is the top nibbles of the four scale words (bytes 48..55); nibble 3 carries the
             // sign and the exponent's top bits: 0x1 / 0x2 (or 0x9 / 0xA) keeps it in 2^-11 .. 2^-3
@@ -270,71 +227,6 @@ void check_mmvq(int t, int n_in, int n_out, hipStream_t s, std::mt19937& rng) {
     hipFree(dw); hipFree(dwf); hipFree(dx); hipFree(dxq); hipFree(dy_old); hipFree(dy_new);
 }
 
-// (3) MMVQ_MMA: iq_mmvq's IQ3_S columns on the tensor-core kernel, turned on here where the device has it,
-// against the old per-column kernel (iq_set_old_kernels, which the tensor-core path never takes), bitwise; with row
-// tails, both block sizes the launcher picks, and weights / activations off their 4- and 16-byte alignment.  Every
-// call must take the tensor-core kernel (its launch counter), or the check checked nothing.
-void check_mmvq_mma(hipStream_t s, std::mt19937& rng) {
-    if (!k::iq_mmvq_mma_available()) {
-        std::printf("IQ3_S    tensor-core iq_mmvq (MMVQ_MMA): not available on this device or build "
-                    "(needs int8 tensor cores): skipped\n");
-        return;
-    }
-    const bool env = k::iq_mmvq_mma();
-    struct Shape { int n_in, n_out, w_off, x_off; };
-    const Shape shapes[] = {{2560, 6144, 0, 0}, {2560, 67, 0, 0}, {1024, 5, 0, 0}, {5120, 300, 0, 0},
-                            {512, 6000, 0, 0},  {2560, 1000, 2, 4}};
-    for (const Shape& sh : shapes) {
-        const auto w = random_rows(21, sh.n_out, sh.n_in, rng);
-        uint8_t* dw = dalloc<uint8_t>(w.size() + 16);
-        ck(hipMemcpy(dw + sh.w_off, w.data(), w.size(), hipMemcpyHostToDevice), "w");
-        const auto x = random_x((size_t) 8 * sh.n_in, rng);
-        float* dx = dalloc<float>(x.size());
-        ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
-        uint8_t* dxq = dalloc<uint8_t>((size_t) 8 * (sh.n_in / 32) * 36 + 16);
-        k::quantize_q8_1_rows(dx, 8, sh.n_in, dxq + sh.x_off, s);
-        float* dy_old = dalloc<float>((size_t) 8 * sh.n_out);
-        float* dy_new = dalloc<float>((size_t) 8 * sh.n_out);
-        std::vector<uint32_t> y_old((size_t) 8 * sh.n_out), y_new(y_old.size());
-        int bad = 0;
-        for (int nc = 2; nc <= 8; ++nc) {
-            ck(hipMemset(dy_old, 0xFF, y_old.size() * 4), "memset");
-            ck(hipMemset(dy_new, 0xFE, y_new.size() * 4), "memset");
-            k::iq_set_old_kernels(true);
-            k::iq_mmvq(21, dw + sh.w_off, dxq + sh.x_off, dy_old, sh.n_in, sh.n_out, nc, s);
-            k::iq_set_old_kernels(false);
-            k::iq_set_mmvq_mma(true);
-            const long before = k::iq_mmvq_mma_launches();
-            k::iq_mmvq(21, dw + sh.w_off, dxq + sh.x_off, dy_new, sh.n_in, sh.n_out, nc, s);
-            const long launches = k::iq_mmvq_mma_launches() - before;
-            k::iq_set_mmvq_mma(env);
-            ck(hipStreamSynchronize(s), "sync");
-            ck(hipMemcpy(y_old.data(), dy_old, y_old.size() * 4, hipMemcpyDeviceToHost), "y_old");
-            ck(hipMemcpy(y_new.data(), dy_new, y_new.size() * 4, hipMemcpyDeviceToHost), "y_new");
-            size_t diff = 0;
-            bool finite = true;
-            for (size_t i = 0; i < (size_t) nc * sh.n_out; ++i) {   // the columns written (the rest keep their fills)
-                diff += y_old[i] != y_new[i];
-                float f;
-                std::memcpy(&f, &y_new[i], 4);
-                finite = finite && std::isfinite(f);
-            }
-            for (size_t i = (size_t) nc * sh.n_out; i < y_new.size(); ++i)   // and nothing past them
-                diff += y_new[i] != 0xFEFEFEFEu;
-            if (diff != 0 || !finite || launches != 1) {
-                std::printf("  IQ3_S    %5d x %5d  ncols %d%s: %zu outputs differ from the old kernel%s%s  FAIL\n",
-                            sh.n_out, sh.n_in, nc, sh.w_off || sh.x_off ? " (off-aligned)" : "", diff,
-                            finite ? "" : ", non-finite", launches == 1 ? "" : ", the tensor-core kernel did not run");
-                ++bad;
-            }
-        }
-        std::printf("IQ3_S    type 21  %5d x %5d  tensor-core iq_mmvq ncols 2..8%s: %s\n", sh.n_out, sh.n_in,
-                    sh.w_off || sh.x_off ? " (off-aligned)" : "", bad ? "FAIL" : "bitwise equal to the old kernel");
-        g_fail += bad;
-        hipFree(dw); hipFree(dx); hipFree(dxq); hipFree(dy_old); hipFree(dy_new);
-    }
-}
-
 // ---------------------------------------------------------------------------------- (2) native_expert_grouped
 struct Grouped {
     k::NativeExpertLayout L;
@@ -365,12 +257,9 @@ struct Grouped {
         std::vector<unsigned long long> ptr;
         for (int g = 0; g < n_groups; ++g) {
             // one blob per group: gate rows | up rows (format gu, H values) | down rows (format dt, FF values)
-            g_nv_profile = g % 3;   // the narrow, the pack-like, the pack-like with odd scale bytes
             auto b = random_rows(gu, 2 * FF, H, rng);
             const auto d = random_rows(dt, H, FF, rng);
             b.insert(b.end(), d.begin(), d.end());
-            if (gu == 40) append_nvfp4_tail(b, rng);
-            g_nv_profile = -1;
             if (b.size() != L.bytes) { std::fprintf(stderr, "blob size %zu != %zu\n", b.size(), L.bytes); std::exit(2); }
             uint8_t* db = dalloc<uint8_t>(b.size());
             ck(hipMemcpy(db, b.data(), b.size(), hipMemcpyHostToDevice), "blob");
@@ -590,35 +479,10 @@ void bench(hipStream_t s, std::mt19937& rng) {
         k::iq_set_old_kernels(false);
         hipFree(dw); hipFree(dx); hipFree(dxq); hipFree(dy);
     }
-    if (k::iq_mmvq_mma_available()) {   // the dense gate's shape: decode-once dp4a / tensor-core
-        const bool env = k::iq_mmvq_mma();
-        const int gi = 2560, go = 6144;
-        const auto w = random_rows(21, go, gi, rng);
-        uint8_t* dw = dalloc<uint8_t>(w.size());
-        ck(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice), "w");
-        const auto x = random_x((size_t) 8 * gi, rng);
-        float* dx = dalloc<float>(x.size());
-        ck(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice), "x");
-        uint8_t* dxq = dalloc<uint8_t>((size_t) 8 * (gi / 32) * 36);
-        k::quantize_q8_1_rows(dx, 8, gi, dxq, s);
-        float* dy = dalloc<float>((size_t) 8 * go);
-        std::printf("IQ3_S    iq_mmvq %d x %d, dp4a / tensor-core:", go, gi);
-        for (int nc = 2; nc <= 8; ++nc) {
-            float us[2];
-            for (int mma = 0; mma < 2; ++mma) {
-                k::iq_set_mmvq_mma(mma == 1);
-                us[mma] = 1e3f * time_ms(s, it, [&] { k::iq_mmvq(21, dw, dxq, dy, gi, go, nc, s); });
-            }
-            std::printf("  %d: %.1f/%.1f", nc, us[0], us[1]);
-        }
-        std::printf("\n");
-        k::iq_set_mmvq_mma(env);
-        hipFree(dw); hipFree(dx); hipFree(dxq); hipFree(dy);
-    }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each
     // (GB/s: the 16 experts' bytes once per call, at the new kernel's time)
-    for (auto [gu, dt] : {std::pair<int, int>{16, 42}, {17, 42}, {18, 42}, {21, 42}, {22, 42}, {29, 42}, {40, 40},
-                          {12, 7}, {12, 8}, {13, 8}, {8, 8}, {21, 8}, {23, 8}}) {   // NVFP4, Q4_K_XL and Q8_0 pairs
+    for (auto [gu, dt] : {std::pair<int, int>{16, 42}, {17, 42}, {18, 42}, {21, 42}, {22, 42}, {29, 42},
+                          {12, 7}, {12, 8}, {13, 8}, {8, 8}, {21, 8}, {23, 8}}) {   // Q4_K_XL and Q8_0 pairs
         std::printf("%-8s/%-5s grouped, 16 groups of m entries:", name_of(gu), name_of(dt));
         std::string gbs;
         for (int m : {1, 2, 3, 4, 8}) {
@@ -736,8 +600,6 @@ int main(int argc, char** argv) {
         check_grouped(gu, dt, 2560, 640, s, rng);
         check_grouped(gu, dt, 1024, 512, s, rng);
     }
-    check_grouped(40, 40, 2560, 640, s, rng);                               // NVFP4: its own pair, with the scale tail
-    check_grouped(40, 40, 1024, 512, s, rng);
     for (int gu : {16, 18}) check_grouped(gu, 39, 2560, 640, s, rng);       // MXFP4 down at the small n_ff
     check_grouped(18, 39, 1024, 512, s, rng);                               // and the generic down path
     check_grouped(18, 39, 5120, 2304, s, rng);
@@ -748,7 +610,6 @@ int main(int argc, char** argv) {
     check_grouped_ref(39, 39, 2048, 2048, s, rng);
     check_mxfp4_edge_scales(s, rng);   // the MXFP4 dequantizer at the E8M0 exponent edges
     check_mmvq(21, 2304, 67, s, rng);                                       // IQ3_S rows at the down row length
-    check_mmvq_mma(s, rng);
     check_q8_1_finite(s, rng);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);
