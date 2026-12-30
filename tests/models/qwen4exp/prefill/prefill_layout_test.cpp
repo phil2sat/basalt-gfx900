@@ -2,9 +2,9 @@
 // `Prefill::bytes_needed` counts every buffer `init` carves, and the attention half's, the MoE half's and the
 // hyper-connection rows' scratch share one region sized as the largest of them; `Prefill::layout_fits` carves the
 // same sequence over a region of exactly that count and fails when a buffer or an aliased set overruns it.  Swept over
-// chunk sizes around every threshold (the FP4 minimum, the streamed walk, the largest chunk), with and without an
+// chunk sizes around every threshold (the streamed walk and the largest chunk), with and without an
 // expert source, a resident and a streamed KV, and the ring depths.  The expert layout is process-wide, so the layout
-// is the argument: nvfp4 (every layer NVFP4 with a tail: the FP4 path), mixed (NVFP4 and K-quant layers),
+// is the argument: mixed (Q4_K/Q5_1 and Q8_0 layers), kquant (Q4_K / Q5_1) and q2 (no native layout).
 // kquant (Q4_K / Q5_1) and q2 (no native layout, as in the IQ and Q2_0 packs).  Needs a HIP device for the MMQ plan (exit 77 without).
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
@@ -26,17 +26,16 @@ namespace {
 namespace cpu = basalt::kernels::cpu;
 using basalt::prefill::Prefill;
 
-constexpr int kNvfp4 = 40, kQ4K = 12, kQ51 = 7;
+constexpr int kQ4K = 12, kQ51 = 7, kQ80 = 8;
 
 bool load_layout(const std::string& mode, int64_t layers, std::string& err) {
     if (mode == "q2") return true;   // no layout: the IQ and Q2_0 packs'
     std::ostringstream t;
-    t << "# experts v6: test\n";
+    t << "# experts v7: test\n";
     uint64_t off = 0;
     for (int64_t l = 0; l < layers; ++l) {
-        int gt = kNvfp4, dt = kNvfp4;
-        if (mode == "kquant") { gt = kQ4K; dt = kQ51; }
-        if (mode == "mixed" && l % 2 == 1) { gt = kQ4K; dt = kQ51; }
+        int gt = kQ4K, dt = kQ51;
+        if (mode == "mixed" && l % 2 == 1) { gt = kQ80; dt = kQ80; }
         cpu::NativeFmt f;
         if (!cpu::native_fmt(gt, dt, 2560, 640, f, err)) return false;
         t << l << ' ' << gt << ' ' << dt << ' ' << off << ' ' << f.bytes << '\n';
@@ -52,7 +51,7 @@ int main(int argc, char** argv) {
         std::printf("no HIP device: skipped\n");
         return 77;
     }
-    const std::string mode = argc > 1 ? argv[1] : "nvfp4";
+    const std::string mode = argc > 1 ? argv[1] : "kquant";
     basalt::core::ModelGeometry g;
     std::string err;
     if (!load_layout(mode, g.n_layers, err)) {
