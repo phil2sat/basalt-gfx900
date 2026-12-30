@@ -10,7 +10,6 @@
 #pragma once
 
 #include "basalt/core/graph.hpp"
-#include "basalt/core/head_draws.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
@@ -25,6 +24,24 @@
 #include <vector>
 
 namespace basalt::models::mistral5 {
+
+// The session owns each allocation until destruction. Round accounting to the driver's 256-byte allocation granule.
+inline size_t device_allocation_bytes(size_t bytes) {
+    const size_t minimum = bytes < 16 ? 16 : bytes;
+    return (minimum + 255u) & ~size_t(255u);
+}
+
+inline void* device_take(std::vector<void*>& buffers, size_t bytes, bool& ok) {
+    if (!ok) return nullptr;
+    void* pointer = nullptr;
+    const hipError_t status = hipMalloc(&pointer, device_allocation_bytes(bytes));
+    if (status != hipSuccess) {
+        ok = false;
+        return nullptr;
+    }
+    buffers.push_back(pointer);
+    return pointer;
+}
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 
@@ -162,7 +179,8 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
-    core::HeadDraws draws_;
+    float* d_bias_ = nullptr;
+    float* d_bias_tmp_ = nullptr;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;
     int history_len_ = 0;
