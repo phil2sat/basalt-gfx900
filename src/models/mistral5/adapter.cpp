@@ -59,6 +59,16 @@ public:
         return form;
     }
 
+    bool parse_flag(const std::string& name, model::FlagArgs& args,
+                    program::CommonOptions& options, int& code) const override {
+        (void) code;
+        if (name == "--kv") {
+            options.kv = args.next("--kv");
+            return true;
+        }
+        return false;
+    }
+
     int planned_spec(const program::CommonOptions& options) const override {
         return options.spec_given ? options.spec : 0;
     }
