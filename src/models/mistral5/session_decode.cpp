@@ -4,8 +4,7 @@
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/tier_reports.hpp"
-#include "basalt/core/window_sync.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "models/mistral5/experts.hpp"
 
@@ -35,7 +34,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         if (!want) continue;
         const int32_t* p = draw(r, t0, head, err);
         if (!p) return {model::Status::Error, "mistral5: the pick failed"};
-        const hipError_t pick_sync = core::window_sync::host_sync(stream_);
+        const hipError_t pick_sync = hipStreamSynchronize(stream_);
         if (pick_sync != hipSuccess)
             return {model::Status::Error, std::string("mistral5: the pick failed: ") + hipGetErrorString(pick_sync)};
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
@@ -45,35 +44,76 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
                               hipMemcpyDeviceToHost) != hipSuccess)
             return {model::Status::Error, "mistral5: copying the logits failed"};
     }
-    if (const hipError_t status = core::window_sync::host_sync(stream_); status != hipSuccess)
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
         return {model::Status::Error, std::string("mistral5: the window failed: ") + hipGetErrorString(status)};
     stale_ = false;
     return {};
 }
 
 model::Result Session::set_logit_bias(const float* bias) {
-    std::string e;
-    if (!draws_.set_bias(bias, stream_, e)) return {model::Status::Error, "mistral5: " + e};
+    if (!bias) {
+        d_bias_ = nullptr;
+        return {};
+    }
+    bool ok = true;
+    if (!d_bias_) d_bias_ = static_cast<float*>(alloc((size_t) g_.n_vocab * sizeof(float), ok));
+    if (!ok) {
+        runtime::best_effort(hipGetLastError(), "reading HIP error after logit-bias allocation failure");
+        return {model::Status::Error, "mistral5: out of device memory for logit bias"};
+    }
+    const hipError_t status = hipMemcpy(d_bias_, bias, (size_t) g_.n_vocab * sizeof(float), hipMemcpyDeviceToDevice);
+    if (status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: copying logit bias failed: ") + hipGetErrorString(status)};
     return {};
 }
 
 model::Result Session::resample_row(int row, const float* bias, int32_t& token) {
-    std::string e;
-    if (row < 0 || row >= head_rows_) return {model::Status::Error, "mistral5: the row is not in the last window"};
-    int32_t t = 0;
-    const core::HeadRows h{logits_, stream_, d_hist_, history_len_};
-    if (!draws_.redraw(h, row, sampling_, nullptr, bias, false, pick_ + 24, &t, e)) return {model::Status::Error, "mistral5: " + e};
-    token = t;
+    if (row < 0 || row >= head_rows_)
+        return {model::Status::Error, "mistral5: the row is not in the last window"};
+
+    const float* effective_bias = d_bias_;
+    if (bias && d_bias_) {
+        bool ok = true;
+        if (!d_bias_tmp_) d_bias_tmp_ = static_cast<float*>(alloc((size_t) g_.n_vocab * sizeof(float), ok));
+        if (!ok) {
+            runtime::best_effort(hipGetLastError(), "reading HIP error after temporary logit-bias allocation failure");
+            return {model::Status::Error, "mistral5: out of device memory for combined logit bias"};
+        }
+        bk::add_values(d_bias_, bias, d_bias_tmp_, g_.n_vocab, stream_);
+        effective_bias = d_bias_tmp_;
+    } else if (bias) {
+        effective_bias = bias;
+    }
+
+    bk::SamplerParams params = sampling_;
+    params.counter += (uint64_t) row;
+    params.logit_bias = effective_bias;
+    const int32_t* history = history_len_ > 0 ? d_hist_ + (size_t) row * history_len_ : nullptr;
+    bk::sample_tokens(logits_ + (size_t) row * g_.n_vocab, 1, g_.n_vocab, history, history_len_, params,
+                      pick_ + 24, stream_);
+    if (const hipError_t status = hipMemcpyAsync(pick_h_, pick_ + 24, sizeof(int32_t), hipMemcpyDeviceToHost, stream_);
+        status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: copying the resampled token failed: ") + hipGetErrorString(status)};
+    if (const hipError_t status = hipStreamSynchronize(stream_); status != hipSuccess)
+        return {model::Status::Error, std::string("mistral5: waiting for the resampled token failed: ") + hipGetErrorString(status)};
+    token = pick_h_[0];
     return {};
 }
 
 model::Result Session::row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) {
-    if (row0 < 0 || n < 1 || row0 + n > head_rows_)
-        return {model::Status::Error, "mistral5: the session keeps the last window's logits only"};
+    if (row0 < 0 || n < 1 || row0 + n > head_rows_ || top < 0 || top > bk::kLogprobMaxTop)
+        return {model::Status::Error, "mistral5: invalid rows or top count for log probabilities"};
+    std::string err;
+    if (!runtime::check(hipMemcpyAsync(pick_ + 16, picks, (size_t) n * sizeof(int32_t), hipMemcpyHostToDevice, stream_),
+                        "copying log-probability picks", err))
+        return {model::Status::Error, "mistral5: " + err};
     float* d_out = lp_ + bk::row_logprobs_scratch_floats(n, g_.n_vocab);
-    const core::HeadRows h{logits_, stream_, d_hist_, history_len_};
-    if (draws_.logprobs(h, row0, n, picks, top, lp_, d_out, pick_ + 16, out) != core::HeadDraws::Logprobs::ok)
-        return {model::Status::Error, "mistral5: the log probabilities failed"};
+    bk::row_logprobs(logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, pick_ + 16, top, lp_, d_out, stream_);
+    if (!runtime::check(hipMemcpyAsync(out, lp_, (size_t) n * bk::kLogprobStride * sizeof(float),
+                                       hipMemcpyDeviceToHost, stream_),
+                        "copying log probabilities", err) ||
+        !runtime::check(hipStreamSynchronize(stream_), "waiting for log probabilities", err))
+        return {model::Status::Error, "mistral5: " + err};
     return {};
 }
 
@@ -92,8 +132,17 @@ model::Result Session::set_history(const int32_t* tokens, int64_t n) {
 }
 
 std::string Session::info_words() const {
-    core::ExpertTier* t = m_.tier();
-    return core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Bf16 ? "kv=bf16" : (m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8"));
+    const core::ExpertTier* tier = m_.tier();
+    std::string words = m_.kv_fmt() == KvFmt::Bf16 ? "kv=bf16" :
+                        (m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    if (tier) {
+        words += " expert_slots=" + std::to_string(tier->gpu_slots());
+        words += " expert_hits=" + std::to_string(tier->hits());
+        words += " expert_lookups=" + std::to_string(tier->lookups());
+        words += " expert_offloaded=" + std::to_string(tier->offloaded());
+        words += " expert_file_lookups=" + std::to_string(tier->file_lookups());
+    }
+    return words;
 }
 
 Session::ExpertCounts Session::expert_counts() const {
@@ -103,8 +152,12 @@ Session::ExpertCounts Session::expert_counts() const {
 }
 
 std::vector<Session::CardExperts> Session::experts_by_card() const {
-    core::ExpertTier* const t = m_.tier();
-    return core::tier_cards({&t, 1});
+    std::vector<CardExperts> result;
+    const core::ExpertTier* const tier = m_.tier();
+    if (!tier) return result;
+    for (const core::ExpertTier::CardSlots& card : tier->slots_by_card())
+        result.push_back({card.device, card.slots, card.bytes});
+    return result;
 }
 
 // SLEEP: the card's expert copies go back to the driver (every expert is in RAM); WAKE takes them again, refilled with the
