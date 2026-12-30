@@ -72,6 +72,10 @@ long native_mmvq_mma_launches();
 // not reconstruct that sum from the quantized integers.
 void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols,
                           void* stream);
+
+// GFX900 software MXFP8 matrix-vector/multi-vector multiply. Weights use GGML block_mxfp8 and activations use Q8_1.
+void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y,
+                       int n_in, int n_out, int ncols, void* stream);
 // The same Q8_1 bytes and ds (bitwise), plus the four 8-value group sums of every block as int16:
 // sums[column][q8_block][group], group = sum(qs[j*4..j*4+3]) + sum(qs[(j+4)*4..(j+4)*4+3]). Used by
 // native_q4_k_mmvq_with_group_sums.
