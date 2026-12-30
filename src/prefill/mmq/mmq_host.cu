@@ -1,5 +1,4 @@
-// The host side of the MMQ kernels: error reporting, the properties of each device and the cache of scratch buffers
-// that the stream-k fixup of a launch takes from, and the explicit load of a kernel.
+// The host side of the GFX900 HIP MMQ kernels: error reporting, device properties and the scratch cache used by stream-k fixup.
 #include "mmq_common.cuh"
 #include "basalt/core/device.hpp"
 #include "basalt/core/on_device.hpp"
@@ -13,42 +12,20 @@
 #include <vector>
 #include "basalt/log.hpp"
 
-[[noreturn]] void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
+[[noreturn]] void ggml_hip_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
     basalt::log::error("basalt", "mmq: %s: %s\n  in %s at %s:%d", msg, stmt, func, file, line);
     std::abort();
 }
 
-int ggml_cuda_get_device() {
+int ggml_hip_get_device() {
     int id = 0;
     HIP_CHECK(hipGetDevice(&id));
     return id;
 }
 
-void ggml_cuda_func_load(const void * symbol) {
-#if defined(__HIP_PLATFORM_AMD__)
-    (void) symbol;
-#else
-    using Load = CUresult (HIPAPI *)(CUfunction);
-    static const Load load = [] {
-        void * p = nullptr;
-        hipDriverEntryPointQueryResult q{};
-        if (hipGetDriverEntryPointByVersion("cuFuncLoad", &p, 12040, hipEnableDefault, &q) != hipSuccess ||
-            q != hipDriverEntryPointSuccess) {
-            (void) (void) hipGetLastError();
-            p = nullptr;
-        }
-        return (Load) p;
-    }();
-    hipFunction_t f = nullptr;
-    HIP_CHECK(hipGetFuncBySymbol(&f, symbol));
-    if (load == nullptr || load((CUfunction) f) != HIP_SUCCESS)
-        GGML_ABORT("cannot load a kernel (cuFuncLoad)");
-#endif
-}
-
-const ggml_cuda_device_info & ggml_cuda_info() {
-    static ggml_cuda_device_info info = [] {
-        ggml_cuda_device_info in = {};
+const ggml_hip_device_info & ggml_hip_info() {
+    static ggml_hip_device_info info = [] {
+        ggml_hip_device_info in = {};
         int n = 0;
         if (hipGetDeviceCount(&n) != hipSuccess) n = 0;
         n = n > GGML_HIP_MAX_DEVICES ? GGML_HIP_MAX_DEVICES : n;
@@ -72,7 +49,7 @@ const ggml_cuda_device_info & ggml_cuda_info() {
 
 namespace {
 // Buffers are kept and reused: MMQ asks for the same few sizes every launch (its stream-k fixup tiles).
-struct CachingPool : ggml_cuda_pool {
+struct CachingPool : ggml_hip_pool {
     int device;
     explicit CachingPool(int dev) : device(dev) {}
     struct Buf { void * p; size_t size; bool used; };
@@ -101,8 +78,8 @@ struct CachingPool : ggml_cuda_pool {
 };
 }  // namespace
 
-std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(int device) {
-    return std::unique_ptr<ggml_cuda_pool>(new CachingPool(device));
+std::unique_ptr<ggml_hip_pool> ggml_backend_hip_context::new_pool_for_device(int device) {
+    return std::unique_ptr<ggml_hip_pool>(new CachingPool(device));
 }
 
-ggml_backend_cuda_context::~ggml_backend_cuda_context() {}
+ggml_backend_hip_context::~ggml_backend_hip_context() {}
