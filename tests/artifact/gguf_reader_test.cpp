@@ -3,13 +3,15 @@
 //
 //   1. two tensors with distinct names: the file opens and find() sees both;
 //   2. the same name twice: refused at open, and the error names the tensor and the file - GGUF has no
-//   3. MXFP4 type 39 keeps its block geometry; NVIDIA-only types 40 and 45 stay unsupported.
 //      index to say which of the two a name means, and find() is first-match, so the alternative is a
-//      lookup that silently picks by position.
+//      lookup that silently picks by position;
+//   3. MXFP4 type 39 keeps its 32/17 block geometry and E2M1 decoder;
+//      NVIDIA-only types 40 and 45 stay unsupported.
 //
 // The fixture is a minimal GGUF v3 written here (header, no metadata, two F32[8] tensors, 32-byte
 // alignment), so the test needs neither gguf-py nor a shard.  The file is closed before it is removed.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/artifact/dequant.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -64,6 +66,15 @@ int main() {
         check(std::string(basalt::ggml_type_name(39)) == "MXFP4", "GGML type 39 remains MXFP4");
         check(basalt::block_geometry(39, elems, bytes) && elems == 32 && bytes == 17,
               "MXFP4 block geometry is 32 elements / 17 bytes");
+        uint8_t mxfp4_block[17]{};
+        mxfp4_block[0] = 128;   // E8M0 scale 1.0
+        mxfp4_block[1] = 0x87;   // +12, 0
+        mxfp4_block[2] = 0xF9;   // -1, -12
+        float mxfp4_values[32]{};
+        basalt::dequantize_mxfp4(mxfp4_block, mxfp4_values);
+        check(mxfp4_values[0] == 12.0f && mxfp4_values[1] == -1.0f &&
+                  mxfp4_values[16] == 0.0f && mxfp4_values[17] == -12.0f,
+              "MXFP4 E2M1 decoder preserves positive, zero and negative codes");
         check(std::string(basalt::ggml_type_name(40)) == "?", "NVIDIA NVFP4 type 40 is unknown");
         check(!basalt::block_geometry(40, elems, bytes), "NVIDIA NVFP4 type 40 has no block geometry");
         check(std::string(basalt::ggml_type_name(45)) == "?", "NVIDIA NVFP4_PLANES type 45 is unknown");
