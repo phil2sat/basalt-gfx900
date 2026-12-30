@@ -55,7 +55,7 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
 #undef DM_OK
         default: break;
     }
-    const bool t1 = L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14;   // gate/up without gu2 row pairs: dm_glue_gu1_kernel
+    const bool t1 = L.gu_type == 8 || L.gu_type == 13 || L.gu_type == 14;   // gate/up without gu2 row pairs: dm_glue_gu1_kernel
     return (tg || t1) && td && (t1 || gu2_usable(L)) && dm_width_ok(L.n_ff) && native_grouped_gu2() >= 2 && !iq_old_kernels() && !native_grouped_v1() &&
            native_expert_phase() == 0;
 }
@@ -74,7 +74,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     float* up = (float*) ((uint8_t*) scratch + fa);
     block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
     const int gy = g_dec_gy > 0 ? std::min(cap, g_dec_gy) : cap;
-    const int ir = (L.gu_type == 8 || L.gu_type == 40 || L.gu_type == 13 || L.gu_type == 14) ? GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
+    const int ir = (L.gu_type == 8 || L.gu_type == 13 || L.gu_type == 14) ? GU_ROWS : GU2_ROWS;   // rows an item: dm_glue_gu1_kernel's, dm_glue_gu_kernel's
     const int items = (int) ((2 * L.n_ff + ir - 1) / ir) * cap;
     auto go = [&](auto kernel, int resident) {
         const int nb = std::max(1, std::min(items, resident)) + (a.ring_on ? 1 : 0);
@@ -90,7 +90,6 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     } else
     switch (L.gu_type) {
         case 8:  go(dm_glue_gu1_kernel<8>, dm_glue1_blocks<8>()); break;
-        case 40: go(dm_glue_gu1_kernel<40>, dm_glue1_blocks<40>()); break;
         case 13: go(dm_glue_gu1_kernel<13>, dm_glue1_blocks<13>()); break;
         case 14: go(dm_glue_gu1_kernel<14>, dm_glue1_blocks<14>()); break;
         case 16: go(dm_glue_gu_kernel<16>, dm_glue_blocks<16>()); break;
@@ -108,7 +107,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
                      (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
     check("dec_moe_glue/swiglu");
-    const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
+    const int d_rows = L.d_type == 42 ? 16 : 8;
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     switch (L.d_type) {
 #define DM_DOWN(T) case T: launch_down<T>(gd, s, P->ptr, P->start, P->counts, P->dst, hq, L, out, true); break;
@@ -429,7 +428,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
         const long long nh = (long long) cap * L.n_ff;
         swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, plan->start, plan->counts,
                                                                                 (int) L.n_ff, hq);
-        const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
+        const int d_rows = L.d_type == 42 ? 16 : 8;
         const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) cap);
         switch (L.d_type) {
 #define DM_DOWN(T) case T: launch_down<T>(gd, s, plan->ptr, plan->start, plan->counts, plan->dst, hq, L, out); break;

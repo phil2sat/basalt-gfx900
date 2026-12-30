@@ -580,10 +580,8 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
         return false;
     basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s);
     Meta* dm = (Meta*) d_meta_;
-    basalt::kernels::native_grouped_set_mma_hint(rows >= 2 * groups);   // several entries per expert
     basalt::kernels::native_expert_grouped(L, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
                                            d_scratch_, d_out_, s);
-    basalt::kernels::native_grouped_set_mma_hint(false);
     if (direct) {   // the rows straight into the host `out` (zero-copy, coalesced float4 writes)
         try {
             basalt::kernels::scatter_rows_f32(d_out_, out, dm->out_row, rows, n_embd_, s);

@@ -328,12 +328,14 @@ inline void dequantize_mxfp8(const uint8_t* block, float* out) {
     }
 }
 
+static constexpr int8_t kvalues_mxfp4_artifact[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+
 inline void dequantize_mxfp4(const uint8_t* block, float* out) {
     const float d = e8m0_to_fp32_half(block[0]);
     const uint8_t* qs = block + 1;
     for (int j = 0; j < 16; ++j) {
-        out[j] = (float)kvalues_fp4[qs[j] & 0x0F] * d;
-        out[j + 16] = (float)kvalues_fp4[qs[j] >> 4] * d;
+        out[j] = (float)kvalues_mxfp4_artifact[qs[j] & 0x0F] * d;
+        out[j + 16] = (float)kvalues_mxfp4_artifact[qs[j] >> 4] * d;
     }
 }
 
