@@ -47,14 +47,12 @@ void Prefill::Run::Chunk::Experts::Group::flush() {
     if (gg_nslots > 0) {   // the copies land in order: the last one covers the others
         hip_check_log(hipStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0), "hipStreamWaitEvent");
     }
-    float* sc = f.tail ? grp_scales(m.grp_d) : nullptr;
     if (!mmq::gather_native_group(gg, f.up_off, mmq_gb, f.down_off, mmq_db, m.grp_gu, mmq_gub,
-                                  m.grp_d, mmq_db, m.cs, sc ? f.bytes - f.tail : 0, sc, mmq_ub)) {
+                                  m.grp_d, mmq_db, m.cs, mmq_ub)) {
         for (int i = gg.first; i < gg.n; ++i) {   // not 16-byte aligned: one at a time
             const uint8_t* b = gg.blob[i];
             mmq::gather_native(b, b + f.up_off, mmq_gb, b + f.down_off, mmq_db,
-                               m.grp_gu + i * mmq_gub, m.grp_d + i * mmq_db, m.cs,
-                               sc ? b + f.bytes - f.tail : nullptr, sc ? sc + 4 * i : nullptr, mmq_ub);
+                               m.grp_gu + i * mmq_gub, m.grp_d + i * mmq_db, m.cs, mmq_ub);
         }
     }
     if (gg_nslots > 0) {
@@ -79,9 +77,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     } else if (lay.native) {
         const auto& f = lay.fmt[(size_t) l];
         mmq::gather_native(blob_dev, blob_dev + f.up_off, mmq_gb, blob_dev + f.down_off,
-                           mmq_db, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs,
-                           f.tail ? blob_dev + f.bytes - f.tail : nullptr,
-                           grp_scales(m.grp_d) + 4 * q, mmq_ub);
+                           mmq_db, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs, mmq_ub);
     } else {
         mmq::gather_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
     }
@@ -106,10 +102,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
         gu.w = m.grp_gu + mmq_gb; gu.type = mmq_ut; gu.dst = m.GU + FF;
     }
     m.mmq_ctx->run(gu, m.cs);
-    const bool scaled = lay.native && lay.fmt[(size_t) l].tail != 0;
-    mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, (int) FF, !lay.native, m.cs,
-                scaled ? grp_scales(m.grp_d) : nullptr,
-                m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1), ngx);
+    mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, (int) FF, !lay.native, m.cs);
     mmq::quantize(m.H + r0 * FF, nullptr, m.Hq, mmq_dt, (int) FF, (int) FF, nr, m.cs);
     mmq::Product dn;
     dn.w = m.grp_d; dn.type = mmq_dt; dn.w_rows = (int) N; dn.w_cols = (int) FF; dn.expert_bytes = mmq_db;
