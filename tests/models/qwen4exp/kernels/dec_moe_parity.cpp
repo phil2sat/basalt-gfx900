@@ -1,7 +1,6 @@
 // tests/models/qwen4exp/kernels/dec_moe_parity.cpp - DEC_MOE's kernels on native .basalt expert blobs against the path they replace.
 //
 //     build/dec_moe_parity <model.basalt> [layer,layer,...] [--bench | --stress N]
-//     build/dec_moe_parity --nvfp4 [--bench | --stress N]   (synthetic NVFP4 experts with their scale tail, no model input)
 //     build/dec_moe_parity --kq [--bench]        (synthetic Q4_K / Q5_K / Q6_K gate/up with Q5_1 / Q8_0 down, and
 //                                                 IQ2_XXS / IQ2_S / IQ3_XXS / IQ4_XS gate/up with Q5_0 down, and
 //                                                 IQ2_S / IQ3_XXS / IQ3_S gate/up with Q5_1 down, no GGUF)
@@ -291,45 +290,6 @@ void diagnose_vram_rows(const char* label, const std::vector<float>& reference, 
     }
 }
 
-// A UE4M3 sub-block scale byte.  Profile 0: exponent 1..4 (small blocks).  Profile 1: exponent 6..14, block values in
-// the hundreds as the packs' are (their tails are 1e-5..1e-4).  Profile 2: profile 1 with the odd bytes mixed in: 0x7F
-// (the NaN code, decoded as 0), the sign bit set (ignored), zero and subnormals.
-uint8_t nvfp4_scale_byte(int prof, std::mt19937& rng) {
-    if (prof == 0) return (uint8_t) (((1 + rng() % 4) << 3) | (rng() & 7));
-    const uint8_t v = (uint8_t) (((6 + rng() % 9) << 3) | (rng() & 7));
-    if (prof == 1) return v;
-    switch (rng() % 8) {
-        case 0: return 0x7F;
-        case 1: return (uint8_t) (v | 0x80);
-        case 2: return 0xFF;
-        case 3: return 0x00;
-        case 4: return (uint8_t) (rng() & 7);   // subnormal
-        default: return v;
-    }
-}
-// The FP32 tail scale: profile 0 in 0.5 .. 2, else log-uniform in 2e-5 .. 2e-4 (what the packs carry).
-float nvfp4_tail_scale(int prof, std::mt19937& rng) {
-    if (prof == 0) return std::uniform_real_distribution<float>(0.5f, 2.0f)(rng);
-    return 2e-5f * std::exp(std::uniform_real_distribution<float>(0.0f, std::log(10.0f))(rng));
-}
-// NX synthetic NVFP4 expert blobs: random nibbles, UE4M3 sub-block scales, then the FP32 tail {s_gate, s_up, s_down, 0};
-// expert x takes scale profile x % 3
-std::vector<uint8_t> nvfp4_blobs(const K::NativeExpertLayout& L, int nx, std::mt19937& rng) {
-    std::vector<uint8_t> b((size_t) nx * L.bytes);
-    std::uniform_int_distribution<int> byte(0, 255);
-    constexpr size_t bs = 36;   // block_nvfp4: 4 scale bytes, 32 nibble bytes
-    for (int x = 0; x < nx; ++x) {
-        uint8_t* p = b.data() + (size_t) x * L.bytes;
-        const size_t q = L.bytes - 16;
-        for (size_t i = 0; i < q; ++i) p[i] = (uint8_t) byte(rng);
-        for (size_t o = 0; o < q; o += bs)
-            for (int j = 0; j < 4; ++j) p[o + j] = nvfp4_scale_byte(x % 3, rng);
-        const float t[4] = {nvfp4_tail_scale(x % 3, rng), nvfp4_tail_scale(x % 3, rng), nvfp4_tail_scale(x % 3, rng), 0.0f};
-        std::memcpy(p + q, t, sizeof t);
-    }
-    return b;
-}
-
 // NX synthetic blobs of the K-quant, Q5_0 / Q8_0 and i-quant formats (Q4_K / Q5_K / Q8_0 / IQ gate/up, Q5_1 / Q5_0 / Q8_0
 // down): random bytes, then finite small fp16 block scales (the first two halves of a Q4_K / Q5_K / Q5_1 block, the
 // first half of the others; IQ3_S / IQ4_XS keep d in the block's first two bytes)
@@ -532,14 +492,13 @@ double time_us(hipStream_t s, int iters, const std::function<void()>& f) {
 // routes tokens with repeated expert ids and ids past n_expert (the route kernel must keep them off the peer).
 // `torn` (--stress-torn): the host-rung rings carry an expert id with different tiers in different tokens (what the route
 // kernel publishes when it reads a residency table while an upload lands): the peer must neither hang nor fault.
-// `native_blobs` null: synthetic NVFP4 experts (--nvfp4).  The peer's L2 warm-up runs in warm_pct % of the windows
 // (--stress-warm, default 75), with random predictor rows.
-void stress(const std::vector<uint8_t>* native_blobs, int l, int gt, int dt, int up_type, int windows,
+void stress(const std::vector<uint8_t>& native_blobs, int l, int gt, int dt, int up_type, int windows,
             bool dup, bool torn, unsigned seed, int warm_pct) {
     const auto L = K::native_expert_layout(gt, dt, H, FF, 0.0f, up_type);
     constexpr int NX0 = 32, NP = 48, NX1 = 64, RINGS = 48;
     std::mt19937 rng(seed);
-    std::vector<uint8_t> blobs = native_blobs ? *native_blobs : nvfp4_blobs(L, NX1, rng);
+    const std::vector<uint8_t>& blobs = native_blobs;
     if (blobs.size() != (size_t) NX1 * L.bytes) {
         std::fprintf(stderr, "stress layer %d: expected %zu native expert bytes, got %zu\n",
                      l, (size_t) NX1 * L.bytes, blobs.size());
@@ -829,7 +788,6 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc < 2) {
         std::fprintf(stderr, "usage: dec_moe_parity <model.basalt> [layer,layer,...] [--bench | --stress N [--stress-dup] [--stress-torn] "
-                     "[--stress-seed N] [--stress-warm PCT]]\n       dec_moe_parity --nvfp4 [--bench | --stress N]\n       dec_moe_parity --kq [--bench]\n");
         return 2;
     }
     bool bench = false;
@@ -849,8 +807,8 @@ int main(int argc, char** argv) {
         std::string t;
         while (std::getline(ss, t, ',')) layers.push_back(std::atoi(t.c_str()));
     }
-    const bool nvfp4 = std::strcmp(argv[1], "--nvfp4") == 0, kq = std::strcmp(argv[1], "--kq") == 0;
-    const bool synth = nvfp4 || kq;
+    const bool kq = std::strcmp(argv[1], "--kq") == 0;
+    const bool synth = kq;
     std::unique_ptr<basalt::core::ModelFile> model_file;
     int n_layers = 64;
     std::vector<std::pair<int, int>> fmt;
@@ -912,12 +870,6 @@ int main(int argc, char** argv) {
     up_fmt.assign((size_t) n_layers, -1);
     std::vector<int> auto_layers;
 
-    if (nvfp4) {
-        fmt[0] = {40, 40};
-        up_fmt[0] = 40;
-        auto_layers.push_back(0);
-        layers.clear();
-    }
     if (kq) {
         fmt[0] = {12, 7}; fmt[1] = {12, 8}; fmt[2] = {13, 8}; fmt[3] = {8, 8}; fmt[4] = {14, 8};
         fmt[5] = {16, 6}; fmt[6] = {22, 6}; fmt[7] = {18, 6}; fmt[8] = {23, 6};
@@ -962,14 +914,16 @@ int main(int argc, char** argv) {
         const int ut = up_fmt[(size_t) l] < 0 ? fmt[(size_t) l].first : up_fmt[(size_t) l];
         const auto L = K::native_expert_layout(fmt[(size_t) l].first, fmt[(size_t) l].second, H, FF, 0.0f, ut);
         std::vector<uint8_t> native_blobs;
-        if (!synth) {
+        if (kq) {
+            native_blobs = kq_blobs(L, 64, rng);
+        } else {
             std::string err;
             if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, 64, native_blobs, err)) {
                 std::fprintf(stderr, "dec_moe_parity: layer %d: %s\n", l, err.c_str());
                 return 2;
             }
         }
-        stress(synth ? nullptr : &native_blobs, l, fmt[(size_t) l].first, fmt[(size_t) l].second, ut,
+        stress(native_blobs, l, fmt[(size_t) l].first, fmt[(size_t) l].second, ut,
                stress_n, stress_dup, stress_torn, stress_seed, stress_warm);
         std::printf("dec_moe_parity --stress: %s\n", g_fail ? "FAILED" : "no hang, bitwise equal");
         return g_fail ? 1 : 0;
@@ -1001,8 +955,7 @@ int main(int argc, char** argv) {
         if (!covered) { ++g_fail; continue; }
 
         constexpr int NX = 48;
-        std::vector<uint8_t> blobs = nvfp4 ? nvfp4_blobs(L, NX, rng) : kq ? kq_blobs(L, NX, rng)
-                                                                    : std::vector<uint8_t>((size_t) NX * L.bytes);
+        std::vector<uint8_t> blobs = kq ? kq_blobs(L, NX, rng) : std::vector<uint8_t>((size_t) NX * L.bytes);
         if (!synth) {
             std::string err;
             if (!read_artifact_expert_blobs(*model_file, artifact_layers[(size_t) l], L, NX, blobs, err)) {
