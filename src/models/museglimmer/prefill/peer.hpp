@@ -41,8 +41,8 @@ struct PeerPrefill {
     std::unique_ptr<PeerShare> share;
 };
 
-// A peer group buffer: gate/up of up to MMQ_GROUP experts and a zeroed tail, then from this offset their down matrices,
-// a zeroed tail and the NVFP4 scale tails (grp_scales).
+// A peer group buffer: gate/up of up to MMQ_GROUP experts and its zeroed MMQ tail,
+// followed by the down matrices and their zeroed MMQ tail.
 inline size_t peer_down_at(const MmqPlan& mp) { return al256(MMQ_GROUP * mp.gu_max + MMQ_TAIL); }
 
 // Copies a blob from the peer card's memory to the primary through pinned host buffers with only asynchronous calls:

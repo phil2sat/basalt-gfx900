@@ -51,7 +51,7 @@ static PeerShare::Dims share_dims(int64_t Tp, int64_t G, const MmqPlan& mp) {
     PeerShare::Dims d;
     d.n_embd = N;
     d.n_ff = (int) FF;
-    d.group_bytes = peer_down_at(mp) + MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES;
+    d.group_bytes = peer_down_at(mp) + MMQ_GROUP * mp.d_max + MMQ_TAIL;
     d.act_bytes = mmq::q8_bytes(Tp, N);
     d.max_tokens = (int) Tp;
     d.max_rows = Tp * K;   // no row cap: only the row tables grow with it
