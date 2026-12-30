@@ -10,7 +10,6 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -67,7 +66,7 @@ uint64_t PromptPath::work_bytes() const {
     Work w;
     uint64_t sum = 0;
     work_layout(w, g, kChunk, m_.context(), nullptr, &sum);
-    sum += std::max(mmq::q8_bytes(R, wide), prefill::mxfp8::act_bytes(R, wide));
+    sum += mmq::q8_bytes(R, wide);
     sum += (uint64_t) (P + 2) * 4 + bk::moe_sort_scratch((int) P, g.n_expert) + (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4;
     sum += mmq::q8_bytes(P, LT) + mmq::q8_bytes(P, F) + (uint64_t) P * F * 4;
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
@@ -80,7 +79,7 @@ bool PromptPath::alloc_all(std::string& err) {
     const int64_t wide = std::max<int64_t>({g.n_ff, F, (int64_t) g.n_head * g.head_dim, 2 * (int64_t) g.n_embd});
     bool ok = work_layout(*w_, g, kChunk, m_.context(), &bufs_, nullptr);
     const auto a = [&](size_t b) { return device_take(bufs_, b, ok); };
-    xq_ = a(std::max(mmq::q8_bytes(R, wide), prefill::mxfp8::act_bytes(R, wide)));
+    xq_ = a(mmq::q8_bytes(R, wide));
     iota_ = (int32_t*) a((size_t) P * 4);
     bounds1_ = (int32_t*) a(8);
     sort_scr_ = a(bk::moe_sort_scratch((int) P, g.n_expert));
