@@ -95,7 +95,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.clamp = (float) opt("activation_clamp", 16.0);
     g.mtp_layers = (int) opt("nextn_predict_layers", 0);
     g.mtp_depth = (int) opt("nextn_depth", 0);
-    if (kv->get("nemochonk.vision.block_count")) {
+    if (find_key("vision.block_count")) {
         g.vision = true;
         g.v_layers = (int) num("vision.block_count");
         g.v_width = (int) num("vision.embedding_length");
