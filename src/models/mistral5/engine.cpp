@@ -24,8 +24,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fcntl.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -306,10 +304,10 @@ bool Engine::upload(core::LoadPlan& reads, std::string& err) {
     // the gguf section lives in VRAM now: its file pages must not hold RAM (MemFree is what the serve's
     // start guard reads, and the experts' mapping needs the page cache)
     {
-        const int fd = ::open(gguf.path.c_str(), O_RDONLY);
+        const int fd = basalt::platform::open_fd_utf8(gguf.path);
         if (fd >= 0) {
             basalt::platform::advise_dontneed(fd, gguf.offset, gguf.bytes);
-            ::close(fd);
+            basalt::platform::close_fd(fd);
         }
     }
     for (const auto& [name, e] : tensors->members) {
