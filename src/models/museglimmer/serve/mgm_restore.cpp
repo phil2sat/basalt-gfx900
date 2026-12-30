@@ -66,13 +66,15 @@ Flow QfnRequest::slot_bind() {
 void QfnRequest::validate_incoming() {
     const bool dflash_on = runtime_.dflash != nullptr && runtime_.dflash->loaded() && runtime_.o.spec >= 2;
     if (dflash_on) {
-        // Only the active live conversation has matching assistant K/V state. Parked snapshots and
-        // checkpoints contain target state only; keep the live prefix or read the prompt from token zero.
+        // Parked snapshots and other slots hold target state only, and the assistant's K/V ring belongs to
+        // another conversation: not restored. This conversation's own checkpoints stay usable: the ring holds its
+        // cells below `resume` (a longer reply may have wrapped over the oldest ones of the sliding window), the
+        // read writes every cell from `resume` on, and a stale cell only costs draft acceptance - every draft is
+        // verified by the target.
         if (incoming) {
-            basalt::log::info("basalt dflash", "parked conversation restore skipped; only the active live assistant state can be reused");
+            basalt::log::info("basalt dflash", "parked conversation restore skipped; the assistant has no parked state");
             incoming.reset();
         }
-        if (!from_live) resume = 0;
         slot_source = -1;
         slot_tokens = 0;
         slot_ck = nullptr;
