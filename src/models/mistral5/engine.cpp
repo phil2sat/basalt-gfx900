@@ -1,5 +1,6 @@
 // src/models/mistral5/engine.cpp
 #include "models/mistral5/engine.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/dense_ops.hpp"
@@ -53,10 +54,10 @@ bool sec_time_on() {
 
 Engine::~Engine() {
     prefill_destroy();
-    if (scratch_) hipFree(scratch_);
-    if (aux_) hipFree(aux_);
-    if (gguf_dev_) hipFree(gguf_dev_);
-    if (stream_) hipStreamDestroy((hipStream_t) stream_);
+    if (scratch_) runtime::best_effort(hipFree(scratch_), "freeing Mistral5 scratch");
+    if (aux_) runtime::best_effort(hipFree(aux_), "freeing Mistral5 auxiliary weights");
+    if (gguf_dev_) runtime::best_effort(hipFree(gguf_dev_), "freeing Mistral5 weights");
+    if (stream_) runtime::best_effort(hipStreamDestroy((hipStream_t) stream_), "destroying Mistral5 stream");
     if (pool_ms_ > 0)
         basalt::log::info("basalt mistral5", "pool: %.1f ms per token over the run", pool_ms_ / (double) (token_tick_ > 0 ? token_tick_ : 1));
     if (sdsa_calls_ > 0)
@@ -235,7 +236,7 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
 
     // the VRAM slot cache from what the card has left after the weights
     size_t free_b = 0, total_b = 0;
-    (void) hipGetLastError();
+    if (ck(hipGetLastError(), "previous HIP operation", err)) return false;
     {
         const hipError_t me = hipMemGetInfo(&free_b, &total_b);
         if (me != hipSuccess) {
@@ -359,7 +360,6 @@ bool Engine::convert_routers_bf16_unused(std::string& err) {
 }
 
 bool Engine::convert_params(std::string& err) {
-    const core::Json* tensors = pack_->file.meta().get("tensors");
     // f32 copies of the file's 16-bit and 2-bit parameter tensors: compute is f32 only, and the fork's GPU dots
     // have no 2-bit kernel (the indexer's 4-row projection).
     std::vector<std::string> convert;
@@ -446,7 +446,8 @@ bool Engine::open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::
     d_gate_ = (float*) take((size_t) g.gdp_head * 4);
     const size_t zero_floats = std::max<size_t>((size_t) g.gdp_head * g.gdp_d, (size_t) g.gdp_head);
     d_zeros_ = (float*) take(zero_floats * 4);
-    hipMemset(d_zeros_, 0, zero_floats * 4);
+    if (ck(hipMemset(d_zeros_, 0, zero_floats * 4), "initializing DeltaProduct zero buffer", err))
+        return false;
     d_gdpout_ = (float*) take((size_t) g.gdp_head * g.gdp_d * 4);
     d_gated_ = (float*) take((size_t) g.gdp_head * g.gdp_v * 4);
     d_qv_ = (float*) take((size_t) g.n_head * g.head_dim * 4);
@@ -640,7 +641,7 @@ bool Engine::session_new(SessionState& s, int64_t max_ctx, std::string& err) con
 }
 
 void Engine::session_free(SessionState& s) const {
-    if (s.streams) hipFree(s.streams);
+    if (s.streams) runtime::best_effort(hipFree(s.streams), "freeing Mistral5 session state");
     s = SessionState{};
 }
 
@@ -678,17 +679,18 @@ bool Engine::embed_row(int32_t tok, std::string& err) {
 }
 
 void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const {
+    if (!err.empty()) return;
     const TRef r = t(name);
     if (!r.ptr) {
         err = "no tensor " + name;
         return;
     }
     static const bool gt = std::getenv("MISTRAL5_GEMV_TIME") != nullptr;
-    if (gt) hipStreamSynchronize((hipStream_t) stream_);   // clean: this call's own time only
+    if (gt && ck(hipStreamSynchronize((hipStream_t) stream_), "GEMV timing pre-sync", err)) return;
     const auto t0 = gt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     kernels::native_mmvq(r.type, r.ptr, xq, y, (int) r.ne0, (int) n_out, 1, stream_);
     if (gt) {
-        if (hipStreamSynchronize((hipStream_t) stream_) == hipSuccess) {} else hipGetLastError();
+        if (ck(hipStreamSynchronize((hipStream_t) stream_), "GEMV timing post-sync", err)) return;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         GemvStat& st = gemv_stats_[name];
         st.ms += ms;
@@ -761,11 +763,12 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
     static const bool sdsa_t = std::getenv("MISTRAL5_SDSA_TIME") != nullptr;
     auto stamp = [&]() { return std::chrono::steady_clock::now(); };
     auto lap4 = [&](int i, std::chrono::steady_clock::time_point& t0) {
-        if (!sdsa_t) return;
-        hipStreamSynchronize(S);
+        if (!sdsa_t) return true;
+        if (ck(hipStreamSynchronize(S), "SDSA timing sync", err)) return false;
         const auto t1 = stamp();
         sdsa_ms_[i] += std::chrono::duration<double, std::milli>(t1 - t0).count();
         t0 = t1;
+        return true;
     };
     auto t_sd0 = sdsa_t ? stamp() : std::chrono::steady_clock::time_point{};
     kernels::native_quantize_q8_1(x, d_xq_, (int) E, 1, stream_);
@@ -778,11 +781,16 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
     float* kc = s.kcache + ((size_t) slot * (size_t) s.max_ctx) * (size_t) hd;
     float* vc = s.vcache + ((size_t) slot * (size_t) s.max_ctx) * (size_t) hd;
     float* ik = s.idxk + ((size_t) slot * (size_t) s.max_ctx) * (size_t) g.idx_dim;
-    hipMemcpyAsync(kc + (size_t) pos * hd, d_krow_, (size_t) hd * 4, hipMemcpyDeviceToDevice, S);
-    hipMemcpyAsync(vc + (size_t) pos * hd, d_vrow_, (size_t) hd * 4, hipMemcpyDeviceToDevice, S);
+    if (ck(hipMemcpyAsync(kc + (size_t) pos * hd, d_krow_, (size_t) hd * 4, hipMemcpyDeviceToDevice, S),
+           "SDSA key cache copy", err) ||
+        ck(hipMemcpyAsync(vc + (size_t) pos * hd, d_vrow_, (size_t) hd * 4, hipMemcpyDeviceToDevice, S),
+           "SDSA value cache copy", err))
+        return false;
     layernorm(d_kw_, f(pre + "indexer.k_norm.weight"), f(pre + "indexer.k_norm.bias"), d_ki_, 1, g.idx_dim,
               g.idx_eps, stream_);
-    hipMemcpyAsync(ik + (size_t) pos * g.idx_dim, d_ki_, (size_t) g.idx_dim * 4, hipMemcpyDeviceToDevice, S);
+    if (ck(hipMemcpyAsync(ik + (size_t) pos * g.idx_dim, d_ki_, (size_t) g.idx_dim * 4,
+                          hipMemcpyDeviceToDevice, S), "SDSA index cache copy", err))
+        return false;
 
     const int64_t n_kv = pos + 1;
     const int32_t* ids = nullptr;
@@ -800,12 +808,12 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
         ids = d_ids_;
         n_ids = g.idx_topk;
     }
-    lap4(1, t_sd0);
+    if (!lap4(1, t_sd0)) return false;
     sdsa_attend(d_qv_, kc, vc, n_kv, ids, n_ids, d_attn_, d_attn_scratch_, (int) nh, (int) hd,
                 1.f / std::sqrt((float) hd), stream_);
-    lap4(2, t_sd0);
+    if (!lap4(2, t_sd0)) return false;
     proj_from(pre + "attn_output.weight", d_attn_, update, nh * hd, E, err);
-    lap4(3, t_sd0);
+    if (!lap4(3, t_sd0)) return false;
     if (sdsa_t) ++sdsa_calls_;
     return err.empty();
 }
@@ -817,9 +825,10 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     auto S = (hipStream_t) stream_;
 
     static const bool mtt = std::getenv("MISTRAL5_TOKEN_TIME") != nullptr;
-    double t_look = 0, t_gpu = 0, t_promo = 0, t_cpu = 0;
+    double t_look = 0, t_gpu = 0, t_cpu = 0;
     auto mtick = [&]() {
-        if (mtt) hipStreamSynchronize(S);
+        if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err))
+            return std::chrono::steady_clock::time_point{};
         return std::chrono::steady_clock::now();
     };
     auto mlap = [&](double& acc, std::chrono::steady_clock::time_point& t0) {
@@ -830,19 +839,21 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     };
     const int64_t sec_l = moe_seen_++;
     auto mark = [&](int i) {
-        if (sec_ev_.empty()) return;
+        if (sec_ev_.empty()) return true;
         const int64_t ml = (sec_l < n_moe_ ? sec_l : sec_l % n_moe_);
-        hipEventRecord((hipEvent_t) sec_ev_[(size_t) (ml * 8 + i)], S);
+        return !ck(hipEventRecord((hipEvent_t) sec_ev_[(size_t) (ml * 8 + i)], S),
+                   "MoE timing event", err);
     };
-    mark(0);
+    if (!mark(0)) return false;
     auto m0 = mtt ? mtick() : std::chrono::steady_clock::time_point{};
+    if (!err.empty()) return false;
     if (router_bf16_ && router_off_[(size_t) l] >= 0) {
-        if (mtt) hipStreamSynchronize(S);
+        if (mtt && ck(hipStreamSynchronize(S), "router timing pre-sync", err)) return false;;
         const auto rt0 = mtt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         kernels::bf16_gemv_fp32_mmvf(shortcut, router_bf16_ + router_off_[(size_t) l], d_rlogit_, E, (int) g.n_expert,
                                      stream_);
         if (mtt) {
-            hipStreamSynchronize(S);
+            if (ck(hipStreamSynchronize(S), "router timing post-sync", err)) return false;
             GemvStat& st = gemv_stats_["Xgate_inp.bf16_gemv"];
             st.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count();
             ++st.calls;
@@ -851,23 +862,23 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     } else if (std::getenv("MISTRAL5_GEMV_TIME")) {   // the router's dot in the same ledger as the mmvq tensors
         static const bool gtt = true;
         (void) gtt;
-        hipStreamSynchronize(S);
+        if (ck(hipStreamSynchronize(S), "router GEMV timing pre-sync", err)) return false;
         const auto tt0 = std::chrono::steady_clock::now();
         kernels::f32_rows_dot(shortcut, f(pre + "ffn_gate_inp.weight"), d_rlogit_, 1, g.n_expert, E, stream_);
-        hipStreamSynchronize(S);
+        if (ck(hipStreamSynchronize(S), "router GEMV timing post-sync", err)) return false;
         GemvStat& st = gemv_stats_["Xgate_inp.f32_rows_dot"];
         st.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0).count();
         ++st.calls;
         st.bytes += (int64_t) g.n_expert * E * 4;
     } else
     kernels::f32_rows_dot(shortcut, f(pre + "ffn_gate_inp.weight"), d_rlogit_, 1, g.n_expert, E, stream_);
-    mark(1);   // the router's GEMV
+    if (!mark(1)) return false;   // the router's GEMV
     router_sigmoid_topk(d_rlogit_, f(pre + "exp_probs_b.bias"), d_rids_, d_rw_, (int) g.n_expert,
                         (int) g.n_expert_used, g.expert_scale, stream_);
-    mark(2);   // the top-k
+    if (!mark(2)) return false;   // the top-k
     proj_from(pre + "ffn_latent_down.weight", shortcut, d_latent_, E, L, err);
     if (!err.empty()) return false;
-    mark(3);   // the latent down projection
+    if (!mark(3)) return false;   // the latent down projection
 
     // the routing to the host through the DOORBELL (qwen4exp's handoff): one kernel writes the latent, the ids and
     // the weights into mapped pinned memory and rings a word the host polls - no stream sync in the layer.  The
@@ -895,9 +906,10 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             basalt::platform::cpu_relax();
         }
     }
-    mark(4);   // the routing to the host (doorbell)
+    if (!mark(4)) return false;   // the routing to the host (doorbell)
 
-    hipMemsetAsync(d_comb_, 0, (size_t) L * 4, S);
+    if (ck(hipMemsetAsync(d_comb_, 0, (size_t) L * 4, S), "clearing MoE combination buffer", err))
+        return false;
     // ---- the layer's plan (qwen4exp's ExpertDispatch kinds, T = 1): 0 = VRAM (resident, or a free slot filled from
     //      the arena on this stream), 1 = PCIe (the pinned arena's device alias, read by the GPU), -1 = the CPU pool.
     const int64_t K = g.n_expert_used;
@@ -1026,10 +1038,10 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             }
         }
     }
-    mark(5);
-    if (mtt) hipStreamSynchronize(S);
+    if (!mark(5)) return false;
+    if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err)) return false;;
     mlap(t_gpu, m0);
-    mark(6);
+    if (!mark(6)) return false;
     if (ncpu > 0) {
         pool_->finish_split_multi_native();
         std::fill(h_comb_.begin(), h_comb_.end(), 0.f);
@@ -1055,7 +1067,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     proj_from(pre + "ffn_down_shexp.weight", d_ffn2_, d_ffn_, F, E, err);
     if (!err.empty()) return false;
     kernels::add_inplace(update, d_ffn_, E, stream_);
-    mark(7);
+    if (!mark(7)) return false;
     if (moe_seen_ == n_moe_) moe_seen_ = 0;
     return true;
 }
@@ -1077,15 +1089,17 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
     static const bool tt = std::getenv("MISTRAL5_TOKEN_TIME") != nullptr;
     double t_mix = 0, t_moe = 0, t_dense = 0, t_head = 0;
     auto now = [&]() {
-        if (tt) hipStreamSynchronize(S);
+        if (tt && ck(hipStreamSynchronize(S), "token timing sync", err))
+            return std::chrono::steady_clock::time_point{};
         return std::chrono::steady_clock::now();
     };
     auto t0 = tt ? now() : std::chrono::steady_clock::time_point{};
+    if (!err.empty()) return false;
     auto tmark = [&](size_t i) {
-        if (tok_ev_.empty()) return;
-        hipEventRecord((hipEvent_t) tok_ev_[i], S);
+        if (tok_ev_.empty()) return true;
+        return !ck(hipEventRecord((hipEvent_t) tok_ev_[i], S), "token timing event", err);
     };
-    tmark(0);
+    if (!tmark(0)) return false;
     ++token_tick_;
     if (copy_inflight_) {
         if (ck(hipStreamWaitEvent(S, (hipEvent_t) ev_copy_, 0), "expert copy wait", err)) return false;
@@ -1099,8 +1113,11 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
         t0 = t1;
     };
     if (!embed_row(tok, err)) return false;
-    for (int64_t i = 0; i < ns; ++i)
-        hipMemcpyAsync(s.streams + i * E, d_emb_, (size_t) E * 4, hipMemcpyDeviceToDevice, S);
+    for (int64_t i = 0; i < ns; ++i) {
+        if (ck(hipMemcpyAsync(s.streams + i * E, d_emb_, (size_t) E * 4, hipMemcpyDeviceToDevice, S),
+               "copying token embedding to residual streams", err))
+            return false;
+    }
 
     for (int64_t l = 0; l < g.n_block; ++l) {
         const Block& b = pack_->blocks[(size_t) l];
@@ -1113,13 +1130,13 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
             kernels::native_gr_rms_norm_weighted(d_sum_, f(pre + "ffn_pre_exp_norm.weight"), d_shortcut_, (int) E, 1,
                                                 g.rms_eps, stream_);
         }
-        tmark((size_t) (1 + l * 3));
+        if (!tmark((size_t) (1 + l * 3))) return false;
         if (b.mixer == Mixer::Gdp) {
             if (!gdp_(s, l, gdp_slot_[(size_t) l], d_cur_, d_update_, err)) return false;
         } else {
             if (!sdsa_(s, l, attn_slot_[(size_t) l], pos, d_cur_, d_update_, err)) return false;
         }
-        tmark((size_t) (1 + l * 3 + 1));
+        if (!tmark((size_t) (1 + l * 3 + 1))) return false;
         stream_write(s.streams, f(pre + "hc_attn_mix.weight"), f(pre + "hc_attn_write.weight"), d_update_, E,
                      (int) ns, stream_);
         lap(t_mix);
@@ -1137,7 +1154,7 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
             stream_write(s.streams, f(pre + "hc_ffn_mix.weight"), f(pre + "hc_ffn_write.weight"), d_update_, E,
                          (int) ns, stream_);
         }
-        tmark((size_t) (1 + l * 3 + 2));
+        if (!tmark((size_t) (1 + l * 3 + 2))) return false;
     }
     if (tt)
         basalt::log::info("basalt mistral5", "token time: mixer %.1f ms, moe %.1f ms, dense %.1f ms, total %.1f ms",
@@ -1147,34 +1164,41 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
     kernels::native_gr_rms_norm_weighted(d_sum_, f("output_norm.weight"), d_hidden_, (int) E, 1, g.rms_eps, stream_);
     proj_from("output.weight", d_hidden_, d_logits_, E, g.n_vocab, err);
     lap(t_head);
-    tmark((size_t) tok_ev_.size() - 1);
+    if (!tmark((size_t) tok_ev_.size() - 1)) return false;
     if (tt)
         basalt::log::info("basalt mistral5", "token time: mixer %.1f ms, moe %.1f ms, dense %.1f ms, head %.1f ms, total %.1f ms",
                           t_mix, t_moe, t_dense, t_head, t_mix + t_moe + t_dense + t_head);
     if (!tok_ev_.empty() && want_logits) {
-        hipStreamSynchronize(S);
+        if (ck(hipStreamSynchronize(S), "token timing sync", err)) return false;
         auto el = [&](size_t a, size_t b) {
             float v = 0;
-            if (hipEventElapsedTime(&v, (hipEvent_t) tok_ev_[a], (hipEvent_t) tok_ev_[b]) != hipSuccess) return 0.0;
+            if (ck(hipEventElapsedTime(&v, (hipEvent_t) tok_ev_[a], (hipEvent_t) tok_ev_[b]),
+                   "token timing elapsed time", err))
+                return 0.0;
             return (double) v;
         };
         for (int64_t l = 0; l < g.n_block; ++l) {
             const double mx = el((size_t) (1 + l * 3), (size_t) (1 + l * 3 + 1));
+            if (!err.empty()) return false;
             if (pack_->blocks[(size_t) l].mixer == Mixer::Gdp) tok_ms_[0] += mx;    // DeltaProduct mixer
             else tok_ms_[1] += mx;                                                  // sparse attention (SDSA)
             tok_ms_[2] += el((size_t) (1 + l * 3 + 1), (size_t) (1 + l * 3 + 2));   // ffn (moe / dense)
+            if (!err.empty()) return false;
         }
         tok_ms_[3] += el(0, 1);                                                 // prologue (embed)
         tok_ms_[3] += el(tok_ev_.size() - 2, tok_ev_.size() - 1);               // head
+        if (!err.empty()) return false;
         ++tok_n_;
     }
     if (!sec_ev_.empty() && want_logits) {
-        hipStreamSynchronize(S);
+        if (ck(hipStreamSynchronize(S), "section timing sync", err)) return false;
         for (int64_t ml = 0; ml < n_moe_; ++ml)
             for (int i = 0; i < 7; ++i) {
                 float ms = 0;
-                hipEventElapsedTime(&ms, (hipEvent_t) sec_ev_[(size_t) (ml * 8 + i)],
-                                     (hipEvent_t) sec_ev_[(size_t) (ml * 8 + i + 1)]);
+                if (ck(hipEventElapsedTime(&ms, (hipEvent_t) sec_ev_[(size_t) (ml * 8 + i)],
+                                           (hipEvent_t) sec_ev_[(size_t) (ml * 8 + i + 1)]),
+                       "section timing elapsed time", err))
+                    return false;
                 sec_ms_[(size_t) i] += ms;
             }
         ++sec_tokens_;

@@ -1,5 +1,6 @@
 // src/models/mistral5/model.cpp - the Mistral 5 load plan and sessions.
 #include "models/mistral5/model.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -34,12 +35,12 @@ Mistral5Session::Mistral5Session(Engine* engine, SessionState state) : engine_(e
 }
 
 Mistral5Session::~Mistral5Session() {
-    if (d_bias_) hipFree(d_bias_);
-    if (d_mask_) hipFree(d_mask_);
-    if (d_picks_) hipFree(d_picks_);
-    if (d_hist_) hipFree(d_hist_);
-    if (d_lp_out_) hipFree(d_lp_out_);
-    if (d_lp_scratch_) hipFree(d_lp_scratch_);
+    if (d_bias_) runtime::best_effort(hipFree(d_bias_), "freeing session bias buffer");
+    if (d_mask_) runtime::best_effort(hipFree(d_mask_), "freeing session mask buffer");
+    if (d_picks_) runtime::best_effort(hipFree(d_picks_), "freeing session sampler buffer");
+    if (d_hist_) runtime::best_effort(hipFree(d_hist_), "freeing session history buffer");
+    if (d_lp_out_) runtime::best_effort(hipFree(d_lp_out_), "freeing session logprob buffer");
+    if (d_lp_scratch_) runtime::best_effort(hipFree(d_lp_scratch_), "freeing session logprob scratch");
     if (engine_ && state_.streams) engine_->session_free(state_);
 }
 

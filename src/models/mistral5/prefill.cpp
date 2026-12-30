@@ -3,6 +3,7 @@
 // grouped by expert: their blobs streamed into a VRAM staging ring and multiplied by iq_mmvq with one column a
 // routed row (so one blob read serves every row that routes to it).
 #include "models/mistral5/engine.hpp"
+#include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/log.hpp"
 
@@ -223,28 +224,45 @@ bool Engine::prefill_prepare(std::string& err) {
     pf_ = new PrefillCtx();
     pf_->T_cap = std::max<int64_t>(1, g_prefill_chunk);
     const size_t bytes = prefill_layout(*g_, pf_->T_cap, nullptr);
-    if (hipMalloc(&pf_->base, bytes) != hipSuccess) {
-        hipGetLastError();
-        delete pf_;
-        pf_ = nullptr;
-        err = "mistral5: prefill workspace allocation (" + std::to_string(bytes >> 20) + " MiB)";
+    if (ck(hipMalloc(&pf_->base, bytes), "prefill workspace allocation", err)) {
+        prefill_destroy();
         return false;
     }
     prefill_layout(*g_, pf_->T_cap, pf_);
-    hipStreamCreateWithFlags((hipStream_t*) &pf_->copy_stream, hipStreamNonBlocking);
-    for (int i = 0; i < PrefillCtx::kRing; ++i) {
-        hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_ready[i], hipEventDisableTiming);
-        hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_done[i], hipEventDisableTiming);
-        hipEventRecord((hipEvent_t) pf_->ev_done[i], (hipStream_t) stream_);
+    if (ck(hipStreamCreateWithFlags((hipStream_t*) &pf_->copy_stream, hipStreamNonBlocking),
+           "creating prefill copy stream", err)) {
+        prefill_destroy();
+        return false;
     }
-    hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_c0, 0);
-    hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_c1, 0);
-    if (!pf_->gemm.init((void*) stream_, (int64_t) ((size_t) 8 << 20) / 2, err)) return false;
+    for (int i = 0; i < PrefillCtx::kRing; ++i) {
+        if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_ready[i], hipEventDisableTiming),
+               "creating prefill ready event", err) ||
+            ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_done[i], hipEventDisableTiming),
+               "creating prefill done event", err) ||
+            ck(hipEventRecord((hipEvent_t) pf_->ev_done[i], (hipStream_t) stream_),
+               "recording prefill done event", err)) {
+            prefill_destroy();
+            return false;
+        }
+    }
+    if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_c0, 0), "creating prefill timing event", err) ||
+        ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_c1, 0), "creating prefill timing event", err)) {
+        prefill_destroy();
+        return false;
+    }
+    if (!pf_->gemm.init((void*) stream_, (int64_t) ((size_t) 8 << 20) / 2, err)) {
+        prefill_destroy();
+        return false;
+    }
     pf_->mmq_ctx = new basalt::prefill::mmq::Context();
     {
         std::vector<int32_t> h((size_t) pf_->T_cap);
         for (int64_t i = 0; i < pf_->T_cap; ++i) h[(size_t) i] = (int32_t) i;
-        hipMemcpy(pf_->iota, h.data(), h.size() * 4, hipMemcpyHostToDevice);
+        if (ck(hipMemcpy(pf_->iota, h.data(), h.size() * 4, hipMemcpyHostToDevice),
+               "uploading prefill row indices", err)) {
+            prefill_destroy();
+            return false;
+        }
     }
     return true;
 }
@@ -338,15 +356,16 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
             stream_read_rows(P.sum, P.streams, f(pre + "hc_moe_read.weight"), T, E, (int) ns, stream_);
             kernels::rms_norm_rows(P.sum, f(pre + "ffn_pre_exp_norm.weight"), P.shortcut, T, E, g.rms_eps, stream_);
         }
-        double t0 = 0, t1 = 0;
+        double t1 = 0;
         const auto mark = [&](double& dst, double& t) {
-            if (!pf_time_on()) return;
-            hipStreamSynchronize(S);
+            if (!pf_time_on()) return true;
+            if (ck(hipStreamSynchronize(S), "prefill timing sync", err)) return false;
             const double n = pf_now();
             dst += n - t;
             t = n;
+            return true;
         };
-        if (pf_time_on()) t0 = t1 = pf_now();
+        if (pf_time_on()) t1 = pf_now();
         if (blk.mixer == Mixer::Gdp) {
             // ---- projections (q, k, v in one row-major qkv layout, stride C)
             const TRef wq = t(pre + "attn_q.weight"), wk = t(pre + "attn_k.weight"), wv = t(pre + "attn_v.weight");
@@ -358,7 +377,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
             P.dense(P.cur, wb.ptr, wb.type, P.beta, T, h * r, E, 0, S);
             P.dense(P.cur, wa.ptr, wa.type, P.alpha, T, h, E, 0, S);
             P.dense(P.cur, wg.ptr, wg.type, P.gated, T, h * v, E, 0, S);
-            mark(g_pf_acc.gemm, t1);
+            if (!mark(g_pf_acc.gemm, t1)) return false;
             float* history = s.conv + (size_t) gdp_slot_[(size_t) l] * (size_t) C * 3;
             gdp_conv_rows(history, P.qkv, f(pre + "ssm_conv1d.weight"), P.mixed, T, C, stream_);
             gdp_unpack_rows(P.mixed, P.q, P.k, P.vpad, T, h, d, v, r, stream_);
@@ -370,15 +389,15 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
             gdp_scan_rows(state, P.q, P.k, P.vpad, P.gate, P.beta, P.gdpout, T, h, d, v, r, stream_);
             gdp_out_norm_rows(P.gdpout, P.gated, f(pre + "ssm_norm.weight"), P.gdpnorm, T, h, v, g.rms_eps, stream_);
             const TRef wo = t(pre + "attn_output.weight");
-            mark(g_pf_acc.gdp, t1);
+            if (!mark(g_pf_acc.gdp, t1)) return false;
             P.dense(P.gdpnorm, wo.ptr, wo.type, P.update, T, E, h * v, 0, S);
-            mark(g_pf_acc.gemm, t1);
+            if (!mark(g_pf_acc.gemm, t1)) return false;
         } else {
             const TRef wq = t(pre + "attn_q.weight"), wk = t(pre + "attn_k.weight"), wv = t(pre + "attn_v.weight");
             P.dense(P.cur, wq.ptr, wq.type, P.qv, T, nh * hd, E, 0, S);
             P.dense(P.cur, wk.ptr, wk.type, P.krow, T, hd, E, 0, S);
             P.dense(P.cur, wv.ptr, wv.type, P.vrow, T, hd, E, 0, S);
-            mark(g_pf_acc.gemm, t1);
+            if (!mark(g_pf_acc.gemm, t1)) return false;
             const TRef wik = t(pre + "indexer.attn_k.weight");
             P.dense(P.cur, wik.ptr, wik.type, P.kw, T, g.idx_dim, E, 0, S);
             layernorm_rows(P.kw, f(pre + "indexer.k_norm.weight"), f(pre + "indexer.k_norm.bias"), P.ki, T, g.idx_dim,
@@ -386,10 +405,13 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
             float* kc = s.kcache + ((size_t) attn_slot_[(size_t) l] * (size_t) s.max_ctx) * (size_t) hd;
             float* vc = s.vcache + ((size_t) attn_slot_[(size_t) l] * (size_t) s.max_ctx) * (size_t) hd;
             float* ik = s.idxk + ((size_t) attn_slot_[(size_t) l] * (size_t) s.max_ctx) * (size_t) g.idx_dim;
-            hipMemcpyAsync(kc + (size_t) pos0 * hd, P.krow, (size_t) T * hd * 4, hipMemcpyDeviceToDevice, S);
-            hipMemcpyAsync(vc + (size_t) pos0 * hd, P.vrow, (size_t) T * hd * 4, hipMemcpyDeviceToDevice, S);
-            hipMemcpyAsync(ik + (size_t) pos0 * g.idx_dim, P.ki, (size_t) T * g.idx_dim * 4, hipMemcpyDeviceToDevice,
-                            S);
+            if (ck(hipMemcpyAsync(kc + (size_t) pos0 * hd, P.krow, (size_t) T * hd * 4, hipMemcpyDeviceToDevice, S),
+                   "prefill key cache copy", err) ||
+                ck(hipMemcpyAsync(vc + (size_t) pos0 * hd, P.vrow, (size_t) T * hd * 4, hipMemcpyDeviceToDevice, S),
+                   "prefill value cache copy", err) ||
+                ck(hipMemcpyAsync(ik + (size_t) pos0 * g.idx_dim, P.ki, (size_t) T * g.idx_dim * 4,
+                                  hipMemcpyDeviceToDevice, S), "prefill index cache copy", err))
+                return false;
             if (pos0 + T <= g.idx_topk) {
                 sdsa_attend_rows(P.qv, kc, vc, pos0 + T, pos0, nullptr, 0, P.attn, T, (int) nh, (int) hd,
                                  1.f / std::sqrt((float) hd), stream_);
@@ -405,16 +427,23 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                 const int64_t topk = g.idx_topk;
                 const int64_t per_row = g.idx_head * g.idx_dim;
                 if (P.idx_scores_cap < (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv || P.idx_ids == nullptr) {
-                    if (P.idx_scores) hipFree(P.idx_scores);
-                    if (P.idx_ids) hipFree(P.idx_ids);
-                    P.idx_scores = nullptr;
-                    P.idx_ids = nullptr;
+                    if (P.idx_scores) {
+                        if (ck(hipFree(P.idx_scores), "freeing prefill index scores", err)) return false;
+                        P.idx_scores = nullptr;
+                    }
+                    if (P.idx_ids) {
+                        if (ck(hipFree(P.idx_ids), "freeing prefill index ids", err)) return false;
+                        P.idx_ids = nullptr;
+                    }
                     P.idx_scores_cap = 0;
-                    if (hipMalloc((void**) &P.idx_scores, (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv * 4) !=
-                            hipSuccess ||
-                        hipMalloc((void**) &P.idx_ids, (size_t) PrefillCtx::kIdxBatch * (size_t) topk * 4) !=
-                            hipSuccess) {
-                        err = "mistral5: prefill indexer buffers";
+                    if (ck(hipMalloc((void**) &P.idx_scores,
+                                     (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv * 4),
+                           "allocating prefill index scores", err))
+                        return false;
+                    if (ck(hipMalloc((void**) &P.idx_ids, (size_t) PrefillCtx::kIdxBatch * (size_t) topk * 4),
+                           "allocating prefill index ids", err)) {
+                        runtime::best_effort(hipFree(P.idx_scores), "cleaning up prefill index scores");
+                        P.idx_scores = nullptr;
                         return false;
                     }
                     P.idx_scores_cap = (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv;
@@ -435,10 +464,10 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     }
                 }
             }
-            mark(g_pf_acc.sdsa, t1);
+            if (!mark(g_pf_acc.sdsa, t1)) return false;
             const TRef wo = t(pre + "attn_output.weight");
             P.dense(P.attn, wo.ptr, wo.type, P.update, T, E, nh * hd, 0, S);
-            mark(g_pf_acc.gemm, t1);
+            if (!mark(g_pf_acc.gemm, t1)) return false;
         }
         stream_write_rows(P.streams, f(pre + "hc_attn_mix.weight"), f(pre + "hc_attn_write.weight"), P.update, T, E,
                           (int) ns, stream_);
@@ -451,23 +480,28 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                 P.dense(P.cur, wu.ptr, wu.type, P.ffn, T, Fd, E, 0, S);
                 relu2(P.ffn, P.ffn2, T * Fd, g.relu_cap, stream_);
                 P.dense(P.ffn2, wd.ptr, wd.type, P.update, T, E, Fd, 0, S);
-                mark(g_pf_acc.gemm, t1);
+                if (!mark(g_pf_acc.gemm, t1)) return false;
             } else {
                 kernels::f32_rows_dot(P.shortcut, f(pre + "ffn_gate_inp.weight"), P.rlogit, T, g.n_expert, E, stream_);
                 router_sigmoid_topk_rows(P.rlogit, f(pre + "exp_probs_b.bias"), P.rids, P.rw, T, (int) g.n_expert,
                                          (int) g.n_expert_used, g.expert_scale, stream_);
                 const TRef wld = t(pre + "ffn_latent_down.weight");
                 P.dense(P.shortcut, wld.ptr, wld.type, P.latent, T, L, E, 0, S);
-                hipMemsetAsync(P.comb, 0, (size_t) T * L * 4, S);
+                if (ck(hipMemsetAsync(P.comb, 0, (size_t) T * L * 4, S), "clearing prefill MoE output", err))
+                    return false;
                 // ---- routed experts grouped by expert
                 P.h_latent.resize((size_t) T * L);
                 P.h_ids.resize((size_t) T * g.n_expert_used);
                 P.h_w.resize((size_t) T * g.n_expert_used);
-                hipMemcpyAsync(P.h_latent.data(), P.latent, (size_t) T * L * 4, hipMemcpyDeviceToHost, S);
-                hipMemcpyAsync(P.h_ids.data(), P.rids, (size_t) T * g.n_expert_used * 4, hipMemcpyDeviceToHost, S);
-                hipMemcpyAsync(P.h_w.data(), P.rw, (size_t) T * g.n_expert_used * 4, hipMemcpyDeviceToHost, S);
+                if (ck(hipMemcpyAsync(P.h_latent.data(), P.latent, (size_t) T * L * 4,
+                                      hipMemcpyDeviceToHost, S), "reading prefill latent rows", err) ||
+                    ck(hipMemcpyAsync(P.h_ids.data(), P.rids, (size_t) T * g.n_expert_used * 4,
+                                      hipMemcpyDeviceToHost, S), "reading prefill expert ids", err) ||
+                    ck(hipMemcpyAsync(P.h_w.data(), P.rw, (size_t) T * g.n_expert_used * 4,
+                                      hipMemcpyDeviceToHost, S), "reading prefill expert weights", err))
+                    return false;
                 if (ck(hipStreamSynchronize(S), "prefill moe sync", err)) return false;
-                mark(g_pf_acc.moe_host, t1);
+                if (!mark(g_pf_acc.moe_host, t1)) return false;
                 const kernels::cpu::NativeFmt& fmt = kernels::cpu::expert_layout().fmt[(size_t) l];
                 // group the (t, j) slots by expert on the host, then ONE upload of the sorted row ids and weights:
                 // every expert's rows are a contiguous slice, so the per-expert loop copies nothing and never syncs
@@ -492,7 +526,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                 if (ck(hipMemcpyAsync(P.gweights, P.h_gweights.data(), (size_t) T * K * 4, hipMemcpyHostToDevice, S),
                        "prefill gw", err))
                     return false;
-                mark(g_pf_acc.moe_host, t1);
+                if (!mark(g_pf_acc.moe_host, t1)) return false;
                 // the distinct experts of the layer, in the order the sorted slots give
                 struct Grp { int32_t e; int64_t at, to; };
                 std::vector<Grp> groups;
@@ -543,7 +577,9 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                         // a raw host buffer (hipHostMalloc): a std::vector would copy out of the pinned allocation
                         // and hipHostFree on its own pointer is an invalid argument (and loses the pinned copy)
                         if (P.cpu_rows != nullptr) {
-                            if (P.cpu_rows_pinned) hipHostFree(P.cpu_rows);
+                            if (P.cpu_rows_pinned) {
+                                if (ck(hipHostFree(P.cpu_rows), "freeing prefill pinned rows", err)) return false;
+                            }
                             else delete[] P.cpu_rows;
                             P.cpu_rows = nullptr;
                             P.cpu_rows_pinned = false;
@@ -555,7 +591,6 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                             P.cpu_rows = hp;
                             P.cpu_rows_pinned = true;
                         } else {
-                            hipGetLastError();
                             P.cpu_rows = new float[want]();   // pageable fallback: slower copies, same values
                             P.cpu_rows_pinned = false;
                         }
@@ -600,17 +635,24 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                         if (!blob) continue;
                         const int r = (int) (copied % PrefillCtx::kRing);
                         if (pf_nocopy()) continue;
-                        hipStreamWaitEvent(cstream, (hipEvent_t) P.ev_done[r], 0);
-                        hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, blob,
-                                        (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream);
-                        hipEventRecord((hipEvent_t) P.ev_ready[r], cstream);
+                        if (ck(hipStreamWaitEvent(cstream, (hipEvent_t) P.ev_done[r], 0),
+                               "waiting for prefill ring slot", err) ||
+                            ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, blob,
+                                              (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
+                               "uploading prefill expert", err) ||
+                            ck(hipEventRecord((hipEvent_t) P.ev_ready[r], cstream),
+                               "recording prefill expert upload", err))
+                            return false;
                     }
+                    return true;
                 };
                 constexpr int64_t kAhead = 8;
-                if (pf_time_on()) hipEventRecord((hipEvent_t) P.ev_c0, cstream);
-                pump(kAhead);
+                if (pf_time_on() && ck(hipEventRecord((hipEvent_t) P.ev_c0, cstream),
+                                       "recording prefill copy start", err))
+                    return false;
+                if (!pump(kAhead)) return false;
                 for (int64_t gi = 0; gi < (int64_t) groups.size(); ++gi) {
-                    pump(gi + 1 + kAhead);
+                    if (!pump(gi + 1 + kAhead)) return false;
                     if (on_cpu[(size_t) gi]) continue;   // the pool computes it
                     const Grp& gp = groups[(size_t) gi];
                     // the cache is read only here (its LRU admits during decode): a resident expert is read in place,
@@ -628,10 +670,14 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                         }
                         r = (int) (gi % PrefillCtx::kRing);
                         dev = (const uint8_t*) P.ring + (size_t) r * (size_t) P.ring_blob;
-                        if (!pf_nocopy()) hipStreamWaitEvent(S, (hipEvent_t) P.ev_ready[r], 0);
+                        if (!pf_nocopy() && ck(hipStreamWaitEvent(S, (hipEvent_t) P.ev_ready[r], 0),
+                                               "waiting for prefill expert upload", err))
+                            return false;
                     }
                     if (pf_nocompute()) {
-                        if (r >= 0) hipEventRecord((hipEvent_t) P.ev_done[r], S);
+                        if (r >= 0 && ck(hipEventRecord((hipEvent_t) P.ev_done[r], S),
+                                          "recording prefill ring release", err))
+                            return false;
                         continue;
                     }
                     for (int64_t a = gp.at; a < gp.to; a += kExpChunk) {
@@ -642,20 +688,27 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                         // up product, relu2 and the down product: one MMQ pass over all `cn` rows each
                         basalt::prefill::mmq::quantize(P.latent, gid, P.xq, fmt.up_type, (int) L, (int) L, cn, S);
                         const int32_t cb[2] = {0, (int32_t) cn};
-                        hipMemcpyAsync(P.bounds_dev, cb, sizeof cb, hipMemcpyHostToDevice, S);
+                        if (ck(hipMemcpyAsync(P.bounds_dev, cb, sizeof cb, hipMemcpyHostToDevice, S),
+                               "uploading prefill expert bounds", err))
+                            return false;
                         P.product(dev + fmt.up_off, fmt.up_type, F, L, P.xq, 1, P.bounds_dev, cn, cn, P.ffn, F, S);
                         relu2(P.ffn, P.ffn2, cn * F, g.relu_cap, stream_);
                         basalt::prefill::mmq::quantize(P.ffn2, nullptr, P.xq, fmt.d_type, (int) F, (int) F, cn, S);
                         P.product(dev + fmt.down_off, fmt.d_type, L, F, P.xq, 1, P.bounds_dev, cn, cn, P.yexp, L, S);
                         scatter_add_rows(P.comb, P.yexp, gid, gw, cn, L, stream_);
                     }
-                    if (r >= 0) hipEventRecord((hipEvent_t) P.ev_done[r], S);
+                    if (r >= 0 && ck(hipEventRecord((hipEvent_t) P.ev_done[r], S),
+                                      "recording prefill ring release", err))
+                        return false;
                 }
                 if (pf_time_on()) {
-                    hipEventRecord((hipEvent_t) P.ev_c1, cstream);
-                    hipEventSynchronize((hipEvent_t) P.ev_c1);
+                    if (ck(hipEventRecord((hipEvent_t) P.ev_c1, cstream), "recording prefill copy end", err) ||
+                        ck(hipEventSynchronize((hipEvent_t) P.ev_c1), "waiting for prefill copy timing", err))
+                        return false;
                     float ms = 0.f;
-                    hipEventElapsedTime(&ms, (hipEvent_t) P.ev_c0, (hipEvent_t) P.ev_c1);
+                    if (ck(hipEventElapsedTime(&ms, (hipEvent_t) P.ev_c0, (hipEvent_t) P.ev_c1),
+                           "reading prefill copy timing", err))
+                        return false;
                     g_pf_acc.moe_copy += ms / 1000.0;
                 }
                 if (n_cpu_slots > 0) {
@@ -663,28 +716,32 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
                     // the CPU's rows weighted into the layer's combined output, the GPU's scatter's own kernel
                     for (int64_t r0 = 0; r0 < n_cpu_slots; r0 += PrefillCtx::kCpuStage) {
                         const int64_t cn = std::min<int64_t>(PrefillCtx::kCpuStage, n_cpu_slots - r0);
-                        hipMemcpyAsync(P.cpu_dev, P.cpu_rows + (size_t) r0 * (size_t) L,
-                                        (size_t) cn * (size_t) L * 4, hipMemcpyHostToDevice, S);
-                        hipMemcpyAsync(P.cpu_ids_dev, cpu_ids.data() + r0, (size_t) cn * 4, hipMemcpyHostToDevice, S);
-                        hipMemcpyAsync(P.cpu_w_dev, cpu_w.data() + r0, (size_t) cn * 4, hipMemcpyHostToDevice, S);
+                        if (ck(hipMemcpyAsync(P.cpu_dev, P.cpu_rows + (size_t) r0 * (size_t) L,
+                                              (size_t) cn * (size_t) L * 4, hipMemcpyHostToDevice, S),
+                               "uploading prefill CPU expert rows", err) ||
+                            ck(hipMemcpyAsync(P.cpu_ids_dev, cpu_ids.data() + r0, (size_t) cn * 4,
+                                              hipMemcpyHostToDevice, S), "uploading prefill CPU expert ids", err) ||
+                            ck(hipMemcpyAsync(P.cpu_w_dev, cpu_w.data() + r0, (size_t) cn * 4,
+                                              hipMemcpyHostToDevice, S), "uploading prefill CPU expert weights", err))
+                            return false;
                         scatter_add_rows(P.comb, P.cpu_dev, P.cpu_ids_dev, P.cpu_w_dev, cn, L, S);
                     }
                 }
-                mark(g_pf_acc.moe_dev, t1);
+                if (!mark(g_pf_acc.moe_dev, t1)) return false;
                 // one gamma row for all T rows: rms_norm_rows (a single weight row), not native_gr_rms_norm_weighted
                 // (whose gamma is [n_rows][n_cols]: a T-row call with one gamma row read past it into garbage)
                 kernels::rms_norm_rows(P.comb, f(pre + "ffn_routed_norm.weight"), (int) T, (int) L, g.rms_eps,
                                        P.latent, stream_);
                 const TRef wlu = t(pre + "ffn_latent_up.weight");
                 P.dense(P.latent, wlu.ptr, wlu.type, P.update, T, E, L, 0, S);
-                mark(g_pf_acc.gemm, t1);
+                if (!mark(g_pf_acc.gemm, t1)) return false;
                 // shared expert on the FFN read
                 const TRef wsu = t(pre + "ffn_up_shexp.weight"), wsd = t(pre + "ffn_down_shexp.weight");
                 P.dense(P.cur, wsu.ptr, wsu.type, P.ffn, T, F, E, 0, S);
                 relu2(P.ffn, P.ffn2, T * F, g.relu_cap, stream_);
                 P.dense(P.ffn2, wsd.ptr, wsd.type, P.ffn, T, E, F, 0, S);
                 kernels::add_inplace(P.update, P.ffn, T * E, stream_);
-                mark(g_pf_acc.gemm, t1);
+                if (!mark(g_pf_acc.gemm, t1)) return false;
             }
             stream_write_rows(P.streams, f(pre + "hc_ffn_mix.weight"), f(pre + "hc_ffn_write.weight"), P.update, T, E,
                               (int) ns, stream_);
@@ -692,7 +749,7 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
         if (!err.empty()) return false;
     }
     if (pf_time_on()) {
-        hipStreamSynchronize(S);
+        if (ck(hipStreamSynchronize(S), "prefill timing end sync", err)) return false;
         basalt::log::info("mistral5 prefill time",
                           "T=%lld: gemm %.2f gdp %.2f sdsa %.2f moe_host %.2f moe_dev %.2f (copy stream %.2f)",
                           (long long) T, g_pf_acc.gemm, g_pf_acc.gdp, g_pf_acc.sdsa, g_pf_acc.moe_host,
@@ -718,19 +775,28 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
 
 void Engine::prefill_destroy() {
     if (pf_ == nullptr) return;
-    if (pf_->copy_stream) hipStreamDestroy((hipStream_t) pf_->copy_stream);
+    if (pf_->copy_stream)
+        runtime::best_effort(hipStreamDestroy((hipStream_t) pf_->copy_stream), "destroying prefill copy stream");
     for (int i = 0; i < PrefillCtx::kRing; ++i) {
-        if (pf_->ev_ready[i]) hipEventDestroy((hipEvent_t) pf_->ev_ready[i]);
-        if (pf_->ev_done[i]) hipEventDestroy((hipEvent_t) pf_->ev_done[i]);
+        if (pf_->ev_ready[i])
+            runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_ready[i]), "destroying prefill ready event");
+        if (pf_->ev_done[i])
+            runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_done[i]), "destroying prefill done event");
     }
-    if (pf_->idx_scores) hipFree(pf_->idx_scores);
-    if (pf_->idx_ids) hipFree(pf_->idx_ids);
+    if (pf_->ev_c0)
+        runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_c0), "destroying prefill timing event");
+    if (pf_->ev_c1)
+        runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_c1), "destroying prefill timing event");
+    if (pf_->idx_scores) runtime::best_effort(hipFree(pf_->idx_scores), "freeing prefill index scores");
+    if (pf_->idx_ids) runtime::best_effort(hipFree(pf_->idx_ids), "freeing prefill index ids");
     if (pf_->cpu_rows != nullptr) {
-        if (pf_->cpu_rows_pinned) hipHostFree(pf_->cpu_rows);
-        else delete[] pf_->cpu_rows;
+        if (pf_->cpu_rows_pinned)
+            runtime::best_effort(hipHostFree(pf_->cpu_rows), "freeing prefill pinned rows");
+        else
+            delete[] pf_->cpu_rows;
     }
     delete static_cast<basalt::prefill::mmq::Context*>(pf_->mmq_ctx);
-    if (pf_->base) hipFree(pf_->base);
+    if (pf_->base) runtime::best_effort(hipFree(pf_->base), "freeing prefill workspace");
     delete pf_;
     pf_ = nullptr;
 }
