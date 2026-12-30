@@ -23,7 +23,7 @@ target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_mistral5 PUBLIC
   model tokenizer engine_session mistral5_kernels expert_tier tiers kernels kernels_cpu mmq
-  prefill_mxfp8 core vision_core ${_gpu_blas_target} ${_gpu_runtime_target})
+  core vision_core ${_gpu_blas_target} ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   add_executable(mistral5_fp8_e4m3_test tests/models/mistral5/fp8_e4m3_test.cpp)
