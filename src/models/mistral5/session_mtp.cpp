@@ -3,6 +3,7 @@
 #include "models/mistral5/session_internal.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/row_norm.hpp"
@@ -59,12 +60,12 @@ void Session::draft_chain(int n) {
         bk::rms_norm_rows(ds_.x, mt.moe.norm, 1, E, eps, w.xr, stream_);
         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
         sdsa(w, mt.sdsa, mtp_cache_, w.xa, 1, pos, m_.context(), w.upd);
-        add(ds_.x, w.upd, ds_.res, E, stream_);
+        bk::add_values(ds_.x, w.upd, ds_.res, E, stream_);
         bk::rms_norm_rows(ds_.res, mt.ffn_norm, 1, E, eps, w.xf, stream_);
         shared_expert(w, mt.moe, w.xf, 1, w.upd);
         moe(w, mt.moe, w.xr, 1, true, w.routed);
-        add(w.routed, w.upd, w.upd, E, stream_);
-        add(w.upd, ds_.res, w.upd, E, stream_);
+        bk::add_values(w.routed, w.upd, w.upd, E, stream_);
+        bk::add_values(w.upd, ds_.res, w.upd, E, stream_);
         bk::rms_norm_rows(w.upd, mt.norm, 1, E, eps, w.hn, stream_);
         mx8(w, m_.head(), w.hn, 1, ds_.logits);
         bk::sample_tokens(ds_.logits, 1, g_.n_vocab, nullptr, 0, greedy, ds_.io + kMaxDrafts + 1 + j, stream_);
