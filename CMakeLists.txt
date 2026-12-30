@@ -396,7 +396,7 @@ set(_kernels_hip_sources
   src/kernels/hip/route_tail_skip.cu
   src/kernels/hip/row_norm.cu)
 if(BASALT_BACKEND STREQUAL "HIP" AND BASALT_HIP_ARCH STREQUAL "gfx900")
-  # Qwen4Exp uses its own QSA kernels; the legacy GQA path depends on RDNA4-only WMMA helpers.
+  # Qwen4Exp uses its native QSA kernels; the legacy GQA path is not part of the GFX900 target.
   list(REMOVE_ITEM _kernels_hip_sources src/kernels/hip/gqa_attn.cu)
 endif()
 set_source_files_properties(${_kernels_hip_sources} PROPERTIES LANGUAGE HIP)
