@@ -24,22 +24,17 @@ void ck(hipError_t e, const char* what) {
 
 int64_t pad512(int64_t n) { return (n + 511) / 512 * 512; }
 
-// `t` (optional): 16 more bytes (an NVFP4 expert's scale tail) to t_dst
 __global__ void copy16_kernel(const uint4* __restrict__ a, int64_t na, const uint4* __restrict__ b, int64_t nb,
-                              uint4* __restrict__ ab_dst, const uint4* __restrict__ c, int64_t nc, uint4* __restrict__ c_dst,
-                              const uint4* __restrict__ t, uint4* __restrict__ t_dst) {
+                              uint4* __restrict__ ab_dst, const uint4* __restrict__ c, int64_t nc, uint4* __restrict__ c_dst) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < na) ab_dst[i] = a[i];
     else if (i < na + nb) ab_dst[i] = b[i - na];
     else if (i < na + nb + nc) c_dst[i - na - nb] = c[i - na - nb];
-    else if (i == na + nb + nc && t != nullptr) *t_dst = *t;
 }
 // copy16_kernel for an MMQ group: blockIdx.y is the expert (first + y)
 struct GroupArgs {
     const uint8_t* blob[kGatherGroupMax];
-    int64_t up_off, down_off, gu_stride, d_stride;   // in uint4
-    int64_t tail_off;                                // in uint4; with tail_dst, the blob's 16-byte scale tail
-    uint4* tail_dst;                                 // ... to tail_dst[q] (nullptr: none)
+    int64_t up_off, down_off, gu_stride, d_stride;
 };
 __global__ void copy16_group_kernel(GroupArgs ga, int first, int64_t na, int64_t nb, int64_t nc,
                                     uint4* __restrict__ gu_dst, uint4* __restrict__ d_dst) {
@@ -51,16 +46,13 @@ __global__ void copy16_group_kernel(GroupArgs ga, int first, int64_t na, int64_t
     if (i < na) ab[i] = src[i];
     else if (i < na + nb) ab[i] = src[ga.up_off + (i - na)];
     else if (i < na + nb + nc) cd[i - na - nb] = src[ga.down_off + (i - na - nb)];
-    else if (i == na + nb + nc && ga.tail_dst != nullptr) ga.tail_dst[q] = src[ga.tail_off];
 }
 __global__ void copy1_kernel(const uint8_t* __restrict__ a, int64_t na, const uint8_t* __restrict__ b, int64_t nb,
-                             uint8_t* __restrict__ ab_dst, const uint8_t* __restrict__ c, int64_t nc, uint8_t* __restrict__ c_dst,
-                             const uint8_t* __restrict__ t, uint8_t* __restrict__ t_dst) {
+                             uint8_t* __restrict__ ab_dst, const uint8_t* __restrict__ c, int64_t nc, uint8_t* __restrict__ c_dst) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < na) ab_dst[i] = a[i];
     else if (i < na + nb) ab_dst[i] = b[i - na];
     else if (i < na + nb + nc) c_dst[i - na - nb] = c[i - na - nb];
-    else if (i < na + nb + nc + 16 && t != nullptr) t_dst[i - na - nb - nc] = t[i - na - nb - nc];
 }
 
 // Pack blob: gate/up codes [1280][640 B], down codes [2560][160 B], gate/up scales [1280][40] f16, down scales
@@ -96,28 +88,18 @@ __global__ void q2_kernel(const uint8_t* __restrict__ blob, uint16_t* __restrict
 
 template <bool CAP>
 __global__ void swiglu_kernel(const float* __restrict__ gu, float* __restrict__ h, int64_t rows, int64_t n_ff,
-                              bool interleaved, const float4* __restrict__ tail, const int32_t* __restrict__ bounds, int n,
-                              float cg, float cu, const int32_t* __restrict__ row_expert, size_t tail_stride) {
+                              bool interleaved, float cg, float cu) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= rows * n_ff) return;
-    const int64_t r = i / n_ff, k = i % n_ff;
-    const float* row = gu + r * 2 * n_ff;
-    float g = interleaved ? row[2 * k] : row[k], u = interleaved ? row[2 * k + 1] : row[n_ff + k];
-    if (tail == nullptr) {
-        if constexpr (CAP) h[i] = __fmul_rn(__fmul_rn(cg * tanhf(g / cg), 1.0f / (1.0f + expf(-g))), cu * tanhf(u / cu));
-        else h[i] = g / (1.0f + __expf(-g)) * u;
-        return;
+    const int64_t k = i % n_ff;
+    const float* row = gu + (i / n_ff) * 2 * n_ff;
+    const float g = interleaved ? row[2 * k] : row[k];
+    const float u = interleaved ? row[2 * k + 1] : row[n_ff + k];
+    if constexpr (CAP) {
+        h[i] = __fmul_rn(__fmul_rn(cg * tanhf(g / cg), 1.0f / (1.0f + expf(-g))), cu * tanhf(u / cu));
+    } else {
+        h[i] = g / (1.0f + __expf(-g)) * u;
     }
-    // the row's expert: given, or the last q with bounds[q] <= r
-    int q = 0;
-    if (row_expert != nullptr) q = row_expert[r];
-    else
-        while (q + 1 < n && bounds[q + 1] <= r) ++q;
-    const float4 s = *(const float4*) ((const uint8_t*) tail + (size_t) q * tail_stride);   // {s_gate, s_up, s_down, -}
-    g *= s.x;
-    u *= s.y;
-    if constexpr (CAP) h[i] = __fmul_rn(__fmul_rn(cg * tanhf(g / cg), 1.0f / (1.0f + expf(-g))), cu * tanhf(u / cu)) * s.z;
-    else h[i] = g / (1.0f + __expf(-g)) * u * s.z;
 }
 
 __global__ void iota_kernel(int32_t* dst, int64_t n) {
@@ -164,7 +146,6 @@ void with_type(ggml_type t, F&& f) {
         case GGML_TYPE_Q4_K: f(std::integral_constant<ggml_type, GGML_TYPE_Q4_K>{}); break;
         case GGML_TYPE_Q5_K: f(std::integral_constant<ggml_type, GGML_TYPE_Q5_K>{}); break;
         case GGML_TYPE_Q6_K: f(std::integral_constant<ggml_type, GGML_TYPE_Q6_K>{}); break;
-        case GGML_TYPE_NVFP4: f(std::integral_constant<ggml_type, GGML_TYPE_NVFP4>{}); break;
         default:
             basalt::log::error("basalt", "prefill mmq: type %d is not covered", (int) t);
             std::exit(1);
@@ -193,8 +174,6 @@ bool supported(int t) {
         case GGML_TYPE_Q5_0:   // the UD packs' down layers that keep 5 bits
         case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K:   // the UD packs' 2- and 3-bit K-quant layers
         case GGML_TYPE_Q6_K:   // the UD-Q5_K_XL and UD-Q6_K_XL gate/up
-        case GGML_TYPE_NVFP4:  // the products leave out the per-expert tail scales (see swiglu)
-            return true;
         default:
             return false;
     }
@@ -288,33 +267,29 @@ void load(int t, int64_t w_rows) {
 }
 
 void gather_native(const void* gate, const void* up, size_t gate_bytes, const void* down, size_t d_bytes,
-                   void* gu_dst, void* d_dst, void* stream, const void* tail, void* tail_dst, size_t up_bytes) {
+                   void* gu_dst, void* d_dst, void* stream, size_t up_bytes) {
     const hipStream_t s = (hipStream_t) stream;
-    if (tail_dst == nullptr) tail = nullptr;
     if (up_bytes == 0) up_bytes = gate_bytes;
     const bool a16 = ((uintptr_t) gate | (uintptr_t) up | (uintptr_t) down | (uintptr_t) gu_dst | (uintptr_t) d_dst |
-                      (uintptr_t) tail | (uintptr_t) tail_dst | gate_bytes | up_bytes | d_bytes) % 16 == 0;
+                      gate_bytes | up_bytes | d_bytes) % 16 == 0;
     if (a16) {
         const int64_t na = (int64_t) gate_bytes / 16, nb = (int64_t) up_bytes / 16, nc = (int64_t) d_bytes / 16;
-        copy16_kernel<<<blocks(na + nb + nc + 1), 256, 0, s>>>((const uint4*) gate, na, (const uint4*) up, nb,
-                                                               (uint4*) gu_dst, (const uint4*) down, nc, (uint4*) d_dst,
-                                                               (const uint4*) tail, (uint4*) tail_dst);
+        copy16_kernel<<<blocks(na + nb + nc), 256, 0, s>>>((const uint4*) gate, na, (const uint4*) up, nb,
+                                                           (uint4*) gu_dst, (const uint4*) down, nc, (uint4*) d_dst);
     } else {
         const int64_t na = (int64_t) gate_bytes, nb = (int64_t) up_bytes, nc = (int64_t) d_bytes;
-        copy1_kernel<<<blocks(na + nb + nc + 16), 256, 0, s>>>((const uint8_t*) gate, na, (const uint8_t*) up, nb,
-                                                              (uint8_t*) gu_dst, (const uint8_t*) down, nc, (uint8_t*) d_dst,
-                                                              (const uint8_t*) tail, (uint8_t*) tail_dst);
+        copy1_kernel<<<blocks(na + nb + nc), 256, 0, s>>>((const uint8_t*) gate, na, (const uint8_t*) up, nb,
+                                                          (uint8_t*) gu_dst, (const uint8_t*) down, nc, (uint8_t*) d_dst);
     }
     ck(hipGetLastError(), "gather_native");
 }
 
 bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gate_bytes, size_t down_off, size_t d_bytes,
-                         void* gu_dst, size_t gu_stride, void* d_dst, size_t d_stride, void* stream, size_t tail_off,
-                         void* tail_dst, size_t up_bytes) {
+                         void* gu_dst, size_t gu_stride, void* d_dst, size_t d_stride, void* stream, size_t up_bytes) {
     if (g.first < 0 || g.n <= g.first || g.n > kGatherGroupMax) return false;
     if (up_bytes == 0) up_bytes = gate_bytes;
     uintptr_t a = (uintptr_t) gu_dst | (uintptr_t) d_dst | up_off | gate_bytes | up_bytes | down_off | d_bytes | gu_stride |
-                  d_stride | tail_off | (uintptr_t) tail_dst;
+                  d_stride;
     for (int q = g.first; q < g.n; ++q) a |= (uintptr_t) g.blob[q];
     if (a % 16 != 0) return false;
     GroupArgs ga{};
@@ -323,10 +298,8 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gate_bytes,
     ga.down_off = (int64_t) down_off / 16;
     ga.gu_stride = (int64_t) gu_stride / 16;
     ga.d_stride = (int64_t) d_stride / 16;
-    ga.tail_off = (int64_t) tail_off / 16;
-    ga.tail_dst = (uint4*) tail_dst;
     const int64_t na = (int64_t) gate_bytes / 16, nb = (int64_t) up_bytes / 16, nc = (int64_t) d_bytes / 16;
-    copy16_group_kernel<<<dim3(blocks(na + nb + nc + 1), (unsigned) (g.n - g.first)), 256, 0, (hipStream_t) stream>>>(
+    copy16_group_kernel<<<dim3(blocks(na + nb + nc), (unsigned) (g.n - g.first)), 256, 0, (hipStream_t) stream>>>(
         ga, g.first, na, nb, nc, (uint4*) gu_dst, (uint4*) d_dst);
     ck(hipGetLastError(), "gather_native_group");
     return true;
@@ -338,18 +311,15 @@ void gather_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* stream) {
     ck(hipGetLastError(), "gather_q2");
 }
 
-void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream, const float* tail,
-            const int32_t* bounds, int n, const SwigluForm& form) {
+void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream,
+            const SwigluForm& form) {
     if (rows <= 0) return;
-    if (form.row_expert == nullptr && (bounds == nullptr || n <= 0)) tail = nullptr;
     const hipStream_t s = (hipStream_t) stream;
-    const size_t ts = form.tail_stride ? form.tail_stride : sizeof(float4);
     if (form.gate_softcap > 0.0f)
-        swiglu_kernel<true><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
-                                                                form.gate_softcap, form.up_softcap, form.row_expert, ts);
+        swiglu_kernel<true><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved,
+                                                               form.gate_softcap, form.up_softcap);
     else
-        swiglu_kernel<false><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
-                                                                 0.0f, 0.0f, form.row_expert, ts);
+        swiglu_kernel<false><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, 0.0f, 0.0f);
     ck(hipGetLastError(), "swiglu");
 }
 
