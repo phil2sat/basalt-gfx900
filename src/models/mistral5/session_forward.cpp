@@ -3,7 +3,6 @@
 #include "models/mistral5/session_internal.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
-#include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
@@ -23,7 +22,7 @@ namespace bk = basalt::kernels;
 // A call's tokens and positions (pos0..) to the card.
 void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
     const int slot = (int) (stage_n_++ % kStage);
-    runtime::require(core::window_sync::host_sync(stage_ev_[slot]), "waiting for reusable token staging");
+    runtime::require(hipEventSynchronize(stage_ev_[slot]), "waiting for reusable token staging");
     int32_t* io = io_h_ + (size_t) slot * 2 * kRows;
     for (int i = 0; i < rows; ++i) {
         io[i] = tokens ? tokens[i] : 0;
