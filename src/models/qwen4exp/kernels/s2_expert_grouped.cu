@@ -210,7 +210,7 @@ __global__ void down_kernel(const uint8_t* __restrict__ blob_base, const int32_t
 //
 //     X[4h + f] = { x[16h + f], x[16h + 4 + f], x[16h + 8 + f], x[16h + 12 + f] }
 //
-// a 4x4 byte transpose of each half of the chunk, eight `__byte_perm`.  The kernels above spend seven integer
+// a 4x4 byte transpose of each half of the chunk, eight `hip_byte_perm`.  The kernels above spend seven integer
 // operations per code BYTE and a second `dp4a` chain for `hx` on every row; here a code word costs seven for 16
 // elements and `hx` is summed once per chunk.  `s`, `hx` and the float expression `dw * dx * (float) (s - hx)` are
 // unchanged, so every output is bitwise the previous kernels' - `s2_expert_grouped_parity` checks exactly that.
@@ -261,14 +261,14 @@ __device__ __forceinline__ int load_x_chunk(const uint8_t* __restrict__ xb, int 
     }
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
-        const unsigned t0 = __byte_perm(n[4 * h], n[4 * h + 1], 0x5140);      // a0 b0 a1 b1
-        const unsigned t1 = __byte_perm(n[4 * h], n[4 * h + 1], 0x7362);      // a2 b2 a3 b3
-        const unsigned t2 = __byte_perm(n[4 * h + 2], n[4 * h + 3], 0x5140);  // c0 d0 c1 d1
-        const unsigned t3 = __byte_perm(n[4 * h + 2], n[4 * h + 3], 0x7362);  // c2 d2 c3 d3
-        X[4 * h + 0] = (int) __byte_perm(t0, t2, 0x5410);                    // a0 b0 c0 d0
-        X[4 * h + 1] = (int) __byte_perm(t0, t2, 0x7632);                    // a1 b1 c1 d1
-        X[4 * h + 2] = (int) __byte_perm(t1, t3, 0x5410);                    // a2 b2 c2 d2
-        X[4 * h + 3] = (int) __byte_perm(t1, t3, 0x7632);                    // a3 b3 c3 d3
+        const unsigned t0 = hip_byte_perm(n[4 * h], n[4 * h + 1], 0x5140);      // a0 b0 a1 b1
+        const unsigned t1 = hip_byte_perm(n[4 * h], n[4 * h + 1], 0x7362);      // a2 b2 a3 b3
+        const unsigned t2 = hip_byte_perm(n[4 * h + 2], n[4 * h + 3], 0x5140);  // c0 d0 c1 d1
+        const unsigned t3 = hip_byte_perm(n[4 * h + 2], n[4 * h + 3], 0x7362);  // c2 d2 c3 d3
+        X[4 * h + 0] = (int) hip_byte_perm(t0, t2, 0x5410);                    // a0 b0 c0 d0
+        X[4 * h + 1] = (int) hip_byte_perm(t0, t2, 0x7632);                    // a1 b1 c1 d1
+        X[4 * h + 2] = (int) hip_byte_perm(t1, t3, 0x5410);                    // a2 b2 c2 d2
+        X[4 * h + 3] = (int) hip_byte_perm(t1, t3, 0x7632);                    // a3 b3 c3 d3
     }
     return hx;
 }

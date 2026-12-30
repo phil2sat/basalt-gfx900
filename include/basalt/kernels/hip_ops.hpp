@@ -57,6 +57,19 @@ __device__ __forceinline__ uint32_t sub_u8x4(uint32_t a, uint32_t b) {
     return res;
 }
 
+// Select four bytes from two 32-bit words. Selector nibbles 0..7 address a then b; 8..15 produce zero.
+__device__ __forceinline__ uint32_t hip_byte_perm(uint32_t a, uint32_t b, uint32_t selector) {
+    const uint64_t source = (static_cast<uint64_t>(b) << 32) | a;
+    uint32_t result = 0;
+#pragma unroll
+    for (int byte = 0; byte < 4; ++byte) {
+        const uint32_t index = (selector >> (4 * byte)) & 0x0fu;
+        const uint32_t value = index < 8 ? static_cast<uint32_t>((source >> (8 * index)) & 0xffu) : 0u;
+        result |= value << (8 * byte);
+    }
+    return result;
+}
+
 // Four signed bytes, subtracted lane by lane and saturated to [-128, 127].
 __device__ __forceinline__ int sub_s8x4_sat(int a, int b) {
     uint32_t res = 0u;
