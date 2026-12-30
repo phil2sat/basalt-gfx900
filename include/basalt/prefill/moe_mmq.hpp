@@ -12,7 +12,7 @@ namespace basalt::prefill::mmq {
 
 /// This build has the MMQ path (the ggml sources were available to the build).
 bool built();
-/// MMQ covers this ggml type (the i-quants, Q2_0, NVFP4, the K-quants Q2_K to Q6_K, and Q5_0 / Q5_1 / Q8_0).
+/// MMQ covers the supported i-quants, Q2_0, MXFP4, the K-quants Q2_K to Q6_K, and Q5_0 / Q5_1 / Q8_0.
 bool supported(int ggml_type);
 /// `supported`, and on every visible GPU llama.cpp's MMQ has a tile for this type and a weight matrix of
 /// `w_rows` rows that fits the card's shared memory - the same test its tile choice makes, which aborts the process
@@ -84,12 +84,10 @@ private:
 };
 
 /// A GGUF-native expert (gate at `gate`, up at `up`, down at `down`, each its GGUF rows) into a group buffer's
-/// slot: gate rows then up rows at `gu_dst`, down at `d_dst`.  `tail` (NVFP4: the blob's 16-byte FP32 scale tail
-/// {s_gate, s_up, s_down, 0}) is copied to `tail_dst` when both are given.  `gate_bytes` of gate rows; `up_bytes` of
-/// up rows (0: as many as the gate's).
+/// slot: gate rows then up rows at `gu_dst`, down at `d_dst`. `gate_bytes` of gate rows; `up_bytes` of up rows
+/// (0: as many as the gate's).
 void gather_native(const void* gate, const void* up, size_t gate_bytes, const void* down, size_t d_bytes,
-                   void* gu_dst, void* d_dst, void* stream, const void* tail = nullptr, void* tail_dst = nullptr,
-                   size_t up_bytes = 0);
+                   void* gu_dst, void* d_dst, void* stream, size_t up_bytes = 0);
 /// gather_native for an MMQ group's experts [first, n) in ONE launch: expert q's blob (`blob[q]`; gate at +0, up at
 /// +up_off, down at +down_off) to gu_dst + q * gu_stride and d_dst + q * d_stride - the same bytes as one gather_native
 /// each.  Every pointer, offset and size 16-byte aligned (false otherwise: nothing launched, gather one at a time).
