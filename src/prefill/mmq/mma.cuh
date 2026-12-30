@@ -1,21 +1,19 @@
 #include "basalt/kernels/wave32.hpp"
 #include "basalt/kernels/hip_ops.hpp"
 // SPDX-License-Identifier: MIT
-// The int8 tensor-core tiles and instructions the MMQ kernels use, from ggml-cuda/mma.cuh of llama.cpp commit
+// GFX900 HIP tile-layout helpers used by the MMQ kernels, adapted from the MIT-licensed llama.cpp implementation
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp), trimmed to the I-major int32
 // tiles.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 //
 // A tile is a row-major matrix of I rows and J columns, J counted in physical 32 bit elements, spread over a warp;
 // get_i and get_j give the position of the lth element of a thread.  A @ B = C with A row-major M x K, B
-// column-major K x N and C column-major M x N.  Pointers for load_ldmatrix point to shared memory, 16 byte aligned.
+// column-major K x N and C column-major M x N.  Pointers for load_shared_tile point to shared memory, 16 byte aligned.
 #pragma once
 
 #include "mmq_common.cuh"
-#if defined(__HIP_PLATFORM_AMD__)
 #include "basalt/kernels/hip_wmma.cuh"
-#endif
 
-namespace ggml_cuda_mma {
+namespace ggml_hip_mma {
 
     template <int I_, int J_, typename T>
     struct tile {
@@ -61,9 +59,8 @@ namespace ggml_cuda_mma {
     }
 
     template <typename T>
-    static __device__ __forceinline__ void load_ldmatrix(
+    static __device__ __forceinline__ void load_shared_tile(
             tile<8, 8, T> & t, const T * __restrict__ xs0, const int stride) {
-#if defined(__HIP_PLATFORM_AMD__)
         const int lane = static_cast<int>(threadIdx.x) & 31;
         const int g = lane >> 2;
         const int j = lane & 3;
@@ -71,19 +68,11 @@ namespace ggml_cuda_mma {
         int * xi = (int *) t.x;
         xi[0] = xs[g * stride + j];
         xi[1] = xs[g * stride + 4 + j];
-#else
-        int * xi = (int *) t.x;
-        const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + ((threadIdx.x / t.I) * (t.J / 2)) % t.J;
-        asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
-            : "=r"(xi[0]), "=r"(xi[1])
-            : "l"(xs));
-#endif
     }
 
     template <typename T>
-    static __device__ __forceinline__ void load_ldmatrix(
+    static __device__ __forceinline__ void load_shared_tile(
             tile<16, 4, T> & t, const T * __restrict__ xs0, const int stride) {
-#if defined(__HIP_PLATFORM_AMD__)
         const int lane = static_cast<int>(threadIdx.x) & 31;
         const int g = lane >> 2;
         const int j = lane & 3;
@@ -91,19 +80,11 @@ namespace ggml_cuda_mma {
         int * xi = (int *) t.x;
         xi[0] = xs[g * stride + j];
         xi[1] = xs[(g + 8) * stride + j];
-#else
-        int * xi = (int *) t.x;
-        const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride;
-        asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
-            : "=r"(xi[0]), "=r"(xi[1])
-            : "l"(xs));
-#endif
     }
 
     template <typename T>
-    static __device__ __forceinline__ void load_ldmatrix(
+    static __device__ __forceinline__ void load_shared_tile(
             tile<16, 8, T> & t, const T * __restrict__ xs0, const int stride) {
-#if defined(__HIP_PLATFORM_AMD__)
         const int lane = static_cast<int>(threadIdx.x) & 31;
         const int g = lane >> 2;
         const int j = lane & 3;
@@ -113,34 +94,15 @@ namespace ggml_cuda_mma {
         xi[1] = xs[(g + 8) * stride + j];
         xi[2] = xs[g * stride + 4 + j];
         xi[3] = xs[(g + 8) * stride + 4 + j];
-#else
-        int * xi = (int * ) t.x;
-        const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + (threadIdx.x / t.I) * (t.J / 2);
-        asm volatile("ldmatrix.sync.aligned.m8n8.x4.b16 {%0, %1, %2, %3}, [%4];"
-            : "=r"(xi[0]), "=r"(xi[1]), "=r"(xi[2]), "=r"(xi[3])
-            : "l"(xs));
-#endif
     }
 
     static __device__ __forceinline__ void mma(
             tile<16, 8, int> & D, const tile<16, 4, int> & A, const tile<8, 4, int> & B) {
-#if defined(__HIP_PLATFORM_AMD__)
         basalt::kernels::hip_wmma::mma_m16n8k16_s8(D.x, A.x[0], A.x[1], B.x[0]);
-#else
-        asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
-            : "+r"(D.x[0]), "+r"(D.x[1]), "+r"(D.x[2]), "+r"(D.x[3])
-            : "r"(A.x[0]), "r"(A.x[1]), "r"(B.x[0]));
-#endif
     }
 
     static __device__ __forceinline__ void mma(
             tile<16, 8, int> & D, const tile<16, 8, int> & A, const tile<8, 8, int> & B) {
-#if defined(__HIP_PLATFORM_AMD__)
         basalt::kernels::hip_wmma::mma_m16n8k32_s8(D.x, A.x[0], A.x[1], A.x[2], A.x[3], B.x[0], B.x[1]);
-#else
-        asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
-            : "+r"(D.x[0]), "+r"(D.x[1]), "+r"(D.x[2]), "+r"(D.x[3])
-            : "r"(A.x[0]), "r"(A.x[1]), "r"(A.x[2]), "r"(A.x[3]), "r"(B.x[0]), "r"(B.x[1]));
-#endif
     }
 }
