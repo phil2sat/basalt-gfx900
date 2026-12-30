@@ -1813,19 +1813,37 @@ __global__ void native_q6_k_staged_kernel(const Q6KBlock* __restrict__ w, const 
     q6_k_staged_rows<NCOLS, NB>(w, x, y, n_out, xs, int(blockIdx.x), int(gridDim.x));
 }
 
-// The device's SM count, per device.
+// Return the current GFX900 device's compute-unit count, caching the checked HIP query.
 int device_sms() {
-    static int known[64] = {};
-    int dev = 0;
-    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) {
-        (void) (void) hipGetLastError();
-        return 0;
+    static std::atomic<int> known[64]{};
+    int dev = -1;
+    hipError_t status = hipGetDevice(&dev);
+    if (status != hipSuccess) {
+        throw std::runtime_error(std::string("hipGetDevice: ") + hipGetErrorString(status));
     }
-    if (known[dev] == 0 && hipDeviceGetAttribute(&known[dev], hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess) {
-        (void) (void) hipGetLastError();
-        known[dev] = -1;
+    if (dev < 0 || dev >= 64) {
+        throw std::runtime_error("GFX900 device index exceeds the supported device cache");
     }
-    return known[dev] > 0 ? known[dev] : 0;
+
+    int sms = known[dev].load(std::memory_order_relaxed);
+    if (sms == 0) {
+        int queried = 0;
+        status = hipDeviceGetAttribute(&queried, hipDeviceAttributeMultiprocessorCount, dev);
+        if (status != hipSuccess) {
+            throw std::runtime_error(std::string("hipDeviceGetAttribute(MultiprocessorCount): ") +
+                                     hipGetErrorString(status));
+        }
+        if (queried <= 0) {
+            throw std::runtime_error("GFX900 device reported an invalid compute-unit count");
+        }
+
+        int expected = 0;
+        if (!known[dev].compare_exchange_strong(expected, queried, std::memory_order_relaxed)) {
+            queried = expected;
+        }
+        sms = queried;
+    }
+    return sms;
 }
 
 // Rows shorter than kStagedMaxBlocks blocks, at least kStagedRowsPerSm per SM. Each warp takes kStagedRowsPerWarp rows:
