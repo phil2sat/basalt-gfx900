@@ -848,7 +848,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     auto m0 = mtt ? mtick() : std::chrono::steady_clock::time_point{};
     if (!err.empty()) return false;
     if (router_bf16_ && router_off_[(size_t) l] >= 0) {
-        if (mtt && ck(hipStreamSynchronize(S), "router timing pre-sync", err)) return false;;
+        if (mtt && ck(hipStreamSynchronize(S), "router timing pre-sync", err)) return false;
         const auto rt0 = mtt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         kernels::bf16_gemv_fp32_mmvf(shortcut, router_bf16_ + router_off_[(size_t) l], d_rlogit_, E, (int) g.n_expert,
                                      stream_);
@@ -1039,7 +1039,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         }
     }
     if (!mark(5)) return false;
-    if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err)) return false;;
+    if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err)) return false;
     mlap(t_gpu, m0);
     if (!mark(6)) return false;
     if (ncpu > 0) {
