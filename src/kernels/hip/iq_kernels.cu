@@ -664,40 +664,6 @@ __device__ __forceinline__ float vec_dot_q3_K_q8_1(const void* __restrict__ vbq,
     return q3_K_dot(vl, vh, u, sc, __half2float(bq3_K->d), d8);
 }
 
-// NVFP4's UE4M3 sub-block scale as ggml decodes it (half the value, kvalues_fp4 being doubled; 0 and 0x7F as 0, bit 7
-// ignored), built from its bits: exact, and the same float as the CPU tier's nvfp4_scale.
-__device__ __forceinline__ float nvfp4_scale_dev(uint32_t x) {
-#if defined(__HIP_PLATFORM_AMD__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx12__))
-    const uint32_t v = x & 0x7Fu;
-    const float f = __builtin_amdgcn_cvt_f32_fp8(v, 0);
-    return (v == 0x7Fu) ? 0.0f : (f * 0.5f);
-#else
-    // Exact software UE4M3 conversion for GFX900 and HIP targets without a packed FP8 conversion instruction.
-    const uint32_t v = x & 0x7F;
-    const uint32_t e = v >> 3, m = v & 7;
-    const float r = e == 0 ? (float) m * (1.0f / 1024.0f) : __uint_as_float(((e + 119) << 23) | (m << 20));
-    return v == 0x7F ? 0.0f : r;   // v == 0 gives 0 above
-#endif
-}
-// NVFP4: one call per 16-value sub-block (iqs 0..3).  Sub-block s meets q8_1 block s/2, half s&1; its byte j holds
-// value j (low nibble) and value j + 8 (high nibble), so the low nibbles of a word meet activation word w and the
-// high ones word w + 2.  Integer sum per sub-block, scaled by d8 * d4 in float (the per-expert FP32 scale is applied
-// by the expert kernels).
-__device__ __forceinline__ float vec_dot_nvfp4_q8_1(const void* __restrict__ vbq, const block_q8_1* __restrict__ bq8_1,
-                                                    const int& kbx, const int& iqs) {
-    const block_nvfp4* b = (const block_nvfp4*) vbq + kbx;
-    const block_q8_1* y = bq8_1 + (iqs >> 1);
-    const int a0 = 4 * (iqs & 1);
-    int sumi = 0;
-#pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int2 v = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        sumi = ggml_cuda_dp4a(v.x, get_int_b4(y->qs, a0 + i), sumi);
-        sumi = ggml_cuda_dp4a(v.y, get_int_b4(y->qs, a0 + i + 2), sumi);
-    }
-    return __low2float(y->ds) * nvfp4_scale_dev(b->d[iqs]) * (float) sumi;
-}
-
 __device__ __forceinline__ float ue8m0_scale_dev(uint8_t u) {
     if (u == 0xFFu) return 0.0f;
     return u == 0u ? __uint_as_float(0x00400000u) : __uint_as_float((uint32_t) u << 23);
@@ -790,34 +756,12 @@ template<> struct Fmt<6> { static constexpr int qk = 32, ipb = QI5_0 / VDR_Q5_0,
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_q5_0_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<8> { static constexpr int qk = 32, ipb = QI8_0 / VDR_Q8_0, step = VDR_Q8_0;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_q8_0_q8_1(v, y, kbx, iqs); } };
-template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 4, step = 1;
-    __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_nvfp4_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<46> { static constexpr int qk = 128, ipb = 16, step = 1;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_mxfp8_q8_1(v, y, kbx, iqs); } };
 
-// NVFP4 experts end in a 16-byte tail {s_gate, s_up, s_down, 0}: the FP32 scale of each matrix, on its output.
-constexpr size_t kNvfp4Tail = 16;
-__device__ __forceinline__ const float* nvfp4_tail(const void* blob, const NativeExpertLayout& L) {
-    return (const float*) ((const uint8_t*) blob + L.bytes - kNvfp4Tail);
-}
-// The output scale of an expert's matrix m (0 gate, 1 up, 2 down): NVFP4's tail, 1 for the other formats.  The
-// decode-once kernels apply it as the per-entry ones do, one multiply of each finished dot, so the bits match.
-template<int T>
-__device__ __forceinline__ float expert_out_scale(unsigned long long blob, const NativeExpertLayout& L, int m) {
-    if constexpr (T == 40) return as_global_f32(blob, L.bytes - kNvfp4Tail)[m];
-    else return 1.0f;
-}
-template<int T, int NC>
-__device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
-    if constexpr (T == 40) {
-#pragma unroll
-        for (int c = 0; c < NC; ++c) s[c] *= sc;
-    }
-}
-
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each HIP architecture of the build, hence two lists rather than one.
-#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
+#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(46)
 #define D_FMTS(X) X(10) X(11) X(12) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
 #define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
@@ -1478,54 +1422,6 @@ template<> struct Split<8> {   // Q8_0
     }
 };
 
-template<> inline constexpr bool kSplit<40> = true;
-template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1 split; the per-expert FP32 scale is the kernels' (tail_scale)
-    struct W { int2 v[2]; float d4; };
-    template<bool STAGE_GRID = false>
-    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
-        const block_nvfp4* b = (const block_nvfp4*) vbq + kbx;
-        W r;
-#if defined(__HIP_PLATFORM_AMD__)
-        uint2 q2;
-        __builtin_memcpy(&q2, reinterpret_cast<const uint32_t*>(b->qs) + 2 * iqs, 8);
-        const uint32_t d8 = b->d[iqs];
-        auto decode_fp4 = [](uint32_t uq) -> int2 {
-            const uint32_t lo_idx = uq & 0x07070707u;
-            const uint32_t lo_0 = __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, lo_idx);
-            const uint32_t lo_1 = __builtin_amdgcn_perm(0xF4F8FAFCu, 0xFDFEFF00u, lo_idx);
-            const uint32_t lo_m = __builtin_amdgcn_perm(0u, 0x0000FF00u, (uq >> 3) & 0x01010101u);
-            const uint32_t vx = (lo_0 & ~lo_m) | (lo_1 & lo_m);
-            const uint32_t uq_hi = uq >> 4;
-            const uint32_t hi_idx = uq_hi & 0x07070707u;
-            const uint32_t hi_0 = __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, hi_idx);
-            const uint32_t hi_1 = __builtin_amdgcn_perm(0xF4F8FAFCu, 0xFDFEFF00u, hi_idx);
-            const uint32_t hi_m = __builtin_amdgcn_perm(0u, 0x0000FF00u, (uq_hi >> 3) & 0x01010101u);
-            const uint32_t vy = (hi_0 & ~hi_m) | (hi_1 & hi_m);
-            return make_int2(static_cast<int>(vx), static_cast<int>(vy));
-        };
-        r.v[0] = decode_fp4(q2.x);
-        r.v[1] = decode_fp4(q2.y);
-        r.d4 = nvfp4_scale_dev(d8);
-#else
-#pragma unroll
-        for (int i = 0; i < 2; ++i) r.v[i] = get_int_from_table_16(get_int_b4(b->qs, 2 * iqs + i), kvalues_fp4);
-        r.d4 = nvfp4_scale_dev(b->d[iqs]);
-#endif
-        return r;
-    }
-    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
-        const block_q8_1* y = bq8_1 + (iqs >> 1);
-        const int a0 = 4 * (iqs & 1);
-        int sumi = 0;
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            sumi = ggml_cuda_dp4a(r.v[i].x, get_int_b4(y->qs, a0 + i), sumi);
-            sumi = ggml_cuda_dp4a(r.v[i].y, get_int_b4(y->qs, a0 + i + 2), sumi);
-        }
-        return __low2float(y->ds) * r.d4 * (float) sumi;
-    }
-};
-
 template<> inline constexpr bool kSplit<46> = true;
 template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; apply matches vec_dot_mxfp8_q8_1 bit-for-bit
     struct W { float2 w[4]; float d; };
@@ -1561,10 +1457,10 @@ template<> struct Split<46> {   // MXFP8: decode 8 E4M3 codes to fp32 once; appl
     }
 };
 
-// Down formats whose row is K = 40 calls (n_ff 640): IQ4_NL, Q5_1 and Q5_0 (32-value blocks, two calls) and NVFP4
-// (64-value blocks, four): eight lanes a row.  MXFP4 takes the generic down path.
-template<int TD> inline constexpr bool kDown40 = TD == 20 || TD == 40 || TD == 7 || TD == 6;
-__host__ __device__ constexpr bool kDown40Type(int t) { return t == 20 || t == 40 || t == 7 || t == 6; }
+// Down formats whose row is K = 40 calls (n_ff 640): IQ4_NL, Q5_1 and Q5_0 use 32-value blocks and two calls.
+// MXFP4 takes the generic down path.
+template<int TD> inline constexpr bool kDown40 = TD == 20 || TD == 7 || TD == 6;
+__host__ __device__ constexpr bool kDown40Type(int t) { return t == 20 || t == 7 || t == 6; }
 
 // One row against the n <= NC activations x + off[0..n) (n >= 1, warp-uniform; offsets in q8_1 blocks, 32-bit to
 // spare registers), the whole warp.  Per activation this is row_dot: the same calls k, lane-strided the same way,
@@ -1605,7 +1501,7 @@ __device__ __forceinline__ void row_dot_multi(const uint8_t* row, const block_q8
         if (EXACT_N || c < n) s[c] = warp_sum(s[c]);
 }
 
-// 8-lane sub-warp row dot for K = nb * ipb == 40 (IQ4_NL or NVFP4 down with n_ff == 640):
+// 8-lane sub-warp row dot for K = nb * ipb == 40 (IQ4_NL and Q5 down with n_ff == 640):
 // 4 rows per warp (32 rows per 256-thread block), 100% active lanes, bitwise identical addition tree to row_dot_multi.
 template<int TY, int NC, bool EXACT_N = false, bool PRE = false>
 __device__ __forceinline__ void row_dot_40_sub8(const uint8_t* row, const block_q8_1* x, const int (&off)[NC], int n,
