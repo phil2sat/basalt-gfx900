@@ -226,6 +226,7 @@ private:
     const uint16_t* bf16(const char* name) const;
     const void* q8(const char* name) const;
 
+    ModelGeometry g_storage_{};             // Own the draft geometry; load() may receive a caller-local value.
     const ModelGeometry* g_ = nullptr;
     SessionState* ss_ = nullptr;
     SessionState* ple_ss_ = nullptr;

@@ -31,7 +31,8 @@ bool mapped(size_t bytes, void** h, void** d) {
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
                       int64_t window) {
     (void) hipGetDevice(&device_);   // a layer split's last stage on another GPU: the drafter lives there
-    g_ = &g;
+    g_storage_ = g;
+    g_ = &g_storage_;
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
     max_t_ = max_t;
