@@ -2572,8 +2572,6 @@ void native_expert_set_mode(int mode, int phase) {
 void native_grouped_set_v1(bool v1) { g_grouped_v1 = v1; }
 bool native_grouped_v1() { return g_grouped_v1; }
 int native_expert_phase() { return g_exp_phase; }
-void native_grouped_set_mma_hint(bool on) {
-}
 
 namespace {
 
