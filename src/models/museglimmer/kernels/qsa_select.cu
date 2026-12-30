@@ -578,8 +578,6 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
 
 }  // namespace
 
-}  // namespace
-
 void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
                       int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks,
                       bool skip_identity) {
