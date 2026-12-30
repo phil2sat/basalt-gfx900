@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, mistral5]
+    branches: [main, mistral5, museglimmer-mistral5-rocm]
   workflow_dispatch:
 
 permissions:
