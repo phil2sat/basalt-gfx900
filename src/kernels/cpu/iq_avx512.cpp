@@ -316,7 +316,7 @@ inline void exact_dot(const uint8_t* row, int nb, const block_q8_K* const* y, fl
 
 // gate/up rows r0..r1 of NT tokens at once, then each token's scale, limit and SwiGLU as one token alone takes them
 template <int TY, int NT>
-void exact_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int nb, float sg, float su, bool scaled, float limit,
+void exact_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int nb, float limit,
                    const void* const* act, float* const* ff, int r0, int r1) {
     const block_q8_K* y[NT];
     for (int t = 0; t < NT; ++t) y[t] = (const block_q8_K*) act[t];
@@ -325,10 +325,6 @@ void exact_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int nb, fl
         exact_dot<TY, NT>(blob + (size_t) r * gu_row, nb, y, g);
         exact_dot<TY, NT>(blob + up_off + (size_t) r * gu_row, nb, y, u);
         for (int t = 0; t < NT; ++t) {
-            if (scaled) {
-                g[t] *= sg;
-                u[t] *= su;
-            }
             if (limit > 0.f) {
                 g[t] = std::fmin(g[t], limit);
                 u[t] = std::fmax(std::fmin(u[t], limit), -limit);
@@ -351,13 +347,13 @@ void exact_rows(const uint8_t* w, size_t row_bytes, int nb, const void* const* a
 
 // k = 1..4 tokens (the accumulators of four tokens stay in registers)
 template <int TY>
-void exact_gu_rows_k(int k, const uint8_t* blob, size_t gu_row, size_t up_off, int nb, float sg, float su, bool scaled,
-                     float limit, const void* const* act, float* const* ff, int r0, int r1) {
+void exact_gu_rows_k(int k, const uint8_t* blob, size_t gu_row, size_t up_off, int nb, float limit,
+                     const void* const* act, float* const* ff, int r0, int r1) {
     switch (k) {
-        case 1: exact_gu_rows<TY, 1>(blob, gu_row, up_off, nb, sg, su, scaled, limit, act, ff, r0, r1); break;
-        case 2: exact_gu_rows<TY, 2>(blob, gu_row, up_off, nb, sg, su, scaled, limit, act, ff, r0, r1); break;
-        case 3: exact_gu_rows<TY, 3>(blob, gu_row, up_off, nb, sg, su, scaled, limit, act, ff, r0, r1); break;
-        default: exact_gu_rows<TY, 4>(blob, gu_row, up_off, nb, sg, su, scaled, limit, act, ff, r0, r1); break;
+        case 1: exact_gu_rows<TY, 1>(blob, gu_row, up_off, nb, limit, act, ff, r0, r1); break;
+        case 2: exact_gu_rows<TY, 2>(blob, gu_row, up_off, nb, limit, act, ff, r0, r1); break;
+        case 3: exact_gu_rows<TY, 3>(blob, gu_row, up_off, nb, limit, act, ff, r0, r1); break;
+        default: exact_gu_rows<TY, 4>(blob, gu_row, up_off, nb, limit, act, ff, r0, r1); break;
     }
 }
 
@@ -372,16 +368,16 @@ void exact_rows_k(int k, const uint8_t* w, size_t row_bytes, int nb, const void*
 }
 
 // tokens in groups of up to four
-void exact_gu_rows_nt(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, float sg, float su, bool scaled,
-                      float limit, const void* const* act, int nt, float* const* ff, int r0, int r1) {
+void exact_gu_rows_nt(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, float limit,
+                      const void* const* act, int nt, float* const* ff, int r0, int r1) {
     const int nb = n / QK_K;
     for (int t0 = 0; t0 < nt; t0 += 4) {
         const int k = nt - t0 < 4 ? nt - t0 : 4;
         switch (type) {
-        case 19: exact_gu_rows_k<19>(k, blob, gu_row, up_off, nb, sg, su, scaled, limit, act + t0, ff + t0, r0, r1); break;
-        case 16: exact_gu_rows_k<16>(k, blob, gu_row, up_off, nb, sg, su, scaled, limit, act + t0, ff + t0, r0, r1); break;
-        case 17: exact_gu_rows_k<17>(k, blob, gu_row, up_off, nb, sg, su, scaled, limit, act + t0, ff + t0, r0, r1); break;
-        case 29: exact_gu_rows_k<29>(k, blob, gu_row, up_off, nb, sg, su, scaled, limit, act + t0, ff + t0, r0, r1); break;
+        case 19: exact_gu_rows_k<19>(k, blob, gu_row, up_off, nb, limit, act + t0, ff + t0, r0, r1); break;
+        case 16: exact_gu_rows_k<16>(k, blob, gu_row, up_off, nb, limit, act + t0, ff + t0, r0, r1); break;
+        case 17: exact_gu_rows_k<17>(k, blob, gu_row, up_off, nb, limit, act + t0, ff + t0, r0, r1); break;
+        case 29: exact_gu_rows_k<29>(k, blob, gu_row, up_off, nb, limit, act + t0, ff + t0, r0, r1); break;
         default: break;
         }
     }
@@ -558,9 +554,9 @@ void iq512_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void*
 
 bool iq1s_512_fits(int n) noexcept { return n > 0 && n % QK_K == 0; }
 
-void iq1s_512_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n, float sg, float su, bool scaled,
-                      float limit, const void* const* act, int nt, float* const* ff, int r0, int r1) {
-    exact_gu_rows_nt(19, blob, gu_row, up_off, n, sg, su, scaled, limit, act, nt, ff, r0, r1);
+void iq1s_512_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n, float limit,
+                      const void* const* act, int nt, float* const* ff, int r0, int r1) {
+    exact_gu_rows_nt(19, blob, gu_row, up_off, n, limit, act, nt, ff, r0, r1);
 }
 
 void iq1s_512_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
@@ -570,9 +566,9 @@ void iq1s_512_rows(const uint8_t* w, size_t row_bytes, int n, const void* const*
 
 bool iq_exact_512_supported(int type) noexcept { return type == 16 || type == 17 || type == 29; }
 
-void iq_exact_512_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, float sg, float su,
-                          bool scaled, float limit, const void* const* act, int nt, float* const* ff, int r0, int r1) {
-    exact_gu_rows_nt(type, blob, gu_row, up_off, n, sg, su, scaled, limit, act, nt, ff, r0, r1);
+void iq_exact_512_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, float limit,
+                          const void* const* act, int nt, float* const* ff, int r0, int r1) {
+    exact_gu_rows_nt(type, blob, gu_row, up_off, n, limit, act, nt, ff, r0, r1);
 }
 
 void iq_exact_512_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
