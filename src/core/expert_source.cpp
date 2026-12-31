@@ -219,7 +219,22 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
     for (int64_t layer = 0; layer < n_layers; ++layer) {
         const size_t i = (size_t) layer;
         const uint64_t bytes = (uint64_t) layout.fmt[i].bytes;
-        if (layout.offset[i] != at || bytes == 0 || layout.bytes[i] != bytes ||
+        const uint64_t declared_bytes = layout.bytes[i];
+
+        // Sparse MoE architectures have blocks without routed experts. The layout loader leaves those entries empty;
+        // they occupy no bytes in the packed experts section and must remain inaccessible through this source.
+        if (declared_bytes == 0) {
+            if (bytes != 0) {
+                err = "FileExpertSource: the empty expert layer " + std::to_string(layer) +
+                      " has a non-empty native format";
+                return false;
+            }
+            layer_offsets[i] = 0;
+            layer_blob_bytes[i] = 0;
+            continue;
+        }
+
+        if (layout.offset[i] != at || bytes == 0 || declared_bytes != bytes ||
             bytes > std::numeric_limits<uint64_t>::max() / (uint64_t) n_expert) {
             err = "FileExpertSource: the native expert layout is invalid at layer " + std::to_string(layer);
             return false;
