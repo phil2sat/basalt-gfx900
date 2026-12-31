@@ -42,6 +42,44 @@ bool ck(hipError_t e, const char* what, std::string& err) {
     return true;
 }
 
+// Only parameters consumed by the F32-only helper kernels need an F32 device copy.
+// Projection matrices and embeddings stay in their original GGUF format.
+bool needs_f32_parameter(const std::string& name) {
+    static constexpr const char* suffixes[] = {
+        "ssm_conv1d.weight",
+        "ssm_dt.bias",
+        "ssm_a.weight",
+        "ssm_norm.weight",
+        "indexer.k_norm.weight",
+        "indexer.k_norm.bias",
+        "indexer.q_norm.weight",
+        "indexer.q_norm.bias",
+        "indexer.proj.weight",
+        "ffn_gate_inp.weight",
+        "exp_probs_b.bias",
+        "ffn_routed_norm.weight",
+        "hc_attn_read.weight",
+        "attn_norm.weight",
+        "hc_moe_read.weight",
+        "ffn_pre_exp_norm.weight",
+        "hc_attn_mix.weight",
+        "hc_attn_write.weight",
+        "hc_ffn_read.weight",
+        "ffn_norm.weight",
+        "hc_ffn_mix.weight",
+        "hc_ffn_write.weight",
+        "hc_head_read.weight",
+        "output_norm.weight",
+    };
+    for (const char* suffix : suffixes) {
+        const size_t n = std::strlen(suffix);
+        if (name.size() >= n && name.compare(name.size() - n, n, suffix) == 0 &&
+            (name.size() == n || name[name.size() - n - 1] == '.'))
+            return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 
@@ -362,12 +400,17 @@ bool Engine::convert_routers_bf16_unused(std::string& err) {
 }
 
 bool Engine::convert_params(std::string& err) {
-    // f32 copies of the file's 16-bit and 2-bit parameter tensors: compute is f32 only, and the fork's GPU dots
-    // have no 2-bit kernel (the indexer's 4-row projection).
+    // Only the small parameter tensors passed to F32-only helper kernels are widened.
+    // Quantized projection matrices and embeddings remain in their native device format.
     std::vector<std::string> convert;
     size_t aux_bytes = 0;
     for (const auto& [name, r] : refs_) {
-        if (!(r.type == kF16 || r.type == kBF16 || r.type == kIQ2XXS || r.type == kIQ2XS)) continue;
+        if (!needs_f32_parameter(name) || r.type == kF32) continue;
+        if (!(r.type == kF16 || r.type == kBF16 || r.type == kIQ2XXS || r.type == kIQ2XS)) {
+            err = "parameter " + name + " is consumed as F32 but its source type " +
+                  std::to_string(r.type) + " has no conversion path";
+            return false;
+        }
         const size_t rb = cpu::row_bytes_of(r.type, r.ne0);
         if (rb == 0) {
             err = "tensor " + name + ": no row size for type " + std::to_string(r.type);
@@ -378,7 +421,20 @@ bool Engine::convert_params(std::string& err) {
         aux_bytes = (aux_bytes + 255) / 256 * 256;
         convert.push_back(name);
     }
-    if (aux_bytes > 0 && ck(hipMalloc(&aux_, aux_bytes), "hipMalloc aux", err)) return false;
+    aux_bytes_ = aux_bytes;
+    if (aux_bytes_ > 0) {
+        size_t free_bytes = 0, total_bytes = 0;
+        if (ck(hipMemGetInfo(&free_bytes, &total_bytes), "hipMemGetInfo before aux", err)) return false;
+        if (aux_bytes_ > free_bytes) {
+            err = "Mistral5 F32 operator parameters need " +
+                  std::to_string(aux_bytes_ / (1024 * 1024)) + " MiB, but only " +
+                  std::to_string(free_bytes / (1024 * 1024)) + " MiB of VRAM is free";
+            return false;
+        }
+        if (ck(hipMalloc(&aux_, aux_bytes_), "hipMalloc aux", err)) return false;
+        basalt::log::info("basalt mistral5", "parameters: %.1f MiB widened to F32 (%zu tensors)",
+                          (double) aux_bytes_ / 1048576.0, convert.size());
+    }
     for (const std::string& name : convert) {
         const TRef r = refs_[name];
         const size_t rb = cpu::row_bytes_of(r.type, r.ne0);
@@ -697,7 +753,15 @@ void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_
     static const bool gt = std::getenv("MISTRAL5_GEMV_TIME") != nullptr;
     if (gt && ck(hipStreamSynchronize((hipStream_t) stream_), "GEMV timing pre-sync", err)) return;
     const auto t0 = gt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    kernels::native_mmvq(r.type, r.ptr, xq, y, (int) r.ne0, (int) n_out, 1, stream_);
+    if (kernels::native_mmvq_supported(r.type)) {
+        kernels::native_mmvq(r.type, r.ptr, xq, y, (int) r.ne0, (int) n_out, 1, stream_);
+    } else if (kernels::iq_supported(r.type)) {
+        // MXFP4 and the other formats implemented by iq_mmvq use the same Q8_1 activation contract.
+        kernels::iq_mmvq(r.type, r.ptr, xq, y, (int) r.ne0, (int) n_out, 1, stream_);
+    } else {
+        err = "tensor " + name + " has no GFX900 MMVQ kernel for type " + std::to_string(r.type);
+        return;
+    }
     if (gt) {
         if (ck(hipStreamSynchronize((hipStream_t) stream_), "GEMV timing post-sync", err)) return;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
