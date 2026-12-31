@@ -1805,10 +1805,11 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
                     std::fill(dev_slice_.begin(), dev_slice_.end(), nullptr);
                     break;
                 }
-                const auto it = std::find(loff.begin(), loff.end(), off);
-                if (it != loff.end()) {
-                    const size_t layer = (size_t) (it - loff.begin());
-                    if (lbytes[layer] != 0) dev_slice_[layer] = (const uint8_t*) d;
+                for (size_t layer = 0; layer < loff.size(); ++layer) {
+                    if (lbytes[layer] != 0 && loff[layer] == off) {
+                        dev_slice_[layer] = (const uint8_t*) d;
+                        break;
+                    }
                 }
             }
         }
