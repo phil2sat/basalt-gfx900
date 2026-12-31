@@ -266,21 +266,56 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
                 "pinning the encoder's weights", err))
         return false;
 
-    auto copy_tensor = [&](const std::string& name, uint64_t elements, bool f32, uint8_t* dst) {
-        const vision::TensorRef* tensor = mmproj.find(name);
-        if (tensor == nullptr || tensor->elems() != (int64_t) elements) {
-            err = name + ": missing or not of the expected Pixtral tensor shape";
+    auto weight_names = [](const std::vector<std::string>& bases) {
+        std::vector<std::string> names;
+        names.reserve(bases.size() * 2);
+        for (const std::string& base : bases) {
+            names.push_back(base + ".weight");
+            names.push_back(base);
+        }
+        return names;
+    };
+
+    auto locate_tensor = [&](const std::vector<std::string>& names, std::string& selected) -> const vision::TensorRef* {
+        for (const std::string& name : names) {
+            if (const vision::TensorRef* tensor = mmproj.find(name)) {
+                selected = name;
+                return tensor;
+            }
+        }
+        return nullptr;
+    };
+
+    auto convert_tensor = [&](const std::string& logical_name, const std::vector<std::string>& candidates,
+                              uint64_t elements, std::vector<float>& values) {
+        std::string selected;
+        const vision::TensorRef* tensor = locate_tensor(candidates, selected);
+        if (tensor == nullptr) {
+            err = logical_name + ": missing Pixtral tensor (tried";
+            for (const std::string& name : candidates) err += " " + name;
+            err += ")";
             return false;
         }
-        std::vector<float> values;
-        if (!vision::tensor_to_f32(*tensor, values, err)) return false;
+        if (tensor->elems() != (int64_t) elements) {
+            err = logical_name + ": tensor " + selected + " has " + std::to_string(tensor->elems()) +
+                  " elements; expected " + std::to_string(elements) + " for the loaded Pixtral geometry";
+            return false;
+        }
+        if (!vision::tensor_to_f32(*tensor, values, err)) {
+            err = logical_name + ": " + err;
+            return false;
+        }
         if (values.size() != (size_t) elements) {
-            err = name + ": converted tensor element count differs";
+            err = logical_name + ": converted tensor element count differs";
             return false;
         }
+        return true;
+    };
+
+    auto store_values = [&](const std::vector<float>& values, bool f32, uint8_t* dst) {
         if (f32) {
             std::memcpy(dst, values.data(), values.size() * sizeof(float));
-            return true;
+            return;
         }
         auto* output = reinterpret_cast<uint16_t*>(dst);
         for (size_t i = 0; i < values.size(); ++i) {
@@ -289,21 +324,91 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
             const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);
             output[i] = static_cast<uint16_t>((bits + rounding) >> 16);
         }
+    };
+
+    auto copy_tensor = [&](const std::string& name, const std::vector<std::string>& candidates,
+                           uint64_t elements, bool f32, uint8_t* dst) {
+        std::vector<float> values;
+        if (!convert_tensor(name, candidates, elements, values)) return false;
+        store_values(values, f32, dst);
         return true;
     };
 
-    for (const Want& w : globals) {
-        if (!copy_tensor(w.name, w.elements, w.f32, m->host + *w.at)) return false;
+    auto copy_fused_or_concat = [&](const std::string& logical_name,
+                                    const std::vector<std::string>& fused_candidates,
+                                    const std::vector<std::vector<std::string>>& component_candidates,
+                                    uint64_t component_elements, uint64_t total_elements, uint8_t* dst) {
+        std::string fused_name;
+        if (const vision::TensorRef* fused = locate_tensor(fused_candidates, fused_name)) {
+            if (fused->elems() != (int64_t) total_elements) {
+                err = logical_name + ": tensor " + fused_name + " has " + std::to_string(fused->elems()) +
+                      " elements; expected " + std::to_string(total_elements);
+                return false;
+            }
+            std::vector<float> values;
+            if (!vision::tensor_to_f32(*fused, values, err)) {
+                err = logical_name + ": " + err;
+                return false;
+            }
+            if (values.size() != (size_t) total_elements) {
+                err = logical_name + ": converted fused tensor element count differs";
+                return false;
+            }
+            store_values(values, false, dst);
+            return true;
+        }
+
+        std::vector<float> values;
+        values.reserve((size_t) total_elements);
+        for (size_t i = 0; i < component_candidates.size(); ++i) {
+            std::vector<float> part;
+            if (!convert_tensor(logical_name + " component " + std::to_string(i),
+                                component_candidates[i], component_elements, part))
+                return false;
+            values.insert(values.end(), part.begin(), part.end());
+        }
+        if (values.size() != (size_t) total_elements) {
+            err = logical_name + ": concatenated tensor element count differs";
+            return false;
+        }
+        store_values(values, false, dst);
+        return true;
+    };
+
+    const std::vector<std::vector<std::string>> global_candidates = {
+        weight_names({"v.patch_embd"}),
+        weight_names({"v.ln_pre", "v.pre_ln"}),
+        weight_names({"v.pre_proj_norm", "mm.input_norm", "mm.norm"}),
+        weight_names({"v.merger", "mm.patch_merger", "patch_merger.merging_layer"}),
+        weight_names({"v.adapter_in", "mm.1"}),
+        weight_names({"v.adapter_out", "mm.2"}),
+    };
+    for (size_t i = 0; i < globals.size(); ++i) {
+        const Want& w = globals[i];
+        if (!copy_tensor(w.name, global_candidates[i], w.elements, w.f32, m->host + *w.at)) return false;
     }
+
     for (int l = 0; l < m->layers; ++l) {
         uint8_t* base = m->host + m->g_bytes + (uint64_t) l * ls.bytes;
         const std::string b = "v.blk." + std::to_string(l) + ".";
-        if (!copy_tensor(b + "attn_qkv", (uint64_t) 3 * W * W, false, base + ls.qkv) ||
-            !copy_tensor(b + "attn_out", (uint64_t) W * W, false, base + ls.out) ||
-            !copy_tensor(b + "ffn_gate_up", (uint64_t) 2 * F * W, false, base + ls.gate_up) ||
-            !copy_tensor(b + "ffn_down", (uint64_t) W * F, false, base + ls.down) ||
-            !copy_tensor(b + "attn_norm", (uint64_t) W, true, base + ls.attn_norm) ||
-            !copy_tensor(b + "ffn_norm", (uint64_t) W, true, base + ls.ffn_norm))
+        const auto qkv_parts = std::vector<std::vector<std::string>>{
+            weight_names({b + "attn_q"}), weight_names({b + "attn_k"}), weight_names({b + "attn_v"})
+        };
+        const auto gate_up_parts = std::vector<std::vector<std::string>>{
+            weight_names({b + "ffn_gate"}), weight_names({b + "ffn_up"})
+        };
+        if (!copy_fused_or_concat(b + "attn_qkv", weight_names({b + "attn_qkv"}), qkv_parts,
+                                  (uint64_t) W * W, (uint64_t) 3 * W * W, base + ls.qkv) ||
+            !copy_tensor(b + "attn_out", weight_names({b + "attn_out"}), (uint64_t) W * W, false,
+                         base + ls.out) ||
+            !copy_fused_or_concat(b + "ffn_gate_up", weight_names({b + "ffn_gate_up"}), gate_up_parts,
+                                  (uint64_t) F * W, (uint64_t) 2 * F * W, base + ls.gate_up) ||
+            !copy_tensor(b + "ffn_down", weight_names({b + "ffn_down"}), (uint64_t) W * F, false,
+                         base + ls.down) ||
+            !copy_tensor(b + "attn_norm", weight_names({b + "attn_norm", b + "ln1"}), (uint64_t) W, true,
+                         base + ls.attn_norm) ||
+            !copy_tensor(b + "ffn_norm", weight_names({b + "ffn_norm", b + "ln2"}), (uint64_t) W, true,
+                         base + ls.ffn_norm))
             return false;
     }
     impl_ = std::move(m);
