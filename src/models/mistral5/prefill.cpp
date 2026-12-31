@@ -333,7 +333,6 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
     const int64_t h = g.gdp_head, d = g.gdp_d, v = g.gdp_v, r = g.gdp_r;
     const int64_t nh = g.n_head, hd = g.head_dim, L = g.latent, F = g.n_ff_exp, Fd = g.n_ff_dense;
     auto S = (hipStream_t) stream_;
-    if (T <= 0) return true;
     if (T > g_prefill_chunk) T = g_prefill_chunk;
 
     const auto w_start = std::chrono::steady_clock::now();

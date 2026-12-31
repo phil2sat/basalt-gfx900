@@ -377,6 +377,8 @@ Mistral5Model::~Mistral5Model() = default;
 
 model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,
                                   std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
+    if (req.draft || req.spec >= 2)
+        return fail("mistral5: speculative decoding is unavailable; the separate MTP GGUF drafter is not loaded");
     std::string err;
     if (req.paths.empty()) return fail("mistral5: no model path");
     pack_ = std::make_unique<Pack>();

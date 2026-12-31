@@ -1,8 +1,8 @@
 // src/models/mistral5/vision.hpp - Mistral 5 image input: the release's preprocessing and its image encoder (a 2D-rotary
 // transformer over 14-pixel patches, a 2x2 patch merger and a two-layer adapter to the text model's width).
 //
-// A picture is scaled so its longer side is at most the encoder's image size, then resized (bicubic, a = -0.75, the
-// release's cv2 INTER_CUBIC on float pixels) to whole 28-pixel cells and normalised with the CLIP mean and std. Its
+// A picture is scaled so its longer side is at most the projector's image size, then resized (bicubic, a = -0.75,
+// the release's cv2 INTER_CUBIC on float pixels) to whole 28-pixel cells and normalized with the projector's mean/std. Its
 // prompt block is a row of [IMG] per cell column and an [IMG_BREAK] per cell row, the last one [IMG_END]; the encoder's
 // rows stand in for the [IMG] tokens' embeddings, the break and end tokens keep their own. The engine hands the whole
 // block's rows back (the break and end rows from the token embedding), so the prompt holds one [IMG] per row.
@@ -33,7 +33,7 @@ struct ImagePlan {
 /// The release's plan of a w x h picture for an encoder of `image_size` pixels a side at most (28-pixel cells).
 ImagePlan plan_image(int w, int h, int image_size);
 /// The picture as planar float [3][h][w] at the plan's size: cv2-style bicubic (a = -0.75, replicated border) of the
-/// 0-255 values, then (v / 255 - mean) / std with the CLIP statistics.
+/// 0-255 values, then (v / 255 - mean) / std with the projector's normalization metadata.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
 /// --vision: the encoder's BF16 weights staged in page-locked RAM once; an encode streams them through the card a layer at
@@ -45,7 +45,7 @@ public:
     ImageEncoder(const ImageEncoder&) = delete;
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
-    /// Stages the pack's v.* tensors (read from `fd`).
+    /// Copies the Pixtral v.* tensors from the embedded vision/mmproj GGUF into page-locked host storage.
     bool stage(const vision::Mmproj& mmproj, const Geometry& geometry, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     uint64_t weights_bytes() const;

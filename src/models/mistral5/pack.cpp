@@ -2,6 +2,7 @@
 #include "models/mistral5/pack.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 
+#include <exception>
 #include <map>
 
 namespace basalt::models::mistral5 {
