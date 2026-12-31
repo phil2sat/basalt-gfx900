@@ -1,6 +1,5 @@
 // src/models/mistral5/pack.cpp - reading the pack's geometry and its block table.
 #include "models/mistral5/pack.hpp"
-#include "basalt/artifact/gguf_reader.hpp"
 
 #include <exception>
 #include <map>
@@ -39,7 +38,6 @@ int64_t kv_arr_max(const core::Json& gguf_kv, const std::string& key) {
 bool Pack::open(const std::string& path, std::string& err) {
     if (!file.open(path, err)) return false;
     if (!file.load_meta(err)) return false;
-    if (!file.register_gguf_view(err)) return false;
     const core::Json& meta = file.meta();
     const core::Json* arch = meta.get("arch");
     if (!arch || arch->s != "mistral5") {
@@ -74,23 +72,17 @@ bool Pack::open(const std::string& path, std::string& err) {
     g.gdp_v = g.gdp_head > 0 ? kv_int(*gguf, "ssm.inner_size") / g.gdp_head : 0;
     if (const core::Json* t = gguf->get("tokenizer.ggml.tokens")) g.n_vocab = t->is_array() ? (int64_t) t->count : 0;
     {
-        try {
-            // The .basalt GGUF section contains tensor payloads, not a standalone GGUF header.
-            // ModelFile registers a virtual GGUF view backed by meta.gguf_kv and meta.tensors.
-            basalt::GgufFile source(file.path());
-            const basalt::MetaValue* tokens = source.get("tokenizer.ggml.tokens");
-            if (tokens != nullptr && tokens->type == basalt::MetaType::ARRAY &&
-                tokens->elem == basalt::MetaType::STRING && tokens->items.size() == tokens->count) {
+        // The large tokenizer vocabulary is retained in full by ModelFile's targeted JSON array handling.
+        if (const core::Json* tokens = gguf->get("tokenizer.ggml.tokens")) {
+            if (tokens->is_array() && tokens->items.size() == tokens->count) {
                 for (size_t i = 0; i < tokens->items.size(); ++i) {
-                    const std::string& token = tokens->items[i].s;
-                    if (token == "[IMG]") g.img_token = (int64_t) i;
-                    else if (token == "[IMG_BREAK]") g.img_break = (int64_t) i;
-                    else if (token == "[IMG_END]") g.img_end = (int64_t) i;
+                    const core::Json& token = tokens->items[i];
+                    if (!token.is_string()) continue;
+                    if (token.s == "[IMG]") g.img_token = (int64_t) i;
+                    else if (token.s == "[IMG_BREAK]") g.img_break = (int64_t) i;
+                    else if (token.s == "[IMG_END]") g.img_end = (int64_t) i;
                 }
             }
-        } catch (const std::exception& e) {
-            err = std::string("cannot read tokenizer metadata from the .basalt GGUF view: ") + e.what();
-            return false;
         }
     }
     g.context_length = kv_int(*gguf, "context_length");
