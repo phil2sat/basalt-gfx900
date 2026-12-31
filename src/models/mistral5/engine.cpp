@@ -744,7 +744,9 @@ bool Engine::token_embedding(int32_t tok, std::vector<float>& embedding, std::st
     return true;
 }
 
-void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const {
+// `x` is the F32 input and `xq` its Q8_1 form: the quantized weights read xq, BF16 and F32 weights read x.
+void Engine::proj(const std::string& name, const float* x, const float* xq, float* y, int64_t n_out,
+                  std::string& err) const {
     if (!err.empty()) return;
     const TRef r = t(name);
     if (!r.ptr) {
@@ -754,7 +756,11 @@ void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_
     static const bool gt = std::getenv("MISTRAL5_GEMV_TIME") != nullptr;
     if (gt && ck(hipStreamSynchronize((hipStream_t) stream_), "GEMV timing pre-sync", err)) return;
     const auto t0 = gt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    if (kernels::native_mmvq_supported(r.type)) {
+    if (r.type == kBF16) {
+        kernels::bf16_gemv_fp32_mmvf(x, (const uint16_t*) r.ptr, y, r.ne0, n_out, stream_);
+    } else if (r.type == kF32) {
+        kernels::f32_rows_dot(x, (const float*) r.ptr, y, 1, n_out, r.ne0, stream_);
+    } else if (kernels::native_mmvq_supported(r.type)) {
         kernels::native_mmvq(r.type, r.ptr, xq, y, (int) r.ne0, (int) n_out, 1, stream_);
     } else if (kernels::iq_supported(r.type)) {
         // MXFP4 and the other formats implemented by iq_mmvq use the same Q8_1 activation contract.
@@ -769,7 +775,9 @@ void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_
         GemvStat& st = gemv_stats_[name];
         st.ms += ms;
         ++st.calls;
-        const size_t row_bytes = kernels::native_mmvq_supported(r.type)
+        const size_t row_bytes = r.type == kBF16 ? (size_t) r.ne0 * 2
+                                 : r.type == kF32 ? (size_t) r.ne0 * 4
+                                 : kernels::native_mmvq_supported(r.type)
                                      ? kernels::native_mmvq_weight_bytes(r.type, (int) r.ne0, 1)
                                      : kernels::iq_row_bytes(r.type, r.ne0);
         st.bytes += (int64_t) row_bytes * n_out;
@@ -779,7 +787,7 @@ void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_
 void Engine::proj_from(const std::string& name, const float* x, float* y, int64_t n_in, int64_t n_out,
                        std::string& err) {
     kernels::native_quantize_q8_1(x, d_xq_, (int) n_in, 1, stream_);
-    proj(name, d_xq_, y, n_out, err);
+    proj(name, x, d_xq_, y, n_out, err);
 }
 
 bool Engine::gdp_(SessionState& s, int64_t l, int64_t slot, const float* x, float* update, std::string& err) {
@@ -790,12 +798,12 @@ bool Engine::gdp_(SessionState& s, int64_t l, int64_t slot, const float* x, floa
     auto S = (hipStream_t) stream_;
 
     kernels::native_quantize_q8_1(x, d_xq_, (int) E, 1, stream_);
-    proj(pre + "attn_q.weight", d_xq_, d_qkv_, h * d, err);
-    proj(pre + "attn_k.weight", d_xq_, d_qkv_ + h * d, h * d * r, err);
-    proj(pre + "attn_v.weight", d_xq_, d_qkv_ + h * d * (1 + r), h * v * r, err);
-    proj(pre + "ssm_beta.weight", d_xq_, d_beta_, h * r, err);
-    proj(pre + "ssm_alpha.weight", d_xq_, d_alpha_, h, err);
-    proj(pre + "attn_gate.weight", d_xq_, d_gated_, h * v, err);
+    proj(pre + "attn_q.weight", x, d_xq_, d_qkv_, h * d, err);
+    proj(pre + "attn_k.weight", x, d_xq_, d_qkv_ + h * d, h * d * r, err);
+    proj(pre + "attn_v.weight", x, d_xq_, d_qkv_ + h * d * (1 + r), h * v * r, err);
+    proj(pre + "ssm_beta.weight", x, d_xq_, d_beta_, h * r, err);
+    proj(pre + "ssm_alpha.weight", x, d_xq_, d_alpha_, h, err);
+    proj(pre + "attn_gate.weight", x, d_xq_, d_gated_, h * v, err);
     if (!err.empty()) return false;
 
     // 4-tap conv with the carried history, then SiLU
@@ -849,10 +857,10 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
     };
     auto t_sd0 = sdsa_t ? stamp() : std::chrono::steady_clock::time_point{};
     kernels::native_quantize_q8_1(x, d_xq_, (int) E, 1, stream_);
-    proj(pre + "attn_q.weight", d_xq_, d_qv_, nh * hd, err);
-    proj(pre + "attn_k.weight", d_xq_, d_krow_, hd, err);
-    proj(pre + "attn_v.weight", d_xq_, d_vrow_, hd, err);
-    proj(pre + "indexer.attn_k.weight", d_xq_, d_kw_, g.idx_dim, err);
+    proj(pre + "attn_q.weight", x, d_xq_, d_qv_, nh * hd, err);
+    proj(pre + "attn_k.weight", x, d_xq_, d_krow_, hd, err);
+    proj(pre + "attn_v.weight", x, d_xq_, d_vrow_, hd, err);
+    proj(pre + "indexer.attn_k.weight", x, d_xq_, d_kw_, g.idx_dim, err);
     if (!err.empty()) return false;
 
     float* kc = s.kcache + ((size_t) slot * (size_t) s.max_ctx) * (size_t) hd;

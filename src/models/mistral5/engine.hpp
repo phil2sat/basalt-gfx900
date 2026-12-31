@@ -144,7 +144,7 @@ private:
     const float* f(const std::string& name) const;   ///< an F32 device pointer; only helper parameters are widened
     bool embed_row(int32_t tok, std::string& err);
     /// y = W x for one token, through native_mmvq (x's Q8_1 scratch already holds x).
-    void proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const;
+    void proj(const std::string& name, const float* x, const float* xq, float* y, int64_t n_out, std::string& err) const;
     void proj_from(const std::string& name, const float* x, float* y, int64_t n_in, int64_t n_out, std::string& err);
     bool gdp_(SessionState& s, int64_t l, int64_t slot, const float* x, float* update, std::string& err);
     bool sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const float* x, float* update,
