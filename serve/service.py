@@ -1128,10 +1128,16 @@ class Service:
         history = self._render(head, tools, kwargs, False)
         with_gen = self._render(head, tools, kwargs, True)
         gen = with_gen[len(history):] if with_gen.startswith(history) else ""
-        if not gen:
-            # A template without a generation prompt lets the model write its own thinking opener.
-            return "", False
         mark = self.literals.get("<think>")
+        if not gen:
+            # Templates without a generation prompt still continue the final assistant message.
+            # Convert the client's generic thinking opener to the model's native marker when needed.
+            native_mark = self.literals.get(self.dialect.think_open) if self.dialect.think_open else None
+            for tag in (mark, "<think>", native_mark, self.dialect.think_open):
+                if tag and cont.startswith(tag):
+                    cont = cont[len(tag):]
+                    return cont, bool(self.dialect.think_open)
+            return cont, False
         opens = gen.endswith("<think>") or gen.endswith("<think>\n")
         if opens:
             sep = "\n" if gen.endswith("<think>\n") else ""
