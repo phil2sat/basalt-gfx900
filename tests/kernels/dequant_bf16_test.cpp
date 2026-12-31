@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
                 if (hipMalloc(&d_blocks, (size_t) (rows * row_bytes)) != hipSuccess ||
                     hipMalloc(&d_h, (size_t) (rows * cols) * 2) != hipSuccess ||
                     hipMemcpy(d_blocks, host, (size_t) (rows * row_bytes), hipMemcpyHostToDevice) != hipSuccess) {
-                    std::fprintf(stderr, "type 30: could not allocate or upload BF16 fixture\\n");
+                    std::fprintf(stderr, "type 30: could not allocate or upload BF16 fixture\n");
                     return 2;
                 }
                 basalt::kernels::dequant_bf16(type, d_blocks, 0, rows, cols, d_h, nullptr);
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
                 ++checked;
                 done[type] = true;
                 if (!ok) ++fails;
-                std::printf("type 30  %-40s %lld x %lld: BF16 identity copy %s\\n",
+                std::printf("type 30  %-40s %lld x %lld: BF16 identity copy %s\n",
                             t.name.c_str(), (long long) rows, (long long) cols, ok ? "ok" : "FAIL");
                 continue;
             }
