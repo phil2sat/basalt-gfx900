@@ -54,7 +54,7 @@ public:
     /// source when the machine cannot hold the section), the VRAM slot cache (core::ExpertCache), the CPU worker
     /// pool (kernels::cpu::ExpertPool), and the profile's placement.
     bool attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, const std::string& profile,
-                std::string& err, int expert_cache = -1);
+                std::string& err, int expert_cache = -1, size_t vision_reserve_bytes = 0);
     /// The bytes one conversation's state needs for `max_ctx`.
     size_t session_bytes(int64_t max_ctx) const;
     bool session_new(SessionState& s, int64_t max_ctx, std::string& err) const;
@@ -62,6 +62,8 @@ public:
     bool session_zero(SessionState& s, std::string& err) const;
     /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
+    bool token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err);
+    bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err);
     /// A prompt chunk of T tokens (T <= 512) at positions pos0..pos0+T-1, batched: the projections through the
     /// prompt GEMM, the rest through the T-token kernels, the routed experts grouped by expert (iq_mmvq with ncols).
     bool prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err);
@@ -136,7 +138,7 @@ private:
     bool upload(core::LoadPlan& reads, std::string& err);
     bool convert_params(std::string& err);
     bool experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, int expert_cache,
-                      std::string& err);
+                      size_t vision_reserve_bytes, std::string& err);
     double pool_ms_ = 0;      ///< MISTRAL5_POOL_TIME: the CPU pool's time in the token's moe_ calls
     TRef t(const std::string& name) const;
     const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
@@ -221,6 +223,8 @@ private:
     static size_t prefill_layout(const Geometry& g, int64_t Tcap, PrefillCtx* P);
     void prefill_destroy();
 
+    bool prefill_input(SessionState& s, const int32_t* tokens, const float* embeddings, int64_t T,
+                       int64_t pos0, std::string& err);
     PrefillCtx* pf_ = nullptr;
     // host staging
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;

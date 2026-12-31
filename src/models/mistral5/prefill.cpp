@@ -313,6 +313,21 @@ void Engine::PrefillCtx::dense(const float* X, const void* W, int type, float* Y
 }
 
 bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err) {
+    return prefill_input(s, tokens, nullptr, T, pos0, err);
+}
+
+bool Engine::prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0,
+                                std::string& err) {
+    return prefill_input(s, nullptr, embeddings, T, pos0, err);
+}
+
+bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* embeddings, int64_t T, int64_t pos0,
+                           std::string& err) {
+    if (T <= 0) return true;
+    if ((tokens == nullptr) == (embeddings == nullptr)) {
+        err = "mistral5: prefill requires exactly one input source";
+        return false;
+    }
     const Geometry& g = *g_;
     const int64_t E = g.n_embd, ns = g.n_stream, C = g.gdp_head * (g.gdp_d + g.gdp_r * (g.gdp_d + g.gdp_v));
     const int64_t h = g.gdp_head, d = g.gdp_d, v = g.gdp_v, r = g.gdp_r;
@@ -334,9 +349,12 @@ bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, i
     {
         std::vector<float> host((size_t) T * ns * E, 0.f);
         for (int64_t tt = 0; tt < T; ++tt) {
-            // embed_row leaves the dequantized row in h_emb_
-            if (!embed_row(tokens[tt], err)) return false;
-            std::memcpy(&host[(size_t) tt * ns * E], h_emb_.data(), (size_t) E * 4);
+            const float* row = embeddings != nullptr ? embeddings + (size_t) tt * (size_t) E : nullptr;
+            if (row == nullptr) {
+                if (!embed_row(tokens[tt], err)) return false;
+                row = h_emb_.data();
+            }
+            std::memcpy(&host[(size_t) tt * ns * E], row, (size_t) E * 4);
             for (int64_t ss = 1; ss < ns; ++ss)
                 std::memcpy(&host[(size_t) (tt * ns + ss) * E], &host[(size_t) (tt * ns) * E], (size_t) E * 4);
         }

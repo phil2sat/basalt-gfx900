@@ -14,7 +14,7 @@ namespace {
 constexpr int kThreads = 256;
 
 void check(const char* operation) {
-    const hipError_t status = hipGetLastError();
+    const auto status = hipGetLastError();
     if (status != hipSuccess) {
         throw std::runtime_error(std::string("mistral5 vision ") + operation + ": " + hipGetErrorString(status));
     }

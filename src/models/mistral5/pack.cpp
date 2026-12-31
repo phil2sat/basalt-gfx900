@@ -1,5 +1,6 @@
 // src/models/mistral5/pack.cpp - reading the pack's geometry and its block table.
 #include "models/mistral5/pack.hpp"
+#include "basalt/artifact/gguf_reader.hpp"
 
 #include <map>
 
@@ -70,6 +71,26 @@ bool Pack::open(const std::string& path, std::string& err) {
     g.gdp_r = 3;                                    // Householder steps: llama.cpp fixes 3 (ssm_householder_count)
     g.gdp_v = g.gdp_head > 0 ? kv_int(*gguf, "ssm.inner_size") / g.gdp_head : 0;
     if (const core::Json* t = gguf->get("tokenizer.ggml.tokens")) g.n_vocab = t->is_array() ? (int64_t) t->count : 0;
+    {
+        const core::FileRange range = file.range("gguf");
+        if (!range.empty()) {
+            try {
+                basalt::GgufFile source(range.path, range.offset, range.bytes);
+                const basalt::MetaValue* tokens = source.get("tokenizer.ggml.tokens");
+                if (tokens != nullptr && tokens->type == basalt::MetaType::ARRAY &&
+                    tokens->elem == basalt::MetaType::STRING) {
+                    for (size_t i = 0; i < tokens->items.size(); ++i) {
+                        const std::string& token = tokens->items[i].s;
+                        if (token == "[IMG]") g.img_token = (int64_t) i;
+                        else if (token == "[IMG_BREAK]") g.img_break = (int64_t) i;
+                        else if (token == "[IMG_END]") g.img_end = (int64_t) i;
+                    }
+                }
+            } catch (const std::exception&) {
+                // Text-only inference remains available even when tokenizer metadata cannot be reopened.
+            }
+        }
+    }
     g.context_length = kv_int(*gguf, "context_length");
     g.rms_eps = (float) kv_flt(*gguf, "attention.layer_norm_rms_epsilon", 1e-5);
     g.idx_eps = (float) kv_flt(*gguf, "attention.layer_norm_epsilon", 1e-6);

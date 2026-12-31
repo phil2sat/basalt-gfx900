@@ -5,7 +5,7 @@
 
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
-#include "basalt/platform/file.hpp"
+#include "basalt/vision/mmproj.hpp"
 #include "models/mistral5/pack.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
@@ -21,7 +21,6 @@ namespace basalt::models::mistral5 {
 
 namespace {
 
-constexpr int kTypeF32 = 0, kTypeBF16 = 30;
 constexpr int kCell = 28;                 // pixels a merged cell spans (14-pixel patches, 2x2)
 constexpr int kQueryBlock = 256;          // the attention's query rows a pass
 constexpr uint64_t kHipblasWorkspace = 32ull << 20;
@@ -60,7 +59,8 @@ Taps taps(int src, int dst) {
     return t;
 }
 
-bool hip_ok(hipError_t e, const char* what, std::string& err) {
+template <class Status>
+bool hip_ok(Status e, const char* what, std::string& err) {
     if (e == hipSuccess) return true;
     err = std::string(what) + ": " + hipGetErrorString(e);
     return false;
@@ -87,7 +87,9 @@ ImagePlan plan_image(int w, int h, int image_size) {
     return p;
 }
 
-void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar) {
+namespace {
+void preprocess_stats(const vision::Image& src, const ImagePlan& p, const float mean[3], const float stddev[3],
+                      std::vector<float>& planar) {
     const int W = p.w(), H = p.h(), sw = src.w, sh = src.h;
     planar.assign((size_t) 3 * W * H, 0.f);
     std::vector<float> rows((size_t) sh * W * 3);   // the picture resized across, every source row
@@ -116,10 +118,16 @@ void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>
                     for (int k = 0; k < 4; ++k) v += rows[((size_t) ty.at[b + k] * W + x) * 3 + c] * ty.w[b + k];
                 }
                 float n = v / 255.f;
-                n -= kMean[c];
-                n /= kStd[c];
+                n -= mean[c];
+                n /= stddev[c];
                 planar[((size_t) c * H + y) * W + x] = n;
             }
+}
+
+}  // namespace
+
+void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar) {
+    preprocess_stats(src, p, kMean, kStd, planar);
 }
 
 // ---- the encoder
@@ -131,6 +139,8 @@ struct LayerSlices {
 struct ImageEncoder::Impl {
     int W = 0, F = 0, heads = 0, hd = 0, patch = 0, image = 0, layers = 0, E = 0;
     float theta = 1e4f, eps = 1e-5f, text_eps = 1e-5f;
+    float mean[3] = {kMean[0], kMean[1], kMean[2]};
+    float stddev[3] = {kStd[0], kStd[1], kStd[2]};
     LayerSlices ls;
     // the global tensors' offsets in `globals`
     uint64_t g_patch = 0, g_ln_pre = 0, g_pre_proj = 0, g_merger = 0, g_ad_in = 0, g_ad_out = 0, g_bytes = 0;
@@ -188,96 +198,112 @@ uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->host_bytes 
 
 uint64_t ImageEncoder::region_bytes() const { return impl_ ? impl_->carve(nullptr, impl_->max_patches()).bytes : 0; }
 
-bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
-    const Geometry& g = pack.geo;
+bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::string& err) {
+    const vision::Hparams& hp = mmproj.hp();
     auto m = std::make_unique<Impl>();
-    m->W = g.v_width;
-    m->F = g.v_ff;
-    m->heads = g.v_heads;
-    m->hd = g.v_width / g.v_heads;
-    m->patch = g.v_patch;
-    m->image = g.v_image;
-    m->layers = g.v_layers;
-    m->E = g.n_embd;
-    m->theta = g.v_theta;
+    m->W = hp.embd;
+    m->F = hp.ffn;
+    m->heads = hp.heads;
+    m->hd = hp.heads > 0 ? hp.embd / hp.heads : 0;
+    m->patch = hp.patch;
+    m->image = hp.image_size;
+    m->layers = hp.layers;
+    m->E = (int) g.n_embd;
+    m->theta = hp.rope_theta;
+    m->eps = hp.eps > 0.f ? hp.eps : 1e-6f;
     m->text_eps = g.rms_eps;
-    if (m->patch * g.v_merge != kCell || m->hd % 4) {
-        err = "an image encoder of another patch or head size";
+    std::copy(hp.mean, hp.mean + 3, m->mean);
+    std::copy(hp.std, hp.std + 3, m->stddev);
+    if (m->W <= 0 || m->F <= 0 || m->heads <= 0 || m->patch <= 0 || m->image <= 0 || m->layers <= 0 ||
+        m->E <= 0 || m->W % m->heads != 0 || m->patch * hp.merge != kCell || m->hd % 4 ||
+        (hp.proj > 0 && hp.proj != m->E)) {
+        err = "the Pixtral projector geometry is incompatible with Mistral 5 Nano";
         return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (!(m->stddev[c] > 0.f) || !std::isfinite(m->mean[c]) || !std::isfinite(m->stddev[c])) {
+            err = "the Pixtral projector has invalid image normalization metadata";
+            return false;
+        }
     }
     const int W = m->W, F = m->F, E = m->E, pp = 3 * m->patch * m->patch;
     struct Want {
         std::string name;
-        int type;
-        uint64_t bytes;
+        uint64_t elements;
+        bool f32;
         uint64_t* at;
     };
     std::vector<Want> globals = {
-        {"v.patch_embd", kTypeBF16, (uint64_t) W * pp * 2, &m->g_patch},
-        {"v.ln_pre", kTypeF32, (uint64_t) W * 4, &m->g_ln_pre},
-        {"v.pre_proj_norm", kTypeF32, (uint64_t) W * 4, &m->g_pre_proj},
-        {"v.merger", kTypeBF16, (uint64_t) W * W * 4 * 2, &m->g_merger},
-        {"v.adapter_in", kTypeBF16, (uint64_t) E * W * 2, &m->g_ad_in},
-        {"v.adapter_out", kTypeBF16, (uint64_t) E * E * 2, &m->g_ad_out},
+        {"v.patch_embd", (uint64_t) W * pp, true, &m->g_patch},
+        {"v.ln_pre", (uint64_t) W, true, &m->g_ln_pre},
+        {"v.pre_proj_norm", (uint64_t) W, true, &m->g_pre_proj},
+        {"v.merger", (uint64_t) 4 * W * W, false, &m->g_merger},
+        {"v.adapter_in", (uint64_t) E * W, false, &m->g_ad_in},
+        {"v.adapter_out", (uint64_t) E * E, false, &m->g_ad_out},
     };
-    // the patch embedding widened to fp32 (the pixels stay fp32), the rest as stored
     uint64_t o = 0;
     for (Want& w : globals) {
         *w.at = o;
-        o += align(w.name == "v.patch_embd" ? w.bytes * 2 : w.bytes);
+        o += align(w.elements * (w.f32 ? sizeof(float) : sizeof(uint16_t)));
     }
     m->g_bytes = o;
     LayerSlices& ls = m->ls;
     o = 0;
-    auto slice = [&](uint64_t b) {
+    auto slice = [&](uint64_t bytes) {
         const uint64_t at = o;
-        o += align(b);
+        o += align(bytes);
         return at;
     };
-    ls.qkv = slice((uint64_t) 3 * W * W * 2);
-    ls.out = slice((uint64_t) W * W * 2);
-    ls.gate_up = slice((uint64_t) 2 * F * W * 2);
-    ls.down = slice((uint64_t) W * F * 2);
-    ls.attn_norm = slice((uint64_t) W * 4);
-    ls.ffn_norm = slice((uint64_t) W * 4);
+    ls.qkv = slice((uint64_t) 3 * W * W * sizeof(uint16_t));
+    ls.out = slice((uint64_t) W * W * sizeof(uint16_t));
+    ls.gate_up = slice((uint64_t) 2 * F * W * sizeof(uint16_t));
+    ls.down = slice((uint64_t) W * F * sizeof(uint16_t));
+    ls.attn_norm = slice((uint64_t) W * sizeof(float));
+    ls.ffn_norm = slice((uint64_t) W * sizeof(float));
     ls.bytes = o;
     m->host_bytes = m->g_bytes + (uint64_t) m->layers * ls.bytes;
-    if (!hip_ok(hipHostAlloc((void**) &m->host, m->host_bytes, hipHostMallocPortable), "pinning the encoder's weights", err))
+    if (!hip_ok(hipHostAlloc((void**) &m->host, m->host_bytes, hipHostMallocPortable),
+                "pinning the encoder's weights", err))
         return false;
-    auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst) {
-        const TensorRef* t = pack.find(name);
-        if (!t || t->type != type || t->bytes != bytes) {
-            err = name + ": missing or not of the encoder's shape";
+
+    auto copy_tensor = [&](const std::string& name, uint64_t elements, bool f32, uint8_t* dst) {
+        const vision::TensorRef* tensor = mmproj.find(name);
+        if (tensor == nullptr || tensor->elems() != (int64_t) elements) {
+            err = name + ": missing or not of the expected Pixtral tensor shape";
             return false;
         }
-        if (!platform::pread_all(fd, dst, bytes, t->offset)) {
-            err = "reading " + name + " failed";
+        std::vector<float> values;
+        if (!vision::tensor_to_f32(*tensor, values, err)) return false;
+        if (values.size() != (size_t) elements) {
+            err = name + ": converted tensor element count differs";
             return false;
+        }
+        if (f32) {
+            std::memcpy(dst, values.data(), values.size() * sizeof(float));
+            return true;
+        }
+        auto* output = reinterpret_cast<uint16_t*>(dst);
+        for (size_t i = 0; i < values.size(); ++i) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &values[i], sizeof(bits));
+            const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);
+            output[i] = static_cast<uint16_t>((bits + rounding) >> 16);
         }
         return true;
     };
+
     for (const Want& w : globals) {
-        uint8_t* dst = m->host + *w.at;
-        if (!read(w.name, w.type, w.bytes, dst)) return false;
-        if (w.name == "v.patch_embd") {   // widen in place, from the end
-            const uint64_t n = w.bytes / 2;
-            const uint16_t* s = (const uint16_t*) dst;
-            float* d = (float*) dst;
-            for (uint64_t i = n; i-- > 0;) {
-                const uint32_t u = (uint32_t) s[i] << 16;
-                std::memcpy(d + i, &u, 4);
-            }
-        }
+        if (!copy_tensor(w.name, w.elements, w.f32, m->host + *w.at)) return false;
     }
     for (int l = 0; l < m->layers; ++l) {
         uint8_t* base = m->host + m->g_bytes + (uint64_t) l * ls.bytes;
         const std::string b = "v.blk." + std::to_string(l) + ".";
-        if (!read(b + "attn_qkv", kTypeBF16, (uint64_t) 3 * W * W * 2, base + ls.qkv) ||
-            !read(b + "attn_out", kTypeBF16, (uint64_t) W * W * 2, base + ls.out) ||
-            !read(b + "ffn_gate_up", kTypeBF16, (uint64_t) 2 * F * W * 2, base + ls.gate_up) ||
-            !read(b + "ffn_down", kTypeBF16, (uint64_t) W * F * 2, base + ls.down) ||
-            !read(b + "attn_norm", kTypeF32, (uint64_t) W * 4, base + ls.attn_norm) ||
-            !read(b + "ffn_norm", kTypeF32, (uint64_t) W * 4, base + ls.ffn_norm))
+        if (!copy_tensor(b + "attn_qkv", (uint64_t) 3 * W * W, false, base + ls.qkv) ||
+            !copy_tensor(b + "attn_out", (uint64_t) W * W, false, base + ls.out) ||
+            !copy_tensor(b + "ffn_gate_up", (uint64_t) 2 * F * W, false, base + ls.gate_up) ||
+            !copy_tensor(b + "ffn_down", (uint64_t) W * F, false, base + ls.down) ||
+            !copy_tensor(b + "attn_norm", (uint64_t) W, true, base + ls.attn_norm) ||
+            !copy_tensor(b + "ffn_norm", (uint64_t) W, true, base + ls.ffn_norm))
             return false;
     }
     impl_ = std::move(m);
@@ -285,7 +311,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
 }
 
 bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows,
-                          int& n_rows, std::string& err) {
+                          int& n_rows, model::ImageGrid& grid, std::string& err) {
     if (!impl_) {
         err = "no image encoder";
         return false;
@@ -303,11 +329,13 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     }
     const ImagePlan p = plan_image(img.w, img.h, impl_->image);
     std::vector<float> planar;
-    preprocess(img, p, planar);
+    preprocess_stats(img, p, impl_->mean, impl_->stddev, planar);
     std::vector<float> cells;
     if (!run(planar, p, cells, err)) return false;
     const int E = impl_->E;
     n_rows = p.block_rows();
+    grid.nx = p.cols;
+    grid.ny = p.rows;
     rows.resize((size_t) n_rows * E);
     float* o = rows.data();
     for (int y = 0; y < p.rows; ++y) {

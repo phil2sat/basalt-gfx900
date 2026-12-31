@@ -2,7 +2,8 @@
 
 set(_mistral5_kernel_sources
   src/models/mistral5/kernels/ops.cu
-  src/models/mistral5/kernels/prefill_ops.cu)
+  src/models/mistral5/kernels/prefill_ops.cu
+  src/models/mistral5/kernels/vision.cu)
 set_source_files_properties(${_mistral5_kernel_sources} PROPERTIES LANGUAGE HIP)
 add_library(mistral5_kernels STATIC ${_mistral5_kernel_sources})
 target_include_directories(mistral5_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -15,12 +16,14 @@ add_library(model_mistral5 STATIC
   src/models/mistral5/tensor.cpp
   src/models/mistral5/cpu/mat.cpp
   src/models/mistral5/engine.cpp
-  src/models/mistral5/prefill.cpp)
+  src/models/mistral5/prefill.cpp
+  src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
 target_link_libraries(model_mistral5 PUBLIC
   model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
-  model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels ${_gpu_runtime_target})
+  model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels
+  ${_gpu_blas_target} ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   add_executable(mistral5_fp8_e4m3_test tests/models/mistral5/fp8_e4m3_test.cpp)

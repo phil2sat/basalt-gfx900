@@ -70,12 +70,14 @@ public:
     }
 
     int planned_spec(const program::CommonOptions& options) const override {
-        return options.spec_given ? options.spec : 0;
+        (void) options;
+        return 0;
     }
 
     std::optional<int> finish_flags(program::CommonOptions& options) const override {
-        if (options.vision) {
-            basalt::log::error("basalt mistral5", "the GFX900 Mistral5 path currently supports text inference only");
+        if (options.spec_given && options.spec >= 2) {
+            basalt::log::error("basalt mistral5",
+                               "speculative decoding is unavailable: the MTP drafter is a separate GGUF and is not loaded by this runtime");
             return 2;
         }
         if (!options.kv.empty() && options.kv != "bf16" && options.kv != "fp16") {

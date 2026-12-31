@@ -6,6 +6,8 @@
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/pack.hpp"
+#include "models/mistral5/vision.hpp"
+#include "basalt/vision/mmproj.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -21,7 +23,10 @@ model::Result fail(const std::string& msg) { return {model::Status::Error, msg};
 
 }  // namespace
 
-Mistral5Session::Mistral5Session(Engine* engine, SessionState state) : engine_(engine), state_(state) {
+Mistral5Session::Mistral5Session(Engine* engine, SessionState state, ImageEncoder* image_encoder,
+                                 int32_t img_token, int32_t img_break, int32_t img_end)
+    : engine_(engine), state_(state), image_encoder_(image_encoder), img_token_(img_token),
+      img_break_(img_break), img_end_(img_end) {
     const int64_t nv = engine_->n_vocab();
     hipStream_t st = (hipStream_t) engine_->stream();
     if (hipMalloc(&d_bias_, (size_t) nv * 4) != hipSuccess) d_bias_ = nullptr;
@@ -101,6 +106,46 @@ model::Result Mistral5Session::rewind_for(int64_t pos) {
     if (!engine_->session_zero(state_, err)) return fail("mistral5: " + err);
     pos_ = 0;
     seen_.clear();
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows,
+                                                                int& n_rows, model::ImageGrid& grid) {
+    if (image_encoder_ == nullptr || !image_encoder_->staged())
+        return fail("mistral5: the Pixtral image encoder is not loaded");
+    if (img_break_ < 0 || img_end_ < 0 || img_token_ < 0)
+        return fail("mistral5: the pack tokenizer has no [IMG], [IMG_BREAK] or [IMG_END] token");
+    std::string err;
+    std::vector<float> brk, end;
+    if (!engine_->token_embedding(img_break_, brk, err) || !engine_->token_embedding(img_end_, end, err))
+        return fail("mistral5: " + err);
+    if (!image_encoder_->encode(data, bytes, brk.data(), end.data(), rows, n_rows, grid, err))
+        return fail("mistral5: " + err);
+    return {model::Status::Ok, {}};
+}
+
+model::Result Mistral5Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos,
+                                                    model::ImageGrid grid) {
+    if (rows == nullptr || n_rows <= 0 || grid.nx <= 0 || grid.ny <= 0 ||
+        n_rows != grid.ny * (grid.nx + 1))
+        return fail("mistral5: invalid Pixtral image embedding grid");
+    if (img_token_ < 0 || img_break_ < 0 || img_end_ < 0)
+        return fail("mistral5: the image token ids are unavailable");
+    if (model::Result rw = rewind_for(pos); !rw.ok()) return rw;
+    std::string err;
+    int done = 0;
+    while (done < n_rows) {
+        const int64_t take = std::min<int64_t>(g_prefill_chunk, n_rows - done);
+        if (!engine_->prefill_embeddings(state_, rows + (size_t) done * (size_t) engine_->geometry().n_embd,
+                                         take, pos_ + done, err))
+            return fail("mistral5: " + err);
+        done += (int) take;
+    }
+    for (int y = 0; y < grid.ny; ++y) {
+        for (int x = 0; x < grid.nx; ++x) seen_.push_back(img_token_);
+        seen_.push_back(y + 1 == grid.ny ? img_end_ : img_break_);
+    }
+    pos_ += n_rows;
     return {model::Status::Ok, {}};
 }
 
@@ -328,6 +373,8 @@ model::Result Mistral5Session::restore_cells(const std::vector<core::Conversatio
     return {model::Status::Ok, {}};
 }
 
+Mistral5Model::~Mistral5Model() = default;
+
 model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,
                                   std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     std::string err;
@@ -335,6 +382,22 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     pack_ = std::make_unique<Pack>();
     if (!pack_->open(req.paths[0], err)) return fail(err);
     const Geometry& g = pack_->g;
+    image_encoder_.reset();
+    if (req.vision) {
+        core::ModelSources sources;
+        core::model_sources(pack_->file, sources);
+        if (sources.vision.empty())
+            return fail("mistral5: --vision requires a Pixtral projector in vision/mmproj; convert the pack with --mmproj");
+        if (g.img_token < 0 || g.img_break < 0 || g.img_end < 0)
+            return fail("mistral5: the GGUF tokenizer is missing [IMG], [IMG_BREAK] or [IMG_END]");
+        vision::Mmproj mmproj;
+        if (!mmproj.open(sources.vision, err, "pixtral")) return fail("mistral5: " + err);
+        image_encoder_ = std::make_unique<ImageEncoder>();
+        if (!image_encoder_->stage(mmproj, g, err)) {
+            image_encoder_.reset();
+            return fail("mistral5: " + err);
+        }
+    }
     reader_ = std::make_unique<TensorReader>();
     if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
     engine_ = std::make_unique<Engine>();
@@ -376,7 +439,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     for (int i = 0; i < want; ++i) {
         SessionState s;
         if (!engine_->session_new(s, max_ctx, err)) return fail("mistral5: " + err);
-        sessions.push_back(std::make_unique<Mistral5Session>(engine_.get(), s));
+        sessions.push_back(std::make_unique<Mistral5Session>(engine_.get(), s, image_encoder_.get(),
+                                                               (int32_t) g.img_token, (int32_t) g.img_break,
+                                                               (int32_t) g.img_end));
     }
     return {model::Status::Ok, {}};
 }
@@ -385,8 +450,9 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req,
                                     std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (sessions.empty()) return fail("mistral5: no session was planned");
     std::string err;
+    const size_t vision_reserve = image_encoder_ ? (size_t) image_encoder_->region_bytes() : 0;
     if (!engine_->attach(req.pool_workers, req.pool_affinity_given, req.pool_affinity, req.expert_profile, err,
-                         req.expert_cache))
+                         req.expert_cache, vision_reserve))
         return fail("mistral5: " + err);
     return {model::Status::Ok, {}};
 }

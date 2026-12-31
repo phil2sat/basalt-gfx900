@@ -9,6 +9,8 @@
 #pragma once
 
 #include "basalt/vision/preprocess.hpp"
+#include "basalt/vision/mmproj.hpp"
+#include "basalt/model/adapter.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +20,7 @@
 
 namespace basalt::models::mistral5 {
 
-struct Pack;
+struct Geometry;
 
 /// A picture's cells across and down, and the pixel size it is read at (28 pixels a cell).
 struct ImagePlan {
@@ -44,7 +46,7 @@ public:
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
     /// Stages the pack's v.* tensors (read from `fd`).
-    bool stage(const Pack& pack, int fd, std::string& err);
+    bool stage(const vision::Mmproj& mmproj, const Geometry& geometry, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     uint64_t weights_bytes() const;
     /// The device bytes an encode of the largest picture takes.
@@ -52,8 +54,8 @@ public:
 
     /// A picture file's prompt block rows [block_rows][text width]: the [IMG] rows the encoder's, the [IMG_BREAK] and
     /// [IMG_END] rows `brk` and `end` (those tokens' embeddings).
-    bool encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows, int& n_rows,
-                std::string& err);
+    bool encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows,
+                int& n_rows, model::ImageGrid& grid, std::string& err);
     /// The encoder's rows of a planar picture at a plan's size ([rows * cols][text width], cells in raster order).
     bool run(const std::vector<float>& planar, const ImagePlan& p, std::vector<float>& rows, std::string& err);
 

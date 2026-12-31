@@ -5,6 +5,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/model/adapter.hpp"
 #include "models/mistral5/engine.hpp"
+#include "models/mistral5/vision.hpp"
 
 #include <memory>
 #include <vector>
@@ -14,9 +15,13 @@ namespace basalt::models::mistral5 {
 /// One conversation's state: the DeltaProduct mixers' recurrent state, the sparse attention's caches and its indexer.
 class Mistral5Session final : public model::ModelSession {
 public:
-    Mistral5Session(Engine* engine, SessionState state);
+    Mistral5Session(Engine* engine, SessionState state, ImageEncoder* image_encoder = nullptr,
+                    int32_t img_token = -1, int32_t img_break = -1, int32_t img_end = -1);
     ~Mistral5Session() override;
     model::Result decode_window(const model::DecodeRequest& r) override;
+    model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
+                               model::ImageGrid& grid) override;
+    model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid) override;
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     model::Result set_logit_bias(const float* bias) override;
     model::Result resample_row(int row, const float* bias, int32_t& token) override;
@@ -43,6 +48,8 @@ private:
 
     Engine* engine_ = nullptr;
     SessionState state_;
+    ImageEncoder* image_encoder_ = nullptr;
+    int32_t img_token_ = -1, img_break_ = -1, img_end_ = -1;
     int64_t pos_ = 0;
     std::vector<float> logits_;   ///< host copy of the last row's logits
     std::vector<int32_t> seen_;   ///< the tokens consumed so far (the penalty history)
@@ -59,6 +66,7 @@ private:
 /// The weights and the sessions the pack's metadata describes.
 class Mistral5Model final : public model::LoadedModel {
 public:
+    ~Mistral5Model() override;
     const model::ModelDesc& desc() const override { return desc_; }
     model::Result plan(const model::LoadRequest& req, core::LoadPlan& reads,
                        std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;
@@ -70,6 +78,7 @@ private:
     std::unique_ptr<Pack> pack_;
     std::unique_ptr<TensorReader> reader_;
     std::unique_ptr<Engine> engine_;
+    std::unique_ptr<ImageEncoder> image_encoder_;
 };
 
 }  // namespace basalt::models::mistral5

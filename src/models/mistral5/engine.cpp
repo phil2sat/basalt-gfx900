@@ -122,7 +122,7 @@ const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
 }
 
 bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
-                    const std::string& profile, std::string& err, int expert_cache) {
+                    const std::string& profile, std::string& err, int expert_cache, size_t vision_reserve_bytes) {
     // pool_workers <= 0: the engine's own plan (auto_pool_workers: one worker per physical core but the host
     // thread's - qwen4exp's count, 3 + the host thread on a 4-core CPU)
     // like qwen4's serve on one card: no PCIe share by default, the misses run in the CPU pool while the GPU runs the
@@ -144,7 +144,7 @@ bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAff
             basalt::log::warn("basalt mistral5", "experts: no grouped hit buffers, per-expert launches");
         }
     }
-    if (!experts_open(pool_workers, affinity_given, affinity, expert_cache, err)) return false;
+    if (!experts_open(pool_workers, affinity_given, affinity, expert_cache, vision_reserve_bytes, err)) return false;
     if (!prefill_prepare(err)) return false;
     {   // the routing doorbell's mapped buffers
         const int64_t L = g_->latent, K = g_->n_expert_used;
@@ -188,7 +188,7 @@ bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAff
 }
 
 bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
-                          int expert_cache, std::string& err) {
+                          int expert_cache, size_t vision_reserve_bytes, std::string& err) {
     const Geometry& g = *g_;
     core::ModelSources srcs;
     core::model_sources(pack_->file, srcs);
@@ -246,9 +246,11 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
     }
     const size_t reserve = (size_t) 1024 << 20;   // the session's buffers and the serve's checkpoints
     const int64_t max_blob = (int64_t) lay.max_blob;
-    // the prompt chunk's workspace is allocated beside the cache at attach: it comes off the free figure here
     const size_t pf_bytes = prefill_bytes();
-    const size_t avail = free_b > reserve + pf_bytes ? free_b - reserve - pf_bytes : 0;
+    size_t avail = free_b;
+    avail = avail > reserve ? avail - reserve : 0;
+    avail = avail > pf_bytes ? avail - pf_bytes : 0;
+    avail = avail > vision_reserve_bytes ? avail - vision_reserve_bytes : 0;
     int64_t slots = (int64_t) (avail / (size_t) max_blob);
     // mistral5's default is the auto size (0 or -1); an explicit N caps it; MISTRAL5_NO_CACHE=1 is the all-CPU test
     if (expert_cache > 0 && expert_cache < slots) slots = expert_cache;
@@ -676,6 +678,13 @@ bool Engine::embed_row(int32_t tok, std::string& err) {
     }
     return !ck(hipMemcpyAsync(d_emb_, h_emb_.data(), (size_t) r.ne0 * 4, hipMemcpyHostToDevice,
                                (hipStream_t) stream_), "emb h2d", err);
+}
+
+bool Engine::token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err) {
+    if (!embed_row(tok, err)) return false;
+    if (ck(hipStreamSynchronize((hipStream_t) stream_), "image token embedding sync", err)) return false;
+    embedding.assign(h_emb_.begin(), h_emb_.begin() + g_->n_embd);
+    return true;
 }
 
 void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const {

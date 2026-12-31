@@ -48,6 +48,9 @@ struct Geometry {
     float idx_eps = 1e-6f;
     float expert_scale = 0.f;     ///< 3.16
     float relu_cap = 16.f;
+    int64_t img_token = -1;
+    int64_t img_break = -1;
+    int64_t img_end = -1;
 };
 
 struct Pack {
