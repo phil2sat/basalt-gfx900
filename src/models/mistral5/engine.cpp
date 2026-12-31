@@ -768,7 +768,10 @@ void Engine::proj(const std::string& name, const float* xq, float* y, int64_t n_
         GemvStat& st = gemv_stats_[name];
         st.ms += ms;
         ++st.calls;
-        st.bytes += (int64_t) kernels::native_mmvq_weight_bytes(r.type, (int) r.ne0, (int) n_out);
+        const size_t row_bytes = kernels::native_mmvq_supported(r.type)
+                                     ? kernels::native_mmvq_weight_bytes(r.type, (int) r.ne0, 1)
+                                     : kernels::iq_row_bytes(r.type, r.ne0);
+        st.bytes += (int64_t) row_bytes * n_out;
     }
 }
 
