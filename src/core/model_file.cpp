@@ -203,7 +203,7 @@ struct JsonParser {
         v.f = std::strtod(tok.c_str(), nullptr);
         return true;
     }
-    bool value(Json& v, int depth) {
+    bool value(Json& v, int depth, bool keep_array = false) {
         if (depth > 64) return fail("nesting too deep");
         ws();
         if (p >= end) return fail("unexpected end");
@@ -222,7 +222,7 @@ struct JsonParser {
                 if (p >= end || *p != ':') return fail("expected ':'");
                 ++p;
                 Json child;
-                if (!value(child, depth + 1)) return false;
+                if (!value(child, depth + 1, key == "tokenizer.ggml.tokens")) return false;
                 v.members[std::move(key)] = std::move(child);
                 ws();
                 if (p < end && *p == ',') { ++p; continue; }
@@ -238,7 +238,7 @@ struct JsonParser {
             for (;;) {
                 Json child;
                 if (!value(child, depth + 1)) return false;
-                if (v.items.size() < Json::kJsonArrayKeep) v.items.push_back(std::move(child));
+                if (keep_array || v.items.size() < Json::kJsonArrayKeep) v.items.push_back(std::move(child));
                 ++v.count;
                 ws();
                 if (p < end && *p == ',') { ++p; continue; }
