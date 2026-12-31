@@ -1834,8 +1834,8 @@ void ArenaExpertSource::close() {
 }
 
 void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
-    if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return;
     const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (!map_ || layer < 0 || layer >= lay.n_layers || expert < 0 || expert >= n_expert_) return;
     const uint64_t bytes = lay.blob_bytes(layer);
     if (bytes == 0) return;
     map_.prefetch(lay.blob_offset(layer, expert), bytes);
@@ -1844,16 +1844,16 @@ void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
 // Only the pages wholly inside the blob: a page shared with a neighbour the CPU may still read stays (see
 // MappedFile::release).
 uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
-    if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return 0;
     const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (!map_ || layer < 0 || layer >= lay.n_layers || expert < 0 || expert >= n_expert_) return 0;
     const uint64_t bytes = lay.blob_bytes(layer);
     if (bytes == 0) return 0;
     return map_.release(lay.blob_offset(layer, expert), bytes);
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
-    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return false;
     const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (base_ == nullptr || layer < 0 || layer >= lay.n_layers || expert < 0 || expert >= n_expert_) return false;
     const uint64_t bytes = lay.blob_bytes(layer);
     if (bytes == 0) return false;
     return lay.blob_offset(layer, expert) + bytes <= pinned_bytes_;
