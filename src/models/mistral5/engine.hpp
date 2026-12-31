@@ -49,7 +49,7 @@ public:
     ~Engine();
     /// plan: allocates the VRAM slabs and queues the pack's gguf section as LoadPlan items (the loader reads it).
     bool open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err);
-    /// attach (the reads have landed): the f16/bf16/2-bit parameters into f32, then the experts the qwen4exp way:
+    /// attach (the reads have landed): widen only the F32 helper parameters, then open the expert RAM/mmap source:
     /// the process-wide layout (expert_layout_load_text), the RAM arena source (core::ArenaExpertSource; the mapped
     /// source when the machine cannot hold the section), the VRAM slot cache (core::ExpertCache), the CPU worker
     /// pool (kernels::cpu::ExpertPool), and the profile's placement.
@@ -141,7 +141,7 @@ private:
                       size_t vision_reserve_bytes, std::string& err);
     double pool_ms_ = 0;      ///< MISTRAL5_POOL_TIME: the CPU pool's time in the token's moe_ calls
     TRef t(const std::string& name) const;
-    const float* f(const std::string& name) const;   ///< an f32 device pointer (f16/bf16/2-bit converted at open)
+    const float* f(const std::string& name) const;   ///< an F32 device pointer; only helper parameters are widened
     bool embed_row(int32_t tok, std::string& err);
     /// y = W x for one token, through native_mmvq (x's Q8_1 scratch already holds x).
     void proj(const std::string& name, const float* xq, float* y, int64_t n_out, std::string& err) const;
