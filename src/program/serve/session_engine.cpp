@@ -1280,7 +1280,7 @@ Flow SessionRequest::prepare_image() {
         // a run is one record's rows: a picture, or one two-frame group of a video (groups sit between their times)
         int64_t run = 0;
         while (i + run < n && run < hdr[1] && ids[(size_t) (i + run)] == ids[(size_t) i]) ++run;
-        if (hdr[1] != run || (i + run < n && ids[(size_t) (i + run)] == ids[(size_t) i])) { bad = "the prompt and its images do not match"; break; }
+        if (hdr[1] != run) { bad = "the prompt and its images do not match"; break; }
         Block b;
         b.at = i;
         b.n_rows = hdr[1];

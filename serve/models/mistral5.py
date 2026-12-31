@@ -169,6 +169,7 @@ class Mistral5(Dialect):
     think_open = THINK_OPEN
     reasoning_close = THINK_CLOSE
     image_pad = "[IMG]"
+    image_start = ""        # Mistral 5 writes one [IMG] marker per picture, without a vision-start token
     # chat_template.jinja: tools, several calls per turn, reasoning effort low/high/max, a system turn
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,
             "supports_system_role": True, "supports_preserve_reasoning": False}
