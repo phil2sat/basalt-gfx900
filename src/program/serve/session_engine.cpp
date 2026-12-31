@@ -1284,7 +1284,9 @@ Flow SessionRequest::prepare_image() {
         Block b;
         b.at = i;
         b.n_rows = hdr[1];
-        if (hdr[2] > 0 && hdr[3] > 0 && (int64_t) hdr[2] * hdr[3] == hdr[1]) b.grid = {hdr[2], hdr[3]};
+        if (hdr[2] > 0 && hdr[3] > 0 &&
+            ((int64_t) hdr[2] * hdr[3] == hdr[1] || (int64_t) hdr[3] * (hdr[2] + 1) == hdr[1]))
+            b.grid = {hdr[2], hdr[3]};
         b.rows.resize((size_t) hdr[1] * (size_t) hdr[4]);
         if (!ef.read((char*) b.rows.data(), (std::streamsize) (b.rows.size() * sizeof(float)))) { bad = "short embeddings file"; break; }
         const int64_t grid[3] = {hdr[1], hdr[2], hdr[3]};
