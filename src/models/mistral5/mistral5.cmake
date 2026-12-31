@@ -25,6 +25,11 @@ target_link_libraries(model_mistral5 PUBLIC
   model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels
   ${_gpu_blas_target} ${_gpu_runtime_target})
 
+option(MISTRAL5_TOKEN_TIME "Mistral5: log every decoded token's mixer/MoE/dense/head time (syncs the GPU)" OFF)
+if(MISTRAL5_TOKEN_TIME)
+  target_compile_definitions(model_mistral5 PRIVATE BASALT_MISTRAL5_TOKEN_TIME)
+endif()
+
 if(BUILD_TESTING)
   add_executable(mistral5_fp8_e4m3_test tests/models/mistral5/fp8_e4m3_test.cpp)
   target_include_directories(mistral5_fp8_e4m3_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

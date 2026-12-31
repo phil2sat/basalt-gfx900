@@ -1173,7 +1173,11 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
     const Geometry& g = *g_;
     const int64_t E = g.n_embd, ns = g.n_stream;
     auto S = (hipStream_t) stream_;
+#if defined(BASALT_MISTRAL5_TOKEN_TIME)
+    static const bool tt = true;   // built with -DMISTRAL5_TOKEN_TIME=ON
+#else
     static const bool tt = std::getenv("MISTRAL5_TOKEN_TIME") != nullptr;
+#endif
     double t_mix = 0, t_moe = 0, t_dense = 0, t_head = 0;
     auto now = [&]() {
         if (tt && ck(hipStreamSynchronize(S), "token timing sync", err))
