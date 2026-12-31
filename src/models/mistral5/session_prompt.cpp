@@ -3,6 +3,7 @@
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/device_copy.hpp"
+#include "basalt/log.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
@@ -69,6 +70,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         const int left = r.n_tokens - t0;
         const int n = left > 2 * kRows ? std::min(PromptPath::kChunk, left) : std::min(kRows, left);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
+        basalt::log::info("basalt mistral5", "prompt: %d rows at %lld of a %d-token piece, %s", n, (long long) at, r.n_tokens,
+                          n > kRows ? "prompt path" : "decode window");
         const bool ok = n > kRows ? chunk(r.tokens + t0, nullptr, n, at, err) : forward(r.tokens + t0, n, at, 0, nullptr, err);
         if (!ok) return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
