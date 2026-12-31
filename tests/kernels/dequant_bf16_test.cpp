@@ -66,6 +66,29 @@ int main(int argc, char** argv) {
             const int64_t rows = (std::min<int64_t>)(4, (int64_t) t.shape[1]);
             const int64_t row_bytes = cols / be * bb;
             const uint8_t* host = (const uint8_t*) gguf.tensor_data(t);
+            if (type == 30) {
+                void* d_blocks = nullptr;
+                uint16_t* d_h = nullptr;
+                if (hipMalloc(&d_blocks, (size_t) (rows * row_bytes)) != hipSuccess ||
+                    hipMalloc(&d_h, (size_t) (rows * cols) * 2) != hipSuccess ||
+                    hipMemcpy(d_blocks, host, (size_t) (rows * row_bytes), hipMemcpyHostToDevice) != hipSuccess) {
+                    std::fprintf(stderr, "type 30: could not allocate or upload BF16 fixture\\n");
+                    return 2;
+                }
+                basalt::kernels::dequant_bf16(type, d_blocks, 0, rows, cols, d_h, nullptr);
+                std::vector<uint16_t> gh((size_t) (rows * cols));
+                const hipError_t copy = hipMemcpy(gh.data(), d_h, gh.size() * sizeof(uint16_t), hipMemcpyDeviceToHost);
+                hipFree(d_blocks);
+                hipFree(d_h);
+                const bool ok = copy == hipSuccess &&
+                                std::memcmp(gh.data(), host, gh.size() * sizeof(uint16_t)) == 0;
+                ++checked;
+                done[type] = true;
+                if (!ok) ++fails;
+                std::printf("type 30  %-40s %lld x %lld: BF16 identity copy %s\\n",
+                            t.name.c_str(), (long long) rows, (long long) cols, ok ? "ok" : "FAIL");
+                continue;
+            }
             void* d_blocks = nullptr;
             float* d_f = nullptr;
             uint16_t* d_h = nullptr;
