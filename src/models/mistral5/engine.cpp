@@ -310,6 +310,13 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
                 return false;
         }
     }
+    spill_ = {};
+    if (esrc_ == &file_src_) {   // no RAM arena: what the card's slots do not hold, only the file holds
+        spill_.total = (int64_t) n_moe_ * g.n_expert;
+        spill_.experts = std::max<int64_t>(0, spill_.total - (int64_t) cache_.slots());
+        spill_.bytes = (uint64_t) lay.total > (uint64_t) cache_.bytes() ? (uint64_t) lay.total - (uint64_t) cache_.bytes() : 0;
+        program::warn_spill(spill_, "");
+    }
     heat_.assign((size_t) g.n_block * (size_t) g.n_expert, 0.f);
     // the CPU worker pool for the misses
     pool_ = std::make_unique<kernels::cpu::ExpertPool>(
@@ -1031,6 +1038,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             err = "mistral5: no blob for block " + std::to_string(l) + " expert " + std::to_string(e);
             return false;
         }
+        if (esrc_ == &file_src_) ++files_;
         // compulsory miss: a free slot is taken and filled on the compute stream; the fill and the kernel are on one
         // stream in that order, so it is a GPU hit in this call (qwen4exp's expert_hit_run)
         const int32_t cand = cache_.valid() ? cache_.admit(moe_layer_[(size_t) l], e) : core::kNotResident;

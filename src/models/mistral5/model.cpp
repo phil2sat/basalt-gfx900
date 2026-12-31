@@ -268,6 +268,7 @@ Mistral5Session::ExpertCounts Mistral5Session::expert_counts() const {
     c.hits = engine_->expert_hits();
     c.lookups = engine_->expert_lookups();
     c.offloaded = engine_->expert_offloaded();
+    c.files = engine_->expert_file_reads();
     return c;
 }
 
@@ -289,7 +290,7 @@ std::string Mistral5Session::info_words() const {
     const long long slots = (long long) engine_->cache_slots();
     std::snprintf(buf, sizeof buf, "expert_slots=%lld expert_slots_primary=%lld ram_experts_mib=%lld kv=f32",
                   slots, slots, (long long) (engine_->expert_ram_bytes() >> 20));
-    return buf;
+    return std::string(buf) + " " + program::spill_words(engine_->expert_spill());   // the UI's SSD tier
 }
 
 size_t Mistral5Session::running_bytes() const { return engine_->fixed_bytes(); }

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/program/expert_spill.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/expert_source.hpp"
@@ -85,6 +86,9 @@ public:
     int64_t expert_hits() const { return hits_; }
     int64_t expert_lookups() const { return hits_ + admitted_ + refused_; }
     int64_t expert_offloaded() const { return offloaded_; }
+    /// Decode lookups served from the mapped section (the SSD, or the OS file cache), and the experts only the file holds.
+    int64_t expert_file_reads() const { return files_; }
+    const program::ExpertSpill& expert_spill() const { return spill_; }
     int64_t cache_slots() const { return cache_.slots(); }
     /// The experts in system RAM (the arena's 22.7 GiB); 0 when the section is file-mapped instead.
     int64_t expert_ram_bytes() const { return ram_bytes_; }
@@ -209,6 +213,8 @@ private:
     int64_t hits_ = 0, admitted_ = 0, refused_ = 0, offloaded_ = 0, misses_ = 0, lookups_ = 0;
     int pcie_num_ = -1;  ///< pcie_frac * 256: share of a layer's distinct misses the GPU reads over PCIe (-1: default)
     int64_t ram_bytes_ = 0;
+    int64_t files_ = 0;
+    program::ExpertSpill spill_;
     std::vector<float> heat_;         ///< [block][expert] decayed routing count (the adaptive tier's heat)
     void* copy_stream_ = nullptr;     ///< the expert cache's fills run here (never in the token's way)
     void* ev_main_ = nullptr;         ///< the token stream, once, for the copies to wait on
