@@ -1,5 +1,6 @@
 // src/models/mistral5/engine.cpp
 #include "models/mistral5/engine.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/ggml/ggml.h"
@@ -983,6 +984,8 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         }
     }
     if (!mark(4)) return false;   // the routing to the host (doorbell)
+    basalt::core::progress_beat();   // the GPU reached this layer: a token over a mapped section can outlast WATCHDOG_S
+    basalt::core::progress_tick();
 
     if (ck(hipMemsetAsync(d_comb_, 0, (size_t) L * 4, S), "clearing MoE combination buffer", err))
         return false;

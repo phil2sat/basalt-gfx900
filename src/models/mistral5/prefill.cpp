@@ -3,6 +3,7 @@
 // grouped by expert: their blobs streamed into a VRAM staging ring and multiplied by iq_mmvq with one column a
 // routed row (so one blob read serves every row that routes to it).
 #include "models/mistral5/engine.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/log.hpp"
@@ -637,7 +638,13 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                             if (P.cpu_need[(size_t) tt])
                                 kernels::cpu::native_quant_act(nf, P.h_latent.data() + (size_t) tt * L,
                                                                P.cpu_nact.data() + (size_t) tt * actb);
-                        pool->run_split_multi_native(nf, P.cpu_jobs.data(), (int) P.cpu_jobs.size());
+                        // a few experts at a time: a whole layer from a mapped section can outlast WATCHDOG_S
+                        constexpr int kBeatJobs = 8;
+                        const int nj = (int) P.cpu_jobs.size();
+                        for (int j = 0; j < nj; j += kBeatJobs) {
+                            pool->run_split_multi_native(nf, P.cpu_jobs.data() + j, std::min(kBeatJobs, nj - j));
+                            basalt::core::progress_beat();
+                        }
                     });
                 }
                 auto cstream = (hipStream_t) P.copy_stream;
@@ -660,6 +667,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                             ck(hipEventRecord((hipEvent_t) P.ev_ready[r], cstream),
                                "recording prefill expert upload", err))
                             return false;
+                        basalt::core::progress_beat();   // a mapped expert is read from the disk here
                     }
                     return true;
                 };
@@ -764,7 +772,13 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                               (int) ns, stream_);
         }
         if (!err.empty()) return false;
+        // the serve watchdog: a chunk reports only when every block has run
+        if (ck(hipStreamSynchronize(S), "prefill block sync", err)) return false;
+        basalt::core::progress_beat();
+        basalt::core::progress_tick();
     }
+    basalt::log::info("basalt mistral5", "prefill: %lld rows at %lld in %.1f s", (long long) T, (long long) pos0,
+                      w_ms(w_start, std::chrono::steady_clock::now()) / 1000.0);
     if (pf_time_on()) {
         if (ck(hipStreamSynchronize(S), "prefill timing end sync", err)) return false;
         basalt::log::info("mistral5 prefill time",
