@@ -1005,6 +1005,16 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     int32_t miss_j[64];
     int nmiss = 0, ncpu = 0;
     std::vector<Miss> misses;
+    // a mapped section: this layer's experts off the card are read from the disk together, not one page fault at a time
+    if (esrc_ != nullptr) {
+        int32_t want[64];
+        int m = 0;
+        for (int64_t j = 0; j < K && m < 64; ++j) {
+            const int32_t e = (int32_t) db_hids_[(size_t) j];
+            if (!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], e) < 0) want[m++] = e;
+        }
+        if (m > 0) esrc_->advise_cpu(l, want, m);
+    }
     for (int64_t j = 0; j < K; ++j) {
         const int64_t e = db_hids_[(size_t) j];
         const float wj = db_hw_[(size_t) j];
