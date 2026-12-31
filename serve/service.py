@@ -1132,11 +1132,12 @@ class Service:
         if not gen:
             # Templates without a generation prompt still continue the final assistant message.
             # Convert the client's generic thinking opener to the model's native marker when needed.
-            native_mark = self.literals.get(self.dialect.think_open) if self.dialect.think_open else None
-            for tag in (mark, "<think>", native_mark, self.dialect.think_open):
-                if tag and cont.startswith(tag):
-                    cont = cont[len(tag):]
-                    return cont, bool(self.dialect.think_open)
+            if self.dialect.think_open:
+                native_mark = self.literals.get(self.dialect.think_open)
+                for tag in (mark, "<think>", native_mark, self.dialect.think_open):
+                    if tag and cont.startswith(tag):
+                        cont = cont[len(tag):]
+                        return cont, True
             return cont, False
         opens = gen.endswith("<think>") or gen.endswith("<think>\n")
         if opens:
