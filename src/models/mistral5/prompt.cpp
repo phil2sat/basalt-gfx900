@@ -4,6 +4,7 @@
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -243,10 +244,12 @@ void PromptPath::issue(int l) {
     const int b = l & 1;
     const uint64_t slot = m_.stage_slot();
     runtime::require(hipStreamWaitEvent(copy_, done_[b], 0), "waiting for prompt staging reuse");
-    for (const Staged& x : ram_[(size_t) l])
+    for (const Staged& x : ram_[(size_t) l]) {
         runtime::require(hipMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * slot, x.host, x.bytes,
                                         hipMemcpyHostToDevice, copy_),
                          "copying a prompt expert");
+        core::progress_beat();   // a mapped expert is read from the disk here
+    }
     runtime::require(hipEventRecord(copied_[b], copy_), "recording prompt expert copies");
 }
 
