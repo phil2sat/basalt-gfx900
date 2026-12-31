@@ -1,7 +1,6 @@
 // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
 // blocks' launches and the draw.
 #include "models/mistral5/session_internal.hpp"
-#include "basalt/core/progress.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -208,14 +207,6 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
-    // The serve watchdog: a prompt chunk runs every layer before it reports, and with experts read from a mapped file that
-    // takes minutes.  Each layer beats once the GPU has finished it, so a wait that stops still ends the engine.
-    const auto layer_done = [&] {
-        if (rows <= kRows) return;
-        runtime::require(hipStreamSynchronize(stream_), "waiting for a prompt layer");
-        core::progress_beat();
-        core::progress_tick();
-    };
     for (const BlockWeights& b : m_.blocks()) {
         if (b.b.kind == Kind::Mlp) {
             read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
@@ -223,7 +214,6 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
             bk::softcap_relu2(w.ffh, w.ffh, (int64_t) rows * b.up.rows, g_.clamp, stream_);
             mx8(w, b.down, w.ffh, rows, w.upd);
             write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
-            layer_done();
             continue;
         }
         if (b.moe.layer >= 0) read_norm(w.streams, b.moe.read, b.moe.norm, eps, rows, E, w.xr, stream_);
@@ -231,16 +221,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window);
         else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
         write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
-        if (b.moe.layer < 0) {
-            layer_done();
-            continue;
-        }
+        if (b.moe.layer < 0) continue;
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
         moe(w, b.moe, w.xr, rows, true, w.routed);
         shared_expert(w, b.moe, w.xf, rows, w.upd);
         bk::add_values(w.routed, w.upd, w.upd, (int64_t) rows * E, stream_);
         write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
-        layer_done();
     }
     read_norm(w.streams, m_.readout(), m_.output_norm(), eps, rows, E, w.hn, stream_);
     if (window)

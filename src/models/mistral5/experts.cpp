@@ -1,7 +1,6 @@
 // src/models/mistral5/experts.cpp - see experts.hpp.
 #include "models/mistral5/experts.hpp"
 
-#include "basalt/core/progress.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/log.hpp"
@@ -133,9 +132,6 @@ struct TierExperts::Impl {
                 ring.store(0, std::memory_order_relaxed);
                 run((int) (w >> 8 & 0xffu), (int) (w >> 16));
                 fin.store(visit, std::memory_order_release);
-                // The GPU reached this layer of a window: a window over a mapped section can outlast WATCHDOG_S.
-                core::progress_beat();
-                core::progress_tick();
                 busy = std::chrono::steady_clock::now();
                 continue;
             }
