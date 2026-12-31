@@ -1714,13 +1714,33 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     uint64_t arena_hash = 0;
     if (!shared_arena_file.empty() && !shared_arena_range_hash(files_in, lay, arena_hash, err)) return false;
 
-    // one layer per registration slice, so no expert straddles two registrations.  The arena is one blob
-    // longer than the file: a copy of a whole VRAM slot (the largest blob) may then start at any expert.
-    std::vector<uint64_t> bounds, loff, lbytes;
+    // One non-empty expert layer per registration slice, so no expert straddles registrations. Sparse MoE blocks
+    // have no section bytes and therefore do not create a slice. The arena is one blob longer than the file: a copy
+    // of a whole VRAM slot (the largest blob) may then start at any expert.
+    std::vector<uint64_t> bounds, loff((size_t) n_layers, 0), lbytes((size_t) n_layers, 0);
+    uint64_t layout_at = 0;
     for (int64_t l = 0; l < n_layers; ++l) {
-        bounds.push_back(lay.layer_offset(l));
-        loff.push_back(lay.layer_offset(l));
-        lbytes.push_back(lay.blob_bytes(l) * (uint64_t) n_expert);
+        const uint64_t per_expert = lay.blob_bytes(l);
+        if (per_expert == 0) continue;
+        if (lay.layer_offset(l) != layout_at ||
+            per_expert > std::numeric_limits<uint64_t>::max() / (uint64_t) n_expert) {
+            err = "ArenaExpertSource: the native expert layout is invalid at layer " + std::to_string(l);
+            return false;
+        }
+        const uint64_t layer_bytes = per_expert * (uint64_t) n_expert;
+        if (layout_at > want || layer_bytes > want - layout_at) {
+            err = "ArenaExpertSource: the native expert layout exceeds its declared size at layer " +
+                  std::to_string(l);
+            return false;
+        }
+        bounds.push_back(layout_at);
+        loff[(size_t) l] = layout_at;
+        lbytes[(size_t) l] = layer_bytes;
+        layout_at += layer_bytes;
+    }
+    if (layout_at != want || bounds.empty()) {
+        err = "ArenaExpertSource: the sparse expert layout has an inconsistent size";
+        return false;
     }
     bounds.push_back(want);
     PinnedArena* a = new PinnedArena(want + (uint64_t) blob, bounds, shared_arena_file,
@@ -1743,6 +1763,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     LoadPlan arena_plan;
     const int arena_file = arena_plan.file_fd(fd);
     for (size_t l = 0; l < (size_t) n_layers; ++l) {
+        if (lbytes[l] == 0) continue;
         LoadItem it;
         it.file = arena_file;
         it.off = files_in.experts.offset + loff[l];
@@ -1764,19 +1785,32 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     arena_ = a;
     base_ = a->data();
     pinned_bytes_ = a->registered_bytes;
-    // device aliases of the mapped registration, for the PCIe share of the misses
-    dev_slice_.clear();
+    // Device aliases are indexed by model block, not by the compact list of MoE slices.
+    dev_slice_.assign((size_t) n_layers, nullptr);
     slice_bytes_ = a->slice_bytes;
     if (a->registered_bytes > 0) {
-        std::vector<uint64_t> starts = a->slice_bytes > 0 ? a->slice_starts : std::vector<uint64_t>{0};
-        for (uint64_t off : starts) {
+        if (a->slice_bytes == 0) {
             void* d = nullptr;
-            if (hipHostGetDevicePointer(&d, (void*) (base_ + off), 0) != hipSuccess) {
-                (void) (void) hipGetLastError();
+            if (hipHostGetDevicePointer(&d, (void*) base_, 0) != hipSuccess) {
+                (void) hipGetLastError();
                 dev_slice_.clear();
-                break;
+            } else {
+                dev_slice_[0] = (const uint8_t*) d;
             }
-            dev_slice_.push_back((const uint8_t*) d);
+        } else {
+            for (uint64_t off : a->slice_starts) {
+                void* d = nullptr;
+                if (hipHostGetDevicePointer(&d, (void*) (base_ + off), 0) != hipSuccess) {
+                    (void) hipGetLastError();
+                    std::fill(dev_slice_.begin(), dev_slice_.end(), nullptr);
+                    break;
+                }
+                const auto it = std::find(loff.begin(), loff.end(), off);
+                if (it != loff.end()) {
+                    const size_t layer = (size_t) (it - loff.begin());
+                    if (lbytes[layer] != 0) dev_slice_[layer] = (const uint8_t*) d;
+                }
+            }
         }
     }
     blobs_ = n_layers * n_expert;
@@ -1801,7 +1835,9 @@ void ArenaExpertSource::close() {
 void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
     if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    map_.prefetch(lay.blob_offset(layer, expert), lay.blob_bytes(layer));
+    const uint64_t bytes = lay.blob_bytes(layer);
+    if (bytes == 0) return;
+    map_.prefetch(lay.blob_offset(layer, expert), bytes);
 }
 
 // Only the pages wholly inside the blob: a page shared with a neighbour the CPU may still read stays (see
@@ -1809,28 +1845,35 @@ void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
 uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
     if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return 0;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    return map_.release(lay.blob_offset(layer, expert), lay.blob_bytes(layer));
+    const uint64_t bytes = lay.blob_bytes(layer);
+    if (bytes == 0) return 0;
+    return map_.release(lay.blob_offset(layer, expert), bytes);
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
     if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return false;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    return lay.blob_offset(layer, expert) + lay.blob_bytes(layer) <= pinned_bytes_;
+    const uint64_t bytes = lay.blob_bytes(layer);
+    if (bytes == 0) return false;
+    return lay.blob_offset(layer, expert) + bytes <= pinned_bytes_;
 }
 
 const uint8_t* ArenaExpertSource::device_alias(int64_t layer, int64_t expert) const {
-    if (dev_slice_.empty() || !pinned(layer, expert)) return nullptr;
+    if (dev_slice_.empty() || layer < 0 || (size_t) layer >= dev_slice_.size() || !pinned(layer, expert))
+        return nullptr;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    if (slice_bytes_ == 0) return dev_slice_[0] + lay.blob_offset(layer, expert);
-    // one registration slice per layer
-    if ((size_t) layer >= dev_slice_.size()) return nullptr;
-    return dev_slice_[(size_t) layer] + (uint64_t) expert * lay.blob_bytes(layer);
+    if (slice_bytes_ == 0)
+        return dev_slice_[0] != nullptr ? dev_slice_[0] + lay.blob_offset(layer, expert) : nullptr;
+    const uint8_t* base = dev_slice_[(size_t) layer];
+    return base != nullptr ? base + (uint64_t) expert * lay.blob_bytes(layer) : nullptr;
 }
 
 const uint8_t* ArenaExpertSource::resident_blob(int64_t layer, int64_t expert) const {
     if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || layer * n_expert_ + expert >= blobs_)
         return nullptr;
-    return base_ + basalt::kernels::cpu::expert_layout().blob_offset(layer, expert);
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (lay.blob_bytes(layer) == 0) return nullptr;
+    return base_ + lay.blob_offset(layer, expert);
 }
 
 const uint8_t* ArenaExpertSource::blob(int64_t layer, int64_t expert) {
@@ -1838,10 +1881,11 @@ const uint8_t* ArenaExpertSource::blob(int64_t layer, int64_t expert) {
     if (layer < 0 || expert < 0 || expert >= n_expert_) return nullptr;
     const int64_t idx = layer * n_expert_ + expert;
     if (idx < 0 || idx >= blobs_) return nullptr;
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (lay.blob_bytes(layer) == 0) return nullptr;
     ++reads_;
-    // Pointer arithmetic into resident memory.  No fault, no copy, no mapping - which is the entire point of
-    // this class over `FileExpertSource`.
-    return base_ + basalt::kernels::cpu::expert_layout().blob_offset(layer, expert);
+    // Pointer arithmetic into resident memory. No fault, no copy, no mapping.
+    return base_ + lay.blob_offset(layer, expert);
 }
 
 }  // namespace basalt::core
