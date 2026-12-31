@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
@@ -258,6 +259,7 @@ const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 }  // namespace
 
 bool dequant_bf16_supported(int ggml_type) noexcept {
+    if (ggml_type == 30) return true;  // already-BF16 rows are copied unchanged
     int a, b;
     return geometry(ggml_type, a, b);
 }
@@ -269,6 +271,29 @@ bool iq_only(int t) { return t == 16 || t == 17 || t == 18 || t == 21 || t == 22
 
 void dequant_bf16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, uint16_t* out,
                   void* stream) {
+    if (ggml_type == 30) {
+        const uint64_t size_max = (uint64_t) std::numeric_limits<size_t>::max();
+        if (blocks == nullptr || out == nullptr || row0 < 0 || rows <= 0 || cols <= 0 ||
+            (uint64_t) cols > size_max / sizeof(uint16_t)) {
+            basalt::log::error("basalt", "dequant: invalid BF16 copy shape %lld x %lld at row %lld",
+                               (long long) rows, (long long) cols, (long long) row0);
+            std::exit(1);
+        }
+        const uint64_t row_bytes = (uint64_t) cols * sizeof(uint16_t);
+        if ((uint64_t) row0 > size_max / row_bytes || (uint64_t) rows > size_max / row_bytes) {
+            basalt::log::error("basalt", "dequant: BF16 copy size overflows");
+            std::exit(1);
+        }
+        const size_t source_offset = (size_t) ((uint64_t) row0 * row_bytes);
+        const size_t copy_bytes = (size_t) ((uint64_t) rows * row_bytes);
+        const hipError_t e = hipMemcpyAsync(out, (const uint8_t*) blocks + source_offset, copy_bytes,
+                                            hipMemcpyDeviceToDevice, (hipStream_t) stream);
+        if (e != hipSuccess) {
+            basalt::log::error("basalt", "dequant BF16 copy: %s", hipGetErrorString(e));
+            std::exit(1);
+        }
+        return;
+    }
     launch<uint16_t>(ggml_type, blocks, row0, rows, cols, out, stream);
 }
 
