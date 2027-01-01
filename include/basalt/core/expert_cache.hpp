@@ -128,6 +128,10 @@ public:
     /// full - **it never evicts**, because an eviction policy has to be chosen from measurements, and a placeholder policy would set the hit
     /// rate that everything downstream is then sized against.
     int32_t admit(int64_t layer, int64_t expert);
+    /// Temporarily removes a resident expert from lookup while preserving its slot for a vision loan.
+    bool release(int64_t layer, int64_t expert, int32_t& slot);
+    /// Restores an expert to the exact slot returned by release, after its bytes have been copied back.
+    bool restore(int64_t layer, int64_t expert, int32_t slot);
 
     /// Publish a same-layer replacement after its slot copy has completed.
     void replace(int64_t layer, int32_t old_expert, int32_t new_expert) {
