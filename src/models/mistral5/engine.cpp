@@ -828,10 +828,12 @@ bool Engine::embed_row(int32_t tok, std::string& err) {
                                (hipStream_t) stream_), "emb h2d", err);
 }
 
-bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, const float* brk,
-                          const float* end, std::vector<float>& rows, int& n_rows, model::ImageGrid& grid,
+bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, int32_t img_break,
+                          int32_t img_end, std::vector<float>& rows, int& n_rows, model::ImageGrid& grid,
                           std::string& err) {
     std::lock_guard<std::mutex> guard(vision_mutex_);
+    std::vector<float> brk, end;
+    if (!token_embedding(img_break, brk, err) || !token_embedding(img_end, end, err)) return false;
     if (!encoder.staged()) {
         err = "the Pixtral image encoder is not staged";
         return false;
