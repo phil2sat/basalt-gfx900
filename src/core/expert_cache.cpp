@@ -421,6 +421,7 @@ bool ExpertCache::release(int64_t layer, int64_t expert, int32_t& slot) {
     if (entry == kNotResident) return false;
     slot = entry;
     entry = kNotResident;
+    if (per_layer_ && admitted_ > 0) --admitted_;
     return true;
 }
 
@@ -431,6 +432,7 @@ bool ExpertCache::restore(int64_t layer, int64_t expert, int32_t slot) {
     if (entry != kNotResident) return false;
     for (const int32_t other : residency_) if (other == slot) return false;
     entry = slot;
+    if (per_layer_) ++admitted_;
     return true;
 }
 
