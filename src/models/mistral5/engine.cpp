@@ -1,5 +1,6 @@
 // src/models/mistral5/engine.cpp
 #include "models/mistral5/engine.hpp"
+#include "models/mistral5/vision.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/mistral5/runtime.hpp"
 
@@ -304,10 +305,16 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
     size_t avail = free_b;
     avail = avail > reserve ? avail - reserve : 0;
     avail = avail > pf_bytes ? avail - pf_bytes : 0;
-    avail = avail > vision_reserve_bytes ? avail - vision_reserve_bytes : 0;
+    const int64_t vision_slots = vision_reserve_bytes > 0
+        ? (int64_t) ((vision_reserve_bytes + (size_t) max_blob - 1) / (size_t) max_blob) : 0;
     int64_t slots = (int64_t) (avail / (size_t) max_blob);
-    // mistral5's default is the auto size (0 or -1); an explicit N caps it; MISTRAL5_NO_CACHE=1 is the all-CPU test
-    if (expert_cache > 0 && expert_cache < slots) slots = expert_cache;
+    // The vision workspace is not a second allocation: its slots are borrowed from the tail of this arena.
+    // An explicit expert-cache limit counts usable expert slots, so add the loan slots on top of that limit.
+    if (expert_cache > 0) slots = std::min<int64_t>(slots, (int64_t) expert_cache + vision_slots);
+    if (vision_slots > 0 && slots < vision_slots) {
+        err = "mistral5: the VRAM budget cannot fit the Pixtral workspace inside the expert-cache arena";
+        return false;
+    }
     if (std::getenv("MISTRAL5_NO_CACHE")) slots = 0;
     if (slots > 0) {
         std::string xerr;
@@ -338,6 +345,10 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
     basalt::log::info("basalt mistral5", "experts: %lld VRAM slots of %.2f MiB (%.1f GiB), %d CPU pool workers",
                       (long long) cache_.slots(), (double) max_blob / 1048576.0,
                       (double) cache_.bytes() / 1073741824.0, pool_->workers());
+    if (vision_slots > 0)
+        basalt::log::info("basalt mistral5", "vision: dynamic Pixtral lending enabled; %lld expert-cache slots "
+                          "(%.1f MiB) reserved for each image loan", (long long) vision_slots,
+                          (double) vision_reserve_bytes / 1048576.0);
     return true;
 }
 
@@ -811,6 +822,105 @@ bool Engine::embed_row(int32_t tok, std::string& err) {
     }
     return !ck(hipMemcpyAsync(d_emb_, h_emb_.data(), (size_t) r.ne0 * 4, hipMemcpyHostToDevice,
                                (hipStream_t) stream_), "emb h2d", err);
+}
+
+bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, const float* brk,
+                          const float* end, std::vector<float>& rows, int& n_rows, model::ImageGrid& grid,
+                          std::string& err) {
+    std::lock_guard<std::mutex> guard(vision_mutex_);
+    if (!encoder.staged()) {
+        err = "the Pixtral image encoder is not staged";
+        return false;
+    }
+    if (!cache_.valid() || cache_.slots() <= 0) {
+        err = "dynamic Pixtral vision needs an active expert cache to lend GPU slots";
+        return false;
+    }
+    const uint64_t region_bytes = encoder.region_bytes();
+    const int64_t slot_bytes = cache_.bytes() / cache_.slots();
+    if (region_bytes == 0 || slot_bytes <= 0) {
+        err = "the Pixtral workspace or expert-cache slot size is zero";
+        return false;
+    }
+    const int64_t lend_slots = (int64_t) ((region_bytes + (uint64_t) slot_bytes - 1) / (uint64_t) slot_bytes);
+    if (lend_slots <= 0 || lend_slots > cache_.slots()) {
+        err = "the Pixtral workspace needs " + std::to_string((long long) lend_slots) +
+              " expert-cache slots, but only " + std::to_string((long long) cache_.slots()) + " exist";
+        return false;
+    }
+    if (hipDeviceSynchronize() != hipSuccess) {
+        err = std::string("synchronizing the expert cache before vision lending: ") + hipGetErrorString(hipGetLastError());
+        return false;
+    }
+
+    struct LentExpert {
+        int64_t layer;
+        int32_t expert;
+        int32_t slot;
+    };
+    const int32_t first = (int32_t) (cache_.slots() - lend_slots);
+    std::vector<LentExpert> lent;
+    for (int64_t layer = 0; layer < g_->n_block; ++layer) {
+        const int32_t cache_layer = moe_layer_[(size_t) layer];
+        if (cache_layer < 0) continue;
+        for (int32_t expert = 0; expert < (int32_t) g_->n_expert; ++expert) {
+            const int32_t slot = cache_.slot_of(cache_layer, expert);
+            if (slot < first) continue;
+            int32_t released = core::kNotResident;
+            if (!cache_.release(cache_layer, expert, released) || released != slot) {
+                for (const LentExpert& prior : lent)
+                    (void) cache_.restore(moe_layer_[(size_t) prior.layer], prior.expert, prior.slot);
+                err = "the expert cache changed while its Pixtral loan was being prepared";
+                return false;
+            }
+            lent.push_back({layer, expert, slot});
+        }
+    }
+
+    const double loan_gib = (double) lend_slots * (double) slot_bytes / 1073741824.0;
+    basalt::log::info("basalt mistral5", "vision: lending %lld expert-cache slots (%.2f GiB); %zu resident "
+                      "expert rows temporarily evicted", (long long) lend_slots, loan_gib, lent.size());
+    basalt::log::info("basalt mistral5", "vision: loading Pixtral tower into the lent expert-cache region");
+    const auto encode_start = std::chrono::steady_clock::now();
+    bool ok = encoder.encode(data, bytes, brk, end, cache_.device_slot(first), rows, n_rows, grid, err);
+    const double encode_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - encode_start).count();
+    if (hipDeviceSynchronize() != hipSuccess && ok) {
+        err = std::string("synchronizing the Pixtral encoder before expert refill: ") + hipGetErrorString(hipGetLastError());
+        ok = false;
+    }
+    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms; restoring %zu expert rows",
+                      ok ? "complete" : "failed", encode_ms, lent.size());
+
+    std::string refill_error;
+    int64_t restored = 0;
+    for (const LentExpert& item : lent) {
+        const int32_t cache_layer = moe_layer_[(size_t) item.layer];
+        const uint8_t* blob = blob_of(item.layer, item.expert);
+        if (blob == nullptr) {
+            if (refill_error.empty())
+                refill_error = "no host source for layer " + std::to_string((long long) item.layer) +
+                               " expert " + std::to_string(item.expert);
+            continue;
+        }
+        std::string copy_error;
+        if (!cache_.fill_slot_blocking(item.slot, blob, copy_error) ||
+            !cache_.restore(cache_layer, item.expert, item.slot)) {
+            if (refill_error.empty())
+                refill_error = copy_error.empty() ? "could not restore the expert residency table" : copy_error;
+            continue;
+        }
+        ++restored;
+    }
+    if (!refill_error.empty()) {
+        err = "Pixtral finished, but expert-cache restoration failed after " +
+              std::to_string((long long) restored) + " of " + std::to_string(lent.size()) + " rows: " + refill_error;
+        basalt::log::error("basalt mistral5", "vision: expert-cache restoration failed: %s", err.c_str());
+        return false;
+    }
+    basalt::log::info("basalt mistral5", "vision: returned %lld slots to the expert cache; restored %zu expert rows",
+                      (long long) lend_slots, lent.size());
+    return ok;
 }
 
 bool Engine::token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err) {
