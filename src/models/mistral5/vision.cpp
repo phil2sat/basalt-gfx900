@@ -473,7 +473,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, voi
              hip_ok(hipEventCreateWithFlags(&freed[i], hipEventDisableTiming), "event", err);
     ok = ok && hipblas_ok(hipblasCreate(&blas), "hipblasCreate", err);
     if (ok) {
-        r = m.carve(base, n);
+        r = m.carve((uint8_t*) workspace, n);
         ok = hipblas_ok(hipblasSetStream(blas, s), "hipblasSetStream", err) &&
              hipblas_ok(hipblasSetWorkspace(blas, r.ws, kHipblasWorkspace), "hipblasSetWorkspace", err);
     }
