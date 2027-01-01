@@ -156,7 +156,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   // the live read rate while reading, else the newest finished request's that really read its prompt (a follow-up that read a
   // few tokens past its cache has no meaningful rate)
   const rp = reqs.find(realRead), lastPre = rp ? readRate(rp) : null;
-  const livePre = (reading || generating) && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
+  const livePre = reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
   const pre = livePre ? live.prefill_tok_s_mean : lastPre;
   html($("#pre-k"), `Prefill${!livePre && lastPre != null ? `<span>${rp === reqs[0] ? "last request" : "last read"}</span>` : ""}`);
   html($("#pre-v"), num(pre) ? `${fmt(pre)}<small>tok/s</small>` : "-");
@@ -580,15 +580,7 @@ function sbTable(G, H, names) {
 function labelledBar(parts, T, px) {
   let at = 0, end = -1;
   const segs = parts.map(p => { const w = p[2] / T * 100, c = { ...p, at, w }; at += w; return c; });
-  // a segment of no width has nowhere to put its label: it would sit on the neighbour's
-  segs.forEach(c => {
-    const need = (Math.max(c[0].length, 4) * 7 + 10) / px * 100;
-    const fits = c.w > 0 && c.at + need <= 101;
-    c.show = fits && c.at >= end;
-    c.right = !c.show && fits && c.at + c.w >= 99.9 && 100 - need >= end;
-    if (c.show) end = c.at + need;
-    else if (c.right) end = 100;
-  });
+  segs.forEach(c => { const need = (Math.max(c[0].length, 4) * 7 + 10) / px * 100; c.show = c.at >= end && c.at + need <= 101; c.right = !c.show && c.at + c.w >= 99.9 && 100 - need >= end; if (c.show) end = c.at + need; });
   return `<div class="lbar"><div class="sbar">${segs.map(c => `<i style="width:${c.w.toFixed(2)}%;background:${c[1]}" title="${c[0]} ${gib(c[2])} GiB"></i>`).join("")}</div>`
     + `<div class="lb">${segs.filter(c => c.show || c.right).map(c => `<span style="${c.right ? "right:0;align-items:flex-end" : `left:${c.at.toFixed(2)}%`}"><em>${c[0]}</em><b>${gib(c[2])}</b></span>`).join("")}</div></div>`;
 }
@@ -641,7 +633,7 @@ function drawHw(hw, st, hist, eng) {
     + `<div class="blk"><h4>RAM <span>${gib(hw.ram_used)} / ${gib(hw.ram_total)} GiB</span></h4>${ram}</div>`
     + `<div class="blk"><div class="srow"><span>Read</span>${disk}<b>${num(hw.disk_read_mb) ? hw.disk_read_mb.toFixed(1) : "-"} <span class="u">MB/s</span></b></div></div>`
     + cells([when(bw, ["RAM bandwidth", `${bw} <span class="u">GB/s</span>`]), held ? ["Experts in VRAM", held, "Experts held in VRAM slots"] : null, ["Uptime", uptime()],
-      ["Driver", st.driver ? `${esc(st.driver)}${st.rocm ? ` <span class="u">${esc(st.rocm)}</span>` : ` <span class="u">ROCm -</span>`}` : "-"],
+      ["Driver", st.driver ? `${esc(st.driver)}${st.cuda ? ` <span class="u">${/^(ROCm|HIP)\b/i.test(st.cuda) ? esc(st.cuda) : `CUDA ${esc(st.cuda)}`}</span>` : ` <span class="u">CUDA -</span>`}` : "-"],
       eng.version ? ["Basalt", `${esc(eng.version)}${commit ? ` <span class="u">${esc(commit)}</span>` : ""}`] : null]);
   html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`);
 }
