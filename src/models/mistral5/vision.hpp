@@ -36,8 +36,8 @@ ImagePlan plan_image(int w, int h, int image_size);
 /// 0-255 values, then (v / 255 - mean) / std with the projector's normalization metadata.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
-/// --vision: the encoder's BF16 weights staged in page-locked RAM once; an encode streams them through the card a layer at
-/// a time and takes its work buffers for the picture, then gives them back.
+/// --vision: the encoder's BF16 weights staged in page-locked RAM once; each encode borrows the expert cache tail,
+/// streams the tower through that region a layer at a time, then the engine restores the displaced expert blobs.
 class ImageEncoder {
 public:
     ImageEncoder();
