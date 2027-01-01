@@ -544,8 +544,21 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 // group the (t, j) slots by expert on the host, then ONE upload of the sorted row ids and weights:
                 // every expert's rows are a contiguous slice, so the per-expert loop copies nothing and never syncs
                 const int64_t K = g.n_expert_used;
-                if (!heat_.empty())
-                    for (int64_t hi = 0; hi < T * K; ++hi) heat_[(size_t) (l * g.n_expert + P.h_ids[(size_t) hi])] += 1.f;
+                // Keep the live expert ledger consistent with decode: the dashboard derives its VRAM/RAM/SSD
+                // split from these counters, so prefill routes must be included as well.
+                for (int64_t hi = 0; hi < T * K; ++hi) {
+                    const int32_t e = P.h_ids[(size_t) hi];
+                    if (!heat_.empty()) heat_[(size_t) (l * g.n_expert + e)] += 1.f;
+                    if (map_.is_open() && moe_layer_[(size_t) l] >= 0)
+                        map_.note(moe_layer_[(size_t) l], e);
+                    const bool resident = cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], e) >= 0;
+                    if (resident) {
+                        ++hits_;
+                    } else {
+                        ++refused_;
+                        if (esrc_ == &file_src_ && !ram_held(l, e)) ++files_;
+                    }
+                }
                 std::vector<int32_t> order((size_t) (T * K));
                 for (int64_t i = 0; i < T * K; ++i) order[(size_t) i] = (int32_t) i;
                 std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
