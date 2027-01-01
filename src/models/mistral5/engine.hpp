@@ -12,6 +12,7 @@
 #include "basalt/program/expert_spill.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/model/adapter.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "models/mistral5/cpu/mat.hpp"
@@ -24,6 +25,8 @@
 #include <vector>
 
 namespace basalt::models::mistral5 {
+
+class ImageEncoder;
 
 /// The prompt chunk size: one prefill call's tokens (2048 by default, --prefill overrides it, capped at 4096).  The
 /// workspace is laid out for this many rows and the VRAM expert cache is sized beside it.
@@ -64,6 +67,9 @@ public:
     /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err);
+    /// Encodes one image using the expert cache tail as a temporary Pixtral workspace, then restores its experts.
+    bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, const float* brk, const float* end,
+                      std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err);
     /// A prompt chunk of T tokens (T <= 512) at positions pos0..pos0+T-1, batched: the projections through the
     /// prompt GEMM, the rest through the T-token kernels, the routed experts grouped by expert (iq_mmvq with ncols).
@@ -277,6 +283,7 @@ private:
     core::FileExpertSource file_src_;     ///< the mapped fallback
     core::ExpertSource* esrc_ = nullptr;
     core::ExpertCache cache_;             ///< the VRAM expert slots (the hits run on the GPU)
+    std::mutex vision_mutex_;             ///< serializes temporary expert-cache loans across sessions
     std::unique_ptr<kernels::cpu::ExpertPool> pool_;   ///< the CPU workers for the misses
     std::vector<uint8_t> act_q_;          ///< host: the quantized latent (fmt.act_bytes)
     std::vector<std::vector<float>> job_out_;
