@@ -414,6 +414,26 @@ int32_t ExpertCache::slot_of(int64_t layer, int64_t expert) const {
     return residency_[(size_t) (layer * n_expert_ + expert)];
 }
 
+bool ExpertCache::release(int64_t layer, int64_t expert, int32_t& slot) {
+    slot = kNotResident;
+    if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_) return false;
+    int32_t& entry = residency_[(size_t) (layer * n_expert_ + expert)];
+    if (entry == kNotResident) return false;
+    slot = entry;
+    entry = kNotResident;
+    return true;
+}
+
+bool ExpertCache::restore(int64_t layer, int64_t expert, int32_t slot) {
+    if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_ || slot < 0 || slot >= slots_)
+        return false;
+    int32_t& entry = residency_[(size_t) (layer * n_expert_ + expert)];
+    if (entry != kNotResident) return false;
+    for (const int32_t other : residency_) if (other == slot) return false;
+    entry = slot;
+    return true;
+}
+
 int32_t ExpertCache::admit(int64_t layer, int64_t expert) {
     if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_) return kNotResident;
     const size_t at = (size_t) (layer * n_expert_ + expert);
