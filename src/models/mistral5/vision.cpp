@@ -1,6 +1,5 @@
-// src/models/mistral5/vision.cpp - Mistral 5 image input: the release's preprocessing (mistral_common's image encoder)
-// and the image encoder on the card, its products on hipBLAS (BF16 in, fp32 out), its weights streamed a layer at a time
-// from page-locked RAM.
+// src/models/mistral5/vision.cpp - Mistral 5 image input: release-compatible preprocessing and Pixtral execution.
+// BF16 encoder weights are streamed from page-locked RAM into a workspace borrowed from the expert-cache tail.
 #include "models/mistral5/vision.hpp"
 
 #include "basalt/kernels/dense_ops.hpp"
