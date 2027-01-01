@@ -888,7 +888,7 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
                       "expert rows temporarily evicted", (long long) lend_slots, loan_gib, lent.size());
     basalt::log::info("basalt mistral5", "vision: loading Pixtral tower into the lent expert-cache region");
     const auto encode_start = std::chrono::steady_clock::now();
-    bool ok = encoder.encode(data, bytes, brk, end, cache_.device_slot(first), rows, n_rows, grid, err);
+    bool ok = encoder.encode(data, bytes, brk.data(), end.data(), cache_.device_slot(first), rows, n_rows, grid, err);
     const double encode_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - encode_start).count();
     if (hipDeviceSynchronize() != hipSuccess && ok) {
