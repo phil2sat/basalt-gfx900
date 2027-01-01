@@ -240,18 +240,21 @@ bool Engine::prefill_prepare(std::string& err) {
         return false;
     }
     const size_t host_ring_bytes = (size_t) PrefillCtx::kHostRing * (size_t) pf_->ring_blob;
-    if (pf_->ring_blob <= 0 ||
-        ck(hipHostMalloc((void**) &pf_->host_ring, host_ring_bytes, hipHostMallocDefault),
-           "allocating pinned prefill expert staging", err)) {
-        if (err.empty()) err = "invalid prefill expert blob size";
+    if (pf_->ring_blob <= 0) {
+        err = "invalid prefill expert blob size";
         prefill_destroy();
         return false;
     }
-    for (int i = 0; i < PrefillCtx::kHostRing; ++i) {
-        if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_host_done[i], hipEventDisableTiming),
-               "creating pinned staging event", err)) {
-            prefill_destroy();
-            return false;
+    if (hipHostMalloc((void**) &pf_->host_ring, host_ring_bytes, hipHostMallocDefault) != hipSuccess) {
+        pf_->host_ring = nullptr;
+        basalt::log::warn("basalt mistral5", "prefill: pinned expert staging unavailable; using direct host uploads");
+    } else {
+        for (int i = 0; i < PrefillCtx::kHostRing; ++i) {
+            if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_host_done[i], hipEventDisableTiming),
+                   "creating pinned staging event", err)) {
+                prefill_destroy();
+                return false;
+            }
         }
     }
     for (int i = 0; i < PrefillCtx::kRing; ++i) {
@@ -719,25 +722,32 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         if (!blob) continue;
                         const int r = (int) (copied % PrefillCtx::kRing);
                         if (pf_nocopy()) continue;
-                        const int hs = (int) (copied % PrefillCtx::kHostRing);
-                        if (P.host_busy[hs] &&
-                            ck(hipEventSynchronize((hipEvent_t) P.ev_host_done[hs]),
-                               "waiting for pinned prefill staging slot", err))
-                            return false;
                         if (ck(hipStreamWaitEvent(cstream, (hipEvent_t) P.ev_done[r], 0),
                                "waiting for prefill ring slot", err))
                             return false;
-                        uint8_t* host = P.host_ring + (size_t) hs * (size_t) P.ring_blob;
-                        std::memcpy(host, blob, (size_t) P.ring_blob);
-                        if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, host,
-                                              (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
-                               "uploading pinned prefill expert", err) ||
-                            ck(hipEventRecord((hipEvent_t) P.ev_host_done[hs], cstream),
-                               "recording pinned staging completion", err) ||
-                            ck(hipEventRecord((hipEvent_t) P.ev_ready[r], cstream),
+                        if (P.host_ring) {
+                            const int hs = (int) (copied % PrefillCtx::kHostRing);
+                            if (P.host_busy[hs] &&
+                                ck(hipEventSynchronize((hipEvent_t) P.ev_host_done[hs]),
+                                   "waiting for pinned prefill staging slot", err))
+                                return false;
+                            uint8_t* host = P.host_ring + (size_t) hs * (size_t) P.ring_blob;
+                            std::memcpy(host, blob, (size_t) P.ring_blob);
+                            if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, host,
+                                                  (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
+                                   "uploading pinned prefill expert", err) ||
+                                ck(hipEventRecord((hipEvent_t) P.ev_host_done[hs], cstream),
+                                   "recording pinned staging completion", err))
+                                return false;
+                            P.host_busy[hs] = true;
+                        } else if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, blob,
+                                                     (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
+                                      "uploading prefill expert", err)) {
+                            return false;
+                        }
+                        if (ck(hipEventRecord((hipEvent_t) P.ev_ready[r], cstream),
                                "recording prefill expert upload", err))
                             return false;
-                        P.host_busy[hs] = true;
                         basalt::core::progress_beat();   // a mapped expert is read from the disk here
                     }
                     return true;
