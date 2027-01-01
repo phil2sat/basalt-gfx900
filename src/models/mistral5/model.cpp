@@ -387,6 +387,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const Geometry& g = pack_->g;
     image_encoder_.reset();
     if (req.vision) {
+        basalt::log::info("basalt mistral5", "vision: loading Pixtral vision tower from vision/mmproj");
         core::ModelSources sources;
         core::model_sources(pack_->file, sources);
         if (sources.vision.empty())
@@ -400,6 +401,10 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
             image_encoder_.reset();
             return fail("mistral5: " + err);
         }
+        basalt::log::info("basalt mistral5",
+                          "vision: Pixtral tower ready; %.1f MiB pinned host weights, %.1f MiB maximum GPU workspace",
+                          (double) image_encoder_->weights_bytes() / 1048576.0,
+                          (double) image_encoder_->region_bytes() / 1048576.0);
     }
     reader_ = std::make_unique<TensorReader>();
     if (!reader_->open(*pack_, err)) return fail("mistral5: " + err);
