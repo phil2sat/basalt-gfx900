@@ -415,8 +415,8 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
     return true;
 }
 
-bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows,
-                          int& n_rows, model::ImageGrid& grid, std::string& err) {
+bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, void* workspace,
+                          std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err) {
     if (!impl_) {
         err = "no image encoder";
         return false;
@@ -436,7 +436,7 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     std::vector<float> planar;
     preprocess_stats(img, p, impl_->mean, impl_->stddev, planar);
     std::vector<float> cells;
-    if (!run(planar, p, cells, err)) return false;
+    if (!run(planar, p, workspace, cells, err)) return false;
     const int E = impl_->E;
     n_rows = p.block_rows();
     grid.nx = p.cols;
@@ -452,21 +452,21 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     return true;
 }
 
-bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std::vector<float>& out, std::string& err) {
+bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, void* workspace, std::vector<float>& out,
+                       std::string& err) {
     const Impl& m = *impl_;
     const int gx = p.cols * 2, gy = p.rows * 2, n = gx * gy, W = m.W, F = m.F, E = m.E, H = m.heads, hd = m.hd;
     const int pp = 3 * m.patch * m.patch, nm = n / 4;
-    if (p.cols < 1 || p.rows < 1 || n > m.max_patches() || planar.size() != (size_t) 3 * p.w() * p.h()) {
-        err = "a picture outside the encoder's plan";
+    if (p.cols < 1 || p.rows < 1 || n > m.max_patches() || planar.size() != (size_t) 3 * p.w() * p.h() ||
+        workspace == nullptr) {
+        err = "a picture outside the encoder's plan or no borrowed GPU workspace";
         return false;
     }
-    Impl::Region r = m.carve(nullptr, n);
-    uint8_t* base = nullptr;
+    Impl::Region r = m.carve((uint8_t*) workspace, n);
     hipStream_t s = nullptr, cs = nullptr;
     hipEvent_t ready[2] = {}, freed[2] = {};
     hipblasHandle_t blas = nullptr;
-    bool ok = hip_ok(hipMalloc((void**) &base, r.bytes), "the encoder's buffers", err) &&
-              hip_ok(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream", err) &&
+    bool ok = hip_ok(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream", err) &&
               hip_ok(hipStreamCreateWithFlags(&cs, hipStreamNonBlocking), "stream", err);
     for (int i = 0; ok && i < 2; ++i)
         ok = hip_ok(hipEventCreateWithFlags(&ready[i], hipEventDisableTiming), "event", err) &&
@@ -580,7 +580,6 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
     }
     if (s && !hip_ok(hipStreamDestroy(s), "destroying the encoder stream", err)) ok = false;
     if (cs && !hip_ok(hipStreamDestroy(cs), "destroying the copy stream", err)) ok = false;
-    if (base && !hip_ok(hipFree(base), "freeing encoder buffers", err)) ok = false;
     return ok;
 }
 
