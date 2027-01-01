@@ -69,7 +69,7 @@ public:
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err);
     /// Encodes one image using the expert cache tail as a temporary Pixtral workspace, then restores its experts.
-    bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, const float* brk, const float* end,
+    bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, int32_t img_break, int32_t img_end,
                       std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err);
     /// A prompt chunk of T tokens (T <= 512) at positions pos0..pos0+T-1, batched: the projections through the
