@@ -119,7 +119,7 @@ model::Result Mistral5Session::encode_image(const uint8_t* data, size_t bytes, s
     std::vector<float> brk, end;
     if (!engine_->token_embedding(img_break_, brk, err) || !engine_->token_embedding(img_end_, end, err))
         return fail("mistral5: " + err);
-    if (!image_encoder_->encode(data, bytes, brk.data(), end.data(), rows, n_rows, grid, err))
+    if (!engine_->encode_image(*image_encoder_, data, bytes, brk.data(), end.data(), rows, n_rows, grid, err))
         return fail("mistral5: " + err);
     return {model::Status::Ok, {}};
 }
@@ -459,12 +459,6 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req,
     if (sessions.empty()) return fail("mistral5: no session was planned");
     std::string err;
     const size_t vision_reserve = image_encoder_ ? (size_t) image_encoder_->region_bytes() : 0;
-    if (image_encoder_) {
-        basalt::log::info("basalt mistral5",
-                          "vision: dynamic in-engine Pixtral enabled; %.1f MiB GPU workspace reserved outside the "
-                          "expert cache (Mistral5 uses a dedicated encoder workspace, not Qwen4-style lent cache slots)",
-                          (double) vision_reserve / 1048576.0);
-    }
     if (!engine_->attach(req.pool_workers, req.pool_affinity_given, req.pool_affinity, req.expert_profile, err,
                          req.expert_cache, vision_reserve))
         return fail("mistral5: " + err);
