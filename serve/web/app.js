@@ -239,24 +239,24 @@ function drawExperts(eng, r, peers) {
   const dense = num(eng.host_weight_bytes);
   text($("#exp-h"), dense ? "Weights" : "Experts");
   if (dense) return drawWeights(eng);
-  // The tier split describes the last request's routed lookups. File-backed lookups may be served from the OS page cache,
-  // so this is not a measurement of physical SSD reads. Cache slots describe capacity, not currently populated slots.
+  // the tier split of the last request's routed lookups; the peer tier shows only when the engine reports it, the SSD tier and
+  // the warning only while experts are read from the SSD. Every expert in VRAM: no lookup ledger exists, and the split is all VRAM
   const resident = !eng.spill && num(eng.expert_slots) && num(eng.expert_total) && eng.expert_total > 0 && eng.expert_slots >= eng.expert_total;
   const peer = r && num(r.pcie_share) ? r.pcie_share : null, hit = resident ? 1 : r && num(r.hit_rate) ? r.hit_rate : null;
-  const spill = eng.spill, fileShare = spill ? (r && num(r.ssd_share) ? r.ssd_share : hit == null ? null : 0) : 0;
+  const spill = eng.spill, ssd = spill ? (r && num(r.ssd_share) ? r.ssd_share : hit == null ? null : 0) : 0;
   const tiers = [["VRAM", T_VRAM, hit == null ? null : hit * (1 - (peer || 0)), "t0"]];
   if (peer != null) tiers.push([peers > 1 ? `Peer cards ×${peers}` : "Peer card", T_PEER, peer, "t1"]);
-  tiers.push(["CPU · RAM", T_CPU, hit == null ? null : Math.max(0, (1 - hit) * (1 - (peer || 0)) - (fileShare || 0)), "t2"]);
-  if (spill) tiers.push(["File-backed", T_SSD, fileShare, "t3"]);
+  tiers.push(["CPU · RAM", T_CPU, hit == null ? null : Math.max(0, (1 - hit) * (1 - (peer || 0)) - (ssd || 0)), "t2"]);
+  if (spill) tiers.push(["SSD", T_SSD, ssd, "t3"]);
   $(".exp").classList.toggle("spill", !!spill);
-  const held = num(eng.expert_slots) && num(eng.expert_total) ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} expert slots of VRAM cache capacity` : "";
-  $("#exp-leg").title = [spill ? "Experts outside the VRAM cache are file-backed; the OS may keep their pages in RAM." : resident ? "All experts fit in VRAM slots" : "Where the last request's expert lookups were served", held].filter(Boolean).join("\n");
+  const held = num(eng.expert_slots) && num(eng.expert_total) ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} experts held in VRAM slots` : "";
+  $("#exp-leg").title = [spill ? "SSD in use" : resident ? "All in VRAM" : "Where the last request's expert lookups were served", held].filter(Boolean).join("\n");
   html($("#exp-leg"), legend(tiers));
   const map = M.experts_map;
   const gb = spill ? `${(spill.bytes / 1024 ** 3).toFixed(1)} GiB` : "";
-  html($("#exp-key"), spill ? `<span class="warn"><b>${fmt(spill.experts)} experts outside VRAM cache (${gb} addressable)</b></span><span>File-backed; pages may be cached in system RAM. This is not free RAM or measured SSD occupancy.</span>`
+  html($("#exp-key"), spill ? `<span class="warn"><b>${spill.experts} experts on SSD (${gb})</b> · free ${gb} RAM</span>`
     : map ? `<span>${fmt(map.tier.length)} of ${fmt(map.total)} shown</span><span>Bright: recent · <i>Outline</i>: from RAM</span>`
-    : `<span>${held ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} VRAM cache slots` : ""}</span><span>${resident ? "All in VRAM" : hit == null ? (r ? "no lookups reported" : "no request yet") : "last request's lookups"}</span>`);
+    : `<span>${held ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} in VRAM` : ""}</span><span>${resident ? "All in VRAM" : hit == null ? (r ? "no lookups reported" : "no request yet") : "last request's lookups"}</span>`);
   if (map) return drawExpertMap(map);
   drawSplit(tiers, hit == null ? "" : `Each cell is 1/${SPLIT_CELLS} of the last request's expert lookups, coloured by where they were served.${held ? `\n${held}` : ""}`);
 }
