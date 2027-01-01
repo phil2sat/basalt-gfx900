@@ -269,14 +269,20 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
     // the RAM arena (qwen4exp's default); the mapped section when the machine cannot hold it
     core::ExpertFiles ef = core::ExpertFiles::from(srcs);
     std::string aerr;
-    if (!std::getenv("MISTRAL5_MAP_EXPERTS") && arena_src_.open(ef, g.n_block, g.n_expert, 6, aerr)) {
+    // Expert data is demand-paged from the mapped file by default. A full anonymous RAM copy can
+    // take minutes to populate and compete with the serving process for memory. Enable it explicitly.
+    if (std::getenv("MISTRAL5_RESIDENT_EXPERTS") && !std::getenv("MISTRAL5_MAP_EXPERTS") &&
+        arena_src_.open(ef, g.n_block, g.n_expert, 6, aerr)) {
         esrc_ = &arena_src_;
         ram_bytes_ = (int64_t) lay.total;
         basalt::log::info("basalt mistral5", "experts: %.1f GiB in RAM (%s)",
                           (double) srcs.experts.bytes / 1073741824.0, arena_src_.note().c_str());
     } else {
-        basalt::log::warn("basalt mistral5", "experts: the RAM arena did not fit (%s); the section is mapped",
-                          aerr.c_str());
+        if (!aerr.empty())
+            basalt::log::warn("basalt mistral5", "experts: resident RAM arena unavailable (%s); using mapped file",
+                              aerr.c_str());
+        else
+            basalt::log::info("basalt mistral5", "experts: demand-paged from mapped file (RAM preload disabled)");
         if (!file_src_.open(srcs.experts, g.n_block, g.n_expert, err)) return false;
         esrc_ = &file_src_;
         ram_bytes_ = 0;
