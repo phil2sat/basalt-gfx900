@@ -332,6 +332,10 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
                 return false;
         }
     }
+    if (vision_slots > 0 && !cache_.valid()) {
+        err = "mistral5: Pixtral dynamic vision requires the expert cache, but its VRAM allocation failed or was disabled";
+        return false;
+    }
     spill_ = {};
     if (esrc_ == &file_src_) {   // no RAM arena: what the card's slots do not hold, only the file holds
         spill_.total = (int64_t) n_moe_ * g.n_expert;
@@ -893,9 +897,10 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
                       ok ? "complete" : "failed", encode_ms, lent.size());
 
     std::string refill_error;
-    int64_t restored = 0;
-    for (const LentExpert& item : lent) {
-        const int32_t cache_layer = moe_layer_[(size_t) item.layer];
+    std::vector<size_t> queued;
+    queued.reserve(lent.size());
+    for (size_t i = 0; i < lent.size(); ++i) {
+        const LentExpert& item = lent[i];
         const uint8_t* blob = blob_of(item.layer, item.expert);
         if (blob == nullptr) {
             if (refill_error.empty())
@@ -904,10 +909,24 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
             continue;
         }
         std::string copy_error;
-        if (!cache_.fill_slot_blocking(item.slot, blob, copy_error) ||
-            !cache_.restore(cache_layer, item.expert, item.slot)) {
-            if (refill_error.empty())
-                refill_error = copy_error.empty() ? "could not restore the expert residency table" : copy_error;
+        if (!cache_.fill_slot_queued(item.slot, blob, copy_error)) {
+            if (refill_error.empty()) refill_error = copy_error;
+            continue;
+        }
+        queued.push_back(i);
+    }
+    if (!queued.empty()) {
+        std::string sync_error;
+        if (!cache_.sync_queued(sync_error)) {
+            if (refill_error.empty()) refill_error = sync_error;
+            queued.clear();
+        }
+    }
+    int64_t restored = 0;
+    for (const size_t i : queued) {
+        const LentExpert& item = lent[i];
+        if (!cache_.restore(moe_layer_[(size_t) item.layer], item.expert, item.slot)) {
+            if (refill_error.empty()) refill_error = "could not restore the expert residency table";
             continue;
         }
         ++restored;
