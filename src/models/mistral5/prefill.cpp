@@ -57,6 +57,10 @@ struct Engine::PrefillCtx {
     static constexpr int kRing = 32;   ///< staging ring slots, H2D on a second stream overlapping the compute
     void* ring = nullptr;           ///< kRing x the largest blob
     int64_t ring_blob = 0;
+    static constexpr int kHostRing = 8;   ///< pinned host slots, matching the producer's eight-expert lookahead
+    uint8_t* host_ring = nullptr;
+    bool host_busy[kHostRing] = {};
+    void* ev_host_done[kHostRing] = {nullptr};
     void* copy_stream = nullptr;
     void* ev_ready[kRing] = {nullptr};
     void* ev_done[kRing] = {nullptr};
@@ -234,6 +238,21 @@ bool Engine::prefill_prepare(std::string& err) {
            "creating prefill copy stream", err)) {
         prefill_destroy();
         return false;
+    }
+    const size_t host_ring_bytes = (size_t) PrefillCtx::kHostRing * (size_t) pf_->ring_blob;
+    if (pf_->ring_blob <= 0 ||
+        ck(hipHostMalloc((void**) &pf_->host_ring, host_ring_bytes, hipHostMallocDefault),
+           "allocating pinned prefill expert staging", err)) {
+        if (err.empty()) err = "invalid prefill expert blob size";
+        prefill_destroy();
+        return false;
+    }
+    for (int i = 0; i < PrefillCtx::kHostRing; ++i) {
+        if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_host_done[i], hipEventDisableTiming),
+               "creating pinned staging event", err)) {
+            prefill_destroy();
+            return false;
+        }
     }
     for (int i = 0; i < PrefillCtx::kRing; ++i) {
         if (ck(hipEventCreateWithFlags((hipEvent_t*) &pf_->ev_ready[i], hipEventDisableTiming),
@@ -700,14 +719,25 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         if (!blob) continue;
                         const int r = (int) (copied % PrefillCtx::kRing);
                         if (pf_nocopy()) continue;
+                        const int hs = (int) (copied % PrefillCtx::kHostRing);
+                        if (P.host_busy[hs] &&
+                            ck(hipEventSynchronize((hipEvent_t) P.ev_host_done[hs]),
+                               "waiting for pinned prefill staging slot", err))
+                            return false;
                         if (ck(hipStreamWaitEvent(cstream, (hipEvent_t) P.ev_done[r], 0),
-                               "waiting for prefill ring slot", err) ||
-                            ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, blob,
+                               "waiting for prefill ring slot", err))
+                            return false;
+                        uint8_t* host = P.host_ring + (size_t) hs * (size_t) P.ring_blob;
+                        std::memcpy(host, blob, (size_t) P.ring_blob);
+                        if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, host,
                                               (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
-                               "uploading prefill expert", err) ||
+                               "uploading pinned prefill expert", err) ||
+                            ck(hipEventRecord((hipEvent_t) P.ev_host_done[hs], cstream),
+                               "recording pinned staging completion", err) ||
                             ck(hipEventRecord((hipEvent_t) P.ev_ready[r], cstream),
                                "recording prefill expert upload", err))
                             return false;
+                        P.host_busy[hs] = true;
                         basalt::core::progress_beat();   // a mapped expert is read from the disk here
                     }
                     return true;
@@ -867,7 +897,15 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
 void Engine::prefill_destroy() {
     if (pf_ == nullptr) return;
     if (pf_->copy_stream)
+        runtime::best_effort(hipStreamSynchronize((hipStream_t) pf_->copy_stream), "synchronizing prefill copy stream");
+    if (pf_->copy_stream)
         runtime::best_effort(hipStreamDestroy((hipStream_t) pf_->copy_stream), "destroying prefill copy stream");
+    for (int i = 0; i < PrefillCtx::kHostRing; ++i) {
+        if (pf_->ev_host_done[i])
+            runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_host_done[i]), "destroying pinned staging event");
+    }
+    if (pf_->host_ring)
+        runtime::best_effort(hipHostFree(pf_->host_ring), "freeing pinned prefill staging");
     for (int i = 0; i < PrefillCtx::kRing; ++i) {
         if (pf_->ev_ready[i])
             runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_ready[i]), "destroying prefill ready event");
