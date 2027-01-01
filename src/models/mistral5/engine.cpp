@@ -896,6 +896,7 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
     basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms; restoring %zu expert rows",
                       ok ? "complete" : "failed", encode_ms, lent.size());
 
+    const auto refill_start = std::chrono::steady_clock::now();
     std::string refill_error;
     std::vector<size_t> queued;
     queued.reserve(lent.size());
@@ -937,8 +938,10 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         basalt::log::error("basalt mistral5", "vision: expert-cache restoration failed: %s", err.c_str());
         return false;
     }
-    basalt::log::info("basalt mistral5", "vision: returned %lld slots to the expert cache; restored %zu expert rows",
-                      (long long) lend_slots, lent.size());
+    const double refill_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - refill_start).count();
+    basalt::log::info("basalt mistral5", "vision: returned %lld slots to the expert cache; restored %zu expert rows "
+                      "in %.0f ms", (long long) lend_slots, lent.size(), refill_ms);
     return ok;
 }
 
