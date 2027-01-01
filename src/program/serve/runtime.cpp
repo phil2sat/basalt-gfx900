@@ -15,9 +15,8 @@ void Runtime::start_guard() {
         if (basalt::platform::forbid_swap(note)) basalt::log::info("basalt serve", "no swap: %s", note.c_str());
         else basalt::log::error("basalt serve", "NOT PROTECTED FROM SWAP: %s", note.c_str());
     }
-    // READY: the RAM the load left, read as the OS sees it.  MemAvailable counts the mapped pack's pages as free, but
-    // with the swap forbidden the kernel can only take those back by scanning the page cache in the allocating task
-    // (a direct reclaim stall), so MemFree and the pressure reading say whether the next allocation stalls.
+    // MemFree is host-wide; effective available is lowered by the tightest visible cgroup limit. They are
+    // deliberately separate readings: MemFree excludes reclaimable cache, while effective available includes it.
     {
         const uint64_t host_free = basalt::platform::free_memory();
         basalt::platform::HostMemory memory;
