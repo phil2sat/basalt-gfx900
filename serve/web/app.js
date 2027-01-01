@@ -244,18 +244,25 @@ function drawExperts(eng, r, peers) {
   const resident = !eng.spill && num(eng.expert_slots) && num(eng.expert_total) && eng.expert_total > 0 && eng.expert_slots >= eng.expert_total;
   const peer = r && num(r.pcie_share) ? r.pcie_share : null, hit = resident ? 1 : r && num(r.hit_rate) ? r.hit_rate : null;
   const spill = eng.spill, ssd = spill ? (r && num(r.ssd_share) ? r.ssd_share : hit == null ? null : 0) : 0;
-  const tiers = [["VRAM", T_VRAM, hit == null ? null : hit * (1 - (peer || 0)), "t0"]];
-  if (peer != null) tiers.push([peers > 1 ? `Peer cards ×${peers}` : "Peer card", T_PEER, peer, "t1"]);
-  tiers.push(["CPU · RAM", T_CPU, hit == null ? null : Math.max(0, (1 - hit) * (1 - (peer || 0)) - (ssd || 0)), "t2"]);
-  if (spill) tiers.push(["SSD", T_SSD, ssd, "t3"]);
-  $(".exp").classList.toggle("spill", !!spill);
+  const map = M.experts_map && Array.isArray(M.experts_map.tier) && M.experts_map.tier.length ? M.experts_map : null;
+  const mapCounts = map ? map.tier.reduce((a, home) => { if (home >= 0 && home < 4) a[home]++; return a; }, [0, 0, 0, 0]) : null;
+  const mapShare = map ? mapCounts.map(n => n / map.tier.length) : null;
+  const tiers = map
+    ? [["VRAM", T_VRAM, mapShare[0], "t0"],
+       ...(mapCounts[1] ? [[peers > 1 ? `Peer cards ×${peers}` : "Peer card", T_PEER, mapShare[1], "t1"]] : []),
+       ["CPU · RAM", T_CPU, mapShare[2], "t2"], ["SSD", T_SSD, mapShare[3], "t3"]]
+    : [["VRAM", T_VRAM, hit == null ? null : hit * (1 - (peer || 0)), "t0"],
+       ...(peer != null ? [[peers > 1 ? `Peer cards ×${peers}` : "Peer card", T_PEER, peer, "t1"]] : []),
+       ["CPU · RAM", T_CPU, hit == null ? null : Math.max(0, (1 - hit) * (1 - (peer || 0)) - (ssd || 0)), "t2"],
+       ...(spill ? [["SSD", T_SSD, ssd, "t3"]] : [])];
+  $(".exp").classList.toggle("spill", map ? mapCounts[3] > 0 : !!spill);
   const held = num(eng.expert_slots) && num(eng.expert_total) ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} experts held in VRAM slots` : "";
-  $("#exp-leg").title = [spill ? "SSD in use" : resident ? "All in VRAM" : "Where the last request's expert lookups were served", held].filter(Boolean).join("\n");
+  $("#exp-leg").title = map ? "Distribution of the sampled experts by their current home tier." :
+    [spill ? "SSD in use" : resident ? "All in VRAM" : "Where the last request's expert lookups were served", held].filter(Boolean).join("\n");
   html($("#exp-leg"), legend(tiers));
-  const map = M.experts_map;
   const gb = spill ? `${(spill.bytes / 1024 ** 3).toFixed(1)} GiB` : "";
-  html($("#exp-key"), spill ? `<span class="warn"><b>${spill.experts} experts on SSD (${gb})</b> · free ${gb} RAM</span>`
-    : map ? `<span>${fmt(map.tier.length)} of ${fmt(map.total)} shown</span><span>Bright: recent · <i>Outline</i>: from RAM</span>`
+  html($("#exp-key"), map ? `<span>${fmt(map.tier.length)} of ${fmt(map.total)} shown</span><span>Home tier · Bright: recent · <i>Outline</i>: from RAM</span>`
+    : spill ? `<span class="warn"><b>${spill.experts} experts on SSD (${gb})</b> · free ${gb} RAM</span>`
     : `<span>${held ? `${fmt(eng.expert_slots)} of ${fmt(eng.expert_total)} in VRAM` : ""}</span><span>${resident ? "All in VRAM" : hit == null ? (r ? "no lookups reported" : "no request yet") : "last request's lookups"}</span>`);
   if (map) return drawExpertMap(map);
   drawSplit(tiers, hit == null ? "" : `Each cell is 1/${SPLIT_CELLS} of the last request's expert lookups, coloured by where they were served.${held ? `\n${held}` : ""}`);
