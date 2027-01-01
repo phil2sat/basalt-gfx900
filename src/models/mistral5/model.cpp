@@ -116,10 +116,7 @@ model::Result Mistral5Session::encode_image(const uint8_t* data, size_t bytes, s
     if (img_break_ < 0 || img_end_ < 0 || img_token_ < 0)
         return fail("mistral5: the pack tokenizer has no [IMG], [IMG_BREAK] or [IMG_END] token");
     std::string err;
-    std::vector<float> brk, end;
-    if (!engine_->token_embedding(img_break_, brk, err) || !engine_->token_embedding(img_end_, end, err))
-        return fail("mistral5: " + err);
-    if (!engine_->encode_image(*image_encoder_, data, bytes, brk.data(), end.data(), rows, n_rows, grid, err))
+    if (!engine_->encode_image(*image_encoder_, data, bytes, img_break_, img_end_, rows, n_rows, grid, err))
         return fail("mistral5: " + err);
     return {model::Status::Ok, {}};
 }
