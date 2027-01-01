@@ -19,17 +19,25 @@ void Runtime::start_guard() {
     // with the swap forbidden the kernel can only take those back by scanning the page cache in the allocating task
     // (a direct reclaim stall), so MemFree and the pressure reading say whether the next allocation stalls.
     {
-        const uint64_t free = basalt::platform::free_memory();
-        const uint64_t avail = basalt::platform::available_memory();
+        const uint64_t host_free = basalt::platform::free_memory();
+        basalt::platform::HostMemory memory;
+        const uint64_t avail = basalt::platform::host_available_memory(memory)
+                                   ? memory.available : basalt::platform::available_memory();
         const basalt::platform::MemoryStalls st = basalt::platform::memory_stalls();
-        basalt::log::info("basalt serve", "RAM at READY: %.2f GiB MemFree, %.2f GiB available, reserve %.2f GiB, "
-                          "memory stalls %.0f%% some / %.0f%% full%s", (double) free / 1073741824.0,
-                          (double) avail / 1073741824.0, (double) guard_floor / 1073741824.0, st.some, st.full,
-                          st.known ? "" : " (no PSI)");
-        if (guard_floor > 0 && free < guard_floor)
-            basalt::log::error("basalt serve", "RAM at READY: %.2f GiB MemFree is below the %.2f GiB the plan keeps "
-                               "free: the next allocation will go into reclaim (lower --resident-budget-gib, or raise "
-                               "--ram-reserve-mib)", (double) free / 1073741824.0, (double) guard_floor / 1073741824.0);
+        const bool cgroup_limited = memory.cgroup_limit != ~uint64_t{0};
+        char scope[96] = {};
+        if (cgroup_limited)
+            std::snprintf(scope, sizeof scope, " (cgroup limit %.2f GiB)",
+                          (double) memory.cgroup_limit / 1073741824.0);
+        basalt::log::info("basalt serve", "RAM at READY: %.2f GiB host MemFree, %.2f GiB effective available%s, "
+                          "reserve %.2f GiB, memory stalls %.0f%% some / %.0f%% full%s",
+                          (double) host_free / 1073741824.0, (double) avail / 1073741824.0, scope,
+                          (double) guard_floor / 1073741824.0, st.some, st.full, st.known ? "" : " (no PSI)");
+        if (guard_floor > 0 && avail < guard_floor)
+            basalt::log::error("basalt serve", "RAM at READY: %.2f GiB effective available is below the %.2f GiB "
+                               "reserve: the next allocation may enter reclaim (lower --resident-budget-gib, or "
+                               "raise --ram-reserve-mib)", (double) avail / 1073741824.0,
+                               (double) guard_floor / 1073741824.0);
     }
     disk_floor = guard_floor + (1ull << 30);
     // what a stop's error compares against, to tell the engine's own growth from other programs'
