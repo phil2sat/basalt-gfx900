@@ -11,6 +11,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/log.hpp"
@@ -93,6 +94,7 @@ bool sec_time_on() {
 
 Engine::~Engine() {
     prefill_destroy();
+    platform::free_aligned(ram_arena_);
     if (scratch_) runtime::best_effort(hipFree(scratch_), "freeing Mistral5 scratch");
     if (aux_) runtime::best_effort(hipFree(aux_), "freeing Mistral5 auxiliary weights");
     if (gguf_dev_) runtime::best_effort(hipFree(gguf_dev_), "freeing Mistral5 weights");
@@ -157,6 +159,7 @@ const float* Engine::f(const std::string& name) const {
 }
 
 const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
+    if (const uint8_t* held = ram_held(l, e)) return held;
     return esrc_ ? esrc_->blob(l, e) : nullptr;
 }
 
@@ -219,6 +222,8 @@ bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAff
         sec_ms_.assign(8, 0.0);
     }
     if (!profile.empty() && !load_profile(profile, err)) return false;
+    if (!open_ram_tier(err)) return false;   // after the VRAM slots: it holds what they do not
+    program::warn_spill(spill_, "");
     const char* save = std::getenv("MISTRAL5_PROFILE_SAVE");   // temporary: write the learned routing at exit
     if (save && *save) profile_save_ = save;
     basalt::log::info("basalt mistral5", "prefill chunk %lld tokens (%.2f GiB workspace)",
@@ -315,7 +320,6 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
         spill_.total = (int64_t) n_moe_ * g.n_expert;
         spill_.experts = std::max<int64_t>(0, spill_.total - (int64_t) cache_.slots());
         spill_.bytes = (uint64_t) lay.total > (uint64_t) cache_.bytes() ? (uint64_t) lay.total - (uint64_t) cache_.bytes() : 0;
-        program::warn_spill(spill_, "");
     }
     heat_.assign((size_t) g.n_block * (size_t) g.n_expert, 0.f);
     // the CPU worker pool for the misses
@@ -623,6 +627,7 @@ bool Engine::load_profile(const std::string& path, std::string& err) {
     int64_t slots = 0;
     core::FileRange r(path, 0, 0);
     if (!core::read_expert_profile(r, g_->n_block, g_->n_expert, ranked, slots, err)) return false;
+    ranked_ = ranked;
     int64_t filled = 0;
     for (const auto& [l, e] : ranked) {
         if (filled >= cache_.slots()) break;
@@ -655,7 +660,8 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
         const int64_t b = ml < (int64_t) moe_block_.size() ? moe_block_[(size_t) ml] : -1;
         const bool on_gpu = b >= 0 && cache_.valid() && cache_.slot_of(moe_layer_[(size_t) b], e) >= 0;
         homes.push_back((uint8_t) (on_gpu ? core::ExpertHome::Vram
-                                          : ram_bytes_ > 0 ? core::ExpertHome::Ram : core::ExpertHome::File));
+                                          : (b >= 0 && ram_held(b, e)) || (ram_blob_.empty() && ram_bytes_ > 0)
+                                              ? core::ExpertHome::Ram : core::ExpertHome::File));
     }
     map_.take(routed);
     return true;
@@ -1018,7 +1024,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
         int m = 0;
         for (int64_t j = 0; j < K && m < 64; ++j) {
             const int32_t e = (int32_t) db_hids_[(size_t) j];
-            if (!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], e) < 0) want[m++] = e;
+            if ((!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], e) < 0) && !ram_held(l, e)) want[m++] = e;
         }
         if (m > 0) esrc_->advise_cpu(l, want, m);
     }
@@ -1038,7 +1044,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             err = "mistral5: no blob for block " + std::to_string(l) + " expert " + std::to_string(e);
             return false;
         }
-        if (esrc_ == &file_src_) ++files_;
+        if (esrc_ == &file_src_ && !ram_held(l, e)) ++files_;
         // compulsory miss: a free slot is taken and filled on the compute stream; the fill and the kernel are on one
         // stream in that order, so it is a GPU hit in this call (qwen4exp's expert_hit_run)
         const int32_t cand = cache_.valid() ? cache_.admit(moe_layer_[(size_t) l], e) : core::kNotResident;

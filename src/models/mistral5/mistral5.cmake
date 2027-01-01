@@ -17,6 +17,7 @@ add_library(model_mistral5 STATIC
   src/models/mistral5/cpu/mat.cpp
   src/models/mistral5/engine.cpp
   src/models/mistral5/prefill.cpp
+  src/models/mistral5/ram_tier.cpp
   src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})

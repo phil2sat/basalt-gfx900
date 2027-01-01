@@ -130,6 +130,9 @@ private:
     };
 
     const uint8_t* blob_of(int64_t l, int64_t e) const;
+    /// The RAM tier (ram_tier.cpp): the expert's copy in RAM, or nullptr; and its start, after the VRAM slots are filled.
+    const uint8_t* ram_held(int64_t l, int64_t e) const;
+    bool open_ram_tier(std::string& err);
     /// The MoE routers' F32 weights as BF16 in VRAM, for qwen4exp's router GEMV (bf16_gemv_fp32_mmvf): the F32
     /// dot read 6.3 MiB per block at 14 GB/s, the BF16 GEMV reads half of that at full rate.
     bool convert_routers(std::string& err);
@@ -214,6 +217,9 @@ private:
     int pcie_num_ = -1;  ///< pcie_frac * 256: share of a layer's distinct misses the GPU reads over PCIe (-1: default)
     int64_t ram_bytes_ = 0;
     int64_t files_ = 0;
+    uint8_t* ram_arena_ = nullptr;
+    std::vector<const uint8_t*> ram_blob_;                 ///< [block * n_expert + e]
+    std::vector<std::pair<int32_t, int32_t>> ranked_;      ///< the profile's (block, expert), hottest first
     program::ExpertSpill spill_;
     std::vector<float> heat_;         ///< [block][expert] decayed routing count (the adaptive tier's heat)
     void* copy_stream_ = nullptr;     ///< the expert cache's fills run here (never in the token's way)

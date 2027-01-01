@@ -559,7 +559,8 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 if (esrc_ != nullptr) {
                     std::vector<int32_t> want;
                     for (const Grp& gp : groups)
-                        if (!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], gp.e) < 0) want.push_back(gp.e);
+                        if ((!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], gp.e) < 0) && !ram_held(l, gp.e))
+                            want.push_back(gp.e);
                     if (!want.empty()) esrc_->advise_cpu(l, want.data(), (int64_t) want.size());
                 }
                 // ---- the CPU's share of the streamed experts (qwen4exp's prefill cpu_select/cpu_start): the
