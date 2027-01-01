@@ -29,7 +29,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(CMAKE_HIP_COMPILER "${BASALT_AMDCLANGXX}" CACHE FILEPATH "TheRock HIP compiler")
   list(PREPEND CMAKE_PREFIX_PATH "${BASALT_ROCM_PATH}")
 
-  project(basalt_vision LANGUAGES CXX HIP)
+  project(basalt_vision LANGUAGES C CXX HIP)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_HIP_STANDARD 20)
   set(CMAKE_HIP_ARCHITECTURES "gfx900")
@@ -67,6 +67,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
   include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/platform.cmake")
   find_package(Threads REQUIRED)
+
+  # the quantized-tensor decoders the projector reader uses (the root project defines this target itself)
+  add_library(ggml_quants STATIC ${CMAKE_CURRENT_LIST_DIR}/../../src/kernels/cpu/ggml/ggml_quants.c)
+  target_include_directories(ggml_quants PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../../include
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/kernels/cpu/ggml)
+  set_target_properties(ggml_quants PROPERTIES C_STANDARD 11 C_EXTENSIONS ON POSITION_INDEPENDENT_CODE ON)
 endif()
 if(NOT BASALT_BACKEND STREQUAL "HIP")
   message(FATAL_ERROR "The vision target in this branch requires native ROCm/HIP.")
@@ -89,7 +95,7 @@ target_include_directories(vision_core PUBLIC ${VISION_ROOT}/include PRIVATE ${V
 set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 set_source_files_properties(${VISION_ROOT}/src/vision/gemm_cpu_avx512.cpp
                             PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mfma")
-target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
+target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads ggml_quants)
 
 # Device side. The GFX900 build uses native HIP APIs and the HIP language.
 set(_vision_hip_sources

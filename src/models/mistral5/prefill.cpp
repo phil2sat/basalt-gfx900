@@ -293,6 +293,26 @@ void Engine::PrefillCtx::product(const void* W, int type, int64_t w_rows, int64_
 void Engine::PrefillCtx::dense_gemm(const float* X, const void* W, int type, float* Y, int64_t T, int64_t N,
                                     int64_t K, int64_t ldy, hipStream_t S) {
     if (ldy <= 0) ldy = N;
+    if (type == kF32) {
+        const auto* w = (const float*) W;
+        if (ldy == N) {
+            basalt::kernels::f32_rows_dot(X, w, Y, T, N, K, S);
+        } else {
+            for (int64_t t = 0; t < T; ++t) basalt::kernels::f32_rows_dot(X + t * K, w, Y + t * ldy, 1, N, K, S);
+        }
+        return;
+    }
+    if (!basalt::kernels::dequant_bf16_supported(type)) {
+        // no BF16 decoder for this type (the i-quants, Q2_K, MXFP4, MXFP8): its own matrix-vector kernel, the rows
+        // quantized to Q8_1, up to eight at a time
+        const int64_t batch = ldy == N ? 8 : 1;
+        for (int64_t t = 0; t < T; t += batch) {
+            const int64_t c = std::min<int64_t>(batch, T - t);
+            basalt::kernels::quantize_q8_1_rows(X + t * K, c, K, xq, S);
+            basalt::kernels::iq_mmvq(type, W, xq, Y + t * ldy, (int) K, (int) N, (int) c, S);
+        }
+        return;
+    }
     basalt::kernels::f32_to_bf16_bulk(X, x16, T * K, S);
     const int64_t cap = gemm.scratch_elems();
     if (N * K > cap) {
@@ -713,7 +733,26 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                             return false;
                         continue;
                     }
-                    for (int64_t a = gp.at; a < gp.to; a += kExpChunk) {
+                    const bool mmq_reads = basalt::prefill::mmq::supported(fmt.up_type) &&
+                                           basalt::prefill::mmq::supported(fmt.d_type);
+                    if (!mmq_reads) {
+                        // an expert type MMQ has no tile for (MXFP8, Q4_0): the decode path's kernels, a few rows a call
+                        const bool wide = kernels::iq_supported(fmt.up_type) && kernels::iq_supported(fmt.d_type);
+                        const int64_t batch = wide ? 8 : 1;
+                        const size_t row_q = ggml_row_size(GGML_TYPE_Q8_1, L);
+                        for (int64_t a = gp.at; a < gp.to; a += batch) {
+                            const int64_t cn = std::min<int64_t>(batch, gp.to - a);
+                            for (int64_t k = 0; k < cn; ++k)
+                                kernels::quantize_q8_1_rows(P.latent + (size_t) P.h_gids[(size_t) (a + k)] * L, 1, L,
+                                                            (char*) P.xq + (size_t) k * row_q, stream_);
+                            expert_mv(fmt.up_type, dev + fmt.up_off, P.xq, P.ffn, L, F, (int) cn);
+                            relu2(P.ffn, P.ffn2, cn * F, g.relu_cap, stream_);
+                            kernels::quantize_q8_1_rows(P.ffn2, cn, F, P.xq, stream_);
+                            expert_mv(fmt.d_type, dev + fmt.down_off, P.xq, P.yexp, F, L, (int) cn);
+                            scatter_add_rows(P.comb, P.yexp, P.gids + a, P.gweights + a, cn, L, stream_);
+                        }
+                    }
+                    for (int64_t a = gp.at; mmq_reads && a < gp.to; a += kExpChunk) {
                         const int64_t cn = std::min<int64_t>(kExpChunk, gp.to - a);
                         const int32_t* gid = P.gids + a;
                         const float* gw = P.gweights + a;

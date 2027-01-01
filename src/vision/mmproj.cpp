@@ -1,5 +1,6 @@
 // src/vision/mmproj.cpp - see basalt/vision/mmproj.hpp.
 #include "basalt/vision/mmproj.hpp"
+#include "basalt/ggml/ggml.h"
 
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
@@ -212,9 +213,18 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         r.name = t.name;
         r.type = t.type;
         r.ne = t.ne;
-        const size_t esz = t.type == 0 ? 4 : (t.type == 1 || t.type == 30) ? 2 : 0;
-        if (esz == 0) { err = "tensor " + t.name + " has an unsupported type " + std::to_string(t.type); return false; }
-        r.bytes = (size_t) r.elems() * esz;
+        if (t.type == 0 || t.type == 1 || t.type == 30) {
+            r.bytes = (size_t) r.elems() * (t.type == 0 ? 4 : 2);
+        } else {
+            // a quantized tensor: whole blocks along its first axis
+            const ggml_type_traits* tr = t.type < (uint32_t) GGML_TYPE_COUNT ? ggml_get_type_traits((ggml_type) t.type) : nullptr;
+            if (tr == nullptr || tr->type_size == 0 || tr->blck_size <= 0 || tr->to_float == nullptr || r.ne.empty() ||
+                r.ne[0] <= 0 || r.ne[0] % tr->blck_size != 0) {
+                err = "tensor " + t.name + " has an unsupported type " + std::to_string(t.type);
+                return false;
+            }
+            r.bytes = (size_t) (r.elems() / tr->blck_size) * tr->type_size;
+        }
         if (data0 + t.off + r.bytes > size_) { err = "tensor " + t.name + " runs past the end of the file"; return false; }
         r.data = base + data0 + t.off;
         tensors_[t.name] = std::move(r);
@@ -252,6 +262,19 @@ float bf16_to_float(uint16_t bits) {
     return value;
 }
 
+/// Decodes a quantized tensor row by row (the types the directory reader accepted).
+bool dequantize(const TensorRef& tensor, float* out) {
+    const ggml_type_traits* tr =
+        tensor.type < (uint32_t) GGML_TYPE_COUNT ? ggml_get_type_traits((ggml_type) tensor.type) : nullptr;
+    if (tr == nullptr || tr->to_float == nullptr || tr->blck_size <= 0 || tensor.ne.empty() || tensor.ne[0] <= 0)
+        return false;
+    const int64_t n = tensor.ne[0], rows = tensor.elems() / n;
+    const size_t row_bytes = (size_t) (n / tr->blck_size) * tr->type_size;
+    for (int64_t r = 0; r < rows; ++r)
+        tr->to_float(static_cast<const uint8_t*>(tensor.data) + (size_t) r * row_bytes, out + r * n, n);
+    return true;
+}
+
 uint16_t float_to_f16(float value) {
     const _Float16 half = (_Float16) value;
     uint16_t bits;
@@ -280,6 +303,7 @@ bool tensor_to_f32(const TensorRef& tensor, std::vector<float>& out, std::string
         }
         return true;
     }
+    if (dequantize(tensor, out.data())) return true;
     err = "tensor " + tensor.name + " has an unsupported scalar type " + std::to_string(tensor.type);
     return false;
 }
@@ -304,6 +328,11 @@ bool tensor_to_f16(const TensorRef& tensor, std::vector<uint16_t>& out, std::str
     if (tensor.type == 30) {
         const auto* source = static_cast<const uint16_t*>(tensor.data);
         for (size_t i = 0; i < count; ++i) out[i] = float_to_f16(bf16_to_float(source[i]));
+        return true;
+    }
+    std::vector<float> values(count);
+    if (dequantize(tensor, values.data())) {
+        for (size_t i = 0; i < count; ++i) out[i] = float_to_f16(values[i]);
         return true;
     }
     err = "tensor " + tensor.name + " has an unsupported scalar type " + std::to_string(tensor.type);

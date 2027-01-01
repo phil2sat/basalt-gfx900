@@ -36,7 +36,7 @@
 namespace basalt::models::mistral5 {
 namespace {
 
-constexpr int kF32 = 0, kF16 = 1, kBF16 = 30, kIQ2XXS = 16, kIQ2XS = 17;
+constexpr int kF32 = 0, kBF16 = 30;
 
 bool ck(hipError_t e, const char* what, std::string& err) {
     if (e == hipSuccess) return false;
@@ -97,6 +97,7 @@ Engine::~Engine() {
     platform::free_aligned(ram_arena_);
     if (scratch_) runtime::best_effort(hipFree(scratch_), "freeing Mistral5 scratch");
     if (aux_) runtime::best_effort(hipFree(aux_), "freeing Mistral5 auxiliary weights");
+    for (void* m : bf16_mats_) runtime::best_effort(hipFree(m), "freeing Mistral5 BF16 matrix");
     if (gguf_dev_) runtime::best_effort(hipFree(gguf_dev_), "freeing Mistral5 weights");
     if (stream_) runtime::best_effort(hipStreamDestroy((hipStream_t) stream_), "destroying Mistral5 stream");
     if (pool_ms_ > 0)
@@ -256,7 +257,10 @@ bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::P
             kernels::NativeExpertLayout Ln = kernels::native_expert_layout(f.up_type, f.d_type, f.n_embd, f.n_ff, 0.f,
                                                                           f.up_type);
             kernels::native_expert_gateless(Ln, g.relu_cap);
-            if (f.n_ff % 64 != 0 || f.up_type != f.gu_type || !(g.relu_cap > 0.f)) hit_grouped_ = false;
+            // (the shapes passed here divide by every block size: only the types are asked about)
+            if (f.n_ff % 64 != 0 || f.up_type != f.gu_type || !(g.relu_cap > 0.f) ||
+                !kernels::native_expert_supported(f.up_type, f.d_type, 8192, 8192, f.up_type))
+                hit_grouped_ = false;
         }
         if (std::getenv("MISTRAL5_NO_HIT_GROUPED")) hit_grouped_ = false;
         if (!hit_grouped_) basalt::log::warn("basalt mistral5", "experts: grouped hit kernel off");
@@ -418,11 +422,6 @@ bool Engine::convert_params(std::string& err) {
     size_t aux_bytes = 0;
     for (const auto& [name, r] : refs_) {
         if (!needs_f32_parameter(name) || r.type == kF32) continue;
-        if (!(r.type == kF16 || r.type == kBF16 || r.type == kIQ2XXS || r.type == kIQ2XS)) {
-            err = "parameter " + name + " is consumed as F32 but its source type " +
-                  std::to_string(r.type) + " has no conversion path";
-            return false;
-        }
         const size_t rb = cpu::row_bytes_of(r.type, r.ne0);
         if (rb == 0) {
             err = "tensor " + name + ": no row size for type " + std::to_string(r.type);
@@ -467,7 +466,65 @@ bool Engine::convert_params(std::string& err) {
                err))
             return false;
     }
+    return convert_matrices(err);
+}
+
+// A weight matrix of a type with no GPU matrix-vector kernel (F16, Q4_1, ...) is decoded once on the host and kept as
+// BF16, which the decode and the prompt path both read.  Every type ggml can decode therefore works in every layer.
+bool Engine::convert_matrices(std::string& err) {
+    size_t total = 0;
+    int n = 0;
+    for (auto& [name, r] : refs_) {
+        if (r.ne1 <= 1 || name == "token_embd.weight" || needs_f32_parameter(name)) continue;
+        if (r.type == kF32 || r.type == kBF16 || kernels::native_mmvq_supported(r.type) ||
+            kernels::iq_supported(r.type))
+            continue;
+        const size_t rb = cpu::row_bytes_of(r.type, r.ne0);
+        if (rb == 0) {
+            err = "tensor " + name + ": no row size for type " + std::to_string(r.type);
+            return false;
+        }
+        Tensor tmp;
+        tmp.type = r.type;
+        tmp.ne[0] = r.ne0;
+        tmp.ne[1] = r.ne1;
+        tmp.ne[2] = tmp.ne[3] = 1;
+        tmp.bytes.resize(rb * (size_t) r.ne1);
+        if (ck(hipMemcpy(tmp.bytes.data(), r.ptr, tmp.bytes.size(), hipMemcpyDeviceToHost), "matrix read", err))
+            return false;
+        cpu::Mat m;
+        std::vector<float> values;
+        if (!cpu::as_mat(tmp, m, err) || !cpu::to_f32(m, values, err)) {
+            err = "tensor " + name + ": " + err;
+            return false;
+        }
+        std::vector<uint16_t> half(values.size());
+        for (size_t i = 0; i < values.size(); ++i) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &values[i], sizeof bits);
+            half[i] = (uint16_t) ((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+        }
+        void* dev = nullptr;
+        if (ck(hipMalloc(&dev, half.size() * 2), "hipMalloc BF16 matrix", err)) return false;
+        bf16_mats_.push_back(dev);
+        if (ck(hipMemcpy(dev, half.data(), half.size() * 2, hipMemcpyHostToDevice), "matrix up", err)) return false;
+        r.ptr = dev;
+        r.type = kBF16;
+        total += half.size() * 2;
+        ++n;
+    }
+    if (n > 0)
+        basalt::log::info("basalt mistral5", "matrices: %d without a GPU kernel for their type, held as BF16 (%.1f MiB)",
+                          n, (double) total / 1048576.0);
     return true;
+}
+
+void Engine::expert_mv(int type, const void* w, const void* xq, float* y, int64_t n_in, int64_t n_out,
+                       int ncols) const {
+    if (kernels::iq_supported(type))
+        kernels::iq_mmvq(type, w, xq, y, (int) n_in, (int) n_out, ncols, stream_);
+    else
+        kernels::native_mmvq(type, w, xq, y, (int) n_in, (int) n_out, ncols, stream_);
 }
 
 bool Engine::open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err) {
@@ -1141,10 +1198,10 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
                 const int64_t e = db_hids_[(size_t) j];
                 const uint8_t* dev = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(moe_layer_[(size_t) l], e))
                                                   : esrc_->device_alias(l, e);
-                kernels::iq_mmvq(fmt.up_type, dev + fmt.up_off, d_xq_, d_ffn_, (int) L, (int) F, 1, S);
+                expert_mv(fmt.up_type, dev + fmt.up_off, d_xq_, d_ffn_, L, F, 1);
                 relu2(d_ffn_, d_ffn2_, F, g.relu_cap, S);
                 kernels::quantize_q8_1_rows(d_ffn2_, 1, F, d_xq2_, stream_);
-                kernels::iq_mmvq(fmt.d_type, dev + fmt.down_off, d_xq2_, d_yexp_, (int) F, (int) L, 1, S);
+                expert_mv(fmt.d_type, dev + fmt.down_off, d_xq2_, d_yexp_, F, L, 1);
                 add_scaled(d_comb_, d_yexp_, db_hw_[(size_t) j], L, S);
             }
         }

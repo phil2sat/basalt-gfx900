@@ -148,6 +148,10 @@ private:
                       size_t vision_reserve_bytes, std::string& err);
     double pool_ms_ = 0;      ///< MISTRAL5_POOL_TIME: the CPU pool's time in the token's moe_ calls
     TRef t(const std::string& name) const;
+    bool convert_matrices(std::string& err);
+    /// y = W x for `ncols` Q8_1 columns of one expert matrix, by whichever kernel reads `type`.
+    void expert_mv(int type, const void* w, const void* xq, float* y, int64_t n_in, int64_t n_out, int ncols) const;
+    std::vector<void*> bf16_mats_;   ///< matrices re-held as BF16 (convert_matrices)
     const float* f(const std::string& name) const;   ///< an F32 device pointer; only helper parameters are widened
     bool embed_row(int32_t tok, std::string& err);
     /// y = W x for one token, through native_mmvq (x's Q8_1 scratch already holds x).
