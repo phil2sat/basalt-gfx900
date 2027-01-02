@@ -387,6 +387,8 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
         err = "mistral5: the Basalt expert tier is not attached for prefill";
         return false;
     }
+    // Complete prior-window placements before taking read-only source pointers for this chunk.
+    tier_->settle();
     tier_->begin_token((int) T);
 
     const auto w_start = std::chrono::steady_clock::now();
