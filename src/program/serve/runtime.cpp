@@ -1,5 +1,6 @@
 // src/program/serve/runtime.cpp - lifecycle of the persistent engine.
 #include "state.hpp"
+#include "prompt_parts.hpp"
 
 #include "basalt/core/on_device.hpp"
 
@@ -87,9 +88,11 @@ void Runtime::ckd_finish() {
                                 [&](const ConvCheckpoint& k) { return k.state_a.data() == dst; }), checks.end());
 }
 
-bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source) {
+bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
+                           const std::vector<ImgKey>& imgs) {
     for (ConvCheckpoint& c : checks)
-        if ((int64_t) c.ids.size() == to) {   // a turn end or the root outranks a stride that landed on it
+        if ((int64_t) c.ids.size() == to &&
+            same_checkpoint_identity(c.ids, c.imgs, ids, (size_t) to, imgs)) {
             c.used = ++check_clock;
             if (source > c.source) c.source = source;
             return true;

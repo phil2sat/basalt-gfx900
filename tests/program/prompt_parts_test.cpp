@@ -5,6 +5,9 @@
 #include <vector>
 
 using basalt::program::serve::root_boundary;
+using basalt::program::serve::media_checkpoint_end;
+using basalt::program::serve::ordered_prompt_parts;
+using basalt::program::serve::same_checkpoint_identity;
 
 namespace {
 int failures = 0;
@@ -89,6 +92,31 @@ int main() {
         basalt::program::serve::merge_slot_checkpoints(src, dst, eq);
         check(src.empty() && dst.size() == 4 && dst[2].imgs == std::vector<int32_t>{7} && dst[3].ids.size() == 5,
               "merging idle slot 0 checkpoints back skips exact duplicates and preserves distinct checkpoints");
+    }
+    {
+        // Mistral5 opens the user turn before the image; the image boundary must still be checkpointed.
+        const std::vector<int64_t> ids = {kText, kTurn, kText, 12, 12, 12, kText, kText};
+        const auto is_pad = [](int64_t id) { return id == 12; };
+        check(media_checkpoint_end(ids, 3, 0, -1, is_pad) == 6,
+              "an image block after a turn-opening token gets its own checkpoint");
+        const std::vector<int64_t> at_end = {kText, kTurn, 12, 12};
+        check(media_checkpoint_end(at_end, 2, 0, -1, is_pad) == -1,
+              "an image at the final prompt boundary is left to the final checkpoint");
+        const std::vector<int64_t> parts = ordered_prompt_parts(-1, 6, 2, 7, 7);
+        check(parts == std::vector<int64_t>({-1, 2, 6, 7}),
+              "root, turn, image and tail checkpoints are visited in position order without duplicates");
+    }
+    {
+        const std::vector<int32_t> saved_ids = {1, 2, 3};
+        const std::vector<int32_t> saved_images = {41};
+        check(same_checkpoint_identity(saved_ids, saved_images, saved_ids.data(), saved_ids.size(), saved_images),
+              "a checkpoint with the same tokens and image identity is reused");
+        const std::vector<int32_t> changed_ids = {1, 2, 4};
+        const std::vector<int32_t> changed_images = {42};
+        check(!same_checkpoint_identity(saved_ids, saved_images, changed_ids.data(), changed_ids.size(), saved_images),
+              "a checkpoint at the same position is not reused for different prompt tokens");
+        check(!same_checkpoint_identity(saved_ids, saved_images, saved_ids.data(), saved_ids.size(), changed_images),
+              "a checkpoint at the same position is not reused for a changed image");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;

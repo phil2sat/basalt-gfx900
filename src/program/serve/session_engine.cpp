@@ -567,10 +567,11 @@ public:
     bool checkpoint_at(int64_t to, ConvCheckpoint::Source source, const std::vector<int64_t>& prompt) {
         if (o.prompt_cache <= 0 || to < 1) return true;
         ckd_finish();   // the save before this one lands first; one that failed has left the chain
-        if (touch_check(to, source)) return true;
         const std::vector<int32_t> ids(prompt.begin(), prompt.begin() + to);
+        std::vector<ImgKey> imgs = imgs_below(req_imgs, to);
+        if (touch_check(to, source, ids.data(), imgs)) return true;
         ConvCheckpoint c;
-        if (!capture_check(session(), to, source, ids.data(), imgs_below(req_imgs, to), c)) return false;
+        if (!capture_check(session(), to, source, ids.data(), std::move(imgs), c)) return false;
         keep_check(std::move(c));
         return true;
     }

@@ -53,6 +53,11 @@ Flow Request::read_prompt() {
                 if (ids[(size_t) i + 1] == runtime_.o.tail_role_token) turn_at = i;
                 break;
             }
+    // Mistral5 opens the user turn before its image. Retain the completed prompt prefix as well,
+    // so an unchanged regenerate resumes at the final prompt row and proceeds directly to decode.
+    tail_at = req_reply <= 0 && turn_checkpoint_at_last_token() && turn_at > 0 && turn_at < n - 1
+                  ? n - 1
+                  : -1;
     // A prompt read from token 0 also stops at its first turn boundary: the end of the system prompt (with the
     // tools), which every new chat of the same client shares.  That checkpoint becomes the chain's root, which
     // the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.  Only
@@ -66,13 +71,10 @@ Flow Request::read_prompt() {
     // ends where the question begins.
     media_at = -1;
     if (runtime_.o.prompt_cache > 0 && !runtime_.req_imgs.empty()) {
-        auto is_pad = [&](int64_t id) { return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id); };
-        int64_t end = runtime_.req_imgs.back().start;
-        while (end < n && is_pad(ids[(size_t) end])) ++end;
-        const int64_t last = turn_at > 0 ? turn_at : n - 1;
-        // exactly where the picture's rows end: a model that reads a picture as one block of rows can stop a read only
-        // at a picture's edge
-        if (end > std::max(resume, root_at) && end < last) media_at = end;
+        const auto is_pad = [&](int64_t id) {
+            return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
+        };
+        media_at = media_checkpoint_end(ids, runtime_.req_imgs.back().start, resume, root_at, is_pad);
     }
     limit_parts();
     at = read_from;
@@ -81,7 +83,7 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_at, turn_at, n - 1}) {
+    for (const int64_t to : ordered_prompt_parts(root_at, media_at, turn_at, tail_at, n - 1)) {
         if (to <= at) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled

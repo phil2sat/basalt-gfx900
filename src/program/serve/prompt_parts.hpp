@@ -29,6 +29,36 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     return -1;
 }
 
+/// The end of a complete image block, when it is a proper checkpoint before the prompt's final token.
+/// The image block may follow the model's turn-opening token (Mistral5's [INST]), so this boundary is independent
+/// of turn_at; every future restore still validates the full image key before mounting it.
+template <class IsPad>
+int64_t media_checkpoint_end(const std::vector<int64_t>& ids, int64_t image_start, int64_t resume, int64_t root_at,
+                             IsPad is_pad) {
+    if (image_start < 0 || image_start >= (int64_t) ids.size()) return -1;
+    int64_t end = image_start;
+    while (end < (int64_t) ids.size() && is_pad(ids[(size_t) end])) ++end;
+    return end > std::max(resume, root_at) && end < (int64_t) ids.size() - 1 ? end : -1;
+}
+
+/// Read boundaries must be visited in token order. Some dialects open a turn before an image, while others close it
+/// after the image; a fixed root/media/turn order skips earlier checkpoints in the former case.
+inline std::vector<int64_t> ordered_prompt_parts(int64_t root, int64_t media, int64_t turn, int64_t tail,
+                                                  int64_t final_part) {
+    std::vector<int64_t> parts{root, media, turn, tail, final_part};
+    std::sort(parts.begin(), parts.end());
+    parts.erase(std::unique(parts.begin(), parts.end()), parts.end());
+    return parts;
+}
+
+/// A checkpoint is reusable only when both its token prefix and its image identities match.
+template <class ImageKey>
+bool same_checkpoint_identity(const std::vector<int32_t>& saved_ids, const std::vector<ImageKey>& saved_imgs,
+                              const int32_t* ids, size_t n, const std::vector<ImageKey>& imgs) {
+    return ids != nullptr && saved_ids.size() == n && saved_imgs == imgs &&
+           std::equal(saved_ids.begin(), saved_ids.end(), ids);
+}
+
 /// The checkpoints a batch slot keeps at admission, moved out of `checks`: the conversation's shortest (the system prompt,
 /// which other requests may share) and longest (its next turn).  Includes a checkpoint whose length equals `live.size()`,
 /// which is where `in_slot` admissions leave `live` when the turn checkpoint sits at `n - 1` before any decode step runs.
