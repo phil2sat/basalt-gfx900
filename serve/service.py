@@ -1818,7 +1818,7 @@ class Service:
                             st["busy"] = False
                         raise
                     with self.status_lock:
-                        started = time.time()
+                        started = st.get("started") or time.time()
                         st.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
                         if par and self.live_reqs and list(self.live_reqs.values())[-1][0] is st:
                             self.status.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)

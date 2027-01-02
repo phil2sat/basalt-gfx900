@@ -1048,9 +1048,9 @@ def make_handler(target: Service | Router):
             self._open_live(responses_api.new_id("resp"), req)
             self._take_turn(bool(req.get("stream")))
             self.svc.load()
+            self.svc.begin_prompt()
             try:
-                self.svc.begin_prompt()
-            ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
+                ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
                                                      image_access=self._image_access())
             except ResponsesError:
                 raise
