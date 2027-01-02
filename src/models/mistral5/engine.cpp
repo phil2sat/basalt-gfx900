@@ -1100,7 +1100,7 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         ok = false;
     }
     tier_->grow();
-    basalt::log.info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expert tier restored)",
+    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expert tier restored)",
                      ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
     return ok;
 }
