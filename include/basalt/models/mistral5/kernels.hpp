@@ -26,9 +26,9 @@ constexpr int kGdpMaxN = 4;          ///< its Householder steps a token at most
 
 // ---- the wide residual ------------------------------------------------------------------------------------------------
 
-/// streams[r][s] = fp16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory).
+/// streams[r][s] = bf16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory).
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream);
-/// out[r] = fp16 table[tokens[r]] widened.
+/// out[r] = bf16 table[tokens[r]] widened.
 void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int width, float* out, void* stream);
 /// streams[r][s] = x[r] for every stream s.
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream);
@@ -104,9 +104,9 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
 /// A cache row's format: the release's FP8 (E4M3 codes, a power-of-two scale per 128 values), int8 (an absmax/127 scale per
-/// 128 values), or FP16 (the MTP block's).
+/// 128 values), or BF16 (the MTP block's).
 enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2 };
-/// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless FP16.
+/// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless BF16.
 #if defined(__HIPCC__)
 __host__ __device__
 #endif
