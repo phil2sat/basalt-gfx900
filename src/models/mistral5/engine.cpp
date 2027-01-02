@@ -307,6 +307,15 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
         std::string compact_error;
         const bool compact_profile =
             core::read_expert_profile(profile_range, n_moe_, g_->n_expert, ranked, profile_slots, compact_error);
+        if (compact_profile) {
+            ranked_.clear();
+            ranked_.reserve(ranked.size());
+            for (const auto& pair : ranked) {
+                const int32_t ml = pair.first;
+                if (ml < 0 || ml >= (int32_t) moe_block_.size()) continue;
+                ranked_.emplace_back(moe_block_[(size_t) ml], pair.second);
+            }
+        }
         if (!compact_profile) {
             std::string legacy_error;
             std::vector<std::pair<int32_t, int32_t>> legacy;
@@ -316,6 +325,7 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
                       compact_error + "; " + legacy_error;
                 return false;
             }
+            ranked_ = legacy;
             ranked.clear();
             std::vector<uint8_t> seen((size_t) n_moe_ * (size_t) g_->n_expert, 0);
             for (const auto& pair : legacy) {
@@ -893,8 +903,7 @@ bool Engine::save_profile(const std::string& path, std::string& err) {
         }
     }
     const std::vector<double> heat(heat_.begin(), heat_.end());
-    const std::vector<std::pair<int32_t, int32_t>> prior;
-    const auto ranked = core::rank_learned_profile(g_->n_block, g_->n_expert, resident, heat, prior);
+    const auto ranked = core::rank_learned_profile(g_->n_block, g_->n_expert, resident, heat, ranked_);
     if (!core::write_expert_profile(path, g_->n_block, g_->n_expert, ranked, err)) return false;
     basalt::log::info("basalt mistral5", "experts: profile saved to %s (%zu pairs)", path.c_str(), ranked.size());
     return true;
