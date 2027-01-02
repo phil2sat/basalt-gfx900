@@ -37,12 +37,13 @@ const uint8_t* Engine::ram_held(int64_t l, int64_t e) const {
 }
 
 bool Engine::open_ram_tier(std::string& err) {
-    // Do not pre-read a large fraction of the expert file at startup. The mapped source is
-    // demand-paged and the VRAM cache remains active; opt in only when startup preloading is desired.
-    if (!std::getenv("MISTRAL5_RAM_TIER") || esrc_ != &file_src_ ||
+    // The RAM tier is part of the normal three-tier expert cache: fill it from the effective
+    // available-memory budget after VRAM admission, while preserving the configured reserve
+    // and additional serving headroom. It can be disabled explicitly for constrained systems.
+    if (std::getenv("MISTRAL5_NO_RAM_TIER") || esrc_ != &file_src_ ||
         std::getenv("MISTRAL5_MAP_EXPERTS")) {
-        if (esrc_ == &file_src_ && !std::getenv("MISTRAL5_RAM_TIER"))
-            basalt::log::info("basalt mistral5", "experts: RAM tier preload disabled; remaining experts stay file-backed");
+        if (esrc_ == &file_src_ && std::getenv("MISTRAL5_NO_RAM_TIER"))
+            basalt::log::info("basalt mistral5", "experts: RAM tier explicitly disabled; remaining experts stay file-backed");
         return true;
     }
     const auto t0 = std::chrono::steady_clock::now();
