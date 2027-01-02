@@ -26,9 +26,9 @@ constexpr int kGdpMaxN = 4;          ///< its Householder steps a token at most
 
 // ---- the wide residual ------------------------------------------------------------------------------------------------
 
-/// streams[r][s] = bf16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory).
+/// streams[r][s] = fp16 table[tokens[r]] widened, for every stream s (the table may be mapped host memory).
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream);
-/// out[r] = bf16 table[tokens[r]] widened.
+/// out[r] = fp16 table[tokens[r]] widened.
 void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int width, float* out, void* stream);
 /// streams[r][s] = x[r] for every stream s.
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream);
@@ -104,9 +104,9 @@ void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
 /// A cache row's format: the release's FP8 (E4M3 codes, a power-of-two scale per 128 values), int8 (an absmax/127 scale per
-/// 128 values), or BF16 (the MTP block's).
+/// 128 values), or FP16 (the MTP block's).
 enum class KvFmt : int { Fp8 = 0, Int8 = 1, Bf16 = 2 };
-/// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless BF16.
+/// Bytes of one cached position: key then value, 256 values each, then 4 fp32 scales (key's two, value's two) unless FP16.
 #if defined(__HIPCC__)
 __host__ __device__
 #endif
@@ -151,20 +151,20 @@ void sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const int32_t
 
 /// The planar picture [3][gy * patch][gx * patch] as patch rows [gy * gx][3 * patch * patch] (channel, row, column).
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream);
-/// rms(x[r]) * w (eps) rounded to BF16: x [rows][n] fp32, out [rows][n] BF16 (as uint16_t).
-void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
-/// The fused q|k|v product [rows][3 * heads * hd] to BF16 q, k, v [rows][heads * hd]. Pixtral's interleaved
+/// rms(x[r]) * w (eps) rounded to FP16: x [rows][n] fp32, out [rows][n] FP16 (as uint16_t).
+void v_rms_fp16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
+/// The fused q|k|v product [rows][3 * heads * hd] to FP16 q, k, v [rows][heads * hd]. Pixtral's interleaved
 /// rotate-half pairs use row/even inverse frequencies for the first quarter and column/odd frequencies for the rest.
 void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
                 void* stream);
-/// Softmax of each of `rows` rows of n fp32 scores to BF16 probabilities.
-void v_softmax_bf16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
-/// silu(gu[r][0..f)) * gu[r][f..2f) to BF16, the Mistral5 vision tower's SwiGLU.
+/// Softmax of each of `rows` rows of n fp32 scores to FP16 probabilities.
+void v_softmax_fp16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
+/// silu(gu[r][0..f)) * gu[r][f..2f) to FP16, the Mistral5 vision tower's SwiGLU.
 void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream);
-/// The 2x2 merge's input: rows [gy * gx][w] (BF16) to [(gy / 2) * (gx / 2)][w * 4], a merged row holding each channel's
+/// The 2x2 merge's input: rows [gy * gx][w] (FP16) to [(gy / 2) * (gx / 2)][w * 4], a merged row holding each channel's
 /// four patches (dy, dx) in order, as F.unfold lays them.
 void v_unfold2(const uint16_t* x, int gx, int gy, int w, uint16_t* out, void* stream);
-/// gelu (tanh form) of fp32 rows to BF16.
-void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream);
+/// gelu (tanh form) of fp32 rows to FP16.
+void v_gelu_fp16(const float* x, int64_t count, uint16_t* out, void* stream);
 
 }  // namespace basalt::models::mistral5

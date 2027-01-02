@@ -3,6 +3,7 @@
 #include "basalt/models/mistral5/vision_math.hpp"
 
 #include <hip/hip_runtime.h>
+#include <hip/hip_fp16.h>
 
 #include <cmath>
 #include <cstdint>
@@ -21,10 +22,8 @@ void check(const char* operation) {
     }
 }
 
-__device__ __forceinline__ uint16_t to_bf16(float value) {
-    const uint32_t bits = __float_as_uint(value);
-    const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);
-    return static_cast<uint16_t>((bits + rounding) >> 16);
+__device__ __forceinline__ uint16_t to_fp16(float value) {
+    return __half_as_ushort(__float2half_rn(value));
 }
 
 __device__ float reduce_sum(float value, float* shared) {
@@ -66,8 +65,8 @@ __global__ void patches_kernel(const float* planar, int gx, int gy, int patch, i
     }
 }
 
-// RMS-normalize one row and write BF16 values using round-to-nearest-even.
-__global__ void rms_bf16_kernel(const float* x, const float* w, int n, float eps, uint16_t* out) {
+// RMS-normalize one row and write FP16 values using round-to-nearest-even.
+__global__ void rms_fp16_kernel(const float* x, const float* w, int n, float eps, uint16_t* out) {
     const int row = blockIdx.x;
     const float* input = x + (size_t) row * n;
     uint16_t* output = out + (size_t) row * n;
@@ -82,11 +81,11 @@ __global__ void rms_bf16_kernel(const float* x, const float* w, int n, float eps
     const float scale = rsqrtf(square_sum / static_cast<float>(n) + eps);
 
     for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        output[i] = to_bf16(input[i] * scale * w[i]);
+        output[i] = to_fp16(input[i] * scale * w[i]);
     }
 }
 
-// Apply the 2D rotary embedding to Q/K and convert Q/K/V to BF16.
+// Apply the 2D rotary embedding to Q/K and convert Q/K/V to FP16.
 __global__ void qkv_rope_kernel(const float* qkv, int gx, int heads, int hd, float theta,
                                 uint16_t* q, uint16_t* k, uint16_t* v) {
     const int row = blockIdx.x;
@@ -111,19 +110,19 @@ __global__ void qkv_rope_kernel(const float* qkv, int gx, int heads, int hd, flo
         const float k0 = input[row_width + column];
         const float k1 = input[row_width + column + 1];
 
-        q_row[column] = to_bf16(q0 * cosine - q1 * sine);
-        q_row[column + 1] = to_bf16(q0 * sine + q1 * cosine);
-        k_row[column] = to_bf16(k0 * cosine - k1 * sine);
-        k_row[column + 1] = to_bf16(k0 * sine + k1 * cosine);
+        q_row[column] = to_fp16(q0 * cosine - q1 * sine);
+        q_row[column + 1] = to_fp16(q0 * sine + q1 * cosine);
+        k_row[column] = to_fp16(k0 * cosine - k1 * sine);
+        k_row[column + 1] = to_fp16(k0 * sine + k1 * cosine);
     }
 
     for (int i = threadIdx.x; i < row_width; i += blockDim.x) {
-        v_row[i] = to_bf16(input[2 * row_width + i]);
+        v_row[i] = to_fp16(input[2 * row_width + i]);
     }
 }
 
 // Stable softmax for each row, with the reduction order fixed by one block.
-__global__ void softmax_bf16_kernel(const float* scores, int n, uint16_t* probabilities) {
+__global__ void softmax_fp16_kernel(const float* scores, int n, uint16_t* probabilities) {
     const int64_t row = static_cast<int64_t>(blockIdx.x);
     const float* input = scores + row * n;
     uint16_t* output = probabilities + row * n;
@@ -138,7 +137,7 @@ __global__ void softmax_bf16_kernel(const float* scores, int n, uint16_t* probab
     const float denominator = reduce_sum(local_sum, shared);
 
     for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        output[i] = to_bf16(expf(input[i] - maximum) / denominator);
+        output[i] = to_fp16(expf(input[i] - maximum) / denominator);
     }
 }
 
@@ -154,7 +153,7 @@ __global__ void swiglu_kernel(const float* gu, int f, int64_t count, uint16_t* o
     const float* input = gu + row * (2 * static_cast<int64_t>(f));
     const float gate = input[column];
     const float up = input[f + column];
-    out[index] = to_bf16(silu(gate) * up);
+    out[index] = to_fp16(silu(gate) * up);
 }
 
 // Concatenate the 2x2 patch neighbourhood in the channel-major order used by F.unfold.
@@ -179,13 +178,13 @@ __global__ void unfold2_kernel(const uint16_t* x, int gx, int gy, int width, uin
     }
 }
 
-__global__ void gelu_bf16_kernel(const float* x, int64_t count, uint16_t* out) {
+__global__ void gelu_fp16_kernel(const float* x, int64_t count, uint16_t* out) {
     const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index >= count) return;
     const float value = x[index];
     constexpr float kSqrtTwoOverPi = 0.79788456080286535588f;
     const float inner = kSqrtTwoOverPi * (value + 0.044715f * value * value * value);
-    out[index] = to_bf16(0.5f * value * (1.0f + tanhf(inner)));
+    out[index] = to_fp16(0.5f * value * (1.0f + tanhf(inner)));
 }
 
 }  // namespace
@@ -197,10 +196,10 @@ void v_patches(const float* planar, int gx, int gy, int patch, float* out, void*
     check("v_patches");
 }
 
-void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream) {
+void v_rms_fp16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream) {
     if (rows <= 0 || n <= 0) return;
-    rms_bf16_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, w, n, eps, out);
-    check("v_rms_bf16");
+    rms_fp16_kernel<<<rows, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, w, n, eps, out);
+    check("v_rms_fp16");
 }
 
 void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta,
@@ -213,11 +212,11 @@ void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float the
     check("v_qkv_rope");
 }
 
-void v_softmax_bf16(const float* scores, int64_t rows, int n, uint16_t* probabilities, void* stream) {
+void v_softmax_fp16(const float* scores, int64_t rows, int n, uint16_t* probabilities, void* stream) {
     if (rows <= 0 || n <= 0) return;
-    softmax_bf16_kernel<<<static_cast<unsigned>(rows), kThreads, 0, static_cast<hipStream_t>(stream)>>>(scores, n,
+    softmax_fp16_kernel<<<static_cast<unsigned>(rows), kThreads, 0, static_cast<hipStream_t>(stream)>>>(scores, n,
                                                                                                         probabilities);
-    check("v_softmax_bf16");
+    check("v_softmax_fp16");
 }
 
 void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream) {
@@ -238,11 +237,11 @@ void v_unfold2(const uint16_t* x, int gx, int gy, int width, uint16_t* out, void
     check("v_unfold2");
 }
 
-void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream) {
+void v_gelu_fp16(const float* x, int64_t count, uint16_t* out, void* stream) {
     if (count <= 0) return;
     const unsigned blocks = static_cast<unsigned>((count + kThreads - 1) / kThreads);
-    gelu_bf16_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, count, out);
-    check("v_gelu_bf16");
+    gelu_fp16_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(x, count, out);
+    check("v_gelu_fp16");
 }
 
 }  // namespace basalt::models::mistral5

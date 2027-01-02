@@ -1,5 +1,5 @@
 // src/models/mistral5/vision.cpp - Mistral 5 image input: release-compatible preprocessing and Pixtral execution.
-// BF16 encoder weights are streamed from page-locked RAM into the workspace reserved by ExpertTier.
+// FP16 encoder weights are streamed from page-locked RAM into the workspace reserved by ExpertTier.
 #include "models/mistral5/vision.hpp"
 
 #include "basalt/kernels/dense_ops.hpp"
@@ -9,6 +9,7 @@
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include <hipblas/hipblas.h>
+#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 
@@ -317,12 +318,8 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
             return;
         }
         auto* output = reinterpret_cast<uint16_t*>(dst);
-        for (size_t i = 0; i < values.size(); ++i) {
-            uint32_t bits = 0;
-            std::memcpy(&bits, &values[i], sizeof(bits));
-            const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);
-            output[i] = static_cast<uint16_t>((bits + rounding) >> 16);
-        }
+        for (size_t i = 0; i < values.size(); ++i)
+            output[i] = __half_as_ushort(__float2half_rn(values[i]));
     };
 
     auto copy_tensor = [&](const std::string& name, const std::vector<std::string>& candidates,
@@ -515,51 +512,51 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, voi
             const uint8_t* L = r.layer[b];
             const uint16_t* qkv_w = (const uint16_t*) (L + m.ls.qkv);
             float* qkv = (float*) r.big;
-            v_rms_bf16(r.x, (const float*) (L + m.ls.attn_norm), n, W, m.eps, r.h, s);
-            if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, HIP_R_16BF, HIP_R_32F, false)) break;
+            v_rms_fp16(r.x, (const float*) (L + m.ls.attn_norm), n, W, m.eps, r.h, s);
+            if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, HIP_R_16F, HIP_R_32F, false)) break;
             v_qkv_rope(qkv, n, gx, H, hd, m.theta, r.q, r.k, r.v, s);
-            // attention a block of queries at a time: scores [H][qb][n] fp32, then probabilities BF16 after them
+            // attention a block of queries at a time: scores [H][qb][n] fp32, then probabilities FP16 after them
             for (int q0 = 0; ok && q0 < n; q0 += kQueryBlock) {
                 const int qb = std::min(kQueryBlock, n - q0);
                 float* sc = (float*) r.big;
                 uint16_t* pr = (uint16_t*) (r.big + (uint64_t) H * qb * n * 4);
                 const float scale = 1.f / std::sqrt((float) hd);
-                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, n, qb, hd, &scale, r.k, HIP_R_16BF, W,
-                                                        hd, r.q + (size_t) q0 * W, HIP_R_16BF, W, hd, &zero, sc, HIP_R_32F, n,
+                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_T, HIPBLAS_OP_N, n, qb, hd, &scale, r.k, HIP_R_16F, W,
+                                                        hd, r.q + (size_t) q0 * W, HIP_R_16F, W, hd, &zero, sc, HIP_R_32F, n,
                                                         (long long) qb * n, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
                              "the encoder's scores", err);
                 if (!ok) break;
-                v_softmax_bf16(sc, (int64_t) H * qb, n, pr, s);
-                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_N, HIPBLAS_OP_N, hd, qb, n, &one, r.v, HIP_R_16BF, W, hd,
-                                                        pr, HIP_R_16BF, n, (long long) qb * n, &zero, r.h + (size_t) q0 * W,
-                                                        HIP_R_16BF, W, hd, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
+                v_softmax_fp16(sc, (int64_t) H * qb, n, pr, s);
+                ok = hipblas_ok(hipblasGemmStridedBatchedEx(blas, HIPBLAS_OP_N, HIPBLAS_OP_N, hd, qb, n, &one, r.v, HIP_R_16F, W, hd,
+                                                        pr, HIP_R_16F, n, (long long) qb * n, &zero, r.h + (size_t) q0 * W,
+                                                        HIP_R_16F, W, hd, H, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT),
                              "the encoder's attention", err);
             }
-            if (!linear(r.h, L + m.ls.out, r.x, n, W, W, HIP_R_16BF, HIP_R_32F, true)) break;
-            v_rms_bf16(r.x, (const float*) (L + m.ls.ffn_norm), n, W, m.eps, r.h, s);
-            // the MLP a chunk of rows at a time: gate|up fp32, then the gated product BF16 after it
+            if (!linear(r.h, L + m.ls.out, r.x, n, W, W, HIP_R_16F, HIP_R_32F, true)) break;
+            v_rms_fp16(r.x, (const float*) (L + m.ls.ffn_norm), n, W, m.eps, r.h, s);
+            // the MLP a chunk of rows at a time: gate|up fp32, then the gated product FP16 after it
             const int chunk = (int) std::max<uint64_t>(1, std::min<uint64_t>(n, r.big_bytes / ((uint64_t) F * 10)));
             for (int r0 = 0; ok && r0 < n; r0 += chunk) {
                 const int rc = std::min(chunk, n - r0);
                 float* gu = (float*) r.big;
                 uint16_t* act = (uint16_t*) (r.big + (uint64_t) rc * 2 * F * 4);
-                if (!linear(r.h + (size_t) r0 * W, L + m.ls.gate_up, gu, rc, W, 2 * F, HIP_R_16BF, HIP_R_32F, false)) break;
+                if (!linear(r.h + (size_t) r0 * W, L + m.ls.gate_up, gu, rc, W, 2 * F, HIP_R_16F, HIP_R_32F, false)) break;
                 v_swiglu(gu, rc, F, act, s);
-                if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, HIP_R_16BF, HIP_R_32F, true)) break;
+                if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, HIP_R_16F, HIP_R_32F, true)) break;
             }
             ok = hip_ok(hipEventRecord(freed[b], s), "recording a layer release", err);
             if (ok && l + 2 < m.layers) fetch(l + 2);
         }
         if (ok) {
             // the 2x2 merge, then the adapter: gelu(x . in^T) . out^T
-            v_rms_bf16(r.x, (const float*) (r.globals + m.g_pre_proj), n, W, m.text_eps, r.h, s);
+            v_rms_fp16(r.x, (const float*) (r.globals + m.g_pre_proj), n, W, m.text_eps, r.h, s);
             v_unfold2(r.h, gx, gy, W, r.q, s);
-            ok = linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, HIP_R_16BF, HIP_R_16BF, false);
+            ok = linear(r.q, r.globals + m.g_merger, r.k, nm, 4 * W, W, HIP_R_16F, HIP_R_16F, false);
             float* a = (float*) r.big;
-            if (ok) ok = linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, HIP_R_16BF, HIP_R_32F, false);
-            if (ok) v_gelu_bf16(a, (int64_t) nm * E, r.v, s);
+            if (ok) ok = linear(r.k, r.globals + m.g_ad_in, a, nm, W, E, HIP_R_16F, HIP_R_32F, false);
+            if (ok) v_gelu_fp16(a, (int64_t) nm * E, r.v, s);
             float* y = a + (size_t) nm * E;
-            if (ok) ok = linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, HIP_R_16BF, HIP_R_32F, false);
+            if (ok) ok = linear(r.v, r.globals + m.g_ad_out, y, nm, E, E, HIP_R_16F, HIP_R_32F, false);
             if (ok) {
                 out.resize((size_t) nm * E);
                 ok = hip_ok(hipMemcpyAsync(out.data(), y, out.size() * 4, hipMemcpyDeviceToHost, s), "the rows", err) &&
