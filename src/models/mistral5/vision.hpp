@@ -36,8 +36,9 @@ ImagePlan plan_image(int w, int h, int image_size);
 /// 0-255 values, then (v / 255 - mean) / std with the projector's normalization metadata.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
-/// --vision: the encoder's BF16 weights staged in page-locked RAM once; each encode borrows the expert cache tail,
-/// streams the tower through that region a layer at a time, then the engine restores the displaced expert blobs.
+/// --vision: the encoder's BF16 weights staged in page-locked RAM once; each encode receives a workspace reserved
+/// beside the ExpertTier homes. The engine lends expandable expert copies while the image operation is exclusive,
+/// then restores their placement.
 class ImageEncoder {
 public:
     ImageEncoder();
@@ -49,7 +50,7 @@ public:
     bool stage(const vision::Mmproj& mmproj, const Geometry& geometry, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     uint64_t weights_bytes() const;
-    /// The device bytes an encode of the largest picture takes.
+    /// The device bytes an encode of the largest picture takes; the model reserves this outside the expert homes.
     uint64_t region_bytes() const;
 
     /// A picture file's prompt block rows [block_rows][text width]: the [IMG] rows the encoder's, the [IMG_BREAK] and
@@ -57,7 +58,7 @@ public:
     bool encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, void* workspace,
                 std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     /// The encoder's rows of a planar picture at a plan's size ([rows * cols][text width], cells in raster order).
-    /// `workspace` is borrowed from the tail of the expert cache and remains owned by the caller.
+    /// `workspace` is reserved outside expert homes and remains owned by the caller.
     bool run(const std::vector<float>& planar, const ImagePlan& p, void* workspace, std::vector<float>& rows,
              std::string& err);
 

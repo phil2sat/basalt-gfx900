@@ -2,10 +2,10 @@
 // one VRAM buffer (they all live in the pack's `gguf` section), the per-conversation state, and one token's pass.
 //
 // The math is the CPU reference's (cpu/reference.cpp, ARCHITECTURE.md); the heavy kernels are the fork's gfx900 ones
-// (native_mmvq for the quantized projections, native_gdn_* for the DeltaProduct, native_gr_rms_norm_weighted for the
-// norms) plus kernels/ops.cu for the glue the fork does not carry.  The experts are NOT here: their blobs are
-// IQ2_XXS/IQ2_XS, which the fork's GPU kernels do not read, so the ten a token routes to are computed on the CPU
-// (cpu::gemm) - the same split llama.cpp runs on this card.
+// (native_mmvq for quantized projections, native_gdn_* for the DeltaProduct, native_gr_rms_norm_weighted for norms)
+// plus kernels/ops.cu for Mistral5's routed-expert and sequence glue. Expert placement is owned by Basalt's
+// ExpertTier: VRAM-resident blobs use the GFX900 expert kernels, while pinned-RAM and file-backed misses use the
+// tier's CPU pool and read pipeline. This keeps placement/admission policy shared without replacing Mistral5 math.
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
@@ -68,7 +68,8 @@ public:
     /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err);
-    /// Encodes one image using the expert-cache tail as a temporary Pixtral workspace, then restores its experts.
+    /// Encodes one image in the ExpertTier-reserved Pixtral workspace; expandable copies (and, if needed, the base
+    /// copy tier) are lent for the exclusive image operation and restored afterwards.
     bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, int32_t img_break, int32_t img_end,
                       std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err,
@@ -77,8 +78,8 @@ public:
     /// prompt GEMM, the rest through the T-token kernels, the routed experts grouped by expert (iq_mmvq with ncols).
     bool prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err,
                         const std::function<bool()>& stop = {});
-    /// The device bytes one prompt chunk's workspace takes (g_prefill_chunk rows): the VRAM expert cache is sized beside
-    /// it and it is allocated at attach.
+    /// The device bytes one prompt chunk's workspace takes (g_prefill_chunk rows); this allocation is included before
+    /// ExpertTier sizes its VRAM homes and copies.
     size_t prefill_bytes() const;
     bool prefill_prepare(std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
