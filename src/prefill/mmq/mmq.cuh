@@ -432,7 +432,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 template <ggml_type type, int J, bool fallback>
 __launch_bounds__(ggml_hip_mmq_get_nthreads(type, J, fallback), ggml_hip_mmq_get_occupancy(type, J, fallback))
 static __global__ void mul_mat_q(
-        const char * __restrict__ x, const char * const * __restrict__ x_ptrs,
+        const char * __restrict__ x, const void * const * __restrict__ x_ptrs,
         const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
         const int32_t * __restrict__ expert_bounds, float * __restrict__ dst, float * __restrict__ tmp_fixup,
         const uint3 blocks_per_ne00, const int nrows_x, const int ncols_dst, const int stride_row_x, const int ncols_y, const int stride_col_dst,
@@ -475,7 +475,7 @@ static __global__ void mul_mat_q(
         const int zt = tmp2.y;
         const int jt = blockIdx.y;
         const int it = blockIdx.x;
-        const char* x_channel = x_ptrs ? x_ptrs[zt] : x;
+        const char* x_channel = x_ptrs ? static_cast<const char*>(x_ptrs[zt]) : x;
 
         // Defaults for regular matrix multiplication:
         int col_low    = 0;
@@ -553,7 +553,7 @@ static __global__ void mul_mat_q(
         tmp2 = fast_div_modulo(tmp, nsamples_y);
         const int wt = tmp2.y;
         const int it = tmp2.x;
-        const char* x_channel = x_ptrs ? x_ptrs[zt] : x;
+        const char* x_channel = x_ptrs ? static_cast<const char*>(x_ptrs[zt]) : x;
 
         // Defaults for regular matrix multiplication:
         int col_low    = 0;
@@ -632,7 +632,7 @@ static __global__ void mul_mat_q(
     tmp2 = fast_div_modulo(tmp, nsamples_y);
     const int wt = tmp2.y;
     const int it = tmp2.x;
-    const char* x_channel = x_ptrs ? x_ptrs[zt] : x;
+    const char* x_channel = x_ptrs ? static_cast<const char*>(x_ptrs[zt]) : x;
 
     // Defaults for regular matrix multiplication:
     int col_low    = 0;
@@ -829,7 +829,7 @@ static __global__ void mul_mat_q_stream_k_fixup(
 }
 
 struct mmq_args {
-    const char * x; const char * const * x_ptrs; ggml_type type_x; const int * y; const int32_t * ids_dst; const int32_t * expert_bounds; float * dst;
+    const char * x; const void * const * x_ptrs; ggml_type type_x; const int * y; const int32_t * ids_dst; const int32_t * expert_bounds; float * dst;
     int64_t ncols_x; int64_t nrows_x; int64_t ncols_dst; int64_t stride_row_x; int64_t ncols_y; int64_t nrows_dst;
     int64_t nchannels_x; int64_t nchannels_y; int64_t stride_channel_x; int64_t stride_channel_y; int64_t stride_channel_dst;
     int64_t nsamples_x; int64_t nsamples_y; int64_t stride_sample_x; int64_t stride_sample_y; int64_t stride_sample_dst;
