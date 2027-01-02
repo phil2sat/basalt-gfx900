@@ -1061,13 +1061,24 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         return false;
     }
     tier_->settle();
-    // Pixtral borrows the ExpertTier's expandable copy slots first. Base homes stay resident; the
-    // reserved vision workspace remains outside them and the tier grows back after the image is done.
+    // Pixtral first borrows the expandable copy slots. If runtime allocations have consumed the reserved
+    // workspace, it can also borrow the base copy tier for the duration of this exclusive image operation.
     tier_->shrink();
     void* workspace = nullptr;
-    if (ck(hipMalloc(&workspace, (size_t) region_bytes), "allocating the reserved Pixtral workspace", err)) {
-        tier_->grow();
-        return false;
+    bool lent_all = false;
+    if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
+        (void) hipGetLastError();
+        tier_->lend_all();
+        lent_all = true;
+        if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
+            (void) hipGetLastError();
+            std::string restore_error;
+            (void) tier_->reclaim(restore_error, true);
+            tier_->grow();
+            err = "mistral5: cannot allocate the Pixtral workspace after lending expert copies";
+            if (!restore_error.empty()) err += "; " + restore_error;
+            return false;
+        }
     }
     const auto encode_start = std::chrono::steady_clock::now();
     bool ok = encoder.encode(data, bytes, brk.data(), end.data(), workspace, rows, n_rows, grid, err);
@@ -1082,9 +1093,15 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         err = std::string("freeing the reserved Pixtral workspace: ") + hipGetErrorString(freed);
         ok = false;
     }
+    std::string restore_error;
+    if (lent_all && !tier_->reclaim(restore_error, true)) {
+        if (err.empty()) err = "mistral5: restoring expert copies after Pixtral: " + restore_error;
+        else err += "; restoring expert copies: " + restore_error;
+        ok = false;
+    }
     tier_->grow();
-    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expandable tier slots restored)",
-                      ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
+    basalt::log.info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expert tier restored)",
+                     ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
     return ok;
 }
 
