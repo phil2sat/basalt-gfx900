@@ -1,5 +1,5 @@
 // src/models/mistral5/vision.cpp - Mistral 5 image input: release-compatible preprocessing and Pixtral execution.
-// FP16 encoder weights are streamed from page-locked RAM into the workspace reserved by ExpertTier.
+// FP16 encoder weights are streamed from page-locked RAM into a workspace dynamically lent by ExpertTier.
 #include "models/mistral5/vision.hpp"
 
 #include "basalt/kernels/dense_ops.hpp"

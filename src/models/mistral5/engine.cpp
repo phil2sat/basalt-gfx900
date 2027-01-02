@@ -199,7 +199,7 @@ uint64_t Engine::conversion_reserve_bytes() const {
 }
 
 bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& reads, uint64_t vision_host_bytes,
-                            uint64_t vision_reserve_bytes, std::string& err) {
+                            std::string& err) {
     if (g_->n_expert_used < 1 || g_->n_expert_used > core::ExpertTier::kMaxK) {
         err = "mistral5: router top-k " + std::to_string((long long) g_->n_expert_used) +
               " is outside the Basalt expert-tier lookup limit (1.." +
@@ -286,6 +286,8 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     core::ExpertTierSpec spec;
     spec.area = "basalt mistral5";
     spec.name = "mistral5";
+    // Use a VMM-backed expert-copy arena so Pixtral can lend only the VRAM it needs while encoding.
+    spec.lend_segment = 16ull << 20;
     spec.n_layers = n_moe_;
     spec.n_expert = (int) g_->n_expert;
     spec.top_k = (int) g_->n_expert_used;
@@ -407,16 +409,15 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
         return (uint64_t) prefill_host_bytes() + (uint64_t) doorbell_bytes_ + vision_host_bytes;
     };
 
-    // Keep the 1 GiB serving/checkpoint headroom used by the working Mistral5 engine. The expert tier is opened
-    // before post-load conversions, and Pixtral uses a separate workspace rather than borrowing expert slots.
+    // Keep the 1 GiB serving/checkpoint headroom. Pixtral weights stay in pinned host memory; its GPU workspace is
+    // lent from the expert cache only while an image is being encoded.
     constexpr uint64_t kServeHeadroom = 1ull << 30;
     const uint64_t conversions = conversion_reserve_bytes();
-    if (conversions > UINT64_MAX - vision_reserve_bytes ||
-        conversions + vision_reserve_bytes > UINT64_MAX - kServeHeadroom) {
+    if (conversions > UINT64_MAX - kServeHeadroom) {
         err = "mistral5: expert-tier reserve size overflow";
         return false;
     }
-    const uint64_t reserve_bytes = conversions + vision_reserve_bytes + kServeHeadroom;
+    const uint64_t reserve_bytes = conversions + kServeHeadroom;
     core::ExpertTier::Reserve reserve;
     reserve.copies = reserve_bytes;
     reserve.homes = reserve_bytes;
@@ -429,7 +430,7 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     }
     if (!tier_opened) return false;
     basalt::log::info("basalt mistral5",
-                      "expert tier planned: %d layers, %lld experts, top-%lld, %.1f MiB reserved for conversions, vision and serve headroom",
+                      "expert tier planned: %d layers, %lld experts, top-%lld, %.1f MiB reserved for conversions and serve headroom; Pixtral workspace is dynamically lent",
                       n_moe_, (long long) g_->n_expert, (long long) g_->n_expert_used,
                       (double) reserve_bytes / 1048576.0);
     return true;
@@ -857,34 +858,66 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         err = "the Pixtral workspace size is zero";
         return false;
     }
+
+    // Stop all expert transfers before changing the cache's backing. The workspace is not reserved at startup:
+    // lend() returns only the bytes this image needs, leaving the rest of the expert cache resident.
     tier_->settle();
-    // Pixtral first borrows the expandable copy slots. If runtime allocations have consumed the reserved
-    // workspace, it can also borrow the base copy tier for the duration of this exclusive image operation.
-    const int64_t slots_before = tier_->gpu_slots();
-    tier_->shrink();
-    const int64_t slots_after_shrink = tier_->gpu_slots();
-    basalt::log::info("basalt mistral5", "vision: requesting %.1f MiB Pixtral workspace; expert slots %lld -> %lld",
-                      (double) region_bytes / 1048576.0, (long long) slots_before,
-                      (long long) slots_after_shrink);
-    void* workspace = nullptr;
+    size_t free_before = 0, total_bytes = 0;
+    (void) hipMemGetInfo(&free_before, &total_bytes);
+    const int64_t slots_before = tier_->slots();
+    const bool can_lend_partially = tier_->partial_lend();
     bool lent_all = false;
-    if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
-        (void) hipGetLastError();
-        basalt::log::warn("basalt mistral5", "vision: workspace allocation failed; lending the remaining expert copies");
+    bool partial_lent = false;
+
+    if (can_lend_partially) {
+        if (tier_->lend(region_bytes)) {
+            partial_lent = tier_->slots() < slots_before;
+        } else {
+            basalt::log::warn("basalt mistral5",
+                              "vision: %lld MiB is not available from the partial expert cache; lending the full cache",
+                              (long long) (region_bytes / 1048576));
+            tier_->lend_all();
+            lent_all = true;
+        }
+    } else {
+        // VMM is unavailable on this device: use the same exclusive full-cache fallback as Qwen's cache loan.
         tier_->lend_all();
         lent_all = true;
-        basalt::log::info("basalt mistral5", "vision: expert slots after full lend: %lld",
-                          (long long) tier_->gpu_slots());
-        if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
-            (void) hipGetLastError();
-            std::string restore_error;
-            (void) tier_->reclaim(restore_error, true);
-            tier_->grow();
-            err = "mistral5: cannot allocate the Pixtral workspace after lending expert copies";
-            if (!restore_error.empty()) err += "; " + restore_error;
-            return false;
-        }
     }
+
+    size_t free_after_lend = 0;
+    (void) hipMemGetInfo(&free_after_lend, &total_bytes);
+    const int64_t slots_after_lend = tier_->slots();
+    const char* lend_mode = lent_all ? "full-cache" : partial_lent ? "partial" : "no-eviction-needed";
+    basalt::log::info("basalt mistral5",
+                      "vision: dynamic lend %s, workspace %.1f MiB, expert slots %lld -> %lld, free VRAM %.1f -> %.1f MiB",
+                      lend_mode, (double) region_bytes / 1048576.0, (long long) slots_before,
+                      (long long) slots_after_lend, (double) free_before / 1048576.0,
+                      (double) free_after_lend / 1048576.0);
+
+    void* workspace = nullptr;
+    hipError_t allocation = hipMalloc(&workspace, (size_t) region_bytes);
+    if (allocation != hipSuccess && !lent_all) {
+        (void) hipGetLastError();
+        basalt::log::warn("basalt mistral5",
+                          "vision: Pixtral workspace allocation still needs more room; lending the remaining expert cache");
+        tier_->lend_all();
+        lent_all = true;
+        allocation = hipMalloc(&workspace, (size_t) region_bytes);
+    }
+    if (allocation != hipSuccess) {
+        (void) hipGetLastError();
+        std::string restore_error;
+        const bool restored = tier_->reclaim(restore_error, true);
+        tier_->grow();
+        err = std::string("mistral5: cannot allocate the Pixtral workspace after dynamic expert-cache lending: ") +
+              hipGetErrorString(allocation);
+        if (!restored) err += "; restoring expert cache: " + restore_error;
+        return false;
+    }
+
+    basalt::log::info("basalt mistral5", "vision: Pixtral workspace acquired (%.1f MiB); encoder weights remain in pinned host memory",
+                      (double) region_bytes / 1048576.0);
     const auto encode_start = std::chrono::steady_clock::now();
     bool ok = encoder.encode(data, bytes, brk.data(), end.data(), workspace, rows, n_rows, grid, err);
     if (hipDeviceSynchronize() != hipSuccess && ok) {
@@ -893,20 +926,31 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
     }
     const double encode_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - encode_start).count();
+
     const hipError_t freed = hipFree(workspace);
-    if (freed != hipSuccess && ok) {
-        err = std::string("freeing the reserved Pixtral workspace: ") + hipGetErrorString(freed);
+    if (freed != hipSuccess) {
+        if (err.empty()) err = std::string("freeing the dynamically borrowed Pixtral workspace: ") + hipGetErrorString(freed);
         ok = false;
     }
+
+    // The device workspace is gone before cache pages are mapped back. Refill the exact homes that were displaced,
+    // then reopen the expandable cache copies so the next text token sees the normal expert tier again.
     std::string restore_error;
-    if (lent_all && !tier_->reclaim(restore_error, true)) {
+    const bool restored = tier_->reclaim(restore_error, true);
+    tier_->grow();
+    if (!restored) {
         if (err.empty()) err = "mistral5: restoring expert copies after Pixtral: " + restore_error;
         else err += "; restoring expert copies: " + restore_error;
         ok = false;
     }
-    tier_->grow();
-    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expert tier restored)",
-                     ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
+
+    size_t free_after_restore = 0;
+    (void) hipMemGetInfo(&free_after_restore, &total_bytes);
+    basalt::log::info("basalt mistral5",
+                      "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace); expert slots %lld -> %lld, free VRAM %.1f MiB after reclaim",
+                      ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0,
+                      (long long) slots_after_lend, (long long) tier_->slots(),
+                      (double) free_after_restore / 1048576.0);
     return ok;
 }
 

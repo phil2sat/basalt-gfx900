@@ -148,7 +148,9 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     if (!load_rank(err)) return false;
     const uint64_t asked_free = (uint64_t) s_.vram_reserve_mib << 20;
     int copies = slots_in(free_b, reserve.copies + asked_free);
-    int main_homes = slots_in(free_b, reserve.homes + asked_free);
+    // Segmented lending requires every primary-card slot to be an evictable copy. Fixed main homes cannot be
+    // returned to the driver while preserving their contents, so keep their backing in RAM or the model file.
+    int main_homes = s_.lend_segment > 0 ? 0 : slots_in(free_b, reserve.homes + asked_free);
     start_floor_ = free_floor_ = asked_free;
     if (s_.expert_cache > 0) {
         cap_per_layer_ = s_.expert_cache / n_layers_;

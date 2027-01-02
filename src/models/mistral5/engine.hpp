@@ -50,7 +50,7 @@ public:
     bool open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err);
     /// Plans the Basalt expert tier into the same load plan as the model weights.
     bool prepare_experts(const model::LoadRequest& req, core::LoadPlan& reads, uint64_t vision_host_bytes,
-                         uint64_t vision_reserve_bytes, std::string& err);
+                         std::string& err);
     /// Attaches the tier after the shared loader has landed its VRAM and pinned-RAM homes.
     bool attach(std::string& err);
     /// The bytes one conversation's state needs for `max_ctx`.
@@ -61,8 +61,7 @@ public:
     /// One token at `pos` (the state is at `pos`); `want_logits` leaves the vocabulary logits for copy_logits.
     bool token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, std::string& err);
     bool token_embedding(int32_t tok, std::vector<float>& embedding, std::string& err);
-    /// Encodes one image in the ExpertTier-reserved Pixtral workspace; expandable copies (and, if needed, the base
-    /// copy tier) are lent for the exclusive image operation and restored afterwards.
+    /// Encodes one image in a workspace dynamically lent from the ExpertTier; the expert cache is restored afterwards.
     bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, int32_t img_break, int32_t img_end,
                       std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err,
