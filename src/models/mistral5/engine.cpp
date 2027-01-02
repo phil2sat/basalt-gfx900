@@ -1061,9 +1061,14 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         return false;
     }
     tier_->settle();
+    // Pixtral borrows the ExpertTier's expandable copy slots first. Base homes stay resident; the
+    // reserved vision workspace remains outside them and the tier grows back after the image is done.
+    tier_->shrink();
     void* workspace = nullptr;
-    if (ck(hipMalloc(&workspace, (size_t) region_bytes), "allocating the reserved Pixtral workspace", err))
+    if (ck(hipMalloc(&workspace, (size_t) region_bytes), "allocating the reserved Pixtral workspace", err)) {
+        tier_->grow();
         return false;
+    }
     const auto encode_start = std::chrono::steady_clock::now();
     bool ok = encoder.encode(data, bytes, brk.data(), end.data(), workspace, rows, n_rows, grid, err);
     if (hipDeviceSynchronize() != hipSuccess && ok) {
@@ -1077,7 +1082,8 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         err = std::string("freeing the reserved Pixtral workspace: ") + hipGetErrorString(freed);
         ok = false;
     }
-    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB reserved outside expert homes)",
+    tier_->grow();
+    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB workspace, expandable tier slots restored)",
                       ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
     return ok;
 }
