@@ -1401,8 +1401,15 @@ Flow SessionRequest::read_to(int64_t to) {
                 live_ms_ = ms;
                 progress_line("PL", base + k);
             };
-            pr.stop = [this] { return runtime_.halted(); };
+            pr.stop = [this, chunk_lim, &poll_controls] {
+                poll_controls(chunk_lim);
+                if (runtime_.halted()) return true;
+                if (in_slot && slot_b >= 0 && slot_b < (int) runtime_.bs.size())
+                    return runtime_.bs[(size_t) slot_b].stop;
+                return !runtime_.bs.empty() && runtime_.bs[0].stop;
+            };
             r = rt_.session().prefill_chunk(pr);
+            if (pr.stop && pr.stop()) { cancelled = true; return Flow::quit; }
             if (!runtime_.halted()) at = end;
         }
         if (r.status == basalt::model::Status::Refused) {   // no room for this prompt: the engine serves on
