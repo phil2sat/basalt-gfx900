@@ -86,13 +86,6 @@ bool needs_f32_parameter(const std::string& name) {
 }  // namespace
 
 
-namespace {
-bool sec_time_on() {
-    static const bool on = std::getenv("MISTRAL5_SEC_TIME") != nullptr;
-    return on;
-}
-}  // namespace
-
 Engine::~Engine() {
     prefill_destroy();
     if (db_ev_) runtime::best_effort(hipEventDestroy((hipEvent_t) db_ev_), "destroying Mistral5 doorbell event");
@@ -436,8 +429,9 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     }
     if (!tier_opened) return false;
     basalt::log::info("basalt mistral5",
-                      "expert tier planned: %d layers, %d experts, top-%d, %.1f MiB reserved for conversions, vision and serve headroom",
-                      n_moe_, g_->n_expert, g_->n_expert_used, (double) reserve_bytes / 1048576.0);
+                      "expert tier planned: %d layers, %lld experts, top-%lld, %.1f MiB reserved for conversions, vision and serve headroom",
+                      n_moe_, (long long) g_->n_expert, (long long) g_->n_expert_used,
+                      (double) reserve_bytes / 1048576.0);
     return true;
 }
 

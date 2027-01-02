@@ -21,7 +21,7 @@ add_library(model_mistral5 STATIC
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer ${_gpu_include_directories})
 target_link_libraries(model_mistral5 PUBLIC
-  model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core
+  model tokenizer engine_session grammar tiers kernels kernels_cpu mmq core expert_tier
   model_qwen4exp_kernels model_qwen4exp_prefill mistral5_kernels
   ${_gpu_blas_target} ${_gpu_runtime_target})
 

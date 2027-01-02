@@ -737,7 +737,6 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 int64_t copied = 0;
                 auto pump = [&](int64_t upto) {
                     for (; copied < upto && copied < (int64_t) groups.size(); ++copied) {
-                        const Grp& gp = groups[(size_t) copied];
                         if (on_cpu[(size_t) copied] || device_source[(size_t) copied] != nullptr) continue;
                         const uint8_t* blob = host_source[(size_t) copied];
                         if (!blob) continue;

@@ -458,7 +458,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     return {model::Status::Ok, {}};
 }
 
-model::Result Mistral5Model::attach(const model::LoadRequest& req,
+model::Result Mistral5Model::attach(const model::LoadRequest& /*req*/,
                                     std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (sessions.empty()) return fail("mistral5: no session was planned");
     std::string err;
