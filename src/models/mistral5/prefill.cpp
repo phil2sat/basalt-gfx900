@@ -385,6 +385,10 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
     const int64_t nh = g.n_head, hd = g.head_dim, L = g.latent, F = g.n_ff_exp, Fd = g.n_ff_dense;
     auto S = (hipStream_t) stream_;
     if (T > g_prefill_chunk) T = g_prefill_chunk;
+    if (pos0 < 0 || pos0 > s.max_ctx || T > s.max_ctx - pos0) {
+        err = "mistral5: prefill positions exceed the allocated KV context";
+        return false;
+    }
     if (!tier_) {
         err = "mistral5: the Basalt expert tier is not attached for prefill";
         return false;

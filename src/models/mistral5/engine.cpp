@@ -860,13 +860,21 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
     tier_->settle();
     // Pixtral first borrows the expandable copy slots. If runtime allocations have consumed the reserved
     // workspace, it can also borrow the base copy tier for the duration of this exclusive image operation.
+    const int64_t slots_before = tier_->gpu_slots();
     tier_->shrink();
+    const int64_t slots_after_shrink = tier_->gpu_slots();
+    basalt::log::info("basalt mistral5", "vision: requesting %.1f MiB Pixtral workspace; expert slots %lld -> %lld",
+                      (double) region_bytes / 1048576.0, (long long) slots_before,
+                      (long long) slots_after_shrink);
     void* workspace = nullptr;
     bool lent_all = false;
     if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
         (void) hipGetLastError();
+        basalt::log::warn("basalt mistral5", "vision: workspace allocation failed; lending the remaining expert copies");
         tier_->lend_all();
         lent_all = true;
+        basalt::log::info("basalt mistral5", "vision: expert slots after full lend: %lld",
+                          (long long) tier_->gpu_slots());
         if (hipMalloc(&workspace, (size_t) region_bytes) != hipSuccess) {
             (void) hipGetLastError();
             std::string restore_error;

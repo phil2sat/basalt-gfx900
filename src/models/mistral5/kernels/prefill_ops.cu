@@ -295,7 +295,9 @@ __global__ void __launch_bounds__(128) k_sdsa_attend_rows(const float* q, const 
     float m = -1e30f, l = 0.f;
     for (int64_t jj = 0; jj < n; ++jj) {
         const int64_t row = ids ? (int64_t) ids[jj] : jj;
-        if (ids && row >= n_vis) break;   // the selection is ascending: everything after is past the bound too
+        // Treat selected ids as untrusted cache offsets. A negative or out-of-range id must never form a
+        // device pointer outside the session's K/V allocation.
+        if (ids && (row < 0 || row >= n_vis)) continue;
         const float* kj = kc + row * head_dim;
         const float* vj = vc + row * head_dim;
         float p = 0.f;

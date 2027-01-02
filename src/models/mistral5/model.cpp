@@ -372,10 +372,20 @@ model::Result Mistral5Session::restore_cells(const std::vector<core::Conversatio
             return hipMemcpy(dev + at, p, n, hipMemcpyHostToDevice) == hipSuccess;
         });
     };
+    const size_t k_bytes = (size_t) positions * (size_t) hd * sizeof(float);
+    const size_t v_bytes = k_bytes;
+    const size_t idx_bytes = (size_t) positions * (size_t) id * sizeof(float);
+    // Validate every layer before issuing any copy: a malformed V or indexer section must never overwrite
+    // the next region of the session allocation.
     for (int64_t i = 0; i < engine_->n_attn(); ++i) {
         const core::ConversationKv& e = kv[(size_t) i];
-        if (e.cells != positions || e.k.size() != (size_t) positions * (size_t) hd * 4)
-            return fail("mistral5: restore_cells: a cell's shape differs");
+        if (e.format != 0 || e.cells != positions || e.heads != 1 || e.head_dim != hd || e.idx_dim != id ||
+            e.page_size != 1 || e.ring || e.k.size() != k_bytes || e.v.size() != v_bytes ||
+            e.pooled.size() != idx_bytes || e.k_scale.size() != 0 || e.v_scale.size() != 0)
+            return fail("mistral5: restore_cells: a K/V/indexer section has an incompatible shape");
+    }
+    for (int64_t i = 0; i < engine_->n_attn(); ++i) {
+        const core::ConversationKv& e = kv[(size_t) i];
         uint8_t* kc = (uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
         uint8_t* vc = (uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
         uint8_t* ik = (uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
