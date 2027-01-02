@@ -1,9 +1,8 @@
 // prefill_mmq_mxfp4_test - the prompt path's MXFP4 experts through MMQ (moe_mmq.hpp): the MXFP4 tile loader with the
 // E8M0-scaled int8 dot and the IQ4_NL-layout Q8_0 tile, at the real deepseek41 geometry (gate/up 4608 x 5120,
-// down 5120 x 2304, top 6) on synthetic experts (IQ2 random codes with small fp16 scales; MXFP4 random codes with
-// E8M0 scale bytes 118..123), in expert_mmq.cpp's sequence (16-expert groups, q8_1 of the activations, gate/up,
-// SwiGLU, q8_1 of H, down).  The parity runs once per gate/up format of the UD file's MXFP4 layers: IQ2_XXS,
-// IQ2_XS and IQ2_S.  Checked against two CPU references:
+// down 5120 x 2304, top 6) on synthetic experts. It covers the mixed IQ2 gate/up formats paired with MXFP4 down,
+// plus Mistral5's native MXFP4 gate/up/down layout, in expert_mmq.cpp's sequence (16-expert groups, q8_1 of the
+// activations, gate/up, SwiGLU, q8_1 of H, down). Checked against two CPU references:
 //   - `same`: double-precision math on MMQ's own roundings (x and H rounded to int8 per 32 values the way the
 //     quantizer does).  The gate/up product isolates the loader and the dot: only fp32 accumulation order differs.
 //     Tolerance: RMS 1e-5, worst row 1e-4.  After the down product an H value whose x/d lands within fp32 rounding
@@ -79,9 +78,13 @@ std::vector<uint8_t> make_blob(const Gate& g, std::mt19937& rng) {
     std::vector<uint8_t> b(g.bytes);
     for (auto& v : b) v = (uint8_t) rng();
     std::uniform_int_distribution<int> ex(3, 10), man(0, 1023), sgn(0, 3);
-    for (size_t o = 0; o < g.down_off; o += g.row / (N / 256)) {   // IQ2: the fp16 d at the head of every block
-        const uint16_t h = (uint16_t) ((sgn(rng) == 0 ? 0x8000 : 0) | (ex(rng) << 10) | man(rng));
-        std::memcpy(b.data() + o, &h, 2);
+    if (g.type == GGML_TYPE_MXFP4) {
+        for (size_t o = 0; o < g.down_off; o += 17) b[o] = (uint8_t) (118 + rng() % 6);
+    } else {
+        for (size_t o = 0; o < g.down_off; o += g.row / (N / 256)) {   // IQ2: fp16 d at each block head
+            const uint16_t h = (uint16_t) ((sgn(rng) == 0 ? 0x8000 : 0) | (ex(rng) << 10) | man(rng));
+            std::memcpy(b.data() + o, &h, 2);
+        }
     }
     for (size_t o = g.down_off; o < g.bytes; o += 17) b[o] = (uint8_t) (118 + rng() % 6);
     return b;
@@ -428,23 +431,23 @@ int main(int argc, char** argv) {
     bool do_bench = true;
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--no-bench") == 0) do_bench = false;
     try {
-        if (!mmq::fits(GGML_TYPE_IQ2_XXS, 2 * FF) || !mmq::fits(GGML_TYPE_MXFP4, N)) {
-            std::printf("MMQ has no IQ2_XXS / MXFP4 tile on this device\n");
+        if (!mmq::fits(GGML_TYPE_MXFP4, 2 * FF) || !mmq::fits(GGML_TYPE_MXFP4, N)) {
+            std::printf("MMQ has no MXFP4 gate/up or down tile on this device\n");
             return 1;
         }
         hipStream_t s;
         ck(hipStreamCreateWithFlags(&s, hipStreamNonBlocking), "stream");
         int rc = 0;
-        // the three IQ2 gate/up formats the UD file's MXFP4 layers pair with MXFP4 down
-        for (const ggml_type gt : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S}) {
+        // The mixed IQ2 formats cover UD packs; MXFP4/MXFP4/MXFP4 is Mistral5's native expert layout.
+        for (const ggml_type gt : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_MXFP4}) {
             const Gate gate(gt);
-            if (!mmq::fits(gate.type, 2 * FF)) {   // IQ2_XXS failed above; a card without the other tiles skips them
+            if (!mmq::fits(gate.type, 2 * FF)) {
                 std::printf("%s gate/up: MMQ has no tile on this device: skipped\n", gate.name());
                 continue;
             }
             rc |= parity(s, gate);
         }
-        if (do_bench) bench(s, Gate(GGML_TYPE_IQ2_XXS));
+        if (do_bench) bench(s, Gate(GGML_TYPE_MXFP4));
         hipStreamDestroy(s);
         return rc;
     } catch (const std::exception& ex) {
