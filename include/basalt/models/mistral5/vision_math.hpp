@@ -25,12 +25,6 @@ BASALT_VISION_HD inline float pixtral_rope_angle(int pair, int head_dim, int gri
     return static_cast<float>(grid_x) * frequency;
 }
 
-/// Pixtral's default gated activation is exact GELU, not SiLU or tanh-approximate GELU.
-BASALT_VISION_HD inline float pixtral_gelu(float value) {
-    constexpr float kInvSqrtTwo = 0.70710678118654752440f;
-    return 0.5f * value * (1.0f + ::erff(value * kInvSqrtTwo));
-}
-
 }  // namespace basalt::models::mistral5
 
 #undef BASALT_VISION_HD

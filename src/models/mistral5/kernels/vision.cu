@@ -157,17 +157,6 @@ __global__ void swiglu_kernel(const float* gu, int f, int64_t count, uint16_t* o
     out[index] = to_bf16(silu(gate) * up);
 }
 
-__global__ void gelu_glu_kernel(const float* gu, int f, int64_t count, uint16_t* out) {
-    const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index >= count) return;
-    const int64_t row = index / f;
-    const int column = static_cast<int>(index - row * f);
-    const float* input = gu + row * (2 * static_cast<int64_t>(f));
-    const float gate = input[column];
-    const float up = input[f + column];
-    out[index] = to_bf16(pixtral_gelu(gate) * up);
-}
-
 // Concatenate the 2x2 patch neighbourhood in the channel-major order used by F.unfold.
 __global__ void unfold2_kernel(const uint16_t* x, int gx, int gy, int width, uint16_t* out) {
     const int merged_width = gx / 2;
@@ -237,14 +226,6 @@ void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream) {
     const unsigned blocks = static_cast<unsigned>((count + kThreads - 1) / kThreads);
     swiglu_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(gu, f, count, out);
     check("v_swiglu");
-}
-
-void v_gelu_glu(const float* gu, int rows, int f, uint16_t* out, void* stream) {
-    if (rows <= 0 || f <= 0) return;
-    const int64_t count = static_cast<int64_t>(rows) * f;
-    const unsigned blocks = static_cast<unsigned>((count + kThreads - 1) / kThreads);
-    gelu_glu_kernel<<<blocks, kThreads, 0, static_cast<hipStream_t>(stream)>>>(gu, f, count, out);
-    check("v_gelu_glu");
 }
 
 void v_unfold2(const uint16_t* x, int gx, int gy, int width, uint16_t* out, void* stream) {

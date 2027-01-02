@@ -1,4 +1,4 @@
-// tests/models/mistral5/vision_math_test.cpp - Pixtral's interleaved 2D RoPE and gated GELU math.
+// tests/models/mistral5/vision_math_test.cpp - Pixtral's interleaved 2D RoPE math.
 #include "basalt/models/mistral5/vision_math.hpp"
 
 #include <algorithm>
@@ -44,14 +44,6 @@ int main() {
     }
     check(row_pairs_ok, "the first quarter of interleaved pairs use row coordinates and even frequencies");
     check(column_pairs_ok, "the second quarter of interleaved pairs use column coordinates and odd frequencies");
-
-    const float gelu_pos = basalt::models::mistral5::pixtral_gelu(1.0f);
-    const float gelu_neg = basalt::models::mistral5::pixtral_gelu(-1.0f);
-    const auto gelu = [](float x) { return 0.5f * x * (1.0f + std::erf(x / std::sqrt(2.0f))); };
-    check(close(gelu_pos, gelu(1.0f)), "positive gated values use exact GELU");
-    check(close(gelu_neg, gelu(-1.0f)), "negative gated values use exact GELU");
-    check(std::fabs(gelu_neg - (-1.0f / (1.0f + std::exp(1.0f))) ) > 0.05f,
-          "the GELU default is not silently replaced by SiLU");
 
     return failures == 0 ? 0 : 1;
 }

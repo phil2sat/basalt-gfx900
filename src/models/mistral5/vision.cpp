@@ -138,7 +138,6 @@ struct LayerSlices {
 struct ImageEncoder::Impl {
     int W = 0, F = 0, heads = 0, hd = 0, patch = 0, image = 0, layers = 0, E = 0;
     float theta = 1e4f, eps = 1e-5f, text_eps = 1e-5f;
-    bool use_silu = false;
     float mean[3] = {kMean[0], kMean[1], kMean[2]};
     float stddev[3] = {kStd[0], kStd[1], kStd[2]};
     LayerSlices ls;
@@ -210,7 +209,6 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
     m->layers = hp.layers;
     m->E = (int) g.n_embd;
     m->theta = hp.rope_theta;
-    m->use_silu = hp.use_silu;
     m->eps = hp.eps > 0.f ? hp.eps : 1e-6f;
     m->text_eps = g.rms_eps;
     std::copy(hp.mean, hp.mean + 3, m->mean);
@@ -546,8 +544,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, voi
                 float* gu = (float*) r.big;
                 uint16_t* act = (uint16_t*) (r.big + (uint64_t) rc * 2 * F * 4);
                 if (!linear(r.h + (size_t) r0 * W, L + m.ls.gate_up, gu, rc, W, 2 * F, HIP_R_16BF, HIP_R_32F, false)) break;
-                if (m.use_silu) v_swiglu(gu, rc, F, act, s);
-                else v_gelu_glu(gu, rc, F, act, s);
+                v_swiglu(gu, rc, F, act, s);
                 if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, HIP_R_16BF, HIP_R_32F, true)) break;
             }
             ok = hip_ok(hipEventRecord(freed[b], s), "recording a layer release", err);

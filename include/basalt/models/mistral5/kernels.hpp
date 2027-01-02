@@ -159,10 +159,8 @@ void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float the
                 void* stream);
 /// Softmax of each of `rows` rows of n fp32 scores to BF16 probabilities.
 void v_softmax_bf16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
-/// silu(gu[r][0..f)) * gu[r][f..2f) to BF16, for projectors declaring clip.use_silu.
+/// silu(gu[r][0..f)) * gu[r][f..2f) to BF16, the Mistral5 vision tower's SwiGLU.
 void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream);
-/// exact_gelu(gu[r][0..f)) * gu[r][f..2f) to BF16, the Pixtral default.
-void v_gelu_glu(const float* gu, int rows, int f, uint16_t* out, void* stream);
 /// The 2x2 merge's input: rows [gy * gx][w] (BF16) to [(gy / 2) * (gx / 2)][w * 4], a merged row holding each channel's
 /// four patches (dy, dx) in order, as F.unfold lays them.
 void v_unfold2(const uint16_t* x, int gx, int gy, int w, uint16_t* out, void* stream);
