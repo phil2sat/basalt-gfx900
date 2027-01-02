@@ -22,11 +22,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <thread>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -36,6 +39,56 @@ namespace {
 constexpr size_t kMaxPending = 128;              // copies claimed a window
 constexpr size_t kEvents = 2 * kMaxPending;      // a window's and the last one's copies
 }  // namespace
+
+struct ExpertTier::AdviseWorker {
+    struct Range { uint64_t offset = 0, bytes = 0; };
+    static constexpr size_t kMaxQueued = 512;
+
+    explicit AdviseWorker(const uint8_t* mapped) : base(mapped), thread([this] { run(); }) {}
+    ~AdviseWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stop = true;
+        }
+        ready.notify_one();
+        if (thread.joinable()) thread.join();
+    }
+
+    void add(const Range* ranges, size_t count) {
+        if (ranges == nullptr || count == 0) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (stop || queue.size() + count > kMaxQueued) return;
+            queue.insert(queue.end(), ranges, ranges + count);
+        }
+        ready.notify_one();
+    }
+
+    void run() {
+        std::vector<Range> batch;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ready.wait(lock, [this] { return stop || !queue.empty(); });
+                if (queue.empty()) {
+                    if (stop) return;
+                    continue;
+                }
+                batch.swap(queue);
+            }
+            for (const Range& range : batch)
+                platform::advise_willneed(base + range.offset, range.bytes);
+            batch.clear();
+        }
+    }
+
+    const uint8_t* base;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::vector<Range> queue;
+    bool stop = false;
+    std::thread thread;
+};
 
 ExpertTier::ExpertTier(ExpertTierSpec spec) : s_(std::move(spec)) {}
 
@@ -905,6 +958,45 @@ ExpertTier::Source ExpertTier::locate(int layer, int e) const {
 const uint8_t* ExpertTier::host_blob(int layer, int e) const {
     if (pinned(layer, e) || homes_.file > 0) return blob_of(layer, e);
     return nullptr;
+}
+
+void ExpertTier::advise_cpu(int layer, const int32_t* ids, int64_t n) const {
+    if (!file_ || ids == nullptr || n <= 0 || layer < 0 || layer >= n_layers_ ||
+        !platform::read_ahead_enabled())
+        return;
+
+    std::vector<int32_t> file_ids;
+    file_ids.reserve((size_t) n);
+    const size_t base = (size_t) layer * (size_t) n_expert_;
+    for (int64_t i = 0; i < n; ++i) {
+        const int e = ids[i];
+        if (e < 0 || e >= n_expert_) continue;
+        if (res_[base + (size_t) e] >= 0 || pinned(layer, e)) continue;
+        if (!peers_.empty() && peer_for(layer)->slot_ptr(layer, e) != nullptr) continue;
+        file_ids.push_back(e);
+    }
+    if (file_ids.empty()) return;
+
+    std::sort(file_ids.begin(), file_ids.end());
+    file_ids.erase(std::unique(file_ids.begin(), file_ids.end()), file_ids.end());
+    std::vector<AdviseWorker::Range> ranges;
+    ranges.reserve(file_ids.size());
+    const uint64_t blob_bytes = s_.layers[(size_t) layer].blob_bytes;
+    for (size_t i = 0; i < file_ids.size();) {
+        const int32_t first = file_ids[i];
+        int32_t end = first + 1;
+        ++i;
+        while (i < file_ids.size() && file_ids[i] == end) {
+            ++end;
+            ++i;
+        }
+        ranges.push_back({s_.range.offset + s_.layers[(size_t) layer].offset +
+                              (uint64_t) first * blob_bytes,
+                          (uint64_t) (end - first) * blob_bytes});
+    }
+
+    std::call_once(advise_once_, [this] { advise_worker_.reset(new AdviseWorker(file_.data())); });
+    advise_worker_->add(ranges.data(), ranges.size());
 }
 
 void ExpertTier::start_cpu(int layer, const float* x, const Lookup& lk, float* rows, bool reading) {

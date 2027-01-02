@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -247,6 +248,8 @@ public:
     /// The host bytes of (layer, e): its pinned RAM place, else the mapped file when the file holds experts; null when
     /// neither has it (it is on a card).
     const uint8_t* host_blob(int layer, int e) const;
+    /// Queue file-backed expert pages for asynchronous read-ahead before the prompt CPU/GPU work touches them.
+    void advise_cpu(int layer, const int32_t* ids, int64_t n) const;
     /// The first second card (null without any): for "is there a second card" questions; per-layer work takes peer_for.
     core::PeerExperts* peer() const { return peers_.empty() ? nullptr : peers_[0].get(); }
     /// The second card that holds `layer`'s second-card homes (each card owns a block of layers), or null.
@@ -455,6 +458,9 @@ private:
     std::vector<uint64_t> last_miss_;       ///< [layer * n_expert + e] token + 1 of the last miss
     uint64_t token_ = 0;
     platform::MappedFile file_;             ///< the experts section
+    struct AdviseWorker;
+    mutable std::once_flag advise_once_;
+    mutable std::unique_ptr<AdviseWorker> advise_worker_;  ///< joined before file_ is unmapped
     core::FileReads reads_;                       ///< open when the file holds experts and the RAM tier caches them
     std::vector<core::FileReads::Blob> blobs_;    ///< the reads of the last lookup
     std::vector<uint16_t> uses_;            ///< [layer * n_expert + e] CPU uses toward a promotion, with reads_ open

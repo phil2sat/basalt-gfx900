@@ -621,8 +621,14 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     groups.push_back({e, at, to});
                     at = to;
                 }
-                // Keep source pointers stable for the whole layer. Tier lookup may land queued promotions and
-                // replace slots, so lookups are recorded only after the current chunk has finished consuming these.
+                // Queue SSD-backed expert pages before the CPU pool or GPU copy ring first touches the layer.
+                std::vector<int32_t> read_ahead_ids;
+                read_ahead_ids.reserve(groups.size());
+                for (const Grp& gp : groups) read_ahead_ids.push_back(gp.e);
+                tier_->advise_cpu(ml, read_ahead_ids.data(), (int64_t) read_ahead_ids.size());
+
+                // Keep source pointers stable for the whole layer. The read-ahead worker only advises file pages;
+                // source pointers and tier placements remain unchanged during this layer.
                 std::vector<const uint8_t*> host_source(groups.size(), nullptr);
                 std::vector<const uint8_t*> device_source(groups.size(), nullptr);
                 for (size_t gi = 0; gi < groups.size(); ++gi) {
