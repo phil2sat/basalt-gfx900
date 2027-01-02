@@ -1222,6 +1222,7 @@ class ProcessEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         self.progress = None
         self._reset_read()
+        self.prefill_tok_s_mean = None
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)

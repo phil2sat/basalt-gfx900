@@ -842,10 +842,10 @@ class Service:
                    if s.get("busy") and s.get("first_token"))
 
     def _prefill_tok_s_mean(self):
-        """Engine-reported mean over newly read tokens, excluding the cached prefix."""
+        """Engine-reported mean over newly read tokens, retained until the request itself ends."""
         with self.status_lock:
-            reading = self.status.get("busy") and self.status.get("first_token") is None
-        return getattr(self.engine, "prefill_tok_s_mean", None) if reading else 0.0
+            busy = bool(self.status.get("busy"))
+        return getattr(self.engine, "prefill_tok_s_mean", None) if busy else 0.0
 
     def slot_stats(self) -> dict:
         """Request slots: how many exist, how many requests run in them, and how many wait for one."""
@@ -1643,7 +1643,10 @@ class Service:
             # the engine's average over the tokens it read for this request (a reused prefix is not in it)
             pp = getattr(self.engine, "prefill_tok_s_mean", None) if pr and pr[1] else None
             speed = f" {pp:.0f}t/s" if pp and pp > 0 else ""
-            print(f"[server] {slot_tag(slot)} read  pp={done}{speed} {now - started:.0f}s", flush=True)
+            prompt = self.prompt_progress(prompt_tokens)
+            read_ms = prompt.get("time_ms") if prompt is not None else None
+            elapsed = max(0.0, float(read_ms) / 1000.0) if isinstance(read_ms, (int, float)) else now - started
+            print(f"[server] {slot_tag(slot)} read  pp={done}{speed} {elapsed:.0f}s", flush=True)
         else:
             with self.live_lock:
                 due = now - self.live_at >= LIVE_EVERY_S

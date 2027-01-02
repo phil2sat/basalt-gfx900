@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -206,6 +207,42 @@ class EngineLines(unittest.TestCase):
         t.join()
         self.assertEqual(other, [{}])
         self.assertEqual(eng.progress, (40, 100))                        # the shared figure /slots reads
+
+
+class LivePrefillDisplay(unittest.TestCase):
+    def service(self):
+        class TimedEngine:
+            batch = 0
+            progress = (28, 1565)
+            prefill_tok_s_mean = 5.0
+
+            def prompt_progress(self):
+                return {"read": 28, "total": 1565, "ms": 6000.0}
+
+        svc = Service.__new__(Service)
+        svc.engine = TimedEngine()
+        svc.status_lock = threading.RLock()
+        svc.status = {
+            "busy": True,
+            "first_token": None,
+            "slot": 0,
+            "prompt_tokens": 1565,
+            "started": 68.0,
+        }
+        svc.live_reqs = {}
+        return svc
+
+    def test_read_log_uses_engine_prefill_clock_not_request_wall_time(self):
+        svc = self.service()
+        with mock.patch("serve.service.time.time", return_value=100.0), mock.patch("builtins.print") as output:
+            svc._progress(0.0)
+        self.assertIn("pp=28/1565 5t/s 6s", output.call_args.args[0])
+        self.assertNotIn("32s", output.call_args.args[0])
+
+    def test_prefill_rate_remains_available_after_decode_starts(self):
+        svc = self.service()
+        svc.status["first_token"] = 101.0
+        self.assertEqual(svc._prefill_tok_s_mean(), 5.0)
 
 
 if __name__ == "__main__":
