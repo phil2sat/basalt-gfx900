@@ -221,6 +221,16 @@ uint64_t Engine::conversion_reserve_bytes() const {
 
 bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& reads, uint64_t vision_host_bytes,
                             uint64_t vision_reserve_bytes, std::string& err) {
+    if (g_->n_expert_used < 1 || g_->n_expert_used > core::ExpertTier::kMaxK) {
+        err = "mistral5: router top-k " + std::to_string((long long) g_->n_expert_used) +
+              " is outside the Basalt expert-tier lookup limit (1.." +
+              std::to_string(core::ExpertTier::kMaxK) + ")";
+        return false;
+    }
+    if (n_moe_ <= 0) {
+        err = "mistral5: the pack has no routed MoE layers";
+        return false;
+    }
     core::ModelSources srcs;
     core::model_sources(pack_->file, srcs);
     if (srcs.experts.empty() || srcs.experts_layout.empty()) {
