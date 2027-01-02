@@ -1451,6 +1451,18 @@ class Service:
             max_new = max(1, room)          # fit_max_tokens: shorten rather than 400
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
 
+    def _reset_prompt_progress(self) -> None:
+        """Clear the previous single-slot request's progress before this prompt starts."""
+        if getattr(self.engine, "batch", 0):
+            return
+        reset = getattr(self.engine, "_reset_read", None)
+        if callable(reset):
+            reset()
+        if hasattr(self.engine, "progress"):
+            self.engine.progress = None
+        if hasattr(self.engine, "prefill_tok_s_mean"):
+            self.engine.prefill_tok_s_mean = None
+
     def begin_prompt(self) -> None:
         """Publish an admitted request before prompt preparation and vision encoding begin."""
         ctx = self.request_ctx
@@ -1491,6 +1503,8 @@ class Service:
         ctx.prefill_waiting = not active
         ctx.prefill_started = started
         ctx.prefill_registered = True
+        if active:
+            self._reset_prompt_progress()
 
     def activate_prompt(self) -> None:
         """Promote a queued prompt when it obtains the single-engine FIFO."""
@@ -1521,6 +1535,7 @@ class Service:
             ctx.prefill_rate = self.rate
             ctx.prefill_waiting = False
             ctx.prefill_started = started
+        self._reset_prompt_progress()
 
     def end_prompt(self) -> None:
         """Remove an early prompt state when preparation failed before Service.run() took ownership."""
