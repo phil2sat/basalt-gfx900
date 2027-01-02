@@ -862,6 +862,9 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         scatter_add_rows(P.comb, P.cpu_dev, P.cpu_ids_dev, P.cpu_w_dev, cn, L, S);
                     }
                 }
+                // Complete all device reads before lookup() can land promotions and replace a tier slot.
+                if (ck(hipStreamSynchronize(S), "synchronizing prefill expert use before tier lookup", err))
+                    return false;
                 for (size_t first = 0; first < groups.size(); first += core::ExpertTier::kMaxK) {
                     const int count = (int) std::min<size_t>(core::ExpertTier::kMaxK, groups.size() - first);
                     int32_t ids[core::ExpertTier::kMaxK] = {};
