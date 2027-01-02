@@ -450,6 +450,12 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                                                                (int32_t) g.img_token, (int32_t) g.img_break,
                                                                (int32_t) g.img_end));
     }
+    const uint64_t vision_host = image_encoder_ ? image_encoder_->weights_bytes() : 0;
+    const uint64_t vision_vram = image_encoder_ ? image_encoder_->region_bytes() : 0;
+    if (!engine_->prepare_experts(req, reads, vision_host, vision_vram, err))
+        return fail("mistral5: " + err);
+    basalt::log::info("basalt mistral5", "plan: %zu items, %llu bytes counted",
+                      reads.items().size(), (unsigned long long) reads.counted());
     return {model::Status::Ok, {}};
 }
 
@@ -457,9 +463,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req,
                                     std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (sessions.empty()) return fail("mistral5: no session was planned");
     std::string err;
-    const size_t vision_reserve = image_encoder_ ? (size_t) image_encoder_->region_bytes() : 0;
-    if (!engine_->attach(req.pool_workers, req.pool_affinity_given, req.pool_affinity, req.expert_profile, err,
-                         req.expert_cache, vision_reserve))
+    if (!engine_->attach(err))
         return fail("mistral5: " + err);
     return {model::Status::Ok, {}};
 }

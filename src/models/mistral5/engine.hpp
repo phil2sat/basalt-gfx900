@@ -9,6 +9,7 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/expert_tier.hpp"
 #include "basalt/program/expert_spill.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/loader.hpp"
@@ -54,12 +55,11 @@ public:
     ~Engine();
     /// plan: allocates the VRAM slabs and queues the pack's gguf section as LoadPlan items (the loader reads it).
     bool open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::string& err);
-    /// attach (the reads have landed): widen only the F32 helper parameters, then open the expert RAM/mmap source:
-    /// the process-wide layout (expert_layout_load_text), the RAM arena source (core::ArenaExpertSource; the mapped
-    /// source when the machine cannot hold the section), the VRAM slot cache (core::ExpertCache), the CPU worker
-    /// pool (kernels::cpu::ExpertPool), and the profile's placement.
-    bool attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, const std::string& profile,
-                std::string& err, int expert_cache = -1, size_t vision_reserve_bytes = 0);
+    /// Plans the Basalt expert tier into the same load plan as the model weights.
+    bool prepare_experts(const model::LoadRequest& req, core::LoadPlan& reads, uint64_t vision_host_bytes,
+                         uint64_t vision_reserve_bytes, std::string& err);
+    /// Attaches the tier after the shared loader has landed its VRAM and pinned-RAM homes.
+    bool attach(std::string& err);
     /// The bytes one conversation's state needs for `max_ctx`.
     size_t session_bytes(int64_t max_ctx) const;
     bool session_new(SessionState& s, int64_t max_ctx, std::string& err) const;
@@ -92,16 +92,19 @@ public:
     /// qwen4exp's counters (ExpertDispatch: cache_hits / cache_hits+cache_admitted+cache_refused / offload_entries):
     /// hits = lookups already resident in the VRAM cache, lookups = every routed entry, offloaded = entries the GPU
     /// computed from outside its cache, read over PCIe through the pinned arena's device alias
-    int64_t expert_hits() const { return hits_; }
-    int64_t expert_lookups() const { return hits_ + admitted_ + refused_; }
-    int64_t expert_offloaded() const { return offloaded_; }
-    /// Decode lookups served from the mapped section (the SSD, or the OS file cache), and the experts only the file holds.
-    int64_t expert_file_reads() const { return files_; }
-    const program::ExpertSpill& expert_spill() const { return spill_; }
-    int64_t cache_slots() const { return cache_.slots(); }
-    /// The experts in system RAM (the arena's 22.7 GiB); 0 when the section is file-mapped instead.
-    int64_t expert_ram_bytes() const { return ram_bytes_; }
-    uint64_t cache_bytes() const { return (uint64_t) cache_.bytes(); }
+    int64_t expert_hits() const { return tier_ ? tier_->hits() : hits_; }
+    int64_t expert_lookups() const { return tier_ ? tier_->lookups() + tier_->offloaded() : hits_ + admitted_ + refused_; }
+    int64_t expert_offloaded() const { return tier_ ? tier_->offloaded() : offloaded_; }
+    int64_t expert_file_reads() const { return tier_ ? tier_->file_lookups() : files_; }
+    program::ExpertSpill expert_spill() const { return tier_ ? tier_->spill() : spill_; }
+    int64_t cache_slots() const { return tier_ ? tier_->gpu_slots() : cache_.slots(); }
+    int64_t expert_ram_bytes() const { return tier_ ? (int64_t) tier_->ram_bytes() : ram_bytes_; }
+    uint64_t cache_bytes() const {
+        if (!tier_) return (uint64_t) cache_.bytes();
+        uint64_t n = 0;
+        for (const auto& c : tier_->slots_by_card()) n += c.bytes;
+        return n;
+    }
     int64_t kv_cache_bytes() const;
     std::string info_words() const { return info_; }
     /// The server's expert map: each sampled expert's home (the VRAM cache, the RAM arena or the mapped file) and
@@ -139,6 +142,9 @@ private:
     };
 
     const uint8_t* blob_of(int64_t l, int64_t e) const;
+    bool doorbell_prepare(std::string& err);
+    uint64_t conversion_reserve_bytes() const;
+    size_t prefill_host_bytes() const;
     /// The RAM tier (ram_tier.cpp): the expert's copy in RAM, or nullptr; and its start, after the VRAM slots are filled.
     const uint8_t* ram_held(int64_t l, int64_t e) const;
     bool open_ram_tier(std::string& err);
@@ -280,12 +286,16 @@ private:
     uint32_t* db_dseq_ = nullptr;
     void* db_ev_ = nullptr;
     uint32_t db_seq_ = 0;
+    size_t doorbell_bytes_ = 0;
     std::vector<int32_t> h_ids_, h_sel_;
     std::vector<uint8_t> h_raw_;
     core::ArenaExpertSource arena_src_;   ///< the experts section in system RAM (qwen4exp's default)
     core::FileExpertSource file_src_;     ///< the mapped fallback
     core::ExpertSource* esrc_ = nullptr;
-    core::ExpertCache cache_;             ///< the VRAM expert slots (the hits run on the GPU)
+    std::unique_ptr<core::ExpertTier> tier_;   ///< Basalt's adaptive VRAM / pinned-RAM / file placement
+    int experts_fd_ = -1;                     ///< kept open while ExpertTier owns its file mapping and read ring
+    std::vector<float> tier_cpu_rows_;        ///< [top-k][latent], the per-expert CPU outputs for one decode token
+    core::ExpertCache cache_;                 ///< legacy fallback; the active Mistral5 path uses tier_
     std::mutex vision_mutex_;             ///< serializes temporary expert-cache loans across sessions
     std::unique_ptr<kernels::cpu::ExpertPool> pool_;   ///< the CPU workers for the misses
     std::vector<uint8_t> act_q_;          ///< host: the quantized latent (fmt.act_bytes)

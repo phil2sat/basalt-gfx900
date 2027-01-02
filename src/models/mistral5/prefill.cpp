@@ -224,6 +224,11 @@ size_t Engine::prefill_layout(const Geometry& g, int64_t Tcap, PrefillCtx* P) {
 
 size_t Engine::prefill_bytes() const { return prefill_layout(*g_, std::max<int64_t>(1, g_prefill_chunk), nullptr); }
 
+size_t Engine::prefill_host_bytes() const {
+    if (pf_ == nullptr || pf_->host_ring == nullptr) return 0;
+    return (size_t) PrefillCtx::kHostRing * (size_t) pf_->ring_blob;
+}
+
 bool Engine::prefill_prepare(std::string& err) {
     if (pf_ != nullptr) return true;
     pf_ = new PrefillCtx();

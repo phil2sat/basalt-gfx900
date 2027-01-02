@@ -95,6 +95,16 @@ bool sec_time_on() {
 
 Engine::~Engine() {
     prefill_destroy();
+    if (db_ev_) runtime::best_effort(hipEventDestroy((hipEvent_t) db_ev_), "destroying Mistral5 doorbell event");
+    if (db_hx_) runtime::best_effort(hipHostFree(db_hx_), "freeing Mistral5 doorbell latent");
+    if (db_hids_) runtime::best_effort(hipHostFree(db_hids_), "freeing Mistral5 doorbell ids");
+    if (db_hw_) runtime::best_effort(hipHostFree(db_hw_), "freeing Mistral5 doorbell weights");
+    if (db_hseq_) runtime::best_effort(hipHostFree(db_hseq_), "freeing Mistral5 doorbell sequence");
+    tier_.reset();
+    if (experts_fd_ >= 0) {
+        basalt::platform::close_fd(experts_fd_);
+        experts_fd_ = -1;
+    }
     platform::free_aligned(ram_arena_);
     if (scratch_) runtime::best_effort(hipFree(scratch_), "freeing Mistral5 scratch");
     if (aux_) runtime::best_effort(hipFree(aux_), "freeing Mistral5 auxiliary weights");
@@ -137,10 +147,11 @@ Engine::~Engine() {
         }
     }
     if (expert_lookups() > 0)
-        basalt::log::info("basalt mistral5", "experts: %lld of %lld lookups in the VRAM cache (%.1f%%), %lld admitted, "
-                          "%lld over PCIe, %lld on the CPU", (long long) hits_, (long long) expert_lookups(),
-                          100.0 * (double) hits_ / (double) expert_lookups(), (long long) admitted_,
-                          (long long) offloaded_, (long long) refused_);
+        basalt::log::info("basalt mistral5", "experts: %lld of %lld lookups in VRAM (%.1f%%), %lld offloaded, %lld from file",
+                          (long long) expert_hits(), (long long) expert_lookups(),
+                          100.0 * (double) expert_hits() / (double) expert_lookups(),
+                          (long long) expert_offloaded(), (long long) expert_file_reads());
+    if (tier_) tier_->report("final");
     if (!profile_save_.empty()) {
         std::string e;
         if (!save_profile(profile_save_, e))
@@ -161,8 +172,169 @@ const float* Engine::f(const std::string& name) const {
 }
 
 const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
+    if (tier_ && l >= 0 && l < (int64_t) moe_layer_.size()) {
+        const int ml = moe_layer_[(size_t) l];
+        if (ml >= 0) return tier_->host_blob(ml, (int) e);
+    }
     if (const uint8_t* held = ram_held(l, e)) return held;
     return esrc_ ? esrc_->blob(l, e) : nullptr;
+}
+
+bool Engine::doorbell_prepare(std::string& err) {
+    if (db_hx_ != nullptr) return true;
+    const int64_t L = g_->latent, K = g_->n_expert_used;
+    auto alloc = [&](size_t n, void** h, void** d) {
+        if (hipHostMalloc(h, n, hipHostMallocMapped) != hipSuccess) return false;
+        if (hipHostGetDevicePointer(d, *h, 0) != hipSuccess) return false;
+        std::memset(*h, 0, n);
+        doorbell_bytes_ += n;
+        return true;
+    };
+    if (!alloc((size_t) L * 4, (void**) &db_hx_, (void**) &db_dx_) ||
+        !alloc((size_t) K * 4, (void**) &db_hids_, (void**) &db_dids_) ||
+        !alloc((size_t) K * 4, (void**) &db_hw_, (void**) &db_dw_) ||
+        !alloc(4, (void**) &db_hseq_, (void**) &db_dseq_) ||
+        hipEventCreateWithFlags((hipEvent_t*) &db_ev_, hipEventDisableTiming) != hipSuccess) {
+        err = "mistral5: cannot allocate the routing doorbell";
+        return false;
+    }
+    return true;
+}
+
+uint64_t Engine::conversion_reserve_bytes() const {
+    uint64_t total = 0;
+    for (const auto& [name, r] : refs_) {
+        if (needs_f32_parameter(name) && r.type != kF32) {
+            total += (size_t) r.ne0 * (size_t) r.ne1 * 4;
+            total = (total + 255) / 256 * 256;
+            continue;
+        }
+        if (r.ne1 <= 1 || name == "token_embd.weight" || needs_f32_parameter(name)) continue;
+        if (r.type == kF32 || r.type == kBF16 || kernels::native_mmvq_supported(r.type) || kernels::iq_supported(r.type))
+            continue;
+        total += (uint64_t) r.ne0 * (uint64_t) r.ne1 * 2;
+    }
+    return total;
+}
+
+bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& reads, uint64_t vision_host_bytes,
+                            uint64_t vision_reserve_bytes, std::string& err) {
+    core::ModelSources srcs;
+    core::model_sources(pack_->file, srcs);
+    if (srcs.experts.empty() || srcs.experts_layout.empty()) {
+        err = "the pack has no experts section or expert layout";
+        return false;
+    }
+    std::vector<uint8_t> layout;
+    if (!core::read_range(srcs.experts_layout, layout, err)) return false;
+    const std::string layout_text(layout.begin(), layout.end());
+    if (!kernels::cpu::expert_layout_load_text(layout_text, g_->n_block, g_->n_expert, err,
+                                                g_->latent, g_->n_ff_exp, 0.f))
+        return false;
+    const kernels::cpu::ExpertLayout& lay = kernels::cpu::expert_layout();
+
+    if (d_grp_ptr_ != nullptr) {
+        hit_grouped_ = true;
+        for (int64_t l = 0; l < g_->n_block && hit_grouped_; ++l) {
+            if (lay.bytes[(size_t) l] == 0) continue;
+            const kernels::cpu::NativeFmt& f = lay.fmt[(size_t) l];
+            if (f.n_ff % 64 != 0 || f.up_type != f.gu_type || !(g_->relu_cap > 0.f) ||
+                !kernels::native_expert_supported(f.up_type, f.d_type, 8192, 8192, f.up_type))
+                hit_grouped_ = false;
+        }
+        if (std::getenv("MISTRAL5_NO_HIT_GROUPED")) hit_grouped_ = false;
+        if (!hit_grouped_) basalt::log::warn("basalt mistral5", "experts: grouped hit kernel off");
+    }
+
+    experts_fd_ = basalt::platform::open_fd_utf8(srcs.experts.path);
+    if (experts_fd_ < 0) {
+        err = "cannot open the experts section file: " + srcs.experts.path;
+        return false;
+    }
+
+    hit_cap_ = std::max<int64_t>(g_->n_expert_used, 16);
+    const int64_t L = g_->latent, F = g_->n_ff_exp;
+    auto dm = [&](size_t bytes, void** p) { return hipMalloc(p, bytes) == hipSuccess; };
+    const size_t scr = kernels::native_expert_scratch_bytes(hit_cap_, F);
+    if (!dm((size_t) hit_cap_ * 8, (void**) &d_grp_ptr_) ||
+        !dm((size_t) (hit_cap_ + 1) * 4, (void**) &d_grp_start_) ||
+        !dm(4, (void**) &d_n_groups_) || !dm((size_t) hit_cap_ * 4, (void**) &d_ent_dst_) ||
+        !dm((size_t) hit_cap_ * 4, (void**) &d_ent_tok_) || !dm((size_t) hit_cap_ * 4, (void**) &d_hit_w_) ||
+        !dm((size_t) hit_cap_ * (size_t) L * 4, (void**) &d_exp_out_) || !dm(scr, &d_hit_scratch_)) {
+        basalt::log::warn("basalt mistral5", "experts: no grouped hit buffers, per-expert launches");
+        hit_grouped_ = false;
+    }
+    tier_cpu_rows_.assign((size_t) g_->n_expert_used * (size_t) L, 0.f);
+
+    core::ExpertTierSpec spec;
+    spec.area = "basalt mistral5";
+    spec.name = "mistral5";
+    spec.n_layers = n_moe_;
+    spec.n_expert = (int) g_->n_expert;
+    spec.top_k = (int) g_->n_expert_used;
+    spec.n_embd = (int) g_->latent;
+    spec.n_ff = (int) g_->n_ff_exp;
+    spec.path = srcs.experts.path;
+    spec.fd = experts_fd_;
+    spec.range = srcs.experts;
+    spec.gpus = req.gpus;
+    spec.diag_tier_ram = req.diag_tier_ram;
+    spec.diag_tier_vram = req.diag_tier_vram;
+    spec.diag_tier_frozen = req.diag_tier_frozen;
+    spec.vram_reserve_mib = req.vram_reserve_mib;
+    spec.peer_reserve_mib = req.peer_reserve_mib;
+    spec.expert_cache = req.expert_cache;
+    spec.resident_budget = req.resident_budget;
+    spec.pool_workers = req.pool_workers;
+    spec.pool_affinity = req.pool_affinity;
+    spec.pool_affinity_given = req.pool_affinity_given;
+    spec.expert_profile = req.expert_profile;
+    spec.host_cache_keep = vision_host_bytes +
+        (uint64_t) std::max<int64_t>(1, g_prefill_chunk) * (uint64_t) g_->n_expert_used *
+        (uint64_t) g_->latent * sizeof(float);
+    for (int ml = 0; ml < n_moe_; ++ml) {
+        const int block = moe_block_[(size_t) ml];
+        const kernels::cpu::NativeFmt& f = lay.fmt[(size_t) block];
+        core::ExpertTierSpec::Layer layer;
+        layer.gu_type = f.gu_type;
+        layer.d_type = f.d_type;
+        layer.offset = lay.offset[(size_t) block];
+        layer.blob_bytes = lay.bytes[(size_t) block];
+        layer.relu2 = g_->relu_cap;
+        spec.layers.push_back(layer);
+    }
+    spec.host.open = [this](std::string& host_err) {
+        if (!prefill_prepare(host_err)) return false;
+        return doorbell_prepare(host_err);
+    };
+    spec.host.bytes = [this]() { return (uint64_t) prefill_host_bytes() + (uint64_t) doorbell_bytes_; };
+
+    uint64_t reserve_bytes = conversion_reserve_bytes() + vision_reserve_bytes;
+    if (reserve_bytes < conversion_reserve_bytes()) {
+        err = "mistral5: expert-tier reserve size overflow";
+        return false;
+    }
+    core::ExpertTier::Reserve reserve;
+    reserve.copies = reserve_bytes;
+    reserve.homes = reserve_bytes;
+    reserve.beside_homes = reserve_bytes;
+    tier_ = std::make_unique<core::ExpertTier>(std::move(spec));
+    if (!tier_->open(reserve, nullptr, reads, err)) return false;
+    basalt::log::info("basalt mistral5",
+                      "expert tier planned: %d layers, %d experts, top-%d, %.1f MiB reserved for post-load conversions and vision",
+                      n_moe_, g_->n_expert, g_->n_expert_used, (double) reserve_bytes / 1048576.0);
+    return true;
+}
+
+bool Engine::attach(std::string& err) {
+    if (!tier_) {
+        err = "mistral5: the Basalt expert tier was not planned";
+        return false;
+    }
+    if (!tier_->attach(err)) return false;
+    if (!convert_params(err) || !convert_routers(err)) return false;
+    program::warn_spill(tier_->spill(), "");
+    return true;
 }
 
 bool Engine::attach(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
@@ -728,6 +900,10 @@ bool Engine::load_profile(const std::string& path, std::string& err) {
 }
 
 bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
+    if (tier_) {
+        tier_->expert_map(total, homes, routed);
+        return true;
+    }
     const Geometry& g = *g_;
     if (!map_.is_open()) map_.open(n_moe_, (int) g.n_expert);
     total = map_.total();
@@ -838,112 +1014,34 @@ bool Engine::encode_image(ImageEncoder& encoder, const uint8_t* data, size_t byt
         err = "the Pixtral image encoder is not staged";
         return false;
     }
-    if (!cache_.valid() || cache_.slots() <= 0) {
-        err = "dynamic Pixtral vision needs an active expert cache to lend GPU slots";
+    if (!tier_) {
+        err = "dynamic Pixtral vision requires the Basalt expert tier";
         return false;
     }
     const uint64_t region_bytes = encoder.region_bytes();
-    const int64_t slot_bytes = cache_.bytes() / cache_.slots();
-    if (region_bytes == 0 || slot_bytes <= 0) {
-        err = "the Pixtral workspace or expert-cache slot size is zero";
+    if (region_bytes == 0) {
+        err = "the Pixtral workspace size is zero";
         return false;
     }
-    const int64_t lend_slots = (int64_t) ((region_bytes + (uint64_t) slot_bytes - 1) / (uint64_t) slot_bytes);
-    if (lend_slots <= 0 || lend_slots > cache_.slots()) {
-        err = "the Pixtral workspace needs " + std::to_string((long long) lend_slots) +
-              " expert-cache slots, but only " + std::to_string((long long) cache_.slots()) + " exist";
+    tier_->settle();
+    void* workspace = nullptr;
+    if (ck(hipMalloc(&workspace, (size_t) region_bytes), "allocating the reserved Pixtral workspace", err))
         return false;
-    }
-    if (hipDeviceSynchronize() != hipSuccess) {
-        err = std::string("synchronizing the expert cache before vision lending: ") + hipGetErrorString(hipGetLastError());
-        return false;
-    }
-
-    struct LentExpert {
-        int64_t layer;
-        int32_t expert;
-        int32_t slot;
-    };
-    const int32_t first = (int32_t) (cache_.slots() - lend_slots);
-    std::vector<LentExpert> lent;
-    for (int64_t layer = 0; layer < g_->n_block; ++layer) {
-        const int32_t cache_layer = moe_layer_[(size_t) layer];
-        if (cache_layer < 0) continue;
-        for (int32_t expert = 0; expert < (int32_t) g_->n_expert; ++expert) {
-            const int32_t slot = cache_.slot_of(cache_layer, expert);
-            if (slot < first) continue;
-            int32_t released = core::kNotResident;
-            if (!cache_.release(cache_layer, expert, released) || released != slot) {
-                for (const LentExpert& prior : lent)
-                    (void) cache_.restore(moe_layer_[(size_t) prior.layer], prior.expert, prior.slot);
-                err = "the expert cache changed while its Pixtral loan was being prepared";
-                return false;
-            }
-            lent.push_back({layer, expert, slot});
-        }
-    }
-
-    const double loan_gib = (double) lend_slots * (double) slot_bytes / 1073741824.0;
-    basalt::log::info("basalt mistral5", "vision: lending %lld expert-cache slots (%.2f GiB); %zu resident "
-                      "expert rows temporarily evicted", (long long) lend_slots, loan_gib, lent.size());
-    basalt::log::info("basalt mistral5", "vision: loading Pixtral tower into the lent expert-cache region");
     const auto encode_start = std::chrono::steady_clock::now();
-    bool ok = encoder.encode(data, bytes, brk.data(), end.data(), cache_.device_slot(first), rows, n_rows, grid, err);
-    const double encode_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - encode_start).count();
+    bool ok = encoder.encode(data, bytes, brk.data(), end.data(), workspace, rows, n_rows, grid, err);
     if (hipDeviceSynchronize() != hipSuccess && ok) {
-        err = std::string("synchronizing the Pixtral encoder before expert refill: ") + hipGetErrorString(hipGetLastError());
+        err = std::string("synchronizing Pixtral before releasing its workspace: ") + hipGetErrorString(hipGetLastError());
         ok = false;
     }
-    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms; restoring %zu expert rows",
-                      ok ? "complete" : "failed", encode_ms, lent.size());
-
-    const auto refill_start = std::chrono::steady_clock::now();
-    std::string refill_error;
-    std::vector<size_t> queued;
-    queued.reserve(lent.size());
-    for (size_t i = 0; i < lent.size(); ++i) {
-        const LentExpert& item = lent[i];
-        const uint8_t* blob = blob_of(item.layer, item.expert);
-        if (blob == nullptr) {
-            if (refill_error.empty())
-                refill_error = "no host source for layer " + std::to_string((long long) item.layer) +
-                               " expert " + std::to_string(item.expert);
-            continue;
-        }
-        std::string copy_error;
-        if (!cache_.fill_slot_queued(item.slot, blob, copy_error)) {
-            if (refill_error.empty()) refill_error = copy_error;
-            continue;
-        }
-        queued.push_back(i);
+    const double encode_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - encode_start).count();
+    const hipError_t freed = hipFree(workspace);
+    if (freed != hipSuccess && ok) {
+        err = std::string("freeing the reserved Pixtral workspace: ") + hipGetErrorString(freed);
+        ok = false;
     }
-    if (!queued.empty()) {
-        std::string sync_error;
-        if (!cache_.sync_queued(sync_error)) {
-            if (refill_error.empty()) refill_error = sync_error;
-            queued.clear();
-        }
-    }
-    int64_t restored = 0;
-    for (const size_t i : queued) {
-        const LentExpert& item = lent[i];
-        if (!cache_.restore(moe_layer_[(size_t) item.layer], item.expert, item.slot)) {
-            if (refill_error.empty()) refill_error = "could not restore the expert residency table";
-            continue;
-        }
-        ++restored;
-    }
-    if (!refill_error.empty()) {
-        err = "Pixtral finished, but expert-cache restoration failed after " +
-              std::to_string((long long) restored) + " of " + std::to_string(lent.size()) + " rows: " + refill_error;
-        basalt::log::error("basalt mistral5", "vision: expert-cache restoration failed: %s", err.c_str());
-        return false;
-    }
-    const double refill_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - refill_start).count();
-    basalt::log::info("basalt mistral5", "vision: returned %lld slots to the expert cache; restored %zu expert rows "
-                      "in %.0f ms", (long long) lend_slots, lent.size(), refill_ms);
+    basalt::log::info("basalt mistral5", "vision: Pixtral encoding %s in %.0f ms (%.1f MiB reserved outside expert homes)",
+                      ok ? "complete" : "failed", encode_ms, (double) region_bytes / 1048576.0);
     return ok;
 }
 
@@ -1413,6 +1511,7 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
     };
     if (!tmark(0)) return false;
     ++token_tick_;
+    if (tier_) tier_->begin_token();
     if (copy_inflight_) {
         if (ck(hipStreamWaitEvent(S, (hipEvent_t) ev_copy_, 0), "expert copy wait", err)) return false;
         copy_inflight_ = false;
