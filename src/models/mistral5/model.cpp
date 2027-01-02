@@ -180,8 +180,10 @@ model::Result Mistral5Session::prefill_chunk(const model::PrefillRequest& r) {
     int done = 0;
     while (done < r.n_tokens) {
         const int64_t take = std::min<int64_t>(g_prefill_chunk, r.n_tokens - done);
-        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err))
+        if (r.stop && r.stop()) return {model::Status::Ok, {}};
+        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err, r.stop))
             return fail("mistral5: " + err);
+        if (r.stop && r.stop()) return {model::Status::Ok, {}};
         done += (int) take;
         if (r.progress) r.progress(done);
     }
