@@ -355,17 +355,18 @@ void Engine::PrefillCtx::dense(const float* X, const void* W, int type, float* Y
     dense_gemm(X, W, type, Y, T, N, K, ldy, S);
 }
 
-bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err) {
-    return prefill_input(s, tokens, nullptr, T, pos0, err);
+bool Engine::prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err,
+                            const std::function<bool()>& stop) {
+    return prefill_input(s, tokens, nullptr, T, pos0, err, stop);
 }
 
 bool Engine::prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0,
-                                std::string& err) {
-    return prefill_input(s, nullptr, embeddings, T, pos0, err);
+                                std::string& err, const std::function<bool()>& stop) {
+    return prefill_input(s, nullptr, embeddings, T, pos0, err, stop);
 }
 
 bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* embeddings, int64_t T, int64_t pos0,
-                           std::string& err) {
+                           std::string& err, const std::function<bool()>& stop) {
     if (T <= 0) return true;
     if ((tokens == nullptr) == (embeddings == nullptr)) {
         err = "mistral5: prefill requires exactly one input source";
@@ -408,6 +409,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
     const auto w_embedded = std::chrono::steady_clock::now();
 
     for (int64_t l = 0; l < g.n_block; ++l) {
+        if (stop && stop()) return true;
         const Block& blk = pack_->blocks[(size_t) l];
         const std::string pre = "blk." + std::to_string(l) + ".";
         stream_read_rows(P.sum, P.streams, f(pre + "hc_attn_read.weight"), T, E, (int) ns, stream_);
@@ -875,6 +877,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
         // the serve watchdog: a chunk reports only when every block has run
         if (ck(hipStreamSynchronize(S), "prefill block sync", err)) return false;
         basalt::core::progress_beat();
+        if (stop && stop()) return true;
         basalt::core::progress_tick();
     }
     basalt::log::info("basalt mistral5", "prefill: %lld rows at %lld in %.1f s", (long long) T, (long long) pos0,
