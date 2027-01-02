@@ -873,16 +873,10 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 // Complete all device reads before lookup() can land promotions and replace a tier slot.
                 if (ck(hipStreamSynchronize(S), "synchronizing prefill expert use before tier lookup", err))
                     return false;
-                for (size_t first = 0; first < groups.size(); first += core::ExpertTier::kMaxK) {
-                    const int count = (int) std::min<size_t>(core::ExpertTier::kMaxK, groups.size() - first);
-                    int32_t ids[core::ExpertTier::kMaxK] = {};
-                    for (int j = 0; j < count; ++j) ids[j] = groups[first + (size_t) j].e;
-                    core::ExpertTier::Lookup lookup;
-                    if (!tier_->lookup(ml, ids, count, lookup, err) || !tier_->await_reads(err)) return false;
-                    tier_->promote(ml, lookup);
-                }
-                tier_->mark_gap(S);
-                tier_->pump(-1, 2);
+                // Prefill already streamed and computed these expert blobs above. Do not run the decode tier's
+                // lookup/await_reads/promote cycle here: it rereads file-backed experts into pinned RAM and then
+                // queues another copy to VRAM after the same experts have just been consumed. Prompt routing heat
+                // is collected above for the learned profile; adaptive slot promotion remains on the decode path.
                 if (!mark(g_pf_acc.moe_dev, t1)) return false;
                 // one gamma row for all T rows: rms_norm_rows (a single weight row), not native_gr_rms_norm_weighted
                 // (whose gamma is [n_rows][n_cols]: a T-row call with one gamma row read past it into garbage)
