@@ -31,10 +31,8 @@
 #include <cstdio>
 #include <unistd.h>
 
-#include <atomic>
 #include <chrono>
 #include <mutex>
-#include <thread>
 
 namespace basalt::models::mistral5 {
 namespace {
@@ -117,14 +115,11 @@ Engine::~Engine() {
         basalt::platform::close_fd(experts_fd_);
         experts_fd_ = -1;
     }
-    platform::free_aligned(ram_arena_);
     if (scratch_) runtime::best_effort(hipFree(scratch_), "freeing Mistral5 scratch");
     if (aux_) runtime::best_effort(hipFree(aux_), "freeing Mistral5 auxiliary weights");
     for (void* m : bf16_mats_) runtime::best_effort(hipFree(m), "freeing Mistral5 BF16 matrix");
     if (gguf_dev_) runtime::best_effort(hipFree(gguf_dev_), "freeing Mistral5 weights");
     if (stream_) runtime::best_effort(hipStreamDestroy((hipStream_t) stream_), "destroying Mistral5 stream");
-    if (pool_ms_ > 0)
-        basalt::log::info("basalt mistral5", "pool: %.1f ms per token over the run", pool_ms_ / (double) (token_tick_ > 0 ? token_tick_ : 1));
     if (sdsa_calls_ > 0)
         basalt::log::info("basalt mistral5", "sdsa (%lld calls): proj %.2f indexer %.2f attend %.2f out %.2f ms",
                           (long long) sdsa_calls_, sdsa_ms_[0] / sdsa_calls_, sdsa_ms_[1] / sdsa_calls_,
@@ -171,15 +166,6 @@ const float* Engine::f(const std::string& name) const {
     if (it != f32_off_.end()) return (const float*) ((const char*) aux_ + it->second);
     const auto r = refs_.find(name);
     return r == refs_.end() ? nullptr : (const float*) r->second.ptr;
-}
-
-const uint8_t* Engine::blob_of(int64_t l, int64_t e) const {
-    if (tier_ && l >= 0 && l < (int64_t) moe_layer_.size()) {
-        const int ml = moe_layer_[(size_t) l];
-        if (ml >= 0) return tier_->host_blob(ml, (int) e);
-    }
-    if (const uint8_t* held = ram_held(l, e)) return held;
-    return esrc_ ? esrc_->blob(l, e) : nullptr;
 }
 
 bool Engine::doorbell_prepare(std::string& err) {
@@ -448,129 +434,6 @@ bool Engine::attach(std::string& err) {
 }
 
 
-bool Engine::experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity,
-                          int expert_cache, size_t vision_reserve_bytes, std::string& err) {
-    const Geometry& g = *g_;
-    core::ModelSources srcs;
-    core::model_sources(pack_->file, srcs);
-    if (srcs.experts.empty()) {
-        err = "the pack has no experts section";
-        return false;
-    }
-    // the layout text is the engine's own reader (the gateless [up|down] form and the sparse block table are in it)
-    std::vector<uint8_t> text;
-    if (!core::read_range(srcs.experts_layout, text, err)) return false;
-    const std::string layout_text(text.begin(), text.end());
-    if (!kernels::cpu::expert_layout_load_text(layout_text, g.n_block, g.n_expert, err, g.latent, g.n_ff_exp, 0.f))
-        return false;
-    const kernels::cpu::ExpertLayout& lay = kernels::cpu::expert_layout();
-    // the grouped hit kernel covers the gateless layers' formats and geometry
-    if (d_grp_ptr_ != nullptr) {
-        hit_grouped_ = true;
-        for (int64_t l = 0; l < g.n_block && hit_grouped_; ++l) {
-            if (lay.bytes[(size_t) l] == 0) continue;
-            const kernels::cpu::NativeFmt& f = lay.fmt[(size_t) l];
-            kernels::NativeExpertLayout Ln = kernels::native_expert_layout(f.up_type, f.d_type, f.n_embd, f.n_ff, 0.f,
-                                                                          f.up_type);
-            kernels::native_expert_gateless(Ln, g.relu_cap);
-            // (the shapes passed here divide by every block size: only the types are asked about)
-            if (f.n_ff % 64 != 0 || f.up_type != f.gu_type || !(g.relu_cap > 0.f) ||
-                !kernels::native_expert_supported(f.up_type, f.d_type, 8192, 8192, f.up_type))
-                hit_grouped_ = false;
-        }
-        if (std::getenv("MISTRAL5_NO_HIT_GROUPED")) hit_grouped_ = false;
-        if (!hit_grouped_) basalt::log::warn("basalt mistral5", "experts: grouped hit kernel off");
-    }
-
-    // the RAM arena (qwen4exp's default); the mapped section when the machine cannot hold it
-    core::ExpertFiles ef = core::ExpertFiles::from(srcs);
-    std::string aerr;
-    // Expert data is demand-paged from the mapped file by default. A full anonymous RAM copy can
-    // take minutes to populate and compete with the serving process for memory. Enable it explicitly.
-    if (std::getenv("MISTRAL5_RESIDENT_EXPERTS") && !std::getenv("MISTRAL5_MAP_EXPERTS") &&
-        arena_src_.open(ef, g.n_block, g.n_expert, 6, aerr)) {
-        esrc_ = &arena_src_;
-        ram_bytes_ = (int64_t) lay.total;
-        basalt::log::info("basalt mistral5", "experts: %.1f GiB in RAM (%s)",
-                          (double) srcs.experts.bytes / 1073741824.0, arena_src_.note().c_str());
-    } else {
-        if (!aerr.empty())
-            basalt::log::warn("basalt mistral5", "experts: resident RAM arena unavailable (%s); using mapped file",
-                              aerr.c_str());
-        else
-            basalt::log::info("basalt mistral5", "experts: demand-paged from mapped file (RAM preload disabled)");
-        if (!file_src_.open(srcs.experts, g.n_block, g.n_expert, err)) return false;
-        esrc_ = &file_src_;
-        ram_bytes_ = 0;
-    }
-
-    // the VRAM slot cache from what the card has left after the weights
-    size_t free_b = 0, total_b = 0;
-    if (ck(hipGetLastError(), "previous HIP operation", err)) return false;
-    {
-        const hipError_t me = hipMemGetInfo(&free_b, &total_b);
-        if (me != hipSuccess) {
-            err = std::string("hipMemGetInfo: ") + hipGetErrorString(me);
-            return false;
-        }
-    }
-    const size_t reserve = (size_t) 1024 << 20;   // the session's buffers and the serve's checkpoints
-    const int64_t max_blob = (int64_t) lay.max_blob;
-    const size_t pf_bytes = prefill_bytes();
-    size_t avail = free_b;
-    avail = avail > reserve ? avail - reserve : 0;
-    avail = avail > pf_bytes ? avail - pf_bytes : 0;
-    const int64_t vision_slots = vision_reserve_bytes > 0
-        ? (int64_t) ((vision_reserve_bytes + (size_t) max_blob - 1) / (size_t) max_blob) : 0;
-    int64_t slots = (int64_t) (avail / (size_t) max_blob);
-    // The vision workspace is not a second allocation: its slots are borrowed from the tail of this arena.
-    // An explicit expert-cache limit counts usable expert slots, so add the loan slots on top of that limit.
-    if (expert_cache > 0) slots = std::min<int64_t>(slots, (int64_t) expert_cache + vision_slots);
-    if (vision_slots > 0 && slots < vision_slots) {
-        err = "mistral5: the VRAM budget cannot fit the Pixtral workspace inside the expert-cache arena";
-        return false;
-    }
-    if (std::getenv("MISTRAL5_NO_CACHE")) slots = 0;
-    if (slots > 0) {
-        std::string xerr;
-        if (!cache_.open(slots, n_moe_, g.n_expert, max_blob, xerr)) {
-            basalt::log::warn("basalt mistral5", "experts: no VRAM cache (%s)", xerr.c_str());
-            slots = 0;
-        } else {
-            // every layer its own share of the slots (arrival order would fill them inside the first layers); the
-            // adaptive tier (adapt_layer) keeps the hottest experts of each layer in them
-            cache_.set_per_layer_admission(true);
-            if (ck(hipStreamCreate((hipStream_t*) &copy_stream_), "expert copy stream", err)) return false;
-            if (ck(hipEventCreateWithFlags((hipEvent_t*) &ev_main_, hipEventDisableTiming), "expert copy event", err))
-                return false;
-            if (ck(hipEventCreateWithFlags((hipEvent_t*) &ev_copy_, hipEventDisableTiming), "expert copy event", err))
-                return false;
-        }
-    }
-    if (vision_slots > 0 && !cache_.valid()) {
-        err = "mistral5: Pixtral dynamic vision requires the expert cache, but its VRAM allocation failed or was disabled";
-        return false;
-    }
-    spill_ = {};
-    if (esrc_ == &file_src_) {   // no RAM arena: what the card's slots do not hold, only the file holds
-        spill_.total = (int64_t) n_moe_ * g.n_expert;
-        spill_.experts = std::max<int64_t>(0, spill_.total - (int64_t) cache_.slots());
-        spill_.bytes = (uint64_t) lay.total > (uint64_t) cache_.bytes() ? (uint64_t) lay.total - (uint64_t) cache_.bytes() : 0;
-    }
-    heat_.assign((size_t) g.n_block * (size_t) g.n_expert, 0.f);
-    // the CPU worker pool for the misses
-    pool_ = std::make_unique<kernels::cpu::ExpertPool>(
-        kernels::cpu::start_pool_workers(pool_workers, affinity_given, affinity));
-    basalt::log::info("basalt mistral5", "experts: %lld VRAM slots of %.2f MiB (%.1f GiB), %d CPU pool workers",
-                      (long long) cache_.slots(), (double) max_blob / 1048576.0,
-                      (double) cache_.bytes() / 1073741824.0, pool_->workers());
-    if (vision_slots > 0)
-        basalt::log::info("basalt mistral5", "vision: dynamic Pixtral lending enabled; %lld expert-cache slots "
-                          "(%.1f MiB) reserved for each image loan", (long long) vision_slots,
-                          (double) vision_reserve_bytes / 1048576.0);
-    return true;
-}
-
 bool Engine::upload(core::LoadPlan& reads, std::string& err) {
     const core::Json* tensors = pack_->file.meta().get("tensors");
     if (!tensors) {
@@ -836,14 +699,8 @@ bool Engine::open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::
     d_xq_ = take((size_t) ((g.n_ff_dense / 32 + 1) * 36));
     d_xq2_ = take((size_t) ((std::max<int64_t>(g.n_ff_exp, g.n_ff_dense) / 32 + 1) * 36));
 
-    h_latent_.assign((size_t) g.latent, 0.f);
     h_comb_.assign((size_t) g.latent, 0.f);
-    h_w_.assign((size_t) g.n_expert_used, 0.f);
-    h_ids_.assign((size_t) g.n_expert_used, 0);
     h_emb_.assign((size_t) E, 0.f);
-    h_buf_.assign((size_t) std::max<int64_t>(g.n_ff_exp, E), 0.f);
-    h_scores_.assign(1 << 20, 0.f);
-    h_sel_.assign((size_t) g.idx_topk, 0);
     d_yexp_ = (float*) take((size_t) g.latent * 4);
     return true;
 }
@@ -851,52 +708,6 @@ bool Engine::open(Pack& pack, TensorReader& reader, core::LoadPlan& reads, std::
 int64_t Engine::kv_cache_bytes() const {
     const Geometry& g = *g_;
     return (int64_t) n_attn_ * (int64_t) 32768 * (int64_t) (2 * g.head_dim + g.idx_dim) * 4;   // per 32k cells
-}
-
-void Engine::adapt_layer(int64_t l, int max_swaps, bool async, std::string& err) {
-    if (!cache_.valid() || err.size()) return;
-    const int64_t n = g_->n_expert;
-    const size_t base = (size_t) l * (size_t) n;
-    if (kernels::cpu::expert_layout().bytes[(size_t) l] == 0) return;
-    auto& h = heat_;
-    std::vector<int32_t> cand;
-    for (int32_t e = 0; e < (int32_t) n; ++e)
-        if (cache_.slot_of(moe_layer_[(size_t) l], e) < 0 && h[base + (size_t) e] > 0.f) cand.push_back(e);
-    if (cand.empty()) return;
-    std::sort(cand.begin(), cand.end(), [&](int32_t a, int32_t b) {
-        const float ha = h[base + (size_t) a], hb = h[base + (size_t) b];
-        return ha != hb ? ha > hb : a < b;
-    });
-    int done = 0;
-    for (const int32_t e : cand) {
-        if (done >= max_swaps) break;
-        int32_t slot = cache_.admit(moe_layer_[(size_t) l], e);
-        if (slot < 0) {   // the layer's slots are full: its coldest resident gives way, if the candidate is hotter
-            int32_t victim = -1;
-            float coldest = 0.f;
-            for (int32_t x = 0; x < (int32_t) n; ++x) {
-                if (cache_.slot_of(moe_layer_[(size_t) l], x) < 0) continue;
-                const float hx = h[base + (size_t) x];
-                if (victim < 0 || hx < coldest) { victim = x; coldest = hx; }
-            }
-            if (victim < 0) break;
-            if (!(h[base + (size_t) e] > coldest * 1.1f + 1.f)) break;
-            slot = cache_.slot_of(moe_layer_[(size_t) l], victim);
-            cache_.replace(moe_layer_[(size_t) l], victim, e);
-        }
-        if (slot < 0) break;
-        const uint8_t* blob = blob_of(l, e);
-        if (!blob) continue;
-        std::string ferr;
-        const bool ok = async ? cache_.fill_slot(slot, blob, copy_stream_, ferr)
-                              : cache_.fill_slot_blocking(slot, blob, ferr);
-        if (!ok) {
-            err = "mistral5: " + ferr;
-            return;
-        }
-        ++swaps_;
-        ++done;
-    }
 }
 
 bool Engine::save_profile(const std::string& path, std::string& err) {
@@ -918,53 +729,14 @@ bool Engine::save_profile(const std::string& path, std::string& err) {
     basalt::log::info("basalt mistral5", "experts: profile saved to %s (%zu pairs)", path.c_str(), ranked.size());
     return true;
 }
-bool Engine::load_profile(const std::string& path, std::string& err) {
-    if (path.empty() || !cache_.valid()) return true;
-    std::vector<std::pair<int32_t, int32_t>> ranked;
-    int64_t slots = 0;
-    core::FileRange r(path, 0, 0);
-    if (!core::read_expert_profile(r, g_->n_block, g_->n_expert, ranked, slots, err)) return false;
-    ranked_ = ranked;
-    int64_t filled = 0;
-    for (const auto& [l, e] : ranked) {
-        if (filled >= cache_.slots()) break;
-        if (kernels::cpu::expert_layout().bytes[(size_t) l] == 0) continue;
-        if (cache_.slot_of(moe_layer_[(size_t) l], e) >= 0) continue;
-        const int32_t slot = cache_.admit(moe_layer_[(size_t) l], e);
-        if (slot < 0) continue;   // this layer's quota is full: the other layers still fill
-        const uint8_t* blob = blob_of(l, e);
-        if (!blob) continue;
-        std::string ferr;
-        if (!cache_.fill_slot_blocking(slot, blob, ferr)) {
-            err = ferr;
-            return false;
-        }
-        ++filled;
-    }
-    basalt::log::info("basalt mistral5", "experts: %lld of %lld VRAM slots placed from %s (%zu pairs ranked)",
-                      (long long) filled, (long long) cache_.slots(), path.c_str(), ranked.size());
-    return true;
-}
-
 bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
-    if (tier_) {
-        tier_->expert_map(total, homes, routed);
-        return true;
+    if (!tier_) {
+        total = 0;
+        homes.clear();
+        routed.clear();
+        return false;
     }
-    const Geometry& g = *g_;
-    if (!map_.is_open()) map_.open(n_moe_, (int) g.n_expert);
-    total = map_.total();
-    homes.clear();
-    homes.reserve((size_t) total);
-    for (const int32_t p : map_.pairs()) {
-        const int64_t ml = p / g.n_expert, e = p % g.n_expert;
-        const int64_t b = ml < (int64_t) moe_block_.size() ? moe_block_[(size_t) ml] : -1;
-        const bool on_gpu = b >= 0 && cache_.valid() && cache_.slot_of(moe_layer_[(size_t) b], e) >= 0;
-        homes.push_back((uint8_t) (on_gpu ? core::ExpertHome::Vram
-                                          : (b >= 0 && ram_held(b, e)) || (ram_blob_.empty() && ram_bytes_ > 0)
-                                              ? core::ExpertHome::Ram : core::ExpertHome::File));
-    }
-    map_.take(routed);
+    tier_->expert_map(total, homes, routed);
     return true;
 }
 
@@ -1539,12 +1311,7 @@ bool Engine::token(SessionState& s, int32_t tok, int64_t pos, bool want_logits, 
         return !ck(hipEventRecord((hipEvent_t) tok_ev_[i], S), "token timing event", err);
     };
     if (!tmark(0)) return false;
-    ++token_tick_;
     if (tier_) tier_->begin_token();
-    if (copy_inflight_) {
-        if (ck(hipStreamWaitEvent(S, (hipEvent_t) ev_copy_, 0), "expert copy wait", err)) return false;
-        copy_inflight_ = false;
-    }
     for (float& hv : heat_) hv *= 0.95f;
     auto lap = [&](double& acc) {
         if (!tt) return;

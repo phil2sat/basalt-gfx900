@@ -8,20 +8,16 @@
 // tier's CPU pool and read pipeline. This keeps placement/admission policy shared without replacing Mistral5 math.
 #pragma once
 
-#include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/program/expert_spill.hpp"
-#include "basalt/core/expert_map.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/model/adapter.hpp"
-#include "basalt/core/expert_source.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
 #include "models/mistral5/cpu/mat.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/tensor.hpp"
 
-#include <array>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -30,11 +26,8 @@ namespace basalt::models::mistral5 {
 
 class ImageEncoder;
 
-/// The prompt chunk size: one prefill call's tokens (2048 by default, --prefill overrides it, capped at 4096).  The
-/// workspace is laid out for this many rows and the VRAM expert cache is sized beside it.
+/// The prompt chunk size: one prefill call's tokens (2048 by default, --prefill overrides it, capped at 4096).
 inline int64_t g_prefill_chunk = 2048;
-/// --pcie-frac: the share of a layer's distinct missed experts the GPU reads over PCIe (qwen4exp's pcie_frac)
-inline double g_pcie_frac = -1.0;
 /// --prefill-cpu-share: the share of a prompt chunk's streamed (non-resident) experts the CPU pool computes while
 /// the GPU runs the rest (qwen4exp's prefill_cpu_share, default 0.6)
 inline double g_prefill_cpu_share = 0.6;
@@ -83,23 +76,16 @@ public:
     size_t prefill_bytes() const;
     bool prefill_prepare(std::string& err);
     bool copy_logits(float* out, int64_t n, std::string& err) const;
-    /// The profiled placement of the hottest experts into the VRAM slots at start (`--expert-profile`).
-    bool load_profile(const std::string& path, std::string& err);
     /// Writes the routing the run counted as a profile (`--expert-profile-save`): the hottest experts per layer.
     bool save_profile(const std::string& path, std::string& err);
-    int64_t expert_swaps() const { return swaps_; }
-    void set_pcie_frac(double f) { pcie_num_ = f < 0 ? 0 : f > 1 ? 256 : (int) (f * 256.0 + 0.5); }
-    /// The expert tier's counters and sizes (the server's stats and dashboard).
-    /// qwen4exp's counters (ExpertDispatch: cache_hits / cache_hits+cache_admitted+cache_refused / offload_entries):
-    /// hits = lookups already resident in the VRAM cache, lookups = every routed entry, offloaded = entries the GPU
-    /// computed from outside its cache, read over PCIe through the pinned arena's device alias
-    int64_t expert_hits() const { return tier_ ? tier_->hits() : hits_; }
-    int64_t expert_lookups() const { return tier_ ? tier_->lookups() + tier_->offloaded() : hits_ + admitted_ + refused_; }
-    int64_t expert_offloaded() const { return tier_ ? tier_->offloaded() : offloaded_; }
-    int64_t expert_file_reads() const { return tier_ ? tier_->file_lookups() : files_; }
-    program::ExpertSpill expert_spill() const { return tier_ ? tier_->spill() : spill_; }
-    int64_t cache_slots() const { return tier_ ? tier_->gpu_slots() : cache_.slots(); }
-    int64_t expert_ram_bytes() const { return tier_ ? (int64_t) tier_->ram_bytes() : ram_bytes_; }
+    /// Expert placement and counters are read directly from the shared Basalt tier.
+    int64_t expert_hits() const { return tier_ ? tier_->hits() : 0; }
+    int64_t expert_lookups() const { return tier_ ? tier_->lookups() + tier_->offloaded() : 0; }
+    int64_t expert_offloaded() const { return tier_ ? tier_->offloaded() : 0; }
+    int64_t expert_file_reads() const { return tier_ ? tier_->file_lookups() : 0; }
+    program::ExpertSpill expert_spill() const { return tier_ ? tier_->spill() : program::ExpertSpill{}; }
+    int64_t cache_slots() const { return tier_ ? tier_->gpu_slots() : 0; }
+    int64_t expert_ram_bytes() const { return tier_ ? (int64_t) tier_->ram_bytes() : 0; }
     uint64_t cache_bytes() const {
         uint64_t n = 0;
         for (const auto& c : expert_cards()) n += c.bytes;
@@ -144,27 +130,17 @@ private:
         int64_t ne0 = 0, ne1 = 0;
     };
 
-    const uint8_t* blob_of(int64_t l, int64_t e) const;
     bool doorbell_prepare(std::string& err);
     uint64_t conversion_reserve_bytes() const;
     size_t prefill_host_bytes() const;
-    /// The RAM tier (ram_tier.cpp): the expert's copy in RAM, or nullptr; and its start, after the VRAM slots are filled.
-    const uint8_t* ram_held(int64_t l, int64_t e) const;
-    bool open_ram_tier(std::string& err);
     /// The MoE routers' F32 weights as BF16 in VRAM, for qwen4exp's router GEMV (bf16_gemv_fp32_mmvf): the F32
     /// dot read 6.3 MiB per block at 14 GB/s, the BF16 GEMV reads half of that at full rate.
     bool convert_routers(std::string& err);
     bool convert_routers_bf16_unused(std::string& err);
     uint16_t* router_bf16_ = nullptr;        ///< all MoE blocks' routers, one buffer
     std::vector<int64_t> router_off_;        ///< [block] the block's router's element offset, -1: none
-    /// The adaptive tier: the layer's hottest non-resident experts take the slots of its coldest residents (up to
-    /// `max_swaps` copies; `async` on the copy stream, waited for before the next token's kernels).
-    void adapt_layer(int64_t l, int max_swaps, bool async, std::string& err);
     bool upload(core::LoadPlan& reads, std::string& err);
     bool convert_params(std::string& err);
-    bool experts_open(int pool_workers, bool affinity_given, kernels::cpu::PoolAffinity affinity, int expert_cache,
-                      size_t vision_reserve_bytes, std::string& err);
-    double pool_ms_ = 0;      ///< MISTRAL5_POOL_TIME: the CPU pool's time in the token's moe_ calls
     TRef t(const std::string& name) const;
     bool convert_matrices(std::string& err);
     /// y = W x for `ncols` Q8_1 columns of one expert matrix, by whichever kernel reads `type`.
@@ -194,7 +170,6 @@ private:
     void* scratch_ = nullptr;
     std::vector<int64_t> gdp_slot_, attn_slot_;   ///< block -> compact state slot (-1: none)
     std::vector<int> moe_layer_, moe_block_;      ///< block -> its MoE index (-1: none), and the reverse
-    core::ExpertMapTally map_;                    ///< the server's expert map tally (opened on its first ask)
     int64_t n_gdp_ = 0, n_attn_ = 0;
     int n_moe_ = 0;
     // scratch (f32 unless noted)
@@ -235,22 +210,9 @@ private:
     float* d_logits_ = nullptr;
     float* d_xq_ = nullptr;            ///< native_mmvq's Q8_1 activation scratch (room for n_ff_dense)
     float* d_xq2_ = nullptr;           ///< a second Q8_1 scratch (the experts' hidden row, beside the latent's)
-    int64_t hits_ = 0, admitted_ = 0, refused_ = 0, offloaded_ = 0, misses_ = 0, lookups_ = 0;
-    int pcie_num_ = -1;  ///< pcie_frac * 256: share of a layer's distinct misses the GPU reads over PCIe (-1: default)
-    int64_t ram_bytes_ = 0;
-    int64_t files_ = 0;
-    uint8_t* ram_arena_ = nullptr;
-    std::vector<const uint8_t*> ram_blob_;                 ///< [block * n_expert + e]
     std::vector<std::pair<int32_t, int32_t>> ranked_;      ///< the profile's (block, expert), hottest first
-    program::ExpertSpill spill_;
     std::vector<float> heat_;         ///< [block][expert] decayed routing count (the adaptive tier's heat)
-    void* copy_stream_ = nullptr;     ///< the expert cache's fills run here (never in the token's way)
-    void* ev_main_ = nullptr;         ///< the token stream, once, for the copies to wait on
-    void* ev_copy_ = nullptr;         ///< the copies, for the next token to wait on
-    bool copy_inflight_ = false;
-    int64_t token_tick_ = 0;
     int64_t moe_seen_ = 0;
-    int64_t swaps_ = 0;
     std::string profile_save_;
     std::string info_;
     struct PrefillCtx;
@@ -261,7 +223,7 @@ private:
                        int64_t pos0, std::string& err, const std::function<bool()>& stop);
     PrefillCtx* pf_ = nullptr;
     // host staging
-    std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
+    std::vector<float> h_comb_, h_emb_;
     /// the grouped VRAM-hit experts (kernels::native_expert_grouped): the layer's hit blobs, their entries and
     /// weights, and one output row per hit
     uint64_t* d_grp_ptr_ = nullptr;
@@ -290,20 +252,11 @@ private:
     void* db_ev_ = nullptr;
     uint32_t db_seq_ = 0;
     size_t doorbell_bytes_ = 0;
-    std::vector<int32_t> h_ids_, h_sel_;
     std::vector<uint8_t> h_raw_;
-    core::ArenaExpertSource arena_src_;   ///< the experts section in system RAM (qwen4exp's default)
-    core::FileExpertSource file_src_;     ///< the mapped fallback
-    core::ExpertSource* esrc_ = nullptr;
     std::unique_ptr<core::ExpertTier> tier_;   ///< Basalt's adaptive VRAM / pinned-RAM / file placement
     int experts_fd_ = -1;                     ///< kept open while ExpertTier owns its file mapping and read ring
     std::vector<float> tier_cpu_rows_;        ///< [top-k][latent], the per-expert CPU outputs for one decode token
-    core::ExpertCache cache_;                 ///< legacy fallback; the active Mistral5 path uses tier_
-    std::mutex vision_mutex_;             ///< serializes temporary expert-cache loans across sessions
-    std::unique_ptr<kernels::cpu::ExpertPool> pool_;   ///< the CPU workers for the misses
-    std::vector<uint8_t> act_q_;          ///< host: the quantized latent (fmt.act_bytes)
-    std::vector<std::vector<float>> job_out_;
-    std::vector<kernels::cpu::ExpertJobMulti> jobs_;
+    std::mutex vision_mutex_;                 ///< serializes ExpertTier borrowing across sessions
 };
 
 }  // namespace basalt::models::mistral5
