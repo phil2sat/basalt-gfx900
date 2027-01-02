@@ -66,11 +66,13 @@ public:
     bool encode_image(ImageEncoder& encoder, const uint8_t* data, size_t bytes, int32_t img_break, int32_t img_end,
                       std::vector<float>& rows, int& n_rows, model::ImageGrid& grid, std::string& err);
     bool prefill_embeddings(SessionState& s, const float* embeddings, int64_t T, int64_t pos0, std::string& err,
-                            const std::function<bool()>& stop = {});
+                            const std::function<bool()>& stop = {},
+                            const std::function<void(int)>& live = {});
     /// A prompt chunk of T tokens (T <= 512) at positions pos0..pos0+T-1, batched: the projections through the
     /// prompt GEMM, the rest through the T-token kernels, the routed experts grouped by expert (iq_mmvq with ncols).
     bool prefill_tokens(SessionState& s, const int32_t* tokens, int64_t T, int64_t pos0, std::string& err,
-                        const std::function<bool()>& stop = {});
+                        const std::function<bool()>& stop = {},
+                        const std::function<void(int)>& live = {});
     /// The device bytes one prompt chunk's workspace takes (g_prefill_chunk rows); this allocation is included before
     /// ExpertTier sizes its VRAM homes and copies.
     size_t prefill_bytes() const;
@@ -220,7 +222,8 @@ private:
     void prefill_destroy();
 
     bool prefill_input(SessionState& s, const int32_t* tokens, const float* embeddings, int64_t T,
-                       int64_t pos0, std::string& err, const std::function<bool()>& stop);
+                       int64_t pos0, std::string& err, const std::function<bool()>& stop,
+                       const std::function<void(int)>& live);
     PrefillCtx* pf_ = nullptr;
     // host staging
     std::vector<float> h_comb_, h_emb_;

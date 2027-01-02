@@ -1361,6 +1361,7 @@ class Service:
         (self.embeddings.path); per item its result: an image's token count, a video's VideoRows."""
         if videos and getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
             with self.fifo:
+                self.activate_prompt()
                 self.ensure_loaded()
         if videos:
             self._video_state_check()
@@ -1390,6 +1391,7 @@ class Service:
         try:
             # encode under the fifo: the encoder and a running engine must not use the GPU together
             with self.fifo:
+                self.activate_prompt()
                 if getattr(self.vision, "in_engine", False) or self._vision_down():
                     self.ensure_loaded()
                 try:
@@ -1448,6 +1450,106 @@ class Service:
                 raise overflow_error(len(ids), max_new, ctx)
             max_new = max(1, room)          # fit_max_tokens: shorten rather than 400
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
+
+    def begin_prompt(self) -> None:
+        """Publish an admitted request before prompt preparation and vision encoding begin."""
+        ctx = self.request_ctx
+        if getattr(ctx, "prefill_registered", False):
+            return
+        path = getattr(ctx, "path", None)
+        api = "anthropic" if path == "/v1/messages" else "openai"
+        model = getattr(ctx, "model", None) or self.model
+        started = time.time()
+        par = bool(getattr(self.engine, "batch", 0))
+        wait_key = object()
+        rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
+        st = {} if par else self.status
+        active = True
+        with self.status_lock:
+            if not par and (self.status.get("busy") or self.status.get("queued")):
+                active = False
+                self.status["queued"] = int(self.status.get("queued") or 0) + 1
+                self.waiting[id(wait_key)] = {
+                    "api": api, "model": model, "prompt_tokens": None, "started": started
+                }
+            else:
+                st.update(
+                    busy=True, phase="reading the prompt", prompt_tokens=None, generated=0,
+                    started=started, first_token=None, tool=None, tail="", path=path,
+                    prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
+                    window_tokens=None, max_tokens=None, slot=None, reused=None,
+                    thread=threading.get_ident(), api=api, model=model
+                )
+                rate.clear()
+                if par:
+                    self.live_reqs[id(st)] = (st, rate)
+                    self.status.update(st)
+                self.last_request_at = started
+        ctx.prefill_status = st if active else None
+        ctx.prefill_rate = rate
+        ctx.prefill_wait_key = wait_key
+        ctx.prefill_waiting = not active
+        ctx.prefill_started = started
+        ctx.prefill_registered = True
+
+    def activate_prompt(self) -> None:
+        """Promote a queued prompt when it obtains the single-engine FIFO."""
+        ctx = self.request_ctx
+        if not getattr(ctx, "prefill_registered", False) or not getattr(ctx, "prefill_waiting", False):
+            return
+        path = getattr(ctx, "path", None)
+        api = "anthropic" if path == "/v1/messages" else "openai"
+        model = getattr(ctx, "model", None) or self.model
+        with self.status_lock:
+            wait_key = getattr(ctx, "prefill_wait_key", None)
+            key = id(wait_key) if wait_key is not None else None
+            if key is not None and key in self.waiting:
+                self.waiting.pop(key, None)
+                self.status["queued"] = max(0, int(self.status.get("queued") or 0) - 1)
+            started = time.time()
+            st = self.status
+            st.update(
+                busy=True, phase="reading the prompt", prompt_tokens=None, generated=0,
+                started=started, first_token=None, tool=None, tail="", path=path,
+                prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
+                window_tokens=None, max_tokens=None, slot=None, reused=None,
+                thread=threading.get_ident(), api=api, model=model
+            )
+            self.rate.clear()
+            self.last_request_at = started
+            ctx.prefill_status = st
+            ctx.prefill_rate = self.rate
+            ctx.prefill_waiting = False
+            ctx.prefill_started = started
+
+    def end_prompt(self) -> None:
+        """Remove an early prompt state when preparation failed before Service.run() took ownership."""
+        ctx = self.request_ctx
+        if not getattr(ctx, "prefill_registered", False):
+            return
+        st = getattr(ctx, "prefill_status", None)
+        wait_key = getattr(ctx, "prefill_wait_key", None)
+        with self.status_lock:
+            if getattr(ctx, "prefill_waiting", False):
+                key = id(wait_key) if wait_key is not None else None
+                if key is not None and key in self.waiting:
+                    self.waiting.pop(key, None)
+                    self.status["queued"] = max(0, int(self.status.get("queued") or 0) - 1)
+            elif st is not None and st.get("busy") and st.get("started") == getattr(ctx, "prefill_started", None):
+                if st is self.status:
+                    st["busy"] = False
+                    st.pop("tail", None)
+                    st.pop("tool", None)
+                elif self.live_reqs.pop(id(st), None) is not None:
+                    if self.live_reqs:
+                        self.status.update(list(self.live_reqs.values())[-1][0])
+                    else:
+                        self.status.update(busy=False)
+                        self.status.pop("tail", None)
+                        self.status.pop("tool", None)
+        for name in ("prefill_status", "prefill_rate", "prefill_wait_key",
+                     "prefill_waiting", "prefill_started", "prefill_registered"):
+            setattr(ctx, name, None)
 
     def _note(self, n, evs, st=None, rate=None):
         with self.status_lock:
@@ -1609,28 +1711,40 @@ class Service:
         path = getattr(self.request_ctx, "path", None)   # the API path serving this request
         # parallel requests keep their own status and rate window; otherwise self.status / self.rate
         par = bool(getattr(self.engine, "batch", 0))
-        st = {} if par else self.status
-        rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
-        wait_key = object()                             # this request's entry in self.waiting
+        prefill_status = getattr(self.request_ctx, "prefill_status", None)
+        prefill_rate = getattr(self.request_ctx, "prefill_rate", None)
+        prefill_waiting = bool(getattr(self.request_ctx, "prefill_waiting", False))
+        st = prefill_status if prefill_status is not None else ({} if par else self.status)
+        rate = prefill_rate if prefill_rate is not None else (
+            collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
+        )
+        wait_key = getattr(self.request_ctx, "prefill_wait_key", None) or object()
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
+        queue_entry = prefill_waiting or prefill_status is None
         with self.status_lock:
-            self.status["queued"] += 1
-            if not par:
-                self.waiting[id(wait_key)] = {"api": "anthropic" if path == "/v1/messages" else "openai",
-                                              "model": getattr(self.request_ctx, "model", None) or self.model,
-                                              "prompt_tokens": len(ids), "started": time.time()}
+            if prefill_status is None and not prefill_waiting:
+                self.status["queued"] += 1
+                if not par:
+                    self.waiting[id(wait_key)] = {"api": "anthropic" if path == "/v1/messages" else "openai",
+                                                  "model": getattr(self.request_ctx, "model", None) or self.model,
+                                                  "prompt_tokens": len(ids), "started": time.time()}
+
+        def leave_queue():
+            nonlocal queue_entry
+            if not queue_entry:
+                return
+            with self.status_lock:
+                self.status["queued"] = max(0, int(self.status.get("queued") or 0) - 1)
+                self.waiting.pop(id(wait_key), None)
+            queue_entry = False
         try:
             try:
                 open_gate = yield from self._vram_gate(cancel)   # a queued VRAM resize goes first
             except BaseException:                        # the consumer closed us at a ping: no longer queued
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
+                leave_queue()
                 raise
             if not open_gate:                            # cancelled while queued
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
+                leave_queue()
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "reasoning_tokens": 0}
                 return
@@ -1650,24 +1764,28 @@ class Service:
                         else:
                             yield "ping", None
                 except BaseException:                    # the consumer closed us at a ping: no longer queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
+                    leave_queue()
                     raise
                 if not got:                              # cancelled while queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
+                    leave_queue()
                     yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                    "reasoning_tokens": 0}
                     return
             with turn:
+                self.activate_prompt()
+                prefill_status = getattr(self.request_ctx, "prefill_status", prefill_status)
+                prefill_waiting = bool(getattr(self.request_ctx, "prefill_waiting", False))
+                if prefill_status is not None and not prefill_waiting:
+                    queue_entry = False
                 try:
                     with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
+                        if queue_entry:
+                            self.status["queued"] = max(0, int(self.status.get("queued") or 0) - 1)
+                            self.waiting.pop(id(wait_key), None)
+                            queue_entry = False
+                        started = (st.get("started") if prefill_status is not None else None) or time.time()
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
-                                  generated=0, started=time.time(), first_token=None, tool=None, tail="",
+                                  generated=0, started=started, first_token=None, tool=None, tail="",
                                   path=path, prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
                                   window_tokens=None,
                                   max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),

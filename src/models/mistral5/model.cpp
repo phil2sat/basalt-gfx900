@@ -123,6 +123,12 @@ model::Result Mistral5Session::encode_image(const uint8_t* data, size_t bytes, s
 
 model::Result Mistral5Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos,
                                                     model::ImageGrid grid) {
+    return prefill_embeddings_progress(rows, n_rows, pos, grid, {});
+}
+
+model::Result Mistral5Session::prefill_embeddings_progress(const float* rows, int n_rows, int64_t pos,
+                                                             model::ImageGrid grid,
+                                                             const std::function<void(int)>& live) {
     if (rows == nullptr || n_rows <= 0 || grid.nx <= 0 || grid.ny <= 0 ||
         n_rows != grid.ny * (grid.nx + 1))
         return fail("mistral5: invalid Pixtral image embedding grid");
@@ -133,8 +139,12 @@ model::Result Mistral5Session::prefill_embeddings(const float* rows, int n_rows,
     int done = 0;
     while (done < n_rows) {
         const int64_t take = std::min<int64_t>(g_prefill_chunk, n_rows - done);
+        const int base = done;
+        const auto report = [&live, base](int k) {
+            if (live) live(base + k);
+        };
         if (!engine_->prefill_embeddings(state_, rows + (size_t) done * (size_t) engine_->geometry().n_embd,
-                                         take, pos_ + done, err))
+                                         take, pos_ + done, err, {}, report))
             return fail("mistral5: " + err);
         done += (int) take;
     }
@@ -181,7 +191,11 @@ model::Result Mistral5Session::prefill_chunk(const model::PrefillRequest& r) {
     while (done < r.n_tokens) {
         const int64_t take = std::min<int64_t>(g_prefill_chunk, r.n_tokens - done);
         if (r.stop && r.stop()) return {model::Status::Ok, {}};
-        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err, r.stop))
+        const int base = done;
+        const auto report = [&r, base](int k) {
+            if (r.live) r.live(base + k);
+        };
+        if (!engine_->prefill_tokens(state_, r.tokens + done, take, pos_ + done, err, r.stop, report))
             return fail("mistral5: " + err);
         if (r.stop && r.stop()) return {model::Status::Ok, {}};
         done += (int) take;

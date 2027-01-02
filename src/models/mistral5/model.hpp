@@ -22,6 +22,8 @@ public:
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid) override;
+    model::Result prefill_embeddings_progress(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
+                                              const std::function<void(int)>& live) override;
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     model::Result set_logit_bias(const float* bias) override;
     model::Result resample_row(int row, const float* bias, int32_t& token) override;

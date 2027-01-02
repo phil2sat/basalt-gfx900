@@ -1377,7 +1377,15 @@ Flow SessionRequest::read_to(int64_t to) {
         basalt::model::Result r;
         if (image) {
             const Block& b = blocks_[next_block_++];
-            r = rt_.session().prefill_embeddings(b.rows.data(), b.n_rows, at, b.grid);
+            const int64_t base = at;
+            const auto live = [this, base](int k) {
+                basalt::core::progress_beat();
+                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
+                if (ms - live_ms_ < 500.0 && ms >= live_ms_) return;
+                live_ms_ = ms;
+                progress_line("PL", base + k);
+            };
+            r = rt_.session().prefill_embeddings_progress(b.rows.data(), b.n_rows, at, b.grid, live);
             at += b.n_rows;
         } else {
             int64_t end = next_block_ < blocks_.size() ? std::min(to, blocks_[next_block_].at) : to;

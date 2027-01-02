@@ -729,6 +729,7 @@ def make_handler(target: Service | Router):
 
         def _end_request(self) -> None:
             if getattr(self, "svc", None) is not None:
+                self.svc.end_prompt()
                 self.svc.monitor.finish()
             if self.turn is not None:
                 router.leave(self.turn)
@@ -878,6 +879,7 @@ def make_handler(target: Service | Router):
                                                req.get("response_format"))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
             stop_strings(req)                                 # likewise a bad stop
+            self.svc.begin_prompt()
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                  image_access=self._image_access())
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
@@ -1047,7 +1049,8 @@ def make_handler(target: Service | Router):
             self._take_turn(bool(req.get("stream")))
             self.svc.load()
             try:
-                ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
+                self.svc.begin_prompt()
+            ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
                                                      image_access=self._image_access())
             except ResponsesError:
                 raise
@@ -1105,6 +1108,7 @@ def make_handler(target: Service | Router):
             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
             self._take_turn(bool(req.get("stream")))
             self.svc.load()
+            self.svc.begin_prompt()
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                  image_access=self._image_access())
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))

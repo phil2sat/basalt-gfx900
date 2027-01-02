@@ -310,6 +310,12 @@ public:
         (void) rows; (void) n_rows; (void) pos; (void) grid;
         return {Status::NotImplemented, "this model takes no images"};
     }
+    /// Feeds image embeddings while reporting estimated progress inside long model-layer passes.
+    virtual Result prefill_embeddings_progress(const float* rows, int n_rows, int64_t pos, ImageGrid grid,
+                                               const std::function<void(int)>& live) {
+        (void) live;
+        return prefill_embeddings(rows, n_rows, pos, grid);
+    }
 };
 
 /// A model and its sessions.  Its start runs in three steps (ModelAdapter::start): the model's plan, the one pass that
