@@ -249,7 +249,7 @@ private:
     void prefill_destroy();
 
     bool prefill_input(SessionState& s, const int32_t* tokens, const float* embeddings, int64_t T,
-                       int64_t pos0, std::string& err);
+                       int64_t pos0, std::string& err, const std::function<bool()>& stop);
     PrefillCtx* pf_ = nullptr;
     // host staging
     std::vector<float> h_latent_, h_comb_, h_w_, h_scores_, h_emb_, h_buf_;
