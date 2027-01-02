@@ -383,6 +383,11 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
     const int64_t nh = g.n_head, hd = g.head_dim, L = g.latent, F = g.n_ff_exp, Fd = g.n_ff_dense;
     auto S = (hipStream_t) stream_;
     if (T > g_prefill_chunk) T = g_prefill_chunk;
+    if (!tier_) {
+        err = "mistral5: the Basalt expert tier is not attached for prefill";
+        return false;
+    }
+    tier_->begin_token((int) T);
 
     const auto w_start = std::chrono::steady_clock::now();
     const auto w_ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
@@ -569,25 +574,15 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     return false;
                 if (ck(hipStreamSynchronize(S), "prefill moe sync", err)) return false;
                 if (!mark(g_pf_acc.moe_host, t1)) return false;
-                const kernels::cpu::NativeFmt& fmt = kernels::cpu::expert_layout().fmt[(size_t) l];
+                const int ml = moe_layer_[(size_t) l];
+                if (ml < 0) {
+                    err = "mistral5: prefill MoE block has no compact expert layer";
+                    return false;
+                }
+                const kernels::cpu::NativeFmt& fmt = tier_->fmt(ml);
                 // group the (t, j) slots by expert on the host, then ONE upload of the sorted row ids and weights:
                 // every expert's rows are a contiguous slice, so the per-expert loop copies nothing and never syncs
                 const int64_t K = g.n_expert_used;
-                // Keep the live expert ledger consistent with decode: the dashboard derives its VRAM/RAM/SSD
-                // split from these counters, so prefill routes must be included as well.
-                for (int64_t hi = 0; hi < T * K; ++hi) {
-                    const int32_t e = P.h_ids[(size_t) hi];
-                    if (!heat_.empty()) heat_[(size_t) (l * g.n_expert + e)] += 1.f;
-                    if (map_.is_open() && moe_layer_[(size_t) l] >= 0)
-                        map_.note(moe_layer_[(size_t) l], e);
-                    const bool resident = cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], e) >= 0;
-                    if (resident) {
-                        ++hits_;
-                    } else {
-                        ++refused_;
-                        if (esrc_ == &file_src_ && !ram_held(l, e)) ++files_;
-                    }
-                }
                 std::vector<int32_t> order((size_t) (T * K));
                 for (int64_t i = 0; i < T * K; ++i) order[(size_t) i] = (int32_t) i;
                 std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
@@ -617,25 +612,35 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     groups.push_back({e, at, to});
                     at = to;
                 }
-                // a mapped section: every expert off the card is asked from the disk now, for the ring and the pool
-                if (esrc_ != nullptr) {
-                    std::vector<int32_t> want;
-                    for (const Grp& gp : groups)
-                        if ((!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], gp.e) < 0) && !ram_held(l, gp.e))
-                            want.push_back(gp.e);
-                    if (!want.empty()) esrc_->advise_cpu(l, want.data(), (int64_t) want.size());
+                // Keep source pointers stable for the whole layer. Tier lookup may land queued promotions and
+                // replace slots, so lookups are recorded only after the current chunk has finished consuming these.
+                std::vector<const uint8_t*> host_source(groups.size(), nullptr);
+                std::vector<const uint8_t*> device_source(groups.size(), nullptr);
+                for (size_t gi = 0; gi < groups.size(); ++gi) {
+                    const core::ExpertTier::Source source = tier_->locate(ml, groups[gi].e);
+                    if (source.peer != nullptr) {
+                        err = "mistral5: peer expert placement is not supported by this single-card adapter";
+                        return false;
+                    }
+                    device_source[gi] = source.dev;
+                    host_source[gi] = source.pinned ? source.pinned : tier_->host_blob(ml, groups[gi].e);
+                    if (device_source[gi] == nullptr && host_source[gi] == nullptr) {
+                        err = "mistral5: no Basalt expert source for block " + std::to_string((long long) l) +
+                              " expert " + std::to_string(groups[gi].e);
+                        return false;
+                    }
                 }
                 // ---- the CPU's share of the streamed experts (qwen4exp's prefill cpu_select/cpu_start): the
                 // non-resident experts with the fewest rows, up to g_prefill_cpu_share of them, computed by the pool on
                 // all cores while this thread runs the GPU's groups; their rows are weighted into the output at the end
                 std::vector<char> on_cpu(groups.size(), 0);
-                if (pool_ && g_prefill_cpu_share > 0.0) {
+                if (tier_->pool() != nullptr && g_prefill_cpu_share > 0.0) {
                     std::vector<std::pair<int64_t, int64_t>> cand;   // (rows, group index)
                     int64_t n_stream = 0;
                     for (size_t gi = 0; gi < groups.size(); ++gi) {
                         const Grp& gp = groups[gi];
-                        if (cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], gp.e) >= 0) continue;   // resident: the GPU's
-                        if (!blob_of(l, gp.e)) continue;
+                        if (device_source[gi] != nullptr) continue;
+                        if (host_source[gi] == nullptr) continue;
                         ++n_stream;
                         const int64_t rows = gp.to - gp.at;
                         if (rows <= kernels::cpu::MAXT) cand.emplace_back(rows, (int64_t) gi);
@@ -657,7 +662,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 const int64_t n_cpu_slots = (int64_t) cpu_ids.size();
                 std::future<void> cpu_fut;
                 if (n_cpu_slots > 0) {
-                    const kernels::cpu::NativeFmt nf = kernels::cpu::expert_layout().fmt[(size_t) l];
+                    const kernels::cpu::NativeFmt nf = fmt;
                     const size_t actb = nf.act_bytes;
                     P.cpu_nact.assign((size_t) T * actb, 0);
                     P.cpu_need.assign((size_t) T, 0);
@@ -690,7 +695,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         if (!on_cpu[gi]) continue;
                         const Grp& gp = groups[gi];
                         kernels::cpu::ExpertJobMulti jb;
-                        jb.blob = blob_of(l, gp.e);
+                        jb.blob = host_source[gi];
                         jb.nt = 0;
                         for (int64_t a = gp.at; a < gp.to; ++a) {
                             const int64_t tk = P.h_gids[(size_t) a];
@@ -703,7 +708,8 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         P.cpu_jobs.push_back(jb);
                     }
                     // the pool runs the CPU's experts on a thread while this one stages and runs the GPU's
-                    cpu_fut = std::async(std::launch::async, [&P, &pool = pool_, nf, actb, L, T]() {
+                    kernels::cpu::ExpertPool* cpu_pool = tier_->pool();
+                    cpu_fut = std::async(std::launch::async, [&P, cpu_pool, nf, actb, L, T]() {
                         for (int64_t tt = 0; tt < T; ++tt)
                             if (P.cpu_need[(size_t) tt])
                                 kernels::cpu::native_quant_act(nf, P.h_latent.data() + (size_t) tt * L,
@@ -712,7 +718,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         constexpr int kBeatJobs = 8;
                         const int nj = (int) P.cpu_jobs.size();
                         for (int j = 0; j < nj; j += kBeatJobs) {
-                            pool->run_split_multi_native(nf, P.cpu_jobs.data() + j, std::min(kBeatJobs, nj - j));
+                            cpu_pool->run_split_multi_native(nf, P.cpu_jobs.data() + j, std::min(kBeatJobs, nj - j));
                             basalt::core::progress_beat();
                         }
                     });
@@ -723,11 +729,11 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 auto pump = [&](int64_t upto) {
                     for (; copied < upto && copied < (int64_t) groups.size(); ++copied) {
                         const Grp& gp = groups[(size_t) copied];
-                        if (on_cpu[(size_t) copied]) continue;
-                        if (cache_.valid() && cache_.slot_of(moe_layer_[(size_t) l], gp.e) >= 0) continue;
-                        const uint8_t* blob = blob_of(l, gp.e);
+                        if (on_cpu[(size_t) copied] || device_source[(size_t) copied] != nullptr) continue;
+                        const uint8_t* blob = host_source[(size_t) copied];
                         if (!blob) continue;
                         const int r = (int) (copied % PrefillCtx::kRing);
+                        const size_t blob_bytes = (size_t) fmt.bytes;
                         if (pf_nocopy()) continue;
                         if (ck(hipStreamWaitEvent(cstream, (hipEvent_t) P.ev_done[r], 0),
                                "waiting for prefill ring slot", err))
@@ -739,16 +745,16 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                                    "waiting for pinned prefill staging slot", err))
                                 return false;
                             uint8_t* host = P.host_ring + (size_t) hs * (size_t) P.ring_blob;
-                            std::memcpy(host, blob, (size_t) P.ring_blob);
+                            std::memcpy(host, blob, blob_bytes);
                             if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, host,
-                                                  (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
+                                                  blob_bytes, hipMemcpyHostToDevice, cstream),
                                    "uploading pinned prefill expert", err) ||
                                 ck(hipEventRecord((hipEvent_t) P.ev_host_done[hs], cstream),
                                    "recording pinned staging completion", err))
                                 return false;
                             P.host_busy[hs] = true;
                         } else if (ck(hipMemcpyAsync((char*) P.ring + (size_t) r * (size_t) P.ring_blob, blob,
-                                                     (size_t) P.ring_blob, hipMemcpyHostToDevice, cstream),
+                                                     blob_bytes, hipMemcpyHostToDevice, cstream),
                                       "uploading prefill expert", err)) {
                             return false;
                         }
@@ -770,14 +776,11 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     const Grp& gp = groups[(size_t) gi];
                     // the cache is read only here (its LRU admits during decode): a resident expert is read in place,
                     // the others come into the ring
-                    const int32_t slot = cache_.valid() ? cache_.slot_of(moe_layer_[(size_t) l], gp.e) : -1;
-                    const uint8_t* dev = nullptr;
+                    const uint8_t* dev = device_source[(size_t) gi];
                     int r = -1;
-                    if (slot >= 0) {
-                        dev = cache_.device_slot(slot);
-                    } else {
-                        if (!blob_of(l, gp.e)) {
-                            err = "mistral5: no blob for block " + std::to_string(l) + " expert " +
+                    if (dev == nullptr) {
+                        if (host_source[(size_t) gi] == nullptr) {
+                            err = "mistral5: no host source for block " + std::to_string((long long) l) + " expert " +
                                   std::to_string(gp.e);
                             return false;
                         }
@@ -859,6 +862,16 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         scatter_add_rows(P.comb, P.cpu_dev, P.cpu_ids_dev, P.cpu_w_dev, cn, L, S);
                     }
                 }
+                for (size_t first = 0; first < groups.size(); first += core::ExpertTier::kMaxK) {
+                    const int count = (int) std::min<size_t>(core::ExpertTier::kMaxK, groups.size() - first);
+                    int32_t ids[core::ExpertTier::kMaxK] = {};
+                    for (int j = 0; j < count; ++j) ids[j] = groups[first + (size_t) j].e;
+                    core::ExpertTier::Lookup lookup;
+                    if (!tier_->lookup(ml, ids, count, lookup, err) || !tier_->await_reads(err)) return false;
+                    tier_->promote(ml, lookup);
+                }
+                tier_->mark_gap(S);
+                tier_->pump(-1, 2);
                 if (!mark(g_pf_acc.moe_dev, t1)) return false;
                 // one gamma row for all T rows: rms_norm_rows (a single weight row), not native_gr_rms_norm_weighted
                 // (whose gamma is [n_rows][n_cols]: a T-row call with one gamma row read past it into garbage)
@@ -897,15 +910,6 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
     }
     if (ck(hipStreamSynchronize(S), "prefill end sync", err)) return false;
     const auto w_blocks = std::chrono::steady_clock::now();
-    // the prompt's routing has laid down the heat: the hottest experts of each layer take the slots now (blocking,
-    // at a chunk's end, never in a token)
-    if (cache_.valid() && !heat_.empty()) {
-        for (int64_t l = 0; l < g.n_block; ++l) {
-            if (pack_->blocks[(size_t) l].ffn != Ffn::Moe) continue;
-            adapt_layer(l, (int) (cache_.slots() / std::max<int64_t>(1, n_moe_)), false, err);
-            if (!err.empty()) return false;
-        }
-    }
     basalt::log::info("basalt mistral5", "prefill %lld tokens at %lld: embed %.0f ms, blocks %.0f ms, expert swaps %.0f ms",
                       (long long) T, (long long) pos0, w_ms(w_start, w_embedded), w_ms(w_embedded, w_blocks),
                       w_ms(w_blocks, std::chrono::steady_clock::now()));
