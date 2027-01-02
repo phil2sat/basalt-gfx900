@@ -76,30 +76,27 @@ size_t row_bytes(int64_t columns) {
     return ggml_row_size(GGML_TYPE_MXFP4, columns);
 }
 
-void quantize_matrix(const std::vector<float>& source, int64_t rows, int64_t columns, uint8_t* destination) {
-    ggml_quantize_chunk(GGML_TYPE_MXFP4, source.data(), destination, 0, rows, columns);
-}
-
 void make_experts(std::vector<ExpertBlob>& experts) {
     const size_t up_row = row_bytes(kLatent);
     const size_t down_row = row_bytes(kFeedForward);
     const size_t up_bytes = up_row * kFeedForward;
     const size_t down_bytes = down_row * kLatent;
     std::mt19937 rng(0x5a17);
-    std::normal_distribution<float> weights(0.0f, 0.035f);
-
     experts.resize(kExperts);
     for (int e = 0; e < kExperts; ++e) {
         ExpertBlob& expert = experts[(size_t) e];
         expert.host.resize(up_bytes + down_bytes);
+        for (uint8_t& value : expert.host) value = (uint8_t) rng();
 
-        std::vector<float> up((size_t) kFeedForward * kLatent);
-        std::vector<float> down((size_t) kLatent * kFeedForward);
-        for (float& value : up) value = weights(rng);
-        for (float& value : down) value = weights(rng);
-
-        quantize_matrix(up, kFeedForward, kLatent, expert.host.data());
-        quantize_matrix(down, kLatent, kFeedForward, expert.host.data() + up_bytes);
+        // MXFP4 blocks contain one E8M0 exponent followed by sixteen packed E2M1 bytes.
+        // Keep every exponent finite and in a range that exercises both small and large products.
+        for (int64_t row = 0; row < kFeedForward; ++row)
+            for (int64_t block = 0; block < kLatent / 32; ++block)
+                expert.host[(size_t) row * up_row + (size_t) block * 17] = (uint8_t) (117 + rng() % 8);
+        for (int64_t row = 0; row < kLatent; ++row)
+            for (int64_t block = 0; block < kFeedForward / 32; ++block)
+                expert.host[up_bytes + (size_t) row * down_row + (size_t) block * 17] =
+                    (uint8_t) (117 + rng() % 8);
 
         expert.device = std::make_unique<DeviceBuffer>(expert.host.size());
         check(hipMemcpy(expert.device->data, expert.host.data(), expert.host.size(), hipMemcpyHostToDevice),
