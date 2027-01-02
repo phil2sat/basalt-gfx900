@@ -1622,6 +1622,7 @@ if(BUILD_TESTING)
   set_tests_properties(native_expert_parity_mistral5_mxfp4 PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
   # The exact Mistral5 prompt expert pair: MXFP4 gate, up and down through the GCN5 MMQ path.
   add_executable(prefill_mmq_mxfp4_test tests/prefill/prefill_mmq_mxfp4_test.cpp)
+  target_include_directories(prefill_mmq_mxfp4_test PRIVATE ${_gpu_include_directories})
   target_link_libraries(prefill_mmq_mxfp4_test PRIVATE mmq Threads::Threads ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_mmq_mistral5_mxfp4 COMMAND prefill_mmq_mxfp4_test --no-bench)
   set_tests_properties(prefill_mmq_mistral5_mxfp4 PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
