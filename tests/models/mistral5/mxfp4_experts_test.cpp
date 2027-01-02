@@ -253,6 +253,8 @@ int run_test() {
     mmq::quantize(input_device.as<float>(), mmq_tokens.as<int32_t>(), mmq_xq.data, kTypeMxfp4,
                   kLatent, kLatent, kAssignments, stream.value);
 
+    mmq::load(kTypeMxfp4, kFeedForward);
+    mmq::load(kTypeMxfp4, kLatent);
     mmq::Context mmq_context;
     mmq::Product up;
     up.type = kTypeMxfp4;
