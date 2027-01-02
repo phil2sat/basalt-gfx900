@@ -870,9 +870,6 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                         scatter_add_rows(P.comb, P.cpu_dev, P.cpu_ids_dev, P.cpu_w_dev, cn, L, S);
                     }
                 }
-                // Complete all device reads before lookup() can land promotions and replace a tier slot.
-                if (ck(hipStreamSynchronize(S), "synchronizing prefill expert use before tier lookup", err))
-                    return false;
                 // Prefill already streamed and computed these expert blobs above. Do not run the decode tier's
                 // lookup/await_reads/promote cycle here: it rereads file-backed experts into pinned RAM and then
                 // queues another copy to VRAM after the same experts have just been consumed. Prompt routing heat
