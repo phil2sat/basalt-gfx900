@@ -88,8 +88,18 @@ void Runtime::ckd_finish() {
                                 [&](const ConvCheckpoint& k) { return k.state_a.data() == dst; }), checks.end());
 }
 
-bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
-                           const std::vector<ImgKey>& imgs) {
+bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source) {
+    for (ConvCheckpoint& c : checks)
+        if ((int64_t) c.ids.size() == to) {
+            c.used = ++check_clock;
+            if (source > c.source) c.source = source;
+            return true;
+        }
+    return false;
+}
+
+bool Runtime::touch_check_identity(int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
+                                   const std::vector<ImgKey>& imgs) {
     for (ConvCheckpoint& c : checks)
         if ((int64_t) c.ids.size() == to &&
             same_checkpoint_identity(c.ids, c.imgs, ids, (size_t) to, imgs)) {

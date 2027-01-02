@@ -3,7 +3,6 @@
 #include "basalt/models/mistral5/vision_math.hpp"
 
 #include <hip/hip_runtime.h>
-#include <hip/hip_fp16.h>
 
 #include <cmath>
 #include <cstdint>
@@ -23,7 +22,45 @@ void check(const char* operation) {
 }
 
 __device__ __forceinline__ uint16_t to_fp16(float value) {
-    return __half_as_ushort(__float2half_rn(value));
+    const uint32_t bits = __float_as_uint(value);
+    const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);
+    const uint32_t exponent = (bits >> 23) & 0xffu;
+    const uint32_t mantissa = bits & 0x7fffffu;
+
+    if (exponent == 0xffu) {
+        if (mantissa == 0) return static_cast<uint16_t>(sign | 0x7c00u);
+        const uint16_t payload = static_cast<uint16_t>(mantissa >> 13);
+        return static_cast<uint16_t>(sign | 0x7c00u | (payload ? payload : 1u));
+    }
+    if (exponent == 0) return sign;
+
+    const int unbiased = static_cast<int>(exponent) - 127;
+    if (unbiased > 15) return static_cast<uint16_t>(sign | 0x7c00u);
+
+    if (unbiased >= -14) {
+        uint32_t half_exponent = static_cast<uint32_t>(unbiased + 15) << 10;
+        uint32_t half_mantissa = mantissa >> 13;
+        const uint32_t remainder = mantissa & 0x1fffu;
+        if (remainder > 0x1000u || (remainder == 0x1000u && (half_mantissa & 1u))) {
+            ++half_mantissa;
+            if (half_mantissa == 0x400u) {
+                half_mantissa = 0;
+                half_exponent += 0x400u;
+                if (half_exponent >= 0x7c00u) return static_cast<uint16_t>(sign | 0x7c00u);
+            }
+        }
+        return static_cast<uint16_t>(sign | half_exponent | half_mantissa);
+    }
+
+    if (unbiased < -25) return sign;
+    const uint32_t significand = 0x800000u | mantissa;
+    const uint32_t shift = static_cast<uint32_t>(-unbiased - 1);
+    uint32_t half_mantissa = significand >> shift;
+    const uint32_t mask = (1u << shift) - 1u;
+    const uint32_t remainder = significand & mask;
+    const uint32_t halfway = 1u << (shift - 1u);
+    if (remainder > halfway || (remainder == halfway && (half_mantissa & 1u))) ++half_mantissa;
+    return static_cast<uint16_t>(sign | half_mantissa);
 }
 
 __device__ float reduce_sum(float value, float* shared) {

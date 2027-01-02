@@ -9,7 +9,6 @@
 #include "basalt/models/mistral5/runtime.hpp"
 
 #include <hipblas/hipblas.h>
-#include <hip/hip_fp16.h>
 #include <chrono>
 #include <hip/hip_runtime.h>
 
@@ -29,6 +28,49 @@ constexpr float kMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
 constexpr float kStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
 
 uint64_t align(uint64_t v) { return (v + 255) & ~255ull; }
+
+uint16_t fp32_to_fp16_bits(float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);
+    const uint32_t exponent = (bits >> 23) & 0xffu;
+    const uint32_t mantissa = bits & 0x7fffffu;
+
+    if (exponent == 0xffu) {
+        if (mantissa == 0) return static_cast<uint16_t>(sign | 0x7c00u);
+        const uint16_t payload = static_cast<uint16_t>(mantissa >> 13);
+        return static_cast<uint16_t>(sign | 0x7c00u | (payload ? payload : 1u));
+    }
+    if (exponent == 0) return sign;
+
+    const int32_t unbiased = static_cast<int32_t>(exponent) - 127;
+    if (unbiased > 15) return static_cast<uint16_t>(sign | 0x7c00u);
+
+    if (unbiased >= -14) {
+        uint32_t half_exponent = static_cast<uint32_t>(unbiased + 15) << 10;
+        uint32_t half_mantissa = mantissa >> 13;
+        const uint32_t remainder = mantissa & 0x1fffu;
+        if (remainder > 0x1000u || (remainder == 0x1000u && (half_mantissa & 1u))) {
+            ++half_mantissa;
+            if (half_mantissa == 0x400u) {
+                half_mantissa = 0;
+                half_exponent += 0x400u;
+                if (half_exponent >= 0x7c00u) return static_cast<uint16_t>(sign | 0x7c00u);
+            }
+        }
+        return static_cast<uint16_t>(sign | half_exponent | half_mantissa);
+    }
+
+    if (unbiased < -25) return sign;
+    const uint32_t significand = 0x800000u | mantissa;
+    const uint32_t shift = static_cast<uint32_t>(-unbiased - 1);
+    uint32_t half_mantissa = significand >> shift;
+    const uint32_t mask = (1u << shift) - 1u;
+    const uint32_t remainder = significand & mask;
+    const uint32_t halfway = 1u << (shift - 1u);
+    if (remainder > halfway || (remainder == halfway && (half_mantissa & 1u))) ++half_mantissa;
+    return static_cast<uint16_t>(sign | half_mantissa);
+}
 
 // cv2's cubic weights (a = -0.75), in float as cv2 computes them for float pictures
 void cubic_weights(float x, float w[4]) {
@@ -319,7 +361,7 @@ bool ImageEncoder::stage(const vision::Mmproj& mmproj, const Geometry& g, std::s
         }
         auto* output = reinterpret_cast<uint16_t*>(dst);
         for (size_t i = 0; i < values.size(); ++i)
-            output[i] = __half_as_ushort(__float2half_rn(values[i]));
+            output[i] = fp32_to_fp16_bits(values[i]);
     };
 
     auto copy_tensor = [&](const std::string& name, const std::vector<std::string>& candidates,

@@ -569,7 +569,7 @@ public:
         ckd_finish();   // the save before this one lands first; one that failed has left the chain
         const std::vector<int32_t> ids(prompt.begin(), prompt.begin() + to);
         std::vector<ImgKey> imgs = imgs_below(req_imgs, to);
-        if (touch_check(to, source, ids.data(), imgs)) return true;
+        if (touch_check_identity(to, source, ids.data(), imgs)) return true;
         ConvCheckpoint c;
         if (!capture_check(session(), to, source, ids.data(), std::move(imgs), c)) return false;
         keep_check(std::move(c));
