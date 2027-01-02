@@ -266,6 +266,10 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     }
     tier_cpu_rows_.assign((size_t) g_->n_expert_used * (size_t) L, 0.f);
 
+    // Allocate the device-side prompt workspaces before ExpertTier samples free VRAM and sizes its homes.
+    // The host callback below then observes these allocations instead of creating them after tier planning.
+    if (!prefill_prepare(err) || !doorbell_prepare(err)) return false;
+
     core::ExpertTierSpec spec;
     spec.area = "basalt mistral5";
     spec.name = "mistral5";
