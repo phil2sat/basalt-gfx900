@@ -8,6 +8,7 @@
 // given non-null stream and never allocate or wait.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace basalt::models::mistral5 {
@@ -126,6 +127,14 @@ void router_sigmoid_topk_rows(const float* logits, const float* bias, int32_t* i
 void sdsa_attend_rows(const float* q, const float* kc, const float* vc, int64_t n_kv, int64_t pos0,
                       const int32_t* ids, int64_t n_ids, float* out, int64_t T, int n_head, int head_dim, float scale,
                       void* stream);
+
+/// The prompt path's attention past top_k keys: `rows` queries (query r sits at position n_base + r), each over its
+/// own `topk` selected ids (ids + r * topk). q and out are [rows][n_head][head_dim]; head_dim is 256. `scratch` holds
+/// sdsa_selected_scratch_floats(rows, n_head, topk) floats.
+size_t sdsa_selected_scratch_floats(int64_t rows, int n_head, int topk);
+void sdsa_attend_selected(const float* q, const float* kc, const float* vc, const int32_t* ids, int topk,
+                          int64_t n_base, float* scratch, float* out, int64_t rows, int n_head, int head_dim,
+                          float scale, void* stream);
 
 /// The indexer scores for T queries against the cached key rows:
 /// scores[t][j] = sum_h w[t][h] * wscale * relu(dot(q_idx[t][h], k_idx[j]))  (j in 0..n_kv-1)

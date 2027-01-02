@@ -313,29 +313,102 @@ __global__ void __launch_bounds__(128) k_sdsa_attend_rows(const float* q, const 
     for (int i = 0; i < V; ++i) oh[lane + 32 * i] = oreg[i] * inv;
 }
 
-__global__ void k_indexer_scores_rows(const float* q_idx, const float* w, const float* k_idx, int64_t T, int64_t n_kv,
-                                      int n_head, int dim, float wscale, float* scores) {
-    const int64_t j = blockIdx.x;   // the key row
-    const int64_t t = blockIdx.y;   // the query row
-    if (j >= n_kv || t >= T) return;
-    const int tid = threadIdx.x;
-    const float* kj = k_idx + j * dim;
-    __shared__ float red[32];
-    float total = 0.f;
-    for (int h = 0; h < n_head; ++h) {
-        const float* qh = q_idx + (t * n_head + h) * dim;
-        float p = 0.f;
-        for (int i = tid; i < dim; i += blockDim.x) p += qh[i] * kj[i];
-        for (int off = 16; off > 0; off >>= 1) p += __shfl_xor_sync(kMask, p, off, 32);
-        if ((tid & 31) == 0) red[tid >> 5] = p;
-        __syncthreads();
-        float dsum = 0.f;
-        for (int i = 0; i < (int) (blockDim.x >> 5); ++i) dsum += red[i];
-        __syncthreads();
-        const float relu = dsum > 0.f ? dsum : 0.f;
-        if (tid == 0) total += w[t * n_head + h] * wscale * relu;
+/// Grid (key groups, query rows), a warp each: 8 keys in turn, all indexer heads (8 at most) at once, no barriers.
+constexpr int kIdxKeys = 8;
+__global__ void __launch_bounds__(32) k_indexer_scores_rows(const float* q_idx, const float* w, const float* k_idx,
+                                                            int64_t n_kv, int n_head, int dim, float wscale,
+                                                            float* scores) {
+    const int64_t t = blockIdx.y;
+    const int lane = threadIdx.x;
+    const float* qt = q_idx + t * n_head * dim;
+    const int64_t j0 = (int64_t) blockIdx.x * kIdxKeys;
+    for (int64_t j = j0; j < j0 + kIdxKeys && j < n_kv; ++j) {
+        const float* kj = k_idx + j * dim;
+        float acc[8] = {};
+        for (int i = lane; i < dim; i += 32) {
+            const float kv = kj[i];
+            for (int h = 0; h < n_head; ++h) acc[h] = fmaf(qt[(int64_t) h * dim + i], kv, acc[h]);
+        }
+        float total = 0.f;
+        for (int h = 0; h < n_head; ++h) {
+            const float d = warp_sum(acc[h]);
+            if (lane == 0) total += w[t * n_head + h] * wscale * (d > 0.f ? d : 0.f);
+        }
+        if (lane == 0) scores[t * n_kv + j] = total;
     }
-    if (tid == 0) scores[t * n_kv + j] = total;
+}
+
+/// The attention over each row's own selected keys. Grid (chunk, head, row), a warp each: online softmax over
+/// kSelChunk of the row's ids; the chunk's output, max and sum go to `part`. Row r sees keys below n_base + r + 1.
+constexpr int kSelChunk = 128;
+constexpr int kSelHead = 256;   // head_dim
+constexpr int kSelV = kSelHead / 32;
+__global__ void __launch_bounds__(32) k_sdsa_sel_chunk(const float* q, const float* kc, const float* vc,
+                                                       const int32_t* ids, int topk, int64_t n_base, float* part,
+                                                       float scale) {
+    const int c = blockIdx.x, h = blockIdx.y, r = blockIdx.z, lane = threadIdx.x;
+    const int heads = gridDim.y;
+    const float* qh = q + ((size_t) r * heads + h) * kSelHead;
+    float qreg[kSelV], oreg[kSelV];
+#pragma unroll
+    for (int i = 0; i < kSelV; ++i) {
+        qreg[i] = qh[lane + 32 * i];
+        oreg[i] = 0.f;
+    }
+    const int64_t n_vis = n_base + r + 1;
+    const int j1 = (c + 1) * kSelChunk < topk ? (c + 1) * kSelChunk : topk;
+    float m = -1e30f, l = 0.f;
+    for (int jj = c * kSelChunk; jj < j1; ++jj) {
+        const int64_t row = ids[(size_t) r * topk + jj];
+        if (row < 0 || row >= n_vis) continue;
+        const float* kj = kc + row * kSelHead;
+        const float* vj = vc + row * kSelHead;
+        float p = 0.f;
+#pragma unroll
+        for (int i = 0; i < kSelV; ++i) p = fmaf(qreg[i], kj[lane + 32 * i], p);
+        p = warp_sum(p) * scale;
+        const float new_m = p > m ? p : m;
+        const float alpha = expf(m - new_m), pw = expf(p - new_m);
+        l = l * alpha + pw;
+#pragma unroll
+        for (int i = 0; i < kSelV; ++i) oreg[i] = oreg[i] * alpha + pw * vj[lane + 32 * i];
+        m = new_m;
+    }
+    float* ph = part + (((size_t) r * heads + h) * gridDim.x + c) * (size_t) (kSelHead + 2);
+#pragma unroll
+    for (int i = 0; i < kSelV; ++i) ph[lane + 32 * i] = oreg[i];
+    if (lane == 0) {
+        ph[kSelHead] = m;
+        ph[kSelHead + 1] = l;
+    }
+}
+
+/// Grid (head, row): the chunks of one head's output merged.
+__global__ void __launch_bounds__(32) k_sdsa_sel_merge(const float* part, int n_chunk, float* out) {
+    const int h = blockIdx.x, r = blockIdx.y, lane = threadIdx.x;
+    const size_t at = (size_t) r * gridDim.x + h;
+    const float* base = part + at * n_chunk * (size_t) (kSelHead + 2);
+    float m = -1e30f;
+    for (int c = 0; c < n_chunk; ++c) {
+        const float* ph = base + (size_t) c * (kSelHead + 2);
+        if (ph[kSelHead + 1] > 0.f && ph[kSelHead] > m) m = ph[kSelHead];
+    }
+    float acc[kSelV], l = 0.f;
+#pragma unroll
+    for (int i = 0; i < kSelV; ++i) acc[i] = 0.f;
+    for (int c = 0; c < n_chunk; ++c) {
+        const float* ph = base + (size_t) c * (kSelHead + 2);
+        const float lc = ph[kSelHead + 1];
+        if (lc <= 0.f) continue;
+        const float w = expf(ph[kSelHead] - m);
+        l += w * lc;
+#pragma unroll
+        for (int i = 0; i < kSelV; ++i) acc[i] += w * ph[lane + 32 * i];
+    }
+    const float inv = l > 0.f ? 1.f / l : 0.f;
+    float* oh = out + at * kSelHead;
+#pragma unroll
+    for (int i = 0; i < kSelV; ++i) oh[lane + 32 * i] = acc[i] * inv;
 }
 
 __global__ void k_gather_rows(float* dst, const float* src, const int32_t* ids, int64_t m, int64_t width) {
@@ -449,11 +522,35 @@ void sdsa_attend_rows(const float* q, const float* kc, const float* vc, int64_t 
         q, kc, vc, n_kv, pos0, ids, n_ids, out, T, head_dim, scale);
 }
 
+size_t sdsa_selected_scratch_floats(int64_t rows, int n_head, int topk) {
+    return (size_t) rows * (size_t) n_head * (size_t) ((topk + kSelChunk - 1) / kSelChunk) * (size_t) (kSelHead + 2);
+}
+
+void sdsa_attend_selected(const float* q, const float* kc, const float* vc, const int32_t* ids, int topk,
+                          int64_t n_base, float* scratch, float* out, int64_t rows, int n_head, int head_dim,
+                          float scale, void* stream) {
+    if (rows <= 0 || topk <= 0) return;
+    if (head_dim != kSelHead) {
+        basalt::log::error("basalt", "sdsa_attend_selected: head_dim %d (%d)", head_dim, kSelHead);
+        std::exit(1);
+    }
+    const int n_chunk = (topk + kSelChunk - 1) / kSelChunk;
+    auto st = static_cast<hipStream_t>(stream);
+    const dim3 grid((unsigned) n_chunk, (unsigned) n_head, (unsigned) rows);
+    k_sdsa_sel_chunk<<<grid, 32, 0, st>>>(q, kc, vc, ids, topk, n_base, scratch, scale);
+    k_sdsa_sel_merge<<<dim3((unsigned) n_head, (unsigned) rows), 32, 0, st>>>(scratch, n_chunk, out);
+}
+
 void indexer_scores_rows(const float* q_idx, const float* w, const float* k_idx, int64_t T, int64_t n_kv,
                          int n_head, int dim, float wscale, float* scores, void* stream) {
-    dim3 grid((unsigned) n_kv, (unsigned) T);
-    k_indexer_scores_rows<<<grid, pf_row_threads(dim), 0, static_cast<hipStream_t>(stream)>>>(
-        q_idx, w, k_idx, T, n_kv, n_head, dim, wscale, scores);
+    if (T <= 0 || n_kv <= 0) return;
+    if (n_head > 8 || dim % 32) {
+        basalt::log::error("basalt", "indexer_scores_rows: %d heads of %d (8 at most, a multiple of 32)", n_head, dim);
+        std::exit(1);
+    }
+    const dim3 grid((unsigned) ((n_kv + kIdxKeys - 1) / kIdxKeys), (unsigned) T);
+    k_indexer_scores_rows<<<grid, 32, 0, static_cast<hipStream_t>(stream)>>>(
+        q_idx, w, k_idx, n_kv, n_head, dim, wscale, scores);
 }
 
 }  // namespace basalt::models::mistral5

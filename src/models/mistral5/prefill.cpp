@@ -88,6 +88,7 @@ struct Engine::PrefillCtx {
     size_t idx_scores_cap = 0;
     int32_t* idx_ids = nullptr;     ///< device: their top-k selections (kIdxBatch x idx_topk)
     static constexpr int64_t kIdxBatch = 64;
+    float* idx_part = nullptr;      ///< device: the selected attention's per-chunk sums (kIdxBatch rows)
 
     /// Y[T][N] = X[T][K] . W[N][K]^T: W dequantized to BF16 in the GEMM scratch, X rounded to BF16, BF16 GEMM.
     void dense_gemm(const float* X, const void* W, int type, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
@@ -528,6 +529,11 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     }
                     P.idx_scores_cap = (size_t) PrefillCtx::kIdxBatch * (size_t) max_kv;
                 }
+                if (P.idx_part == nullptr &&
+                    ck(hipMalloc((void**) &P.idx_part,
+                                 sdsa_selected_scratch_floats(PrefillCtx::kIdxBatch, (int) nh, (int) topk) * 4),
+                       "allocating prefill attention sums", err))
+                    return false;
                 const float wscale = 1.f / std::sqrt((float) (g.idx_head * g.idx_dim));
                 for (int64_t t0 = 0; t0 < T; t0 += PrefillCtx::kIdxBatch) {
                     const int64_t nb = std::min<int64_t>(PrefillCtx::kIdxBatch, T - t0);
@@ -536,12 +542,9 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                     indexer_scores_rows(P.qidx + t0 * per_row, P.wraw + t0 * g.idx_head, ik, nb, max_kv,
                                         (int) g.idx_head, (int) g.idx_dim, wscale, P.idx_scores, stream_);
                     sdsa_topk_rows(P.idx_scores, max_kv, pos0 + t0, (int) nb, (int) topk, P.idx_ids, stream_);
-                    for (int64_t tt = 0; tt < nb; ++tt) {
-                        const int64_t n_kv = pos0 + t0 + tt + 1;
-                        sdsa_attend_rows(P.qv + (t0 + tt) * nh * hd, kc, vc, n_kv, pos0 + t0 + tt,
-                                         P.idx_ids + tt * topk, topk, P.attn + (t0 + tt) * nh * hd, 1, (int) nh,
-                                         (int) hd, 1.f / std::sqrt((float) hd), stream_);
-                    }
+                    sdsa_attend_selected(P.qv + t0 * nh * hd, kc, vc, P.idx_ids, (int) topk, pos0 + t0, P.idx_part,
+                                         P.attn + t0 * nh * hd, nb, (int) nh, (int) hd, 1.f / std::sqrt((float) hd),
+                                         stream_);
                 }
             }
             if (!mark(g_pf_acc.sdsa, t1)) return false;
@@ -958,6 +961,7 @@ void Engine::prefill_destroy() {
         runtime::best_effort(hipEventDestroy((hipEvent_t) pf_->ev_c1), "destroying prefill timing event");
     if (pf_->idx_scores) runtime::best_effort(hipFree(pf_->idx_scores), "freeing prefill index scores");
     if (pf_->idx_ids) runtime::best_effort(hipFree(pf_->idx_ids), "freeing prefill index ids");
+    if (pf_->idx_part) runtime::best_effort(hipFree(pf_->idx_part), "freeing prefill attention sums");
     if (pf_->cpu_rows != nullptr) {
         if (pf_->cpu_rows_pinned)
             runtime::best_effort(hipHostFree(pf_->cpu_rows), "freeing prefill pinned rows");
