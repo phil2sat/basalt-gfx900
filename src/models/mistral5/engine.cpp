@@ -293,7 +293,9 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     spec.pool_affinity = req.pool_affinity;
     spec.pool_affinity_given = req.pool_affinity_given;
     spec.expert_profile = req.expert_profile;
-    spec.host_cache_keep = vision_host_bytes +
+    // The pinned Pixtral weights are already allocated before tier sizing: count them with the fixed host buffers,
+    // not again as memory that still appears available to the OS.
+    spec.host_cache_keep =
         (uint64_t) std::max<int64_t>(1, g_prefill_chunk) * (uint64_t) g_->n_expert_used *
         (uint64_t) g_->latent * sizeof(float);
     for (int ml = 0; ml < n_moe_; ++ml) {
@@ -311,7 +313,9 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
         if (!prefill_prepare(host_err)) return false;
         return doorbell_prepare(host_err);
     };
-    spec.host.bytes = [this]() { return (uint64_t) prefill_host_bytes() + (uint64_t) doorbell_bytes_; };
+    spec.host.bytes = [this, vision_host_bytes]() {
+        return (uint64_t) prefill_host_bytes() + (uint64_t) doorbell_bytes_ + vision_host_bytes;
+    };
 
     uint64_t reserve_bytes = conversion_reserve_bytes() + vision_reserve_bytes;
     if (reserve_bytes < conversion_reserve_bytes()) {
