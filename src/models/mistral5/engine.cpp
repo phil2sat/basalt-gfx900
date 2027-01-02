@@ -102,6 +102,16 @@ Engine::~Engine() {
     if (db_hids_) runtime::best_effort(hipHostFree(db_hids_), "freeing Mistral5 doorbell ids");
     if (db_hw_) runtime::best_effort(hipHostFree(db_hw_), "freeing Mistral5 doorbell weights");
     if (db_hseq_) runtime::best_effort(hipHostFree(db_hseq_), "freeing Mistral5 doorbell sequence");
+    if (expert_lookups() > 0)
+        basalt::log::info("basalt mistral5", "experts: %lld of %lld lookups hit VRAM (%.1f%%), %lld bus-fetched, %lld file-backed",
+                          (long long) expert_hits(), (long long) expert_lookups(),
+                          100.0 * (double) expert_hits() / (double) expert_lookups(),
+                          (long long) expert_offloaded(), (long long) expert_file_reads());
+    if (!profile_save_.empty()) {
+        std::string profile_error;
+        if (!save_profile(profile_save_, profile_error))
+            basalt::log::warn("basalt mistral5", "the expert profile was not saved: %s", profile_error.c_str());
+    }
     tier_.reset();
     if (experts_fd_ >= 0) {
         basalt::platform::close_fd(experts_fd_);
@@ -148,17 +158,7 @@ Engine::~Engine() {
                               st.ms > 0 ? (double) st.bytes / 1e6 / st.ms : 0.0);
         }
     }
-    if (expert_lookups() > 0)
-        basalt::log::info("basalt mistral5", "experts: %lld of %lld lookups in VRAM (%.1f%%), %lld offloaded, %lld from file",
-                          (long long) expert_hits(), (long long) expert_lookups(),
-                          100.0 * (double) expert_hits() / (double) expert_lookups(),
-                          (long long) expert_offloaded(), (long long) expert_file_reads());
-    if (tier_) tier_->report("final");
-    if (!profile_save_.empty()) {
-        std::string e;
-        if (!save_profile(profile_save_, e))
-            basalt::log::warn("basalt mistral5", "the expert profile was not saved: %s", e.c_str());
-    }
+
 }
 
 Engine::TRef Engine::t(const std::string& name) const {
@@ -267,6 +267,7 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
         hit_grouped_ = false;
     }
     tier_cpu_rows_.assign((size_t) g_->n_expert_used * (size_t) L, 0.f);
+    heat_.assign((size_t) g_->n_block * (size_t) g_->n_expert, 0.f);
 
     // Allocate the device-side prompt workspaces before ExpertTier samples free VRAM and sizes its homes.
     // The host callback below then observes these allocations instead of creating them after tier planning.
@@ -416,6 +417,8 @@ bool Engine::attach(std::string& err) {
     if (!tier_->attach(err)) return false;
     if (!convert_params(err) || !convert_routers(err)) return false;
     program::warn_spill(tier_->spill(), "");
+    const char* save = std::getenv("MISTRAL5_PROFILE_SAVE");
+    if (save && *save) profile_save_ = save;
     return true;
 }
 
@@ -872,20 +875,25 @@ void Engine::adapt_layer(int64_t l, int max_swaps, bool async, std::string& err)
 }
 
 bool Engine::save_profile(const std::string& path, std::string& err) {
-    if (path.empty() || !cache_.valid() || heat_.empty()) return true;
+    if (path.empty() || !tier_ || heat_.empty()) return true;
+    tier_->settle();
     std::vector<uint8_t> resident(heat_.size(), 0);
-    for (int64_t l = 0; l < g_->n_block; ++l)
-        for (int64_t e = 0; e < g_->n_expert; ++e)
-            if (cache_.slot_of(moe_layer_[(size_t) l], e) >= 0) resident[(size_t) (l * g_->n_expert + e)] = 1;
-    std::vector<double> heat(heat_.begin(), heat_.end());
-    std::vector<std::pair<int32_t, int32_t>> prior;
+    for (int64_t block = 0; block < g_->n_block; ++block) {
+        const int ml = moe_layer_[(size_t) block];
+        if (ml < 0) continue;
+        for (int64_t expert = 0; expert < g_->n_expert; ++expert) {
+            const core::ExpertTier::Source source = tier_->locate(ml, (int) expert);
+            resident[(size_t) (block * g_->n_expert + expert)] =
+                (uint8_t) (source.dev != nullptr || source.peer != nullptr);
+        }
+    }
+    const std::vector<double> heat(heat_.begin(), heat_.end());
+    const std::vector<std::pair<int32_t, int32_t>> prior;
     const auto ranked = core::rank_learned_profile(g_->n_block, g_->n_expert, resident, heat, prior);
     if (!core::write_expert_profile(path, g_->n_block, g_->n_expert, ranked, err)) return false;
-    basalt::log::info("basalt mistral5", "experts: profile saved to %s (%zu pairs, %lld swaps)",
-                      path.c_str(), ranked.size(), (long long) swaps_);
+    basalt::log::info("basalt mistral5", "experts: profile saved to %s (%zu pairs)", path.c_str(), ranked.size());
     return true;
 }
-
 bool Engine::load_profile(const std::string& path, std::string& err) {
     if (path.empty() || !cache_.valid()) return true;
     std::vector<std::pair<int32_t, int32_t>> ranked;
@@ -1302,6 +1310,12 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     if (!mark(4)) return false;
     basalt::core::progress_beat();
     basalt::core::progress_tick();
+
+    for (int64_t j = 0; j < g.n_expert_used; ++j) {
+        const int32_t expert = db_hids_[(size_t) j];
+        if (expert >= 0 && expert < g.n_expert)
+            heat_[(size_t) (l * g.n_expert + expert)] += 1.f;
+    }
 
     if (tier_ == nullptr) {
         err = "mistral5: the Basalt expert tier is not attached";
