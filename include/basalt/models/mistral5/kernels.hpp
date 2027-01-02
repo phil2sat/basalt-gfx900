@@ -32,12 +32,12 @@ void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int w
 void embed_rows(const uint16_t* table, const int32_t* tokens, int rows, int width, float* out, void* stream);
 /// streams[r][s] = x[r] for every stream s.
 void replicate_streams(const float* x, int rows, int width, float* streams, void* stream);
-/// out[r] = rms(sum_s sigmoid(logit[s]) streams[r][s]) * w: a block's read of the streams through its norm.
-void read_norm(const float* streams, const float* logit, const float* w, float eps, int rows, int width, float* out,
+/// out[r] = rms(sum_s read[s] streams[r][s]) * w: a block's read of the streams through its norm.
+void read_norm(const float* streams, const float* read, const float* w, float eps, int rows, int width, float* out,
                void* stream);
-/// streams[r][s] = streams[r][s] * (1 - max_forget sigmoid(-retain[s])) + 2 sigmoid(write[s]) update[r].
-void write_streams(float* streams, const float* update, const float* write, const float* retain, float max_forget,
-                   int rows, int width, void* stream);
+/// streams[r][s] = sum_k mix[s * kStreams + k] streams[r][k] + write[s] update[r].
+void write_streams(float* streams, const float* update, const float* write, const float* mix, int rows, int width,
+                   void* stream);
 
 // ---- Mistral5-specific glue -----------------------------------------------------------------------------------------
 

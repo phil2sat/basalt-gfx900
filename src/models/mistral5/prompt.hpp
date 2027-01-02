@@ -75,6 +75,7 @@ private:
     // the buffers of the products
     int32_t *iota_ = nullptr, *bounds1_ = nullptr;   // 0.. kChunk * k; {0, rows}
     void* xq_ = nullptr;                             // q8_1 or MXFP8 planes of a product's input
+    void* xq_m_ = nullptr;                           // the same input in MMQ's layout (the dense matrices)
     void* sort_scr_ = nullptr;
     int32_t *bounds_ = nullptr, *tok_ = nullptr, *dst_ = nullptr, *exp_ = nullptr;
     void *xq_lat_ = nullptr, *xq_h_ = nullptr;

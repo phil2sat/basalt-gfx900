@@ -72,6 +72,7 @@ uint64_t PromptPath::work_bytes() const {
     uint64_t sum = 0;
     work_layout(w, g, kChunk, m_.context(), nullptr, &sum);
     sum += native_q8_bytes(R, wide);
+    sum += mmq::q8_bytes(R, wide);
     sum += (uint64_t) (P + 2) * 4 + bk::moe_sort_scratch((int) P, g.n_expert) + (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4;
     sum += mmq::q8_bytes(P, LT) + mmq::q8_bytes(P, F) + (uint64_t) P * F * 4;
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
@@ -85,6 +86,7 @@ bool PromptPath::alloc_all(std::string& err) {
     bool ok = work_layout(*w_, g, kChunk, m_.context(), &bufs_, nullptr);
     const auto a = [&](size_t b) { return device_take(bufs_, b, ok); };
     xq_ = a(native_q8_bytes(R, wide));
+    xq_m_ = a(mmq::q8_bytes(R, wide));
     iota_ = (int32_t*) a((size_t) P * 4);
     bounds1_ = (int32_t*) a(8);
     sort_scr_ = a(bk::moe_sort_scratch((int) P, g.n_expert));
@@ -258,12 +260,39 @@ void PromptPath::start(hipStream_t st) {
 }
 
 void PromptPath::mx8(const Mx8& m, const float* x, int rows, float* y, hipStream_t st) {
+    if (m.type == 30) {   // BF16
+        bk::bf16_gemv_fp32_mmvf_multi(x, (int) m.K, reinterpret_cast<const uint16_t*>(m.w), y, (int) m.rows, (int) m.K,
+                                      (int) m.rows, rows, st);
+        return;
+    }
+    if (mmq::supported(m.type) && mmq::fits(m.type, m.rows)) {   // a matrix-matrix product over the whole chunk
+        if (loaded_.insert({m.type, m.rows}).second) mmq::load(m.type, m.rows);
+        mmq::quantize(x, nullptr, xq_m_, m.type, m.K, m.K, rows, st);
+        runtime::require(hipMemsetAsync(bounds1_, 0, 4, st), "clearing prompt bounds");
+        runtime::require(hipMemsetD32Async((hipDeviceptr_t) (bounds1_ + 1), rows, 1, st), "writing prompt bounds");
+        mmq::Product p;
+        p.w = m.w;
+        p.type = m.type;
+        p.w_rows = m.rows;
+        p.w_cols = m.K;
+        p.expert_bytes = 0;
+        p.n = 1;
+        p.xq = xq_m_;
+        p.bounds = bounds1_;
+        p.ids = iota_;
+        p.total_rows = rows;
+        p.max_rows = rows;
+        p.dst = y;
+        p.ld_dst = m.rows;
+        mmq_->run(p, st);
+        return;
+    }
     // The GFX900 activation quantizer supports at most 320 rows per call. Reuse its scratch serially on one stream.
     constexpr int kMaxQuantRows = 320;
     for (int first = 0; first < rows; first += kMaxQuantRows) {
         const int count = std::min(kMaxQuantRows, rows - first);
         bk::native_quantize_q8_1(x + (size_t) first * m.K, xq_, (int) m.K, count, st);
-        bk::native_mxfp8_mmvq(m.w, xq_, y + (size_t) first * m.rows, (int) m.K, (int) m.rows, count, st);
+        quantized_mv(m, xq_, count, y + (size_t) first * m.rows, st);
     }
 }
 

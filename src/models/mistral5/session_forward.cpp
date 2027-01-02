@@ -14,10 +14,30 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
+
+// y [cols][m.rows] from `cols` Q8_1 columns, by the kernel that reads the matrix's type (at most 8 columns a launch,
+// MXFP8's own launcher apart).
+void quantized_mv(const Mx8& m, const void* xq, int cols, float* y, hipStream_t st) {
+    if (m.type == 46) {
+        bk::native_mxfp8_mmvq(m.w, xq, y, (int) m.K, (int) m.rows, cols, st);
+        return;
+    }
+    const size_t col_bytes = (size_t) (m.K / 32) * 36;
+    for (int c = 0; c < cols; c += 8) {
+        const int n = std::min(8, cols - c);
+        const void* x = static_cast<const uint8_t*>(xq) + (size_t) c * col_bytes;
+        float* out = y + (size_t) c * (size_t) m.rows;
+        if (bk::native_mmvq_supported(m.type))
+            bk::native_mmvq(m.type, m.w, x, out, (int) m.K, (int) m.rows, n, st);
+        else
+            bk::iq_mmvq(m.type, m.w, x, out, (int) m.K, (int) m.rows, n, st);
+    }
+}
 
 // A call's tokens and positions (pos0..) to the card.
 void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
@@ -92,8 +112,13 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y, boo
         prompt_->mx8(m, x, rows, y, stream_);
         return;
     }
+    if (m.type == 30) {   // BF16
+        bk::bf16_gemv_fp32_mmvf_multi(x, (int) m.K, reinterpret_cast<const uint16_t*>(m.w), y, (int) m.rows, (int) m.K,
+                                      (int) m.rows, rows, stream_);
+        return;
+    }
     if (quantize) bk::native_quantize_q8_1(x, w.xq, (int) m.K, rows, stream_);
-    bk::native_mxfp8_mmvq(m.w, w.xq, y, (int) m.K, (int) m.rows, rows, stream_);
+    quantized_mv(m, w.xq, rows, y, stream_);
 }
 
 // The DeltaProduct of the rows' mixer inputs (w.xa) into w.upd. A window leaves the kept state as it is and records its
@@ -137,6 +162,12 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
     if (!keys_only) {
         bk::layernorm_affine_rows(x, s.q_norm, s.q_norm_b, rows, E, g_.idx_eps, w.xln, stream_);
         mx8(w, s.idx_q, w.xln, rows, w.iq);
+        // the head weights read the normed input: they go behind the key projection's rows in kw
+        const int hr = (int) s.idx_head.rows;
+        bk::bf16_gemv_fp32_mmvf_multi(w.xln, E, s.idx_head.w, w.ffh, hr, E, hr, rows, stream_);
+        runtime::require(hipMemcpy2DAsync(w.kw + kIdxDim, (size_t) kwr * 4, w.ffh, (size_t) hr * 4,
+                                          (size_t) g_.idx_heads * 4, (size_t) rows, hipMemcpyDeviceToDevice, stream_),
+                         "placing the indexer's head weights");
     }
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
     idx_prepare(w.iq, w.kw, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, pos, rows, keys_only ? 0 : g_.idx_heads, head_scale, c, w.qf,
@@ -213,20 +244,20 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
             mx8(w, b.up, w.xf, rows, w.ffh);
             bk::softcap_relu2(w.ffh, w.ffh, (int64_t) rows * b.up.rows, g_.clamp, stream_);
             mx8(w, b.down, w.ffh, rows, w.upd);
-            write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
+            write_streams(w.streams, w.upd, b.ffn.write, b.ffn.mix, rows, E, stream_);
             continue;
         }
         if (b.moe.layer >= 0) read_norm(w.streams, b.moe.read, b.moe.norm, eps, rows, E, w.xr, stream_);
         read_norm(w.streams, b.attn.read, b.attn_norm, eps, rows, E, w.xa, stream_);
         if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window);
         else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
-        write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
+        write_streams(w.streams, w.upd, b.attn.write, b.attn.mix, rows, E, stream_);
         if (b.moe.layer < 0) continue;
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
         moe(w, b.moe, w.xr, rows, true, w.routed);
         shared_expert(w, b.moe, w.xf, rows, w.upd);
         bk::add_values(w.routed, w.upd, w.upd, (int64_t) rows * E, stream_);
-        write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_);
+        write_streams(w.streams, w.upd, b.ffn.write, b.ffn.mix, rows, E, stream_);
     }
     read_norm(w.streams, m_.readout(), m_.output_norm(), eps, rows, E, w.hn, stream_);
     if (window)

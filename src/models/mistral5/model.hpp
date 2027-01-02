@@ -22,24 +22,32 @@ constexpr int kChunk = 1024;
 /// MTP drafts after an anchor at most (the pack's depth caps it).
 constexpr int kMaxDrafts = 3;
 
-/// An MXFP8 matrix (type 46) [rows][K] on the card.
+/// A dense matrix [rows][K] on the card in its ggml type: the pack's own quantized blocks, or BF16 (30).
 struct Mx8 {
     const uint8_t* w = nullptr;
     int64_t rows = 0, K = 0;
+    int type = 46;
+};
+/// Rows [row0, row0 + rows) of a pack tensor: the dense matrices are stacks of such slices.
+struct Slice {
+    std::string name;
+    int64_t row0 = 0, rows = 0;
 };
 /// A BF16 matrix [rows][K] on the card.
 struct Bf16 {
     const uint16_t* w = nullptr;
     int64_t rows = 0, K = 0;
 };
-/// A block's port on the residual streams: its read logits, its write logits and its retention logits (kStreams each).
+/// A block's port on the residual streams: its read and write weights (kStreams each) and the streams' mixing matrix
+/// (kStreams x kStreams, row = the stream written).
 struct Ports {
-    const float *read = nullptr, *write = nullptr, *retain = nullptr;
+    const float *read = nullptr, *write = nullptr, *mix = nullptr;
 };
 
 struct SdsaWeights {
     Mx8 qkv, out, idx_q;
-    Bf16 idx_kw;   ///< the indexer's key projection (kIdxDim rows), its head weights, zero rows to a multiple of 16
+    Bf16 idx_kw;   ///< the indexer's key projection (kIdxDim rows), zero rows up to where the head weights go
+    Bf16 idx_head; ///< the indexer's head weights of the normed input: idx_heads rows, zero rows to 16
     const float *q_norm = nullptr, *q_norm_b = nullptr, *k_norm = nullptr, *k_norm_b = nullptr;
 };
 struct GdpWeights {
@@ -110,12 +118,19 @@ public:
     void set_prompt(PromptPath* p) const { prompt_ = p; }
 
 private:
-    float* small(const std::string& name, uint64_t floats, core::LoadPlan& reads, int file, std::string& err);
-    bool mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m, std::string& err);
-    bool bf16(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Bf16& m, std::string& err);
-    bool ports(const std::string& b, const char* port, core::LoadPlan& reads, int file, Ports& p, std::string& err);
+    bool host_f32(const std::string& name, std::vector<float>& out, std::string& err);
+    const float* upload(const void* data, uint64_t bytes, std::string& err);
+    const float* small(const std::string& name, uint64_t floats, std::string& err);
+    bool dense(const std::vector<Slice>& parts, int64_t K, core::LoadPlan& reads, int file, Mx8& m, std::string& err);
+    bool dense(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m, std::string& err) {
+        return dense({Slice{name, 0, rows}}, K, reads, file, m, err);
+    }
+    bool bf16(const std::vector<Slice>& parts, int64_t K, int64_t zero_rows, Bf16& m, std::string& err);
+    bool ports(const std::string& b, const char* port, Ports& p, std::string& err);
     bool sdsa(const std::string& b, core::LoadPlan& reads, int file, SdsaWeights& w, std::string& err);
+    bool gdp(const std::string& b, core::LoadPlan& reads, int file, GdpWeights& w, std::string& err);
     bool moe(const std::string& b, int layer, core::LoadPlan& reads, int file, MoeWeights& w, std::string& err);
+    bool embedding_table(std::string& err);
     void* device_buf(uint64_t bytes);
     bool open_tier(const model::LoadRequest& req, uint64_t need, uint64_t free_b, core::LoadPlan& reads, std::string& err);
 
@@ -127,6 +142,7 @@ private:
     bool mtp_ = false;
     int drafts_ = 0;
     std::vector<void*> dev_;
+    std::string path_;
     uint16_t* embd_host_ = nullptr;
     uint16_t* embd_dev_ = nullptr;
     Mx8 head_;

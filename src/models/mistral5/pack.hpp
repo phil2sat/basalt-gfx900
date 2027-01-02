@@ -1,5 +1,6 @@
-// src/models/mistral5/pack.hpp - the Mistral 5 .basalt pack as the loader sees it: geometry from the meta's gguf_kv, the
-// tensor table and the experts layout (tools/convert/checkpoint_mistral5.py writes it).
+// src/models/mistral5/pack.hpp - the Mistral 5 .basalt pack as the loader sees it: the pack tools/convert/arch/mistral5.py
+// writes from the llama.cpp GGUF (every tensor under its GGUF name and type in `gguf`, the routed experts by block in
+// `experts`).  Geometry from the meta's gguf_kv, the blocks from the tensor table.
 #pragma once
 
 #include "basalt/core/model_file.hpp"
@@ -12,11 +13,11 @@
 
 namespace basalt::models::mistral5 {
 
-/// A sublayer's mixer, by the pattern's letter: M a DeltaProduct, * a sparse attention, - a dense MLP.
+/// A sublayer's mixer: a DeltaProduct, a sparse attention, or a dense MLP.
 enum class Kind : int { Gdp, Sdsa, Mlp };
 
-/// One block of the forward: a mixer (with its shortcut MoE when the pattern follows it with E) or a dense MLP. `layer` is
-/// the sublayer index the pack names its tensors by (blk.<layer>.*).
+/// One sublayer of the forward: a mixer (with its block's shortcut MoE, if any) or a block's dense MLP. `layer` is the
+/// GGUF block the tensors are named by (blk.<layer>.*): a block with a dense MLP is two sublayers of one `layer`.
 struct Block {
     int layer = 0;
     Kind kind = Kind::Gdp;
@@ -24,7 +25,6 @@ struct Block {
 };
 
 struct Geometry {
-    std::string pattern;
     std::vector<Block> blocks;
     int n_embd = 0, n_ff = 0, n_vocab = 0;
     int64_t context_length = 0;
@@ -35,7 +35,7 @@ struct Geometry {
     // GDP
     GdpShape gdp;
     // the wide residual
-    float max_forget = 0.1f;
+    float max_forget = 0.1f;   ///< unused: the GGUF carries the mixing matrices themselves
     // MoE
     int n_expert = 0, n_used = 0, n_ff_exp = 0, n_latent = 0, n_moe = 0;
     float routed_scale = 1.f, clamp = 16.f;
@@ -84,9 +84,6 @@ struct Pack {
         return it == tensors.end() ? nullptr : &it->second;
     }
 };
-
-/// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
-bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
 
 /// Opens the pack and fills `p`. False with `err` when it is not a Mistral 5 pack, is malformed or has a layout this engine
 /// does not run.

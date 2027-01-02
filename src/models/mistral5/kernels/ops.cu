@@ -76,7 +76,7 @@ __global__ void __launch_bounds__(kThreads) read_norm_kernel(const float* __rest
     const int r = blockIdx.x;
     float f[kStreams];
 #pragma unroll
-    for (int s = 0; s < kStreams; ++s) f[s] = sigmoidf(logit[s]);
+    for (int s = 0; s < kStreams; ++s) f[s] = logit[s];
     const float* x = streams + (size_t) r * kStreams * width;
     float* o = out + (size_t) r * width;
     float ss = 0.f;
@@ -92,21 +92,28 @@ __global__ void __launch_bounds__(kThreads) read_norm_kernel(const float* __rest
 }
 
 __global__ void __launch_bounds__(kThreads) write_kernel(float* __restrict__ streams, const float* __restrict__ update,
-                                                          const float* __restrict__ wl, const float* __restrict__ rl,
-                                                          float max_forget, int width) {
+                                                          const float* __restrict__ wl, const float* __restrict__ ml,
+                                                          int width) {
     const int r = blockIdx.x;
-    float wr[kStreams], ret[kStreams];
+    float wr[kStreams], mix[kStreams * kStreams];
 #pragma unroll
-    for (int s = 0; s < kStreams; ++s) {
-        wr[s] = 2.0f * sigmoidf(wl[s]);
-        ret[s] = 1.0f - max_forget * sigmoidf(-rl[s]);
-    }
+    for (int s = 0; s < kStreams; ++s) wr[s] = wl[s];
+#pragma unroll
+    for (int s = 0; s < kStreams * kStreams; ++s) mix[s] = ml[s];
     float* x = streams + (size_t) r * kStreams * width;
     const float* u = update + (size_t) r * width;
     for (int i = threadIdx.x; i < width; i += kThreads) {
         const float v = u[i];
+        float old[kStreams];
 #pragma unroll
-        for (int s = 0; s < kStreams; ++s) x[(size_t) s * width + i] = x[(size_t) s * width + i] * ret[s] + v * wr[s];
+        for (int s = 0; s < kStreams; ++s) old[s] = x[(size_t) s * width + i];
+#pragma unroll
+        for (int s = 0; s < kStreams; ++s) {
+            float y = wr[s] * v;
+#pragma unroll
+            for (int k = 0; k < kStreams; ++k) y += mix[s * kStreams + k] * old[k];
+            x[(size_t) s * width + i] = y;
+        }
     }
 }
 
@@ -346,10 +353,10 @@ void read_norm(const float* streams, const float* logit, const float* w, float e
     check("read_norm");
 }
 
-void write_streams(float* streams, const float* update, const float* write, const float* retain, float max_forget,
-                   int rows, int width, void* stream) {
+void write_streams(float* streams, const float* update, const float* write, const float* mix, int rows, int width,
+                   void* stream) {
     if (rows <= 0) return;
-    write_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(streams, update, write, retain, max_forget, width);
+    write_kernel<<<rows, kThreads, 0, (hipStream_t) stream>>>(streams, update, write, mix, width);
     check("write_streams");
 }
 
