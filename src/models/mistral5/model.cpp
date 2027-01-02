@@ -276,11 +276,10 @@ bool Mistral5Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, st
 }
 
 std::vector<Mistral5Session::CardExperts> Mistral5Session::experts_by_card() const {
-    CardExperts c;
-    c.device = 0;
-    c.slots = engine_->cache_slots();
-    c.bytes = engine_->cache_bytes();
-    return {c};
+    std::vector<CardExperts> out;
+    for (const auto& source : engine_->expert_cards())
+        out.push_back({source.device, source.slots, source.bytes});
+    return out;
 }
 
 std::string Mistral5Session::info_words() const {

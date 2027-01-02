@@ -100,10 +100,12 @@ public:
     int64_t cache_slots() const { return tier_ ? tier_->gpu_slots() : cache_.slots(); }
     int64_t expert_ram_bytes() const { return tier_ ? (int64_t) tier_->ram_bytes() : ram_bytes_; }
     uint64_t cache_bytes() const {
-        if (!tier_) return (uint64_t) cache_.bytes();
         uint64_t n = 0;
-        for (const auto& c : tier_->slots_by_card()) n += c.bytes;
+        for (const auto& c : expert_cards()) n += c.bytes;
         return n;
+    }
+    std::vector<core::ExpertTier::CardSlots> expert_cards() const {
+        return tier_ ? tier_->slots_by_card() : std::vector<core::ExpertTier::CardSlots>{};
     }
     int64_t kv_cache_bytes() const;
     std::string info_words() const { return info_; }
