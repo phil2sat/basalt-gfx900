@@ -386,6 +386,8 @@ Flow Request::restore() {
         return Flow::error;
     }
     std::printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
+    basalt::log::info("basalt serve", "prompt %lld tokens = %lld reused + %lld to read", (long long) n,
+                      (long long) resume, (long long) (n - resume));
     basalt::core::progress_at("reading the prompt, from token", read_from);
     std::fflush(stdout);
 

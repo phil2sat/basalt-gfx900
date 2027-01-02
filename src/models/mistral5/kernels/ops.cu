@@ -334,7 +334,9 @@ __device__ void topk_select_body(const float* scores, int64_t n_kv, int topk, in
         __syncthreads();
         for (int64_t j = tid; j < n_kv; j += nthr) {
             const uint32_t k = f32_order_key(scores[j]);
-            if ((k >> (shift + 8)) == (prefix >> (shift + 8))) atomicAdd(&hist[(k >> shift) & 255u], 1u);
+            // the first pass counts every key: a shift by 32 is undefined (the GPU shifts by 0, which matched no key,
+            // and the selection then took the first topk positions instead of the best ones)
+            if (pass == 3 || (k >> (shift + 8)) == (prefix >> (shift + 8))) atomicAdd(&hist[(k >> shift) & 255u], 1u);
         }
         __syncthreads();
         if (tid == 0) {
