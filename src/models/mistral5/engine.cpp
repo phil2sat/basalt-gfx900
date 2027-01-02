@@ -230,6 +230,27 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
                                                 g_->latent, g_->n_ff_exp, 0.f))
         return false;
     const kernels::cpu::ExpertLayout& lay = kernels::cpu::expert_layout();
+    if (lay.n_expert != g_->n_expert) {
+        err = "mistral5: expert layout contains " + std::to_string((long long) lay.n_expert) +
+              " experts per layer, but the model routes " +
+              std::to_string((long long) g_->n_expert);
+        return false;
+    }
+    const uint64_t section_bytes = srcs.experts.size();
+    if (section_bytes == 0 || lay.total > section_bytes) {
+        err = "mistral5: expert layout spans " + std::to_string((unsigned long long) lay.total) +
+              " bytes, outside the experts section (" +
+              std::to_string((unsigned long long) section_bytes) + " bytes)";
+        return false;
+    }
+    for (int ml = 0; ml < n_moe_; ++ml) {
+        const int block = moe_block_[(size_t) ml];
+        if (lay.bytes[(size_t) block] == 0) {
+            err = "mistral5: routed MoE block " + std::to_string(block) +
+                  " has no expert blob in the layout";
+            return false;
+        }
+    }
 
     if (d_grp_ptr_ != nullptr) {
         hit_grouped_ = true;
