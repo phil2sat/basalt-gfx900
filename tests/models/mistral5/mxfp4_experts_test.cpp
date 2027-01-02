@@ -156,8 +156,8 @@ bool all_finite_nonzero(const std::vector<float>& values) {
 
 int run_test() {
     int device_count = 0;
-    check(hipGetDeviceCount(&device_count), "hipGetDeviceCount");
-    if (device_count == 0) {
+    if (hipGetDeviceCount(&device_count) != hipSuccess || device_count == 0) {
+        (void) hipGetLastError();
         std::printf("no HIP device: skipped\n");
         return 77;
     }
