@@ -89,9 +89,6 @@ struct Drafts {
     int pending = 0;
 };
 
-/// y = x . m^T over `cols` Q8_1 columns already quantized (session_forward.cpp).
-void quantized_mv(const Mx8& m, const void* xq, int cols, float* y, hipStream_t st);
-
 class Session final : public model::ModelSession {
 public:
     explicit Session(Mistral5Model& m) : m_(m), g_(m.geo()) {}
