@@ -387,11 +387,16 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
         return (uint64_t) prefill_host_bytes() + (uint64_t) doorbell_bytes_ + vision_host_bytes;
     };
 
-    uint64_t reserve_bytes = conversion_reserve_bytes() + vision_reserve_bytes;
-    if (reserve_bytes < conversion_reserve_bytes()) {
+    // Keep the 1 GiB serving/checkpoint headroom used by the working Mistral5 engine. The expert tier is opened
+    // before post-load conversions, and Pixtral uses a separate workspace rather than borrowing expert slots.
+    constexpr uint64_t kServeHeadroom = 1ull << 30;
+    const uint64_t conversions = conversion_reserve_bytes();
+    if (conversions > UINT64_MAX - vision_reserve_bytes ||
+        conversions + vision_reserve_bytes > UINT64_MAX - kServeHeadroom) {
         err = "mistral5: expert-tier reserve size overflow";
         return false;
     }
+    const uint64_t reserve_bytes = conversions + vision_reserve_bytes + kServeHeadroom;
     core::ExpertTier::Reserve reserve;
     reserve.copies = reserve_bytes;
     reserve.homes = reserve_bytes;
@@ -404,7 +409,7 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     }
     if (!tier_opened) return false;
     basalt::log::info("basalt mistral5",
-                      "expert tier planned: %d layers, %d experts, top-%d, %.1f MiB reserved for post-load conversions and vision",
+                      "expert tier planned: %d layers, %d experts, top-%d, %.1f MiB reserved for conversions, vision and serve headroom",
                       n_moe_, g_->n_expert, g_->n_expert_used, (double) reserve_bytes / 1048576.0);
     return true;
 }
