@@ -1402,7 +1402,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 progress_line("PL", base + k);
             };
             pr.stop = [this, chunk_lim, &poll_controls] {
-                poll_controls(chunk_lim);
+                if (poll_controls(chunk_lim)) return true;
                 if (runtime_.halted()) return true;
                 if (in_slot && slot_b >= 0 && slot_b < (int) runtime_.bs.size())
                     return runtime_.bs[(size_t) slot_b].stop;
