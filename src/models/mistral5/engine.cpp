@@ -1106,11 +1106,11 @@ bool Engine::sdsa_(SessionState& s, int64_t l, int64_t slot, int64_t pos, const 
     const int32_t* ids = nullptr;
     int64_t n_ids = 0;
     if (n_kv > g.idx_topk) {
-        // the indexer's query: LayerNorm(x) then attn_q_b; the 4 head weights; the scores; the top-2048
+        // the indexer's query: LayerNorm(x) then attn_q_b; the 4 head weights from x itself (not the norm); top-2048
         layernorm(x, f(pre + "indexer.q_norm.weight"), f(pre + "indexer.q_norm.bias"), d_sum_, 1, E, g.idx_eps,
                   stream_);
         proj_from(pre + "indexer.attn_q_b.weight", d_sum_, d_qidx_, E, g.idx_head * g.idx_dim, err);
-        kernels::f32_rows_dot(d_sum_, f(pre + "indexer.proj.weight"), d_wraw_, 1, g.idx_head, E, stream_);
+        kernels::f32_rows_dot(x, f(pre + "indexer.proj.weight"), d_wraw_, 1, g.idx_head, E, stream_);
         if (!err.empty()) return false;
         indexer_scores(d_qidx_, d_wraw_, ik, n_kv, (int) g.idx_head, (int) g.idx_dim,
                        1.f / std::sqrt((float) (g.idx_head * g.idx_dim)), d_scores_, stream_);

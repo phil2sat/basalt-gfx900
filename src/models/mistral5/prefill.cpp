@@ -502,7 +502,7 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                                g.idx_eps, stream_);
                 const TRef wiq = t(pre + "indexer.attn_q_b.weight");
                 P.dense(P.sum, wiq.ptr, wiq.type, P.qidx, T, g.idx_head * g.idx_dim, E, 0, S);
-                kernels::f32_rows_dot(P.sum, f(pre + "indexer.proj.weight"), P.wraw, T, g.idx_head, E, stream_);
+                kernels::f32_rows_dot(P.cur, f(pre + "indexer.proj.weight"), P.wraw, T, g.idx_head, E, stream_);
                 const int64_t max_kv = pos0 + T;
                 const int64_t topk = g.idx_topk;
                 const int64_t per_row = g.idx_head * g.idx_dim;
