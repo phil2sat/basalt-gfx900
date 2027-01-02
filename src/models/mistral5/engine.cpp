@@ -1218,7 +1218,7 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     auto S = (hipStream_t) stream_;
 
     static const bool mtt = std::getenv("MISTRAL5_TOKEN_TIME") != nullptr;
-    double t_look = 0, t_gpu = 0, t_cpu = 0;
+    double t_gpu = 0, t_cpu = 0;
     auto mtick = [&]() {
         if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err))
             return std::chrono::steady_clock::time_point{};
@@ -1243,8 +1243,8 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     if (router_bf16_ && router_off_[(size_t) l] >= 0) {
         if (mtt && ck(hipStreamSynchronize(S), "router timing pre-sync", err)) return false;
         const auto rt0 = mtt ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        kernels::bf16_gemv_fp32_mmvf(shortcut, router_bf16_ + router_off_[(size_t) l], d_rlogit_, E, (int) g.n_expert,
-                                     stream_);
+        kernels::bf16_gemv_fp32_mmvf(shortcut, router_bf16_ + router_off_[(size_t) l], d_rlogit_, E,
+                                     (int) g.n_expert, stream_);
         if (mtt) {
             if (ck(hipStreamSynchronize(S), "router timing post-sync", err)) return false;
             GemvStat& st = gemv_stats_["Xgate_inp.bf16_gemv"];
@@ -1252,149 +1252,75 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             ++st.calls;
             st.bytes += (int64_t) g.n_expert * E * 2;
         }
-    } else if (std::getenv("MISTRAL5_GEMV_TIME")) {   // the router's dot in the same ledger as the mmvq tensors
-        static const bool gtt = true;
-        (void) gtt;
-        if (ck(hipStreamSynchronize(S), "router GEMV timing pre-sync", err)) return false;
-        const auto tt0 = std::chrono::steady_clock::now();
+    } else {
         kernels::f32_rows_dot(shortcut, f(pre + "ffn_gate_inp.weight"), d_rlogit_, 1, g.n_expert, E, stream_);
-        if (ck(hipStreamSynchronize(S), "router GEMV timing post-sync", err)) return false;
-        GemvStat& st = gemv_stats_["Xgate_inp.f32_rows_dot"];
-        st.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0).count();
-        ++st.calls;
-        st.bytes += (int64_t) g.n_expert * E * 4;
-    } else
-    kernels::f32_rows_dot(shortcut, f(pre + "ffn_gate_inp.weight"), d_rlogit_, 1, g.n_expert, E, stream_);
-    if (!mark(1)) return false;   // the router's GEMV
+    }
+    if (!mark(1)) return false;
     router_sigmoid_topk(d_rlogit_, f(pre + "exp_probs_b.bias"), d_rids_, d_rw_, (int) g.n_expert,
                         (int) g.n_expert_used, g.expert_scale, stream_);
-    if (!mark(2)) return false;   // the top-k
+    if (!mark(2)) return false;
     proj_from(pre + "ffn_latent_down.weight", shortcut, d_latent_, E, L, err);
     if (!err.empty()) return false;
-    if (!mark(3)) return false;   // the latent down projection
+    if (!mark(3)) return false;
 
-    // the routing to the host through the DOORBELL (qwen4exp's handoff): one kernel writes the latent, the ids and
-    // the weights into mapped pinned memory and rings a word the host polls - no stream sync in the layer.  The
-    // driver call per poll is required for the device's write to become host-visible.
-    {
-        const uint32_t want = ++db_seq_;
-        kernels::doorbell_publish(d_latent_, d_rids_, d_rw_, L, g.n_expert_used, db_dx_, db_dids_, db_dw_, db_dseq_,
-                                  S);
-        if (ck(hipEventRecord((hipEvent_t) db_ev_, S), "doorbell event", err)) return false;
-        volatile uint32_t* const seq = db_hseq_;
-        for (;;) {
-            const hipError_t q = hipEventQuery((hipEvent_t) db_ev_);
-            if (*seq >= want) break;
-            if (q == hipSuccess) {
-                if (*seq < want) {
-                    err = "mistral5: the doorbell did not ring";
-                    return false;
-                }
-                break;
-            }
-            if (q != hipErrorNotReady) {
-                err = std::string("mistral5: doorbell query: ") + hipGetErrorString(q);
+    // Publish the latent and routes to the host without synchronizing the whole compute stream.
+    const uint32_t want = ++db_seq_;
+    kernels::doorbell_publish(d_latent_, d_rids_, d_rw_, L, g.n_expert_used, db_dx_, db_dids_, db_dw_, db_dseq_, S);
+    if (ck(hipEventRecord((hipEvent_t) db_ev_, S), "doorbell event", err)) return false;
+    volatile uint32_t* const seq = db_hseq_;
+    for (;;) {
+        const hipError_t q = hipEventQuery((hipEvent_t) db_ev_);
+        if (*seq >= want) break;
+        if (q == hipSuccess) {
+            if (*seq < want) {
+                err = "mistral5: the doorbell did not ring";
                 return false;
             }
-            basalt::platform::cpu_relax();
+            break;
         }
-    }
-    if (!mark(4)) return false;   // the routing to the host (doorbell)
-    basalt::core::progress_beat();   // the GPU reached this layer: a token over a mapped section can outlast WATCHDOG_S
-    basalt::core::progress_tick();
-
-    if (ck(hipMemsetAsync(d_comb_, 0, (size_t) L * 4, S), "clearing MoE combination buffer", err))
-        return false;
-    // ---- the layer's plan (qwen4exp's ExpertDispatch kinds, T = 1): 0 = VRAM (resident, or a free slot filled from
-    //      the arena on this stream), 1 = PCIe (the pinned arena's device alias, read by the GPU), -1 = the CPU pool.
-    const int64_t K = g.n_expert_used;
-    struct Miss { const uint8_t* blob; float w; };
-    int32_t kind[64];
-    int32_t miss_j[64];
-    int nmiss = 0, ncpu = 0;
-    std::vector<Miss> misses;
-    // a mapped section: this layer's experts off the card are read from the disk together, not one page fault at a time
-    if (esrc_ != nullptr) {
-        int32_t want[64];
-        int m = 0;
-        for (int64_t j = 0; j < K && m < 64; ++j) {
-            const int32_t e = (int32_t) db_hids_[(size_t) j];
-            if ((!cache_.valid() || cache_.slot_of(moe_layer_[(size_t) l], e) < 0) && !ram_held(l, e)) want[m++] = e;
-        }
-        if (m > 0) esrc_->advise_cpu(l, want, m);
-    }
-    for (int64_t j = 0; j < K; ++j) {
-        const int64_t e = db_hids_[(size_t) j];
-        const float wj = db_hw_[(size_t) j];
-        if (map_.is_open() && moe_layer_[(size_t) l] >= 0) map_.note(moe_layer_[(size_t) l], (int) e);
-        heat_[(size_t) (l * g.n_expert + e)] += 1.f;
-        const int32_t slot = cache_.valid() ? cache_.slot_of(moe_layer_[(size_t) l], e) : core::kNotResident;
-        if (slot >= 0) {
-            ++hits_;
-            kind[j] = 0;
-            continue;
-        }
-        const uint8_t* blob = blob_of(l, e);
-        if (!blob) {
-            err = "mistral5: no blob for block " + std::to_string(l) + " expert " + std::to_string(e);
+        if (q != hipErrorNotReady) {
+            err = std::string("mistral5: doorbell query: ") + hipGetErrorString(q);
             return false;
         }
-        if (esrc_ == &file_src_ && !ram_held(l, e)) ++files_;
-        // compulsory miss: a free slot is taken and filled on the compute stream; the fill and the kernel are on one
-        // stream in that order, so it is a GPU hit in this call (qwen4exp's expert_hit_run)
-        const int32_t cand = cache_.valid() ? cache_.admit(moe_layer_[(size_t) l], e) : core::kNotResident;
-        if (cand >= 0) {
-            std::string ferr;
-            if (!cache_.fill_slot(cand, blob, S, ferr)) {
-                err = "mistral5: " + ferr;
-                return false;
-            }
-            ++admitted_;
-            kind[j] = 0;
-            continue;
-        }
-        kind[j] = -1;   // CPU for now; the PCIe share is taken below
-        misses.push_back({blob, wj});
-        miss_j[nmiss++] = (int32_t) j;
+        basalt::platform::cpu_relax();
     }
-    // the PCIe share of the distinct misses: the last pcie_num/256 in routing order, when the arena is device-aliased
-    if (pcie_num_ > 0 && nmiss > 0 && esrc_ != nullptr) {
-        const int m = (nmiss * pcie_num_) >> 8;
-        for (int i = nmiss - m; i < nmiss; ++i) {
-            const int32_t j = miss_j[i];
-            const int64_t e = db_hids_[(size_t) j];
-            if (esrc_->device_alias(l, e) == nullptr) continue;
-            kind[j] = 1;
-            ++offloaded_;
-        }
+    if (!mark(4)) return false;
+    basalt::core::progress_beat();
+    basalt::core::progress_tick();
+
+    if (tier_ == nullptr) {
+        err = "mistral5: the Basalt expert tier is not attached";
+        return false;
     }
-    // the CPU's jobs: the distinct entries left on -1 (T = 1: one per expert)
-    std::vector<Miss> cpu_misses;
-    cpu_misses.reserve(misses.size());
-    for (size_t mi = 0; mi < misses.size(); ++mi) {
-        if (kind[miss_j[mi]] < 0) {
-            cpu_misses.push_back(misses[mi]);
-            ++refused_;
-        }
+    if (ck(hipMemsetAsync(d_comb_, 0, (size_t) L * 4, S), "clearing MoE combination buffer", err))
+        return false;
+
+    const int64_t K = g.n_expert_used;
+    const int ml = moe_layer_[(size_t) l];
+    if (ml < 0) {
+        err = "mistral5: a routed block has no compact expert layer";
+        return false;
     }
-    ncpu = (int) cpu_misses.size();
-    const kernels::cpu::NativeFmt& fmt = kernels::cpu::expert_layout().fmt[(size_t) l];
-    // ---- the CPU's share goes FIRST so the workers wake while the host launches the GPU's share (qwen4exp:
-    //      start_split_multi_native before the hit launch, finish after)
-    if (ncpu > 0) {
-        if (act_q_.size() < fmt.act_bytes) act_q_.assign(fmt.act_bytes, 0);
-        kernels::cpu::native_quant_act(fmt, db_hx_, act_q_.data());
-        job_out_.assign((size_t) ncpu, std::vector<float>((size_t) L, 0.f));
-        jobs_.assign((size_t) ncpu, kernels::cpu::ExpertJobMulti{});
-        for (int mi = 0; mi < ncpu; ++mi) {
-            jobs_[(size_t) mi].blob = cpu_misses[(size_t) mi].blob;
-            jobs_[(size_t) mi].nt = 1;
-            jobs_[(size_t) mi].nact[0] = act_q_.data();
-            jobs_[(size_t) mi].out[0] = job_out_[(size_t) mi].data();
-        }
-        pool_->start_split_multi_native(fmt, jobs_.data(), ncpu);
+
+    core::ExpertTier::Lookup lk;
+    if (!tier_->lookup(ml, db_hids_, (int) K, lk, err)) return false;
+    const int fetched = tier_->fetch(ml, lk);
+    if (fetched > 0) tier_->await_fetch(S);
+
+    const kernels::cpu::NativeFmt& fmt = tier_->fmt(ml);
+    bool cpu_early = false;
+    bool cpu_reading = false;
+    for (int i = 0; i < lk.k; ++i) {
+        if (lk.dropped[i]) continue;
+        if (lk.dev[i] || lk.peer[i]) continue;
+        if (lk.reading[i]) cpu_reading = true;
+        else if (lk.host[i] != nullptr) cpu_early = true;
     }
-    // ---- the GPU's share: the VRAM groups and the PCIe groups in one grouped kernel
+
+    // CPU work starts before the GPU's expert products. The tier's pool runs the pinned-RAM misses while
+    // the existing Mistral5 GFX900 expert kernels consume the device-resident entries.
+    if (cpu_early) tier_->start_cpu(ml, db_hx_, lk, tier_cpu_rows_.data(), false);
+
     int ngpu = 0;
     h_grp_ptr_.assign((size_t) K, 0);
     h_grp_start_.assign((size_t) K + 1, 0);
@@ -1402,40 +1328,42 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
     h_ent_tok_.assign((size_t) K, 0);
     h_hit_w_.assign((size_t) K, 0.f);
     for (int64_t j = 0; j < K; ++j) {
-        if (kind[j] < 0) continue;
-        const int64_t e = db_hids_[(size_t) j];
-        const uint8_t* p = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(moe_layer_[(size_t) l], e)) : esrc_->device_alias(l, e);
-        if (p == nullptr) continue;
-        h_grp_ptr_[(size_t) ngpu] = (uint64_t) (uintptr_t) p;
+        if (!lk.dev[j]) continue;
+        h_grp_ptr_[(size_t) ngpu] = (uint64_t) (uintptr_t) lk.dev[j];
         h_grp_start_[(size_t) ngpu] = ngpu;
-        h_ent_dst_[(size_t) ngpu] = (int32_t) j;   // the routed index: the combine weights are in routing order
+        h_ent_dst_[(size_t) ngpu] = (int32_t) j;
         h_hit_w_[(size_t) j] = db_hw_[(size_t) j];
         ++ngpu;
     }
     h_grp_start_[(size_t) ngpu] = ngpu;
+
     if (ngpu > 0) {
         kernels::quantize_q8_1_rows(d_latent_, 1, L, d_xq_, stream_);
         if (hit_grouped_ && (int64_t) K <= hit_cap_) {
-            if (ck(hipMemcpyAsync(d_grp_ptr_, h_grp_ptr_.data(), (size_t) ngpu * 8, hipMemcpyHostToDevice, S), "plan ptrs", err) ||
-                ck(hipMemcpyAsync(d_grp_start_, h_grp_start_.data(), (size_t) (ngpu + 1) * 4, hipMemcpyHostToDevice, S), "plan start", err) ||
-                ck(hipMemcpyAsync(d_n_groups_, &ngpu, 4, hipMemcpyHostToDevice, S), "plan groups", err) ||
-                ck(hipMemcpyAsync(d_ent_dst_, h_ent_dst_.data(), (size_t) ngpu * 4, hipMemcpyHostToDevice, S), "plan dst", err) ||
-                ck(hipMemcpyAsync(d_ent_tok_, h_ent_tok_.data(), (size_t) ngpu * 4, hipMemcpyHostToDevice, S), "plan tok", err) ||
-                ck(hipMemcpyAsync(d_hit_w_, h_hit_w_.data(), (size_t) K * 4, hipMemcpyHostToDevice, S), "plan w", err) ||
-                ck(hipMemsetAsync(d_exp_out_, 0, (size_t) K * (size_t) L * 4, S), "plan zero", err))
+            if (ck(hipMemcpyAsync(d_grp_ptr_, h_grp_ptr_.data(), (size_t) ngpu * 8, hipMemcpyHostToDevice, S),
+                   "uploading expert tier pointers", err) ||
+                ck(hipMemcpyAsync(d_grp_start_, h_grp_start_.data(), (size_t) (ngpu + 1) * 4, hipMemcpyHostToDevice, S),
+                   "uploading expert tier groups", err) ||
+                ck(hipMemcpyAsync(d_n_groups_, &ngpu, 4, hipMemcpyHostToDevice, S), "uploading expert tier group count", err) ||
+                ck(hipMemcpyAsync(d_ent_dst_, h_ent_dst_.data(), (size_t) ngpu * 4, hipMemcpyHostToDevice, S),
+                   "uploading expert tier destinations", err) ||
+                ck(hipMemcpyAsync(d_ent_tok_, h_ent_tok_.data(), (size_t) ngpu * 4, hipMemcpyHostToDevice, S),
+                   "uploading expert tier token ids", err) ||
+                ck(hipMemcpyAsync(d_hit_w_, h_hit_w_.data(), (size_t) K * 4, hipMemcpyHostToDevice, S),
+                   "uploading expert tier weights", err) ||
+                ck(hipMemsetAsync(d_exp_out_, 0, (size_t) K * (size_t) L * 4, S),
+                   "clearing expert tier output rows", err))
                 return false;
             kernels::NativeExpertLayout Ln = kernels::native_expert_layout(fmt.up_type, fmt.d_type, fmt.n_embd,
-                                                                          fmt.n_ff, 0.f, fmt.up_type);
+                                                                           fmt.n_ff, 0.f, fmt.up_type);
             kernels::native_expert_gateless(Ln, g.relu_cap);
             kernels::native_expert_grouped(Ln, (const unsigned long long*) d_grp_ptr_, d_grp_start_, d_n_groups_,
                                            d_ent_dst_, d_ent_tok_, ngpu, ngpu, d_xq_, d_hit_scratch_, d_exp_out_, S, 0);
             combine_weighted_rows(d_comb_, d_exp_out_, d_hit_w_, (int) K, (int) L, S);
         } else {
             for (int64_t j = 0; j < K; ++j) {
-                if (kind[j] < 0) continue;
-                const int64_t e = db_hids_[(size_t) j];
-                const uint8_t* dev = kind[j] == 0 ? cache_.device_slot(cache_.slot_of(moe_layer_[(size_t) l], e))
-                                                  : esrc_->device_alias(l, e);
+                if (!lk.dev[j]) continue;
+                const uint8_t* dev = lk.dev[j];
                 expert_mv(fmt.up_type, dev + fmt.up_off, d_xq_, d_ffn_, L, F, 1);
                 relu2(d_ffn_, d_ffn2_, F, g.relu_cap, S);
                 kernels::quantize_q8_1_rows(d_ffn2_, 1, F, d_xq2_, stream_);
@@ -1444,29 +1372,54 @@ bool Engine::moe_(int64_t l, const float* x, const float* shortcut, float* updat
             }
         }
     }
+
     if (!mark(5)) return false;
-    if (mtt && ck(hipStreamSynchronize(S), "MoE timing sync", err)) return false;
+    if (mtt && ck(hipStreamSynchronize(S), "MoE GPU timing sync", err)) return false;
     mlap(t_gpu, m0);
-    if (!mark(6)) return false;
-    if (ncpu > 0) {
-        pool_->finish_split_multi_native();
+
+    if (cpu_early) tier_->finish_cpu();
+    if (cpu_reading) {
+        if (!tier_->await_reads(err)) return false;
+        tier_->start_cpu(ml, db_hx_, lk, tier_cpu_rows_.data(), true);
+        tier_->finish_cpu();
+    } else if (!tier_->await_reads(err)) {
+        return false;
+    }
+
+    bool cpu_has_rows = false;
+    for (int i = 0; i < lk.k; ++i) {
+        if (!lk.dropped[i] && !lk.dev[i] && !lk.peer[i]) {
+            cpu_has_rows = true;
+            break;
+        }
+    }
+    if (cpu_has_rows) {
         std::fill(h_comb_.begin(), h_comb_.end(), 0.f);
-        for (int mi = 0; mi < ncpu; ++mi)
-            for (int64_t i = 0; i < L; ++i) h_comb_[(size_t) i] += cpu_misses[(size_t) mi].w * job_out_[(size_t) mi][(size_t) i];
-        if (ck(hipMemcpyAsync(d_yexp_, h_comb_.data(), (size_t) L * 4, hipMemcpyHostToDevice, S), "moe h2d", err))
+        for (int i = 0; i < lk.k; ++i) {
+            if (lk.dropped[i] || lk.dev[i] || lk.peer[i]) continue;
+            const float w = db_hw_[(size_t) i];
+            const float* row = tier_cpu_rows_.data() + (size_t) i * (size_t) L;
+            for (int64_t j = 0; j < L; ++j) h_comb_[(size_t) j] += row[(size_t) j] * w;
+        }
+        if (ck(hipMemcpyAsync(d_yexp_, h_comb_.data(), (size_t) L * 4, hipMemcpyHostToDevice, S),
+               "uploading Basalt expert tier CPU rows", err))
             return false;
         kernels::add_inplace(d_comb_, d_yexp_, L, S);
     }
+
+    tier_->promote(ml, lk);
+    tier_->mark_gap(S);
+    tier_->pump(-1, 2);
+
     mlap(t_cpu, m0);
     if (mtt)
-        basalt::log::info("basalt mistral5", "moe block %lld: look %.2f gpu %.2f (%d gpu) cpu %.2f (%d cpu)",
-                          (long long) l, t_look, t_gpu, ngpu, t_cpu, ncpu);
+        basalt::log::info("basalt mistral5", "moe block %lld: %d VRAM experts, %d CPU experts (tier-managed)",
+                          (long long) l, ngpu, cpu_has_rows ? lk.k - ngpu : 0);
 
     kernels::native_gr_rms_norm_weighted(d_comb_, f(pre + "ffn_routed_norm.weight"), d_latent_, (int) L, 1,
                                          g.rms_eps, stream_);
     proj_from(pre + "ffn_latent_up.weight", d_latent_, update, L, E, err);
     if (!err.empty()) return false;
-    // the shared expert runs on the FFN read (not the shortcut)
     proj_from(pre + "ffn_up_shexp.weight", x, d_ffn_, E, F, err);
     if (!err.empty()) return false;
     relu2(d_ffn_, d_ffn2_, F, g.relu_cap, stream_);
