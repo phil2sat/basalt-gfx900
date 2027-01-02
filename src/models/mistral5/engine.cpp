@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -292,7 +294,74 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     spec.pool_workers = req.pool_workers;
     spec.pool_affinity = req.pool_affinity;
     spec.pool_affinity_given = req.pool_affinity_given;
-    spec.expert_profile = req.expert_profile;
+
+    // Mistral5's previous profile format ranks every model block. ExpertTier indexes only compact MoE layers,
+    // so translate the legacy profile without changing the order within each routed layer.
+    std::string profile_temp;
+    std::string tier_profile = req.expert_profile;
+    if (!tier_profile.empty()) {
+        const core::FileRange profile_range(tier_profile, 0, 0);
+        std::vector<std::pair<int32_t, int32_t>> ranked;
+        int64_t profile_slots = 0;
+        std::string compact_error;
+        const bool compact_profile =
+            core::read_expert_profile(profile_range, n_moe_, g_->n_expert, ranked, profile_slots, compact_error);
+        if (!compact_profile) {
+            std::string legacy_error;
+            std::vector<std::pair<int32_t, int32_t>> legacy;
+            if (!core::read_expert_profile(profile_range, g_->n_block, g_->n_expert, legacy,
+                                           profile_slots, legacy_error)) {
+                err = "mistral5: expert profile is neither compact-MoE nor legacy block layout: " +
+                      compact_error + "; " + legacy_error;
+                return false;
+            }
+            ranked.clear();
+            std::vector<uint8_t> seen((size_t) n_moe_ * (size_t) g_->n_expert, 0);
+            for (const auto& pair : legacy) {
+                const int32_t block = pair.first, expert = pair.second;
+                if (block < 0 || block >= (int32_t) moe_layer_.size() || expert < 0 ||
+                    expert >= (int32_t) g_->n_expert)
+                    continue;
+                const int32_t ml = moe_layer_[(size_t) block];
+                if (ml < 0) continue;
+                const size_t index = (size_t) ml * (size_t) g_->n_expert + (size_t) expert;
+                if (seen[index]) continue;
+                seen[index] = 1;
+                ranked.emplace_back(ml, expert);
+            }
+        }
+
+        // ExpertTier requires a complete ranking. Preserve every supplied pair and append unranked experts by id.
+        std::vector<uint8_t> seen((size_t) n_moe_ * (size_t) g_->n_expert, 0);
+        std::vector<std::pair<int32_t, int32_t>> complete;
+        complete.reserve((size_t) n_moe_ * (size_t) g_->n_expert);
+        for (const auto& pair : ranked) {
+            const int32_t ml = pair.first, expert = pair.second;
+            if (ml < 0 || ml >= n_moe_ || expert < 0 || expert >= (int32_t) g_->n_expert) continue;
+            const size_t index = (size_t) ml * (size_t) g_->n_expert + (size_t) expert;
+            if (seen[index]) continue;
+            seen[index] = 1;
+            complete.emplace_back(ml, expert);
+        }
+        for (int ml = 0; ml < n_moe_; ++ml) {
+            for (int e = 0; e < (int) g_->n_expert; ++e) {
+                const size_t index = (size_t) ml * (size_t) g_->n_expert + (size_t) e;
+                if (!seen[index]) complete.emplace_back(ml, e);
+            }
+        }
+        if (complete.size() != (size_t) n_moe_ * (size_t) g_->n_expert) {
+            err = "mistral5: could not expand the expert profile to every MoE expert";
+            return false;
+        }
+        if (!compact_profile || ranked.size() != complete.size()) {
+            profile_temp = basalt::platform::temp_dir() + "/basalt-mistral5-profile-" +
+                           std::to_string((long long) getpid()) + "-" +
+                           std::to_string((unsigned long long) reinterpret_cast<uintptr_t>(this)) + ".bin";
+            if (!core::write_expert_profile(profile_temp, n_moe_, g_->n_expert, complete, err)) return false;
+            tier_profile = profile_temp;
+        }
+    }
+    spec.expert_profile = tier_profile;
     // The pinned Pixtral weights are already allocated before tier sizing: count them with the fixed host buffers,
     // not again as memory that still appears available to the OS.
     spec.host_cache_keep =
@@ -327,7 +396,12 @@ bool Engine::prepare_experts(const model::LoadRequest& req, core::LoadPlan& read
     reserve.homes = reserve_bytes;
     reserve.beside_homes = reserve_bytes;
     tier_ = std::make_unique<core::ExpertTier>(std::move(spec));
-    if (!tier_->open(reserve, nullptr, reads, err)) return false;
+    const bool tier_opened = tier_->open(reserve, nullptr, reads, err);
+    if (!profile_temp.empty()) {
+        std::remove(profile_temp.c_str());
+        profile_temp.clear();
+    }
+    if (!tier_opened) return false;
     basalt::log::info("basalt mistral5",
                       "expert tier planned: %d layers, %d experts, top-%d, %.1f MiB reserved for post-load conversions and vision",
                       n_moe_, g_->n_expert, g_->n_expert_used, (double) reserve_bytes / 1048576.0);
