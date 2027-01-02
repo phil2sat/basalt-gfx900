@@ -167,6 +167,10 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         }
         return it->second.d;
     };
+    const auto flag = [&](const char* k) {
+        const auto it = kv.find(k);
+        return it != kv.end() && it->second.num && it->second.d != 0.0;
+    };
     hp_.image_size = (int) num("clip.vision.image_size", 0);
     hp_.patch = (int) num("clip.vision.patch_size", 0);
     hp_.embd = (int) num("clip.vision.embedding_length", 0);
@@ -178,6 +182,14 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
     projector_ = proj_type;
     hp_.proj = (int) num("clip.vision.projection_dim", 0);
     hp_.eps = (float) num("clip.vision.attention.layer_norm_epsilon", 1e-6, false);
+    hp_.rope_theta = (float) num("vision.rope.freq_base",
+                                 num("clip.vision.rope.freq_base", 10000.0, false), false);
+    const bool use_gelu = flag("clip.use_gelu");
+    hp_.use_silu = flag("clip.use_silu");
+    if (use_gelu && hp_.use_silu) {
+        err = "Pixtral projector declares both clip.use_gelu and clip.use_silu";
+        return false;
+    }
     hp_.muse_glimmer = projector_ == "muse-glimmer-1.5";
     if (hp_.muse_glimmer) {
         hp_.max_tokens = 1024;

@@ -32,6 +32,7 @@ struct Hparams {
     int video_pool_factor = 1;
     float rope_theta = 10000.0f;
     bool use_lanczos = false;
+    bool use_silu = false;    ///< Pixtral's declared gated-MLP activation; false is the GELU default
     bool muse_glimmer = false;
     float eps = 0.f;
     float mean[3] = {0, 0, 0}, std[3] = {1, 1, 1};
