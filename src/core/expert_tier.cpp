@@ -206,13 +206,23 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     if (homes_.file > 0) {   // experts stay in the file: the ring of its reads takes RAM before the tier is sized
         if (s_.host.set_ring && !s_.host.set_ring(s_.ring_pieces, err)) return false;
         avail = available();
-        // and they read through the OS file cache, which keeps its floor beside the reserve (the ring holds a prompt's
-        // reads, so only the layers count)
+        // Where FileReads can go around the OS file cache, a decode miss is read straight into a place of this tier, so
+        // no large file-cache floor is held: the tier keeps what Qwen4's RAM copy keeps (plan_reserve), which also
+        // holds the mapped pages a prompt reads ahead.  Else the file cache keeps its floor beside the reserve (the
+        // ring holds a prompt's reads, so only the layers count).
+        bool unbuffered = false;
+        {
+            platform::DirectFile probe;
+            std::string why;
+            unbuffered = probe.open(s_.path, why, 1, /*mapped_elsewhere=*/true) && probe.bypasses_cache();
+        }
         core::FileCache cache;
         for (const auto& e : s_.layers) cache.layer_bytes = std::max<uint64_t>(cache.layer_bytes, (uint64_t) n_expert_ * e.blob_bytes);
         if (!ram_given)
-            tier_reserve = ram_reserve + core::file_cache_keep(avail, ram_reserve, true,
-                                                               (uint64_t) (homes_.ram + homes_.file + 1) * one_each_ram, cache);
+            tier_reserve = unbuffered && homes_.ram > 0
+                ? core::plan_reserve(ram_reserve)
+                : ram_reserve + core::file_cache_keep(avail, ram_reserve, true,
+                                                      (uint64_t) (homes_.ram + homes_.file + 1) * one_each_ram, cache);
         ram_slots = ram_in();
         homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
     }
