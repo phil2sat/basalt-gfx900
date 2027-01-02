@@ -758,10 +758,18 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
 
 size_t Engine::fixed_bytes() const {
     const Geometry& g = *g_;
-    const int64_t C = g.gdp_head * (g.gdp_d + g.gdp_r * (g.gdp_d + g.gdp_v));
-    size_t n = (size_t) g.n_stream * g.n_embd;
-    n += (size_t) n_gdp_ * ((size_t) C * (g.gdp_conv - 1) + (size_t) g.gdp_head * g.gdp_d * g.gdp_d);
-    return n * 4 + 4096;   // the block's alignment padding is inside the prefix
+    const size_t C = (size_t) g.gdp_head *
+                     ((size_t) g.gdp_d + (size_t) g.gdp_r * ((size_t) g.gdp_d + (size_t) g.gdp_v));
+    size_t offset = 0;
+    const auto take = [&offset](size_t bytes) {
+        offset = (offset + 255u) & ~size_t(255u);
+        offset += bytes;
+    };
+    take((size_t) g.n_stream * (size_t) g.n_embd * sizeof(float));
+    take((size_t) n_gdp_ * C * (size_t) (g.gdp_conv - 1) * sizeof(float));
+    take((size_t) n_gdp_ * (size_t) g.gdp_head * (size_t) g.gdp_d * (size_t) g.gdp_d * sizeof(float));
+    // The next aligned region is kcache. Do not include any position-indexed K/V bytes in running checkpoints.
+    return (offset + 255u) & ~size_t(255u);
 }
 
 size_t Engine::kv_row_bytes() const {

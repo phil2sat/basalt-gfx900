@@ -334,9 +334,11 @@ model::Result Mistral5Session::save_cells(std::vector<core::ConversationKv>& kv,
     if (positions == 0) return {model::Status::Ok, {}};
     const Geometry& g = engine_->geometry();
     const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
+    const size_t k_bytes = (size_t) positions * (size_t) hd * sizeof(float);
+    const size_t idx_bytes = (size_t) positions * (size_t) id * sizeof(float);
     kv.reserve((size_t) engine_->n_attn());
-    const auto down = [](const uint8_t* dev, core::ConversationBuffer& to) {
-        return to.visit(0, to.size(), [&](uint8_t* p, size_t n, size_t at) {
+    const auto down = [](const uint8_t* dev, core::ConversationBuffer& to, size_t bytes) {
+        return to.visit(0, bytes, [&](uint8_t* p, size_t n, size_t at) {
             return hipMemcpy(p, dev + at, n, hipMemcpyDeviceToHost) == hipSuccess;
         });
     };
@@ -348,13 +350,16 @@ model::Result Mistral5Session::save_cells(std::vector<core::ConversationKv>& kv,
         e.head_dim = hd;
         e.idx_dim = id;
         e.page_size = 1;
-        e.k.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
-        e.v.resize_for_overwrite((size_t) positions * (size_t) hd * 4);
-        e.pooled.resize_for_overwrite((size_t) positions * (size_t) id * 4);
+        e.k.resize_for_overwrite(k_bytes);
+        e.v.resize_for_overwrite(k_bytes);
+        // F32 attention has no quantization scales. Keep its third per-position plane here so the
+        // generic conversation store treats the indexer rows as cell data, not pooled rows.
+        e.k_scale.resize_for_overwrite(idx_bytes);
         const uint8_t* kc = (const uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
         const uint8_t* vc = (const uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
         const uint8_t* ik = (const uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
-        if (!down(kc, e.k) || !down(vc, e.v) || !down(ik, e.pooled)) return fail("mistral5: save_cells copy");
+        if (!down(kc, e.k, k_bytes) || !down(vc, e.v, k_bytes) || !down(ik, e.k_scale, idx_bytes))
+            return fail("mistral5: save_cells copy");
         kv.push_back(std::move(e));
     }
     return {model::Status::Ok, {}};
@@ -366,22 +371,21 @@ model::Result Mistral5Session::restore_cells(const std::vector<core::Conversatio
     if ((int64_t) kv.size() != engine_->n_attn()) return fail("mistral5: restore_cells: the cell count differs");
     const Geometry& g = engine_->geometry();
     const int64_t hd = g.head_dim, id = g.idx_dim, mc = state_.max_ctx;
-    const auto up = [](const core::ConversationBuffer& from, uint8_t* dev) {
+    const auto up = [](const core::ConversationBuffer& from, uint8_t* dev, size_t bytes) {
         core::ConversationBuffer& f = const_cast<core::ConversationBuffer&>(from);
-        return f.visit(0, f.size(), [&](uint8_t* p, size_t n, size_t at) {
+        return f.visit(0, bytes, [&](uint8_t* p, size_t n, size_t at) {
             return hipMemcpy(dev + at, p, n, hipMemcpyHostToDevice) == hipSuccess;
         });
     };
     const size_t k_bytes = (size_t) positions * (size_t) hd * sizeof(float);
-    const size_t v_bytes = k_bytes;
     const size_t idx_bytes = (size_t) positions * (size_t) id * sizeof(float);
     // Validate every layer before issuing any copy: a malformed V or indexer section must never overwrite
     // the next region of the session allocation.
     for (int64_t i = 0; i < engine_->n_attn(); ++i) {
         const core::ConversationKv& e = kv[(size_t) i];
         if (e.format != 0 || e.cells != positions || e.heads != 1 || e.head_dim != hd || e.idx_dim != id ||
-            e.page_size != 1 || e.ring || e.k.size() != k_bytes || e.v.size() != v_bytes ||
-            e.pooled.size() != idx_bytes || e.k_scale.size() != 0 || e.v_scale.size() != 0)
+            e.page_size != 1 || e.ring || e.k.size() != k_bytes || e.v.size() != k_bytes ||
+            e.k_scale.size() != idx_bytes || e.v_scale.size() != 0 || e.pooled_rows != 0 || e.pooled.size() != 0)
             return fail("mistral5: restore_cells: a K/V/indexer section has an incompatible shape");
     }
     for (int64_t i = 0; i < engine_->n_attn(); ++i) {
@@ -389,7 +393,8 @@ model::Result Mistral5Session::restore_cells(const std::vector<core::Conversatio
         uint8_t* kc = (uint8_t*) (state_.kcache + (size_t) i * (size_t) mc * (size_t) hd);
         uint8_t* vc = (uint8_t*) (state_.vcache + (size_t) i * (size_t) mc * (size_t) hd);
         uint8_t* ik = (uint8_t*) (state_.idxk + (size_t) i * (size_t) mc * (size_t) id);
-        if (!up(e.k, kc) || !up(e.v, vc) || !up(e.pooled, ik)) return fail("mistral5: restore_cells copy");
+        if (!up(e.k, kc, k_bytes) || !up(e.v, vc, k_bytes) || !up(e.k_scale, ik, idx_bytes))
+            return fail("mistral5: restore_cells copy");
     }
     hipStream_t st = (hipStream_t) engine_->stream();
     if (hipStreamSynchronize(st) != hipSuccess) return fail("mistral5: restore_cells sync");

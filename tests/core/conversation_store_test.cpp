@@ -229,6 +229,82 @@ void compressed_rows(const std::string& dir) {
     check_at(got2, 5000, src.checkpoints[1]);
 }
 
+// Mistral5 F32 attention stores K, V and one indexer row per position. The third plane must
+// survive both the queued snapshot and a disk reload without being mistaken for pooled rows.
+void f32_indexer_plane(const std::string& dir) {
+    constexpr int64_t kHead = 128, kIndex = 64;
+    std::vector<int32_t> ids(9000);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 13 + 9);
+    const auto running = [&](size_t len) {
+        ConversationCheckpoint c;
+        c.ids.assign(ids.begin(), ids.begin() + (std::ptrdiff_t) len);
+        fill(c.state_a, 1u << 20);
+        return c;
+    };
+    SavedConversation src;
+    src.live = running(ids.size());
+    src.checkpoints.push_back(running(4097));
+    src.checkpoints.back().source = ConversationCheckpoint::kRoot;
+    src.checkpoints.push_back(running(5003));
+    ConversationKv kv;
+    kv.format = 0;
+    kv.cells = (int64_t) ids.size();
+    kv.heads = 1;
+    kv.head_dim = kHead;
+    kv.idx_dim = kIndex;
+    kv.page_size = 1;
+    fill(kv.k, (size_t) kv.cells * kHead * sizeof(float));
+    fill(kv.v, (size_t) kv.cells * kHead * sizeof(float));
+    fill(kv.k_scale, (size_t) kv.cells * kIndex * sizeof(float));
+    src.kv.push_back(std::move(kv));
+
+    const auto check_at = [&](const SavedConversation& got, int64_t at, const ConversationCheckpoint& checkpoint) {
+        CHECK((int64_t) got.live.ids.size() == at);
+        CHECK(got.live.state_a == checkpoint.state_a);
+        CHECK(got.kv.size() == 1);
+        if (got.kv.empty()) return;
+        const ConversationKv& layer = got.kv[0];
+        CHECK(layer.format == 0 && layer.cells == at && layer.page_size == 1);
+        CHECK(layer.pooled_rows == 0 && layer.pooled.empty());
+        CHECK(layer.k.size() == (size_t) at * kHead * sizeof(float));
+        CHECK(layer.v.size() == (size_t) at * kHead * sizeof(float));
+        CHECK(layer.k_scale.size() == (size_t) at * kIndex * sizeof(float));
+        CHECK(layer.v_scale.empty());
+        CHECK(prefix_of(layer.k, src.kv[0].k));
+        CHECK(prefix_of(layer.v, src.kv[0].v));
+        CHECK(prefix_of(layer.k_scale, src.kv[0].k_scale));
+    };
+
+    std::string err;
+    {
+        ConversationStore store;
+        store.set_row_cells(1);
+        CHECK(store.open(dir, 117, 1ull << 30, err));
+        CHECK(store.put(SavedConversation(src), 1ull << 30));
+        store.flush();
+        CHECK(store.stats().written == 1);
+        std::vector<int32_t> prompt(ids.begin(), ids.begin() + 6000);
+        prompt.push_back(-7);
+        const auto match = store.best(prompt.data(), prompt.size(), {}, true);
+        CHECK(match.tokens == 5003);
+        SavedConversation restored;
+        CHECK(store.load(match, restored, err));
+        check_at(restored, 5003, src.checkpoints[1]);
+    }
+    {
+        ConversationStore store;
+        store.set_row_cells(1);
+        CHECK(store.open(dir, 117, 1ull << 30, err));
+        std::vector<int32_t> prompt(ids.begin(), ids.begin() + 4500);
+        prompt.push_back(-7);
+        const auto match = store.best(prompt.data(), prompt.size(), {}, true);
+        CHECK(match.tokens == 4097);
+        SavedConversation restored;
+        CHECK(store.load(match, restored, err));
+        check_at(restored, 4097, src.checkpoints[0]);
+    }
+}
+
 // Cell-major KV with fp16 pooled indexer rows (page_size = 1, row_cells = 4): both the queued-RAM load and a
 // restart disk load cut cleanly at positions that are not multiples of row_cells.
 void fp16_pooled_rows(const std::string& dir) {
@@ -305,6 +381,10 @@ void fp16_pooled_rows(const std::string& dir) {
 int main() {
     const std::string dir = basalt::platform::temp_dir() + "/basalt-store-test-" +
                             std::to_string((long long) basalt::platform::process_id());
+    const std::string mistral_dir = dir + "-mistral5";
+    remove_dir(mistral_dir);
+    f32_indexer_plane(mistral_dir);
+    remove_dir(mistral_dir);
     std::vector<int32_t> ids(10000);
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 7 + 3);
     const SavedConversation src = [&] {   // its live end far past the last checkpoint
