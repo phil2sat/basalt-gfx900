@@ -244,6 +244,13 @@ class LivePrefillDisplay(unittest.TestCase):
         svc.status["first_token"] = 101.0
         self.assertEqual(svc._prefill_tok_s_mean(), 5.0)
 
+    def test_new_batch_prompt_clears_the_previous_prefill_rate(self):
+        svc = self.service()
+        svc.engine.batch = 2
+        svc.engine.prefill_tok_s_mean = 19.0
+        svc._reset_prompt_progress()
+        self.assertIsNone(svc.engine.prefill_tok_s_mean)
+
 
 if __name__ == "__main__":
     unittest.main()

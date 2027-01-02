@@ -1452,7 +1452,9 @@ class Service:
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
 
     def _reset_prompt_progress(self) -> None:
-        """Clear the previous single-slot request's progress before this prompt starts."""
+        """Clear the previous request's prefill rate before a new prompt starts."""
+        if hasattr(self.engine, "prefill_tok_s_mean"):
+            self.engine.prefill_tok_s_mean = None
         if getattr(self.engine, "batch", 0):
             return
         reset = getattr(self.engine, "_reset_read", None)
@@ -1460,8 +1462,6 @@ class Service:
             reset()
         if hasattr(self.engine, "progress"):
             self.engine.progress = None
-        if hasattr(self.engine, "prefill_tok_s_mean"):
-            self.engine.prefill_tok_s_mean = None
 
     def begin_prompt(self) -> None:
         """Publish an admitted request before prompt preparation and vision encoding begin."""
@@ -1503,7 +1503,7 @@ class Service:
         ctx.prefill_waiting = not active
         ctx.prefill_started = started
         ctx.prefill_registered = True
-        if active:
+        if active and (not par or len(self.live_reqs) <= 1):
             self._reset_prompt_progress()
 
     def activate_prompt(self) -> None:
@@ -2294,7 +2294,7 @@ def prompt_tokens_seen(prompt_tokens: int, last: dict) -> int:
     return min(prompt_tokens, int(last.get("reused") or 0) + int(read))
 
 
-READ_PRINT_EVERY = 5.0      # seconds between the prompt-reading lines
+READ_PRINT_EVERY = 1.0      # seconds between the prompt-reading lines
 LIVE_EVERY_S = 2.0          # seconds between the live lines
 LIVE_MIN_S = 0.5            # seconds of generation before the live line shows a slot's rate
 MIN_RATE_TOKENS = 16        # a reply of fewer tokens shows no wall-clock rate

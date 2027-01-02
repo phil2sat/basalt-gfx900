@@ -1222,7 +1222,6 @@ class ProcessEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         self.progress = None
         self._reset_read()
-        self.prefill_tok_s_mean = None
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
@@ -1779,7 +1778,6 @@ class ProcessEngine:
             return
         self.progress = None
         self._reset_read()
-        self.prefill_tok_s_mean = None
         head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
             f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
         try:
