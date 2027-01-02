@@ -1617,15 +1617,21 @@ if(BUILD_TESTING)
   add_executable(native_expert_parity tests/kernels/native_expert_parity.cpp)
   target_include_directories(native_expert_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(native_expert_parity PRIVATE kernels kernels_cpu artifact ${_gpu_runtime_target})
-  # The exact Mistral5 decode expert pair: MXFP4 gate, up and down through native_expert_grouped.
-  basalt_gpu_test(NAME native_expert_parity_mistral5_mxfp4 COMMAND native_expert_parity --synthetic mxfp4/mxfp4)
-  set_tests_properties(native_expert_parity_mistral5_mxfp4 PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
-  # The exact Mistral5 prompt expert pair: MXFP4 gate, up and down through the GCN5 MMQ path.
+  # Generic gated MXFP4 expert-format checks (not the gateless Mistral5 layout).
+  basalt_gpu_test(NAME native_expert_parity_mxfp4_gated COMMAND native_expert_parity --synthetic mxfp4/mxfp4)
+  set_tests_properties(native_expert_parity_mxfp4_gated PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
   add_executable(prefill_mmq_mxfp4_test tests/prefill/prefill_mmq_mxfp4_test.cpp)
   target_include_directories(prefill_mmq_mxfp4_test PRIVATE ${_gpu_include_directories})
   target_link_libraries(prefill_mmq_mxfp4_test PRIVATE mmq Threads::Threads ${_gpu_runtime_target})
-  basalt_gpu_test(NAME prefill_mmq_mistral5_mxfp4 COMMAND prefill_mmq_mxfp4_test --no-bench)
-  set_tests_properties(prefill_mmq_mistral5_mxfp4 PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+  basalt_gpu_test(NAME prefill_mmq_mxfp4_gated COMMAND prefill_mmq_mxfp4_test --no-bench)
+  set_tests_properties(prefill_mmq_mxfp4_gated PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+  if(BASALT_MODEL_MISTRAL5)
+    add_executable(mistral5_mxfp4_experts_test tests/models/mistral5/mxfp4_experts_test.cpp)
+    target_include_directories(mistral5_mxfp4_experts_test PRIVATE ${_gpu_include_directories})
+    target_link_libraries(mistral5_mxfp4_experts_test PRIVATE kernels mmq ggml_quants ${_gpu_runtime_target})
+    basalt_gpu_test(NAME mistral5_mxfp4_experts COMMAND mistral5_mxfp4_experts_test)
+    set_tests_properties(mistral5_mxfp4_experts PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+  endif()
   add_executable(native_expert_bench tests/kernels/native_expert_bench.cpp)
   target_include_directories(native_expert_bench PRIVATE ${_gpu_include_directories})
   target_link_libraries(native_expert_bench PRIVATE kernels kernels_cpu artifact ${_gpu_runtime_target})
@@ -1665,7 +1671,7 @@ if(BUILD_TESTING)
   # the AVX-512 Q8_K activation quantizer bit for bit against ggml's reference
   basalt_cpu_test(NAME native_expert_parity_q8k_quant COMMAND native_expert_parity --q8k-quant)
   # MXFP4 down experts at the deepseek41 geometry: dequantizer, the AVX-2/AVX-512 dots and one native expert
-  basalt_cpu_test(NAME native_expert_parity_mxfp4_cpu COMMAND native_expert_parity --mxfp4)
+  basalt_cpu_test(NAME native_expert_parity_iq2_mxfp4_cpu COMMAND native_expert_parity --mxfp4)
   # the BF16 token embedding gathered and dequantized bit for bit
   basalt_gpu_test(NAME native_expert_parity_bf16_embd COMMAND native_expert_parity --bf16-embd)
   # the Q6_K token embedding dequantized against ggml's reference
