@@ -567,13 +567,6 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                 P.h_latent.resize((size_t) T * L);
                 P.h_ids.resize((size_t) T * g.n_expert_used);
                 P.h_w.resize((size_t) T * g.n_expert_used);
-                if (!heat_.empty()) {
-                    for (int64_t hi = 0; hi < T * g.n_expert_used; ++hi) {
-                        const int32_t expert = P.h_ids[(size_t) hi];
-                        if (expert >= 0 && expert < g.n_expert)
-                            heat_[(size_t) (l * g.n_expert + expert)] += 1.f;
-                    }
-                }
                 if (ck(hipMemcpyAsync(P.h_latent.data(), P.latent, (size_t) T * L * 4,
                                       hipMemcpyDeviceToHost, S), "reading prefill latent rows", err) ||
                     ck(hipMemcpyAsync(P.h_ids.data(), P.rids, (size_t) T * g.n_expert_used * 4,
@@ -582,6 +575,13 @@ bool Engine::prefill_input(SessionState& s, const int32_t* tokens, const float* 
                                       hipMemcpyDeviceToHost, S), "reading prefill expert weights", err))
                     return false;
                 if (ck(hipStreamSynchronize(S), "prefill moe sync", err)) return false;
+                if (!heat_.empty()) {
+                    for (int64_t hi = 0; hi < T * g.n_expert_used; ++hi) {
+                        const int32_t expert = P.h_ids[(size_t) hi];
+                        if (expert >= 0 && expert < g.n_expert)
+                            heat_[(size_t) (l * g.n_expert + expert)] += 1.f;
+                    }
+                }
                 if (!mark(g_pf_acc.moe_host, t1)) return false;
                 const int ml = moe_layer_[(size_t) l];
                 if (ml < 0) {
