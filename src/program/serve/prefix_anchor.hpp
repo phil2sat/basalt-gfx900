@@ -53,6 +53,29 @@ HeldMeet meet_held(const int32_t* prompt, int64_t n, const int32_t* held, int64_
     return {h, j, false};
 }
 
+/// Whether the media blocks on both sides of a respelled prefix are identical and wholly before the splice.
+/// A block is a complete consecutive run of image/video pad ids; partial blocks and newly appended media are refused.
+template <class Images, class IsPad>
+bool media_prefix_compatible(const Images& current, const Images& held,
+                             int64_t current_to, int64_t held_to,
+                             const int32_t* current_ids, int64_t current_n,
+                             const int32_t* held_ids, int64_t held_n, IsPad is_pad) {
+    if (current.size() != held.size() || current_to < 0 || held_to < 0) return false;
+    const auto complete = [&](const int32_t* ids, int64_t n, int64_t to, int64_t start) {
+        if (ids == nullptr || start < 0 || start >= to || start >= n) return false;
+        int64_t end = start;
+        while (end < n && is_pad(ids[end])) ++end;
+        return end > start && end <= to;
+    };
+    for (size_t i = 0; i < current.size(); ++i) {
+        if (!(current[i] == held[i])) return false;
+        if (!complete(current_ids, current_n, current_to, current[i].start) ||
+            !complete(held_ids, held_n, held_to, held[i].start))
+            return false;
+    }
+    return true;
+}
+
 /// Whether a prompt that grows from `n` to `grown` tokens still leaves `want` tokens of answer in a context of `ctx`
 /// (the engine keeps 8 free). A prompt that does not grow always fits: the request was admitted with it.
 inline bool respell_fits(int64_t grown, int64_t n, int64_t want, int64_t ctx) { return grown <= n || grown + want + 8 <= ctx; }

@@ -21,25 +21,31 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
 // reading the reply again from a checkpoint (and leaving a copy of the conversation behind in another slot).
 // Not with pictures, when a token has no bytes, or when the longer prompt would leave no room for max_new.
 void Request::respell_prompt() {
-    if (geni || !runtime_.req_imgs.empty() || !runtime_.text_tokenizer_note.empty()) return;
+    if (!runtime_.text_tokenizer_note.empty()) return;
     const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
+    const auto is_pad = [this](int32_t id) {
+        return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
+    };
     const std::vector<int32_t>* best = nullptr;
     HeldMeet meet;
     int from_slot = -1;
-    const auto offer = [&](const std::vector<int32_t>& held, int slot) {
+    const auto offer = [&](const std::vector<int32_t>& held, const std::vector<ImgKey>& held_imgs, int slot) {
         if ((int64_t) held.size() <= meet.held) return;
         const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes);
-        if (m.held > 0) {
-            best = &held;
-            meet = m;
-            from_slot = slot;
-        }
+        if (m.held <= 0) return;
+        if (m.respelled() &&
+            !media_prefix_compatible(runtime_.req_imgs, held_imgs, m.resume, m.held,
+                                     ids32.data(), n, held.data(), (int64_t) held.size(), is_pad))
+            return;
+        best = &held;
+        meet = m;
+        from_slot = slot;
     };
-    if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live, own_slot);
+    if (runtime_.live_ok) offer(runtime_.live, runtime_.live_imgs, own_slot);
     if (!in_slot && runtime_.slots_share_cells())
         for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
             const BSlot& sl = runtime_.bs[(size_t) b];
-            if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer(sl.ids, b);
+            if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec) offer(sl.ids, sl.imgs, b);
         }
     if (best == nullptr || !meet.respelled()) return;
     const int64_t grown = meet.held + n - meet.resume;

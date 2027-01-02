@@ -9,6 +9,7 @@
 
 using basalt::program::serve::HeldMeet;
 using basalt::program::serve::meet_held;
+using basalt::program::serve::media_prefix_compatible;
 using basalt::program::serve::respell_fits;
 using basalt::program::serve::shared_start;
 using basalt::program::serve::slot_cover;
@@ -16,6 +17,12 @@ using basalt::program::serve::splice_held;
 using Ids = std::vector<int32_t>;
 
 namespace {
+struct ImageKey {
+    int64_t start = 0;
+    uint64_t hash = 0;
+    bool operator==(const ImageKey&) const = default;
+};
+
 int failures = 0;
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -35,6 +42,13 @@ int64_t cover(const Ids& prompt, const Ids& held, bool respell = true) {
     return slot_cover(prompt.data(), (int64_t) prompt.size(), held.data(), (int64_t) held.size(),
                       shared_start(prompt.data(), (int64_t) prompt.size(), held.data(), (int64_t) held.size()),
                       respell, bytes);
+}
+bool media_ok(const std::vector<ImageKey>& current, const std::vector<ImageKey>& held,
+              int64_t current_to, int64_t held_to, const Ids& current_ids, const Ids& held_ids) {
+    return media_prefix_compatible(current, held, current_to, held_to,
+                                   current_ids.data(), (int64_t) current_ids.size(),
+                                   held_ids.data(), (int64_t) held_ids.size(),
+                                   [](int32_t id) { return id == 12; });
 }
 }  // namespace
 
@@ -98,6 +112,24 @@ int main() {
         check(cover({10, 11, 3}, {10, 11, 3, 4}) == 2, "nor does one holding more of the conversation");
         check(cover({3, 4, 5}, {1, 2}) == 0, "another conversation covers nothing");
         check(cover({10, 11, 1, 6, 5, 4}, {10, 11, 1, 2}, false) == 0, "without a tokenizer table only a whole prefix continues");
+    }
+    {
+        const std::vector<ImageKey> current = {{1, 77}};
+        const std::vector<ImageKey> held = {{1, 77}};
+        const Ids current_ids = {10, 12, 12, 12, 20, 1, 2};
+        const Ids held_ids = {10, 12, 12, 12, 20, 1, 2, 4};
+        check(media_ok(current, held, 7, 7, current_ids, held_ids),
+              "the same complete image block stays reusable across a text respelling");
+        check(!media_ok({{1, 78}}, held, 7, 7, current_ids, held_ids),
+              "a changed image hash is never treated as the same conversation");
+        check(!media_ok(current, held, 3, 7, current_ids, held_ids),
+              "a splice boundary inside an image pad run is refused");
+        check(!media_ok({{1, 77}, {7, 88}}, held, 7, 7, current_ids, held_ids),
+              "a newly appended image after the splice boundary is refused");
+        check(!media_ok({{2, 77}}, held, 7, 7, current_ids, held_ids),
+              "a moved image block is refused");
+        check(media_ok({}, {}, 0, 0, current_ids, held_ids),
+              "text-only conversations remain eligible for respelling");
     }
     check(respell_fits(7, 6, 16, 8 + 7 + 16), "a longer prompt that leaves max_new room is taken");
     check(!respell_fits(7, 6, 16, 8 + 6 + 16), "a longer prompt that leaves no max_new room is not");
